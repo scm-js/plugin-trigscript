@@ -5,6 +5,10 @@
  *
  *   autoMining();   // at the top of the script, once: on for the whole game
  *
+ *   import { markIdleWorkers } from "trigscript/workers";
+ *
+ *   markIdleWorkers();   // likewise: a pulsing Optical Flare above every idle worker. SINGLE-PLAYER ONLY
+ *
  * With auto-mining on, a human player's new SCV, Probe or Drone whose producer's rally point is on a mineral patch
  * starts mining that patch, instead of walking there and standing. One rallied to the player's own finished gas
  * building (Refinery, Extractor, Assimilator) starts gathering gas from it. Anywhere else — the ground, a bare geyser,
@@ -28,7 +32,7 @@
  *
  * It is one program for the whole map, with no owner, so it runs whichever players are in the game.
  */
-import { program, on, nextFrame, isHuman, allUnits, units, orders, P1, P2, P3, P4, P5, P6, P7, P8, type Unit } from "trigscript";
+import { program, on, nextFrame, sleep, frames, isHuman, allUnits, unitsOf, units, orders, setMemory, centerLocation, reserveLocation, createUnit, CurrentPlayer, AllPlayers, P1, P2, P3, P4, P5, P6, P7, P8, type Unit, type UnitType } from "trigscript";
 
 function ownerIsHuman(worker: Unit): boolean {
   const owner = worker.owner;
@@ -198,4 +202,99 @@ export function autoMining() {
       await nextFrame();
     }
   });
+}
+
+const MARKER_SPOT = reserveLocation("workers: where an idle worker's marker is drawn");
+
+function isIdle(worker: Unit): boolean {
+  return (worker.orderId == orders.PlayerGuard || worker.orderId == orders.Guard) && !worker.inTransport;
+}
+
+// A Scanner Sweep's iscript makes sprite 380 the moment it is created. For the length of a pass, sprite 380 shows an
+// Optical Flare Hit image (976 Small, 977 Medium, 978 Large), and those run iscript 250 (`playfram 0; wait 2; end`), so
+// each marker is gone 2 frames later. The pulse steps Small, Medium, Large, Medium.
+function patchScannerSparkToMarker(pulseStep: number) {
+  // sprites.dat image of sprite 380 (low half; sprite 381's stock image in the high half).
+  if (pulseStep == 0) {
+    setMemory(0x666458, "set", 0x2E603D0);
+  } else if (pulseStep == 2) {
+    setMemory(0x666458, "set", 0x2E603D2);
+  } else {
+    setMemory(0x666458, "set", 0x2E603D1);
+  }
+  // images.dat iscript of images 976, 977 and 978.
+  setMemory(0x66FB88, "set", 250);
+  setMemory(0x66FB8C, "set", 250);
+  setMemory(0x66FB90, "set", 250);
+  // units.dat sight range of the Scanner Sweep (unit 33, second byte) set to 0, so a marker reveals nothing.
+  setMemory(0x663258, "set", 0x4090007);
+}
+
+function restoreScannerSpark() {
+  setMemory(0x666458, "set", 0x2E60222);
+  setMemory(0x66FB88, "set", 391);
+  setMemory(0x66FB8C, "set", 391);
+  setMemory(0x66FB90, "set", 391);
+  setMemory(0x663258, "set", 0x4090A07);
+}
+
+function markIdle(workerType: UnitType, isPatched: boolean, pulseStep: number): boolean {
+  for (const worker of unitsOf(CurrentPlayer, { type: workerType })) {
+    if (!isIdle(worker)) {
+      continue;
+    }
+    if (!isPatched) {
+      patchScannerSparkToMarker(pulseStep);
+      isPatched = true;
+    }
+    const markerX = worker.x;
+    const markerY = worker.y - 24;
+    centerLocation(MARKER_SPOT, markerX, markerY);
+    createUnit(CurrentPlayer, units.ScannerSweep, 1, MARKER_SPOT);
+    // Remove Unit At Location never finds a Scanner Sweep, and Remove Unit would take the player's real scans too.
+    for (const scanner of unitsOf(CurrentPlayer, { type: units.ScannerSweep })) {
+      if (scanner.x == markerX && scanner.y == markerY) {
+        scanner.remove();
+      }
+    }
+  }
+  return isPatched;
+}
+
+let markerProgramBuilt = false;
+
+/**
+ * SINGLE-PLAYER ONLY: every player who can see a worker sees its marker, not only the worker's owner.
+ *
+ * Mark every human player's idle SCV, Probe and Drone (no order: standing, stopped or done with its work) with a
+ * pulsing Optical Flare above it, for the whole game. Called at the top of a script: it makes a program, and programs are made when
+ * the map is built, so a call inside a program is an error. A call after the first adds nothing.
+ */
+export function markIdleWorkers() {
+  if (markerProgramBuilt) {
+    return;
+  }
+  markerProgramBuilt = true;
+
+  program(async () => {
+    if (!isHuman(CurrentPlayer)) {
+      return;
+    }
+
+    // Create Unit makes nothing of a type whose units.dat StarEdit availability lacks bit 2; the Scanner Sweep's has
+    // none. The low half is unit 32's stock flags.
+    setMemory(0x661558, "set", 0x201CF);
+
+    let pulseStep = 0;
+    while (true) {
+      let isPatched = markIdle(units.TerranSCV, false, pulseStep);
+      isPatched = markIdle(units.ProtossProbe, isPatched, pulseStep);
+      isPatched = markIdle(units.ZergDrone, isPatched, pulseStep);
+      if (isPatched) {
+        restoreScannerSpark();
+      }
+      pulseStep = (pulseStep + 1) % 4;
+      await sleep(frames(2));
+    }
+  }, { owner: AllPlayers });
 }

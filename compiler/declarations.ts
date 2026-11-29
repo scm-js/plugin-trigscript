@@ -158,6 +158,8 @@ ${kw}interface Unit {
    * button for are not counted.
    */
   readonly queuedOrders: number;
+  /** What the unit is turning into: the type an Egg will hatch, already set on the frame it becomes one. units.None when it isn't morphing. */
+  readonly morphingInto: UnitType;
   /** Frames until the unit can attack or cast again, 0 … 255; writing it holds the unit's fire that long (the ground weapon's, the air weapon's and the spells' alike). */
   cooldown: number;
   /**

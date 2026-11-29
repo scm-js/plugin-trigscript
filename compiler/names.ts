@@ -163,8 +163,12 @@ export function playerEntries(forceNames: (string | null)[] = []): NameEntry[] {
   });
 }
 
+/** The game's "no unit type" (228), what an empty build queue entry holds: `units.None`. */
+const unitNone: NameEntry = { value: UNIT_NAMES.length, keys: ["None"] };
+
 export function unitEntries(customName: (id: number) => string | null = () => null): NameEntry[] {
   const out: NameEntry[] = UNIT_NAMES.map((name, id) => ({ value: id, keys: keysFor(name, customName(id) || null) }));
+  out.push(unitNone);
   for (const c of UNIT_CLASS_CHOICES) out.push({ value: c.value, keys: keysFor(c.label, ...(c.aliases ?? [])) });
   return out;
 }
@@ -175,7 +179,7 @@ export function unitEntries(customName: (id: number) => string | null = () => nu
  * (`AnyUnit`, `Men`, …), which a type's identifier is suffixed past rather than taken from.
  */
 export function dataSetUnitEntries(names: readonly string[], customName: (id: number) => string | null = () => null): NameEntry[] {
-  const classes = UNIT_CLASS_CHOICES.map((c) => ({ value: c.value, keys: keysFor(c.label, ...(c.aliases ?? [])) }));
+  const classes = [unitNone, ...UNIT_CLASS_CHOICES.map((c) => ({ value: c.value, keys: keysFor(c.label, ...(c.aliases ?? [])) }))];
   const list = names.map((n, id) => (id >= UNIT_NAMES.length && id <= UNIT_NAMES.length + UNIT_CLASS_CHOICES.length ? "" : n));
   // (A type's name that is a class's word — a unit called "Men" — is left to the class.)
   const classKeys = new Set(classes.flatMap((c) => c.keys));

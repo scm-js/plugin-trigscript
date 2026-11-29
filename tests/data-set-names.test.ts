@@ -90,10 +90,10 @@ describe("the tables with a data set", () => {
     expect(entryFor(n.units, 1)!.keys).toEqual(["Terran_Ghost", "Terran Ghost"]);
   });
 
-  it("keeps the trigger's classes at 228–232 and suffixes a type past them", () => {
+  it("keeps units.None and the trigger's classes at 228–232 and suffixes a type past them", () => {
     expect(entryFor(n.units, UnitClass.Any)!.keys).toEqual(["AnyUnit", "Any unit", "Any Unit"]);
     expect(entryFor(n.units, UnitClass.Men)!.keys).toEqual(["Men"]);
-    expect(entryFor(n.units, 228)).toBeUndefined();
+    expect(entryFor(n.units, 228)!.keys).toEqual(["None"]);
     expect(value("Something")).toBeUndefined();
     expect(entryFor(n.units, 601)!.keys[0]).toBe("Men_601");
   });

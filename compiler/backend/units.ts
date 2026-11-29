@@ -82,6 +82,7 @@ const FIELDS: Partial<Record<UnitNumField, Bits>> = {
   buildTime: word(0xac, 2), rank: word(0x8e, 1), matrix: word(0x114, 1), speed: word(0x38, 4),
   orderTargetX: word(0x58, 2), orderTargetY: word(0x5a, 2),
   acidSpores: word(0x126, 1), orderState: ORDER_STATE, queuedOrders: word(0x84, 1),
+  morphingInto: word(0x98, 2),
 };
 const HP = 0x08 >> 2, SHIELDS = 0x60 >> 2, ENERGY = word(0xa2, 2), STATUS = 0xdc >> 2, USER_ACTION = word(0x93, 1);
 /**

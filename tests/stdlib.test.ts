@@ -16,6 +16,7 @@ import { stdlibImports } from "../compiler/stdlib";
 import { bodiesOf, type Program, type Stmt } from "../compiler/ir";
 import { ProgramSimulation } from "../compiler/simulateIr";
 import { ORDER_NAMES } from "../compiler/orders";
+import { ActionType } from "../vendor/triggers";
 
 const LIB = defaultLib();
 const NAMES = defaultScriptNames();
@@ -465,6 +466,32 @@ describe("trigscript/workers", () => {
   it("is on again in the next build", () => {
     ok(`${IMPORTED}autoMining();`);
     expect(ok(`${IMPORTED}autoMining();`).ir.map((p) => p.at?.file)).toEqual(["__trigscript__/workers.ts"]);
+  });
+});
+
+describe("trigscript/workers markIdleWorkers()", () => {
+  const IMPORTED = `import { markIdleWorkers } from "trigscript/workers";\n`;
+  const order = (name: string) => ORDER_NAMES.indexOf(name);
+
+  it("at the top of a script is the library's program; called again, it adds nothing", () => {
+    expect(ok(`${IMPORTED}markIdleWorkers();`).ir.map((p) => p.at?.file)).toEqual(["__trigscript__/workers.ts"]);
+    expect(ok(`${IMPORTED}markIdleWorkers();\nmarkIdleWorkers();`).ir.map((p) => p.at?.file)).toEqual(["__trigscript__/workers.ts"]);
+  });
+
+  it("makes a Scanner Sweep above each idle worker only, and removes it in the same pass", () => {
+    const r = ok(`${IMPORTED}markIdleWorkers();`);
+    const sim = new ProgramSimulation(r.ir, { strings: r.strings, players: [0], units: [
+      { type: 7, owner: 0, x: 300, y: 300, orderId: order("PlayerGuard") },
+      { type: 64, owner: 0, x: 400, y: 300, orderId: order("Guard") },
+      { type: 41, owner: 0, x: 500, y: 300, orderId: order("MiningMinerals") },
+      { type: 7, owner: 0, x: 600, y: 300, orderId: order("HoldPosition") },
+      { type: 7, owner: 0, x: 700, y: 300, orderId: order("PlayerGuard"), inTransport: true },
+    ] });
+    sim.run(1);
+    const scanners = sim.events.filter((e) => e.action.type === ActionType.CreateUnit && e.action.unitId === 33);
+    expect(scanners).toHaveLength(2);
+    const removed = sim.events.filter((e) => e.action.type === ActionType.RemoveUnit && e.action.unitId === 33);
+    expect(removed).toHaveLength(2);
   });
 });
 
