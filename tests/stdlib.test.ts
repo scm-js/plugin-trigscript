@@ -354,17 +354,19 @@ describe("trigscript/workers", () => {
       ] });
       sim.run(2);
       const [gas, scv] = sim.game.listed(undefined);
-      // A rally or a right-click: Follow, the building the target.
-      const follow = () => { Object.assign(scv, { orderId: order("Follow"), orderTarget: gas }); sim.run(2); };
-      // Within 96 pixels the game ends the order, and the worker stands. (The test world has no unit sizes: the
-      // distance is between the two centres.)
+      // A rally or a right-click: Follow, the building the target of the order and of the movement.
+      const follow = () => { Object.assign(scv, { orderId: order("Follow"), orderTarget: gas, moveTarget: gas }); sim.run(2); };
+      // Within 96 pixels the game ends the order, and the worker stands: the order's target is cleared, the
+      // movement's is kept. (The test world has no unit sizes: the distance is between the two centres.)
       const arrive = (x = 340, y = 350) => {
         Object.assign(scv, { orderId: order("Guard"), orderTarget: undefined, x, y }); sim.run(1);
         Object.assign(scv, { orderId: order("PlayerGuard") }); sim.run(2);
       };
       const finish = () => { Object.assign(gas, { buildTime: 0, orderId: order("Nothing") }); sim.run(2); };
       const doing = () => `${ORDER_NAMES[scv.orderId]}${scv.orderTarget === gas ? " at the building" : ""}`;
-      return { sim, gas, scv, follow, arrive, finish, doing };
+      // The library's list of waiting workers: a kept unit is three numbers, and this is the first of each.
+      const listed = () => sim.list("waitingWorkers (ptr)")!.length;
+      return { sim, gas, scv, follow, arrive, finish, doing, listed };
     };
 
     it("waits beside it, and gathers when it finishes", () => {
@@ -378,6 +380,53 @@ describe("trigscript/workers", () => {
       }
     });
 
+    it("right-clicked from beside it, its Follow over before the program looks: it waits, and gathers when it finishes", () => {
+      for (const gasType of [110, 149, 157]) {
+        const w = world(gasType);
+        // PlayerGuard, Guard, PlayerGuard and no Follow: all that is left of the right-click is the movement's target.
+        Object.assign(w.scv, { x: 340, y: 350, moveTarget: w.gas });
+        w.arrive();
+        expect([w.doing(), w.listed()]).toEqual(["PlayerGuard", 1]);
+        w.finish();
+        expect([w.doing(), w.listed()]).toEqual(["MoveToGas at the building", 0]);
+      }
+    });
+
+    it("heard in Follow and again as it comes to a stand, it is listed once", () => {
+      const w = world(110);
+      w.follow();
+      expect(w.listed()).toBe(1);
+      w.arrive();
+      expect(w.scv.moveTarget).toBe(w.gas);
+      expect(w.listed()).toBe(1);
+      w.finish();
+      expect([w.doing(), w.listed()]).toEqual(["MoveToGas at the building", 0]);
+    });
+
+    it("standing beside it and never sent at it, it is left alone: the worker that placed it, and one sent to the ground there", () => {
+      // The worker that placed the building comes to a stand beside it, its movement aimed at no unit.
+      const placed = world(157);
+      Object.assign(placed.scv, { orderId: order("PlaceBuilding"), x: 340, y: 350 });
+      placed.sim.run(2);
+      placed.arrive();
+      expect(placed.listed()).toBe(0);
+      placed.finish();
+      expect(placed.doing()).toBe("PlayerGuard");
+
+      // Sent at the building and then to the ground beside it: the move clears what the right-click left.
+      const ground = world(157);
+      Object.assign(ground.scv, { x: 340, y: 350, moveTarget: ground.gas });
+      ground.arrive();
+      expect(ground.listed()).toBe(1);
+      Object.assign(ground.scv, { orderId: order("Move"), moveTarget: undefined, orderTargetX: 330, orderTargetY: 360 });
+      ground.sim.run(2);
+      expect(ground.listed()).toBe(0);
+      ground.arrive(330, 360);
+      expect(ground.listed()).toBe(0);
+      ground.finish();
+      expect(ground.doing()).toBe("PlayerGuard");
+    });
+
     it("still on its way when the building finishes, it gathers", () => {
       const w = world(110);
       w.follow();
@@ -388,7 +437,7 @@ describe("trigscript/workers", () => {
     it("given another order since, it is left alone", () => {
       const w = world(110);
       w.follow();
-      Object.assign(w.scv, { orderId: order("Move"), orderTarget: undefined, orderTargetX: 2000, orderTargetY: 2000 });
+      Object.assign(w.scv, { orderId: order("Move"), orderTarget: undefined, moveTarget: undefined, orderTargetX: 2000, orderTargetY: 2000 });
       w.sim.run(2);
       Object.assign(w.scv, { orderId: order("PlayerGuard"), x: 2000, y: 2000 });
       w.sim.run(2);
@@ -399,7 +448,9 @@ describe("trigscript/workers", () => {
     it("stopped on the way, it stands as one that arrived does, but far off: left alone", () => {
       const w = world(110);
       w.follow();
-      // No frame shows the Stop order: the worker is standing by the time the program looks.
+      // No frame shows the Stop order: the worker is standing by the time the program looks. (Stop clears the
+      // movement's target.)
+      w.scv.moveTarget = undefined;
       w.arrive(1000, 1000);
       w.finish();
       expect(w.doing()).toBe("PlayerGuard");
@@ -459,6 +510,30 @@ describe("trigscript/workers", () => {
       for (const building of [theirs, barracks]) Object.assign(building, { buildTime: 0, orderId: order("Nothing") });
       sim.run(4);
       expect([first, second].map((scv) => ORDER_NAMES[scv.orderId])).toEqual(["PlayerGuard", "PlayerGuard"]);
+    });
+
+    it("come to a stand with its movement aimed at another player's gas building, or at a building that is not one: not kept waiting", () => {
+      const r = ok(`${IMPORTED}autoMining();`);
+      const sim = new ProgramSimulation(r.ir, { strings: r.strings, players: [3, 5], units: [
+        { type: 110, owner: 5, x: 400, y: 400, buildTime: 100, orderId: order("IncompleteBuilding") },
+        { type: 111, owner: 3, x: 400, y: 200, buildTime: 100, orderId: order("IncompleteBuilding") },
+        { type: 110, owner: 3, x: 400, y: 600, buildTime: 100, orderId: order("IncompleteBuilding") },
+        { type: 7, owner: 3, x: 340, y: 350, orderId: order("PlayerGuard") },
+        { type: 7, owner: 3, x: 340, y: 250, orderId: order("PlayerGuard") },
+        { type: 0, owner: 3, x: 340, y: 550, orderId: order("PlayerGuard") },
+      ] });
+      sim.run(2);
+      const [theirs, barracks, own, first, second, marine] = sim.game.listed(undefined);
+      // Each right-clicked from beside a building, no Follow read. The Marine's is the player's own Refinery: not a worker.
+      Object.assign(first, { orderId: order("Guard"), moveTarget: theirs });
+      Object.assign(second, { orderId: order("Guard"), moveTarget: barracks });
+      Object.assign(marine, { orderId: order("Guard"), moveTarget: own });
+      sim.run(1);
+      expect(sim.list("waitingWorkers (ptr)")).toEqual([]);
+      for (const unit of [first, second, marine]) Object.assign(unit, { orderId: order("PlayerGuard") });
+      for (const building of [theirs, barracks, own]) Object.assign(building, { buildTime: 0, orderId: order("Nothing") });
+      sim.run(4);
+      expect([first, second, marine].map((unit) => ORDER_NAMES[unit.orderId])).toEqual(["PlayerGuard", "PlayerGuard", "PlayerGuard"]);
     });
   });
 

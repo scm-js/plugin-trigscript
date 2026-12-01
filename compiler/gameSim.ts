@@ -210,7 +210,16 @@ class GameUnit implements SimUnit {
   /** The unit the order is aimed at: the pointer `hasTarget` reads, to a slot of the unit table. None once this unit is gone. */
   get orderTarget(): SimUnit | undefined {
     if (!this.alive) return undefined;
-    const slot = (this.m.getUint32(this.at + 0x5c, true) - UNITS) / UNIT_BYTES;
+    return this.pointed(0x5c);
+  }
+  /** The unit it was last sent toward: the movement's own target unit, which the game keeps when the order ends. */
+  get moveTarget(): SimUnit | undefined {
+    if (!this.alive) return undefined;
+    return this.pointed(0x14);
+  }
+  /** The unit a pointer of this one's record names, when it is one of the table's and on the map. */
+  private pointed(offset: number): SimUnit | undefined {
+    const slot = (this.m.getUint32(this.at + offset, true) - UNITS) / UNIT_BYTES;
     if (!Number.isInteger(slot) || slot < 0 || slot >= UNIT_COUNT) return undefined;
     const target = this.unitOf(slot);
     return target.alive ? target : undefined;

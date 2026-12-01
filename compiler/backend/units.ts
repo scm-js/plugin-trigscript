@@ -101,8 +101,11 @@ const FLAG_BITS: Partial<Record<UnitFlag, number>> = { invincible: 0x04000000, h
  * `stop()` write an order into the unit past everything a command checks, so they leave such a unit as it is.
  */
 const TAKES_NO_ORDER = 0x10 | 0x40;
-/** The unit an order is aimed at (a pointer, 0 for none), and the defensive matrix's hit points (a word, 256 a point) beside its timer. */
-const ORDER_TARGET = 0x5c >> 2, MATRIX_HP = word(0x112, 2), MATRIX_POINTS = 250 * 256;
+/**
+ * The unit an order is aimed at and the unit the movement is aimed at (pointers, 0 for none), and the defensive
+ * matrix's hit points (a word, 256 a point) beside its timer.
+ */
+const ORDER_TARGET = 0x5c >> 2, MOVE_TARGET = 0x14 >> 2, MATRIX_HP = word(0x112, 2), MATRIX_POINTS = 250 * 256;
 /** The most a field written holds, as the simulator stops it: points for hit points and shields, a byte, a word. */
 const TOPS: Partial<Record<UnitNumField, number>> = { hp: 0xffffff, shields: 0xffffff, energy: 255, kills: 255, cooldown: 255, resources: 0xffff, stim: 255, ensnare: 255, plague: 255, lockdown: 255, maelstrom: 255, irradiate: 255, stasis: 255, buildTime: 0xffff, rank: 255, matrix: 255 };
 /** The Order action's orders. */
@@ -668,13 +671,14 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
       }
       case "pick": return pick(e, pre);
       case "selected": return fix(e, pre) as Unit;
-      case "unitOrderTarget": {
+      case "unitOrderTarget": case "unitMoveTarget": {
         // The order's target is a pointer, 0 for none: read as a unit whose uniqueness byte is taken when read, as `selected` is.
+        // The movement's target unit is the same kind of pointer, read the same way.
         const holder = held(unit(e.unit, pre), pre);
         if (isNone(holder)) return NONE;
         const p = fresh("aim");
         pre.push(dec(p, k(0), 0x3fffffff), ...when(alive(holder), [
-          ...through(of(holder.e, ORDER_TARGET), (h) => [set(p, h(POINTER, 2))]),
+          ...through(of(holder.e, e.kind === "unitOrderTarget" ? ORDER_TARGET : MOVE_TARGET), (h) => [set(p, h(POINTER, 2))]),
           ...when(cmp(">=", V(p), k(IN_TABLE)), [set(p, bin("-", V(p), k(DEATHS / 4)))], [set(p, k(0))]),
         ]));
         return { e: ranged(V(p), 0, UNIT_TABLE + STRIDE * PLACES), k: null, none: true, killed: true };

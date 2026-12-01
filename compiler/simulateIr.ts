@@ -532,6 +532,7 @@ class ProgramRun {
       case "call": { yield* this.call(e.call); return e.call.result ? this.unitVars.get(e.call.result.decl.id) ?? null : null; }
       case "selected": return this.sim.selectedUnit(e.index);
       case "unitOrderTarget": return (yield* this.living(e.unit))?.orderTarget ?? null;
+      case "unitMoveTarget": return (yield* this.living(e.unit))?.moveTarget ?? null;
     }
   }
 

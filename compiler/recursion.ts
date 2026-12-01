@@ -269,7 +269,7 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
           return { ...e, from, to };
         }
         case "intrinsic": return { ...e, args: operands(e.args.map((a) => ({ e: a, kind: "number" as const })), pre, w) as NumExpr[] };
-        case "unitOrderTarget": return { ...e, unit: one(e.unit, "unit") as UnitExpr };
+        case "unitOrderTarget": case "unitMoveTarget": return { ...e, unit: one(e.unit, "unit") as UnitExpr };
         case "unitAt": {
           const [ptr, epd, uid] = operands([e.ptr, e.epd, e.uid].map((x) => ({ e: x, kind: "number" as const })), pre, w) as NumExpr[];
           return { ...e, ptr, epd, uid };

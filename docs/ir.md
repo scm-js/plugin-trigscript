@@ -656,6 +656,7 @@ Units (`UnitExpr`):
 | `call` | `call` whose result is a unit |
 | `selected` | `index` — the unit in that slot of this computer's selection (0 is the one the panel shows), or none. Differs from one computer to the next. Since version 23 |
 | `unitOrderTarget` | `unit` — the unit `unit`'s order is aimed at (the one it follows, attacks or mines), or none when the order is aimed at a place or at nothing |
+| `unitMoveTarget` | `unit` — the unit `unit` was last sent toward by an order at a unit (the pointer of its movement, +0x14 of its record), or none. The game keeps it when the order ends and `unitOrderTarget` is none again, and clears it on the unit's next command. Measured in the lifted game for a worker sent at a building (2026-12-01); not yet played in Remastered |
 
 ```
 UnitFilter { type?, owner?, at? }
