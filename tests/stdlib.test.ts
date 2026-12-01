@@ -392,6 +392,25 @@ describe("trigscript/workers", () => {
       }
     });
 
+    it("right-clicked on the frame it comes to a stand, it reads Guard twice and is listed as it becomes PlayerGuard", () => {
+      const w = world(110);
+      // A walk to the building's side ends: Guard, the movement aimed at no unit.
+      Object.assign(w.scv, { orderId: order("Move"), orderTargetX: 340, orderTargetY: 350 });
+      w.sim.run(2);
+      Object.assign(w.scv, { orderId: order("Guard"), x: 340, y: 350 });
+      w.sim.run(1);
+      expect(w.listed()).toBe(0);
+      // The right-click's Follow has come and gone by the next look: Guard still, the movement now aimed at the building.
+      w.scv.moveTarget = w.gas;
+      w.sim.run(1);
+      expect(w.listed()).toBe(0);
+      Object.assign(w.scv, { orderId: order("PlayerGuard") });
+      w.sim.run(2);
+      expect(w.listed()).toBe(1);
+      w.finish();
+      expect([w.doing(), w.listed()]).toEqual(["MoveToGas at the building", 0]);
+    });
+
     it("heard in Follow and again as it comes to a stand, it is listed once", () => {
       const w = world(110);
       w.follow();

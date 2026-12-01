@@ -37,7 +37,10 @@
  * the building and was not clicked back, for one right-clicked onto the ground beside it and for one stopped (35
  * runs). It is kept until the worker's next command, except that an SCV beside a Refinery is pushed aside by the SCV
  * building it and loses it 3 to 12 looks later, so it says who was sent and the distance still says who is waiting.
- * Remastered has not been asked for `moveTarget` yet.
+ * A worker clicked on the frame it comes to a stand from a walk reads Move, Guard, Guard, PlayerGuard: its Follow ran
+ * between the two looks that read Guard, the first with no unit for its movement and the second with the building, so
+ * the order is asked again as it becomes PlayerGuard (an SCV walked to a geyser's side and clicked 38 frames after
+ * the Refinery appeared, of 16 click frames tried). Remastered has not been asked for `moveTarget` yet.
  *
  * It is one program for the whole map, with no owner, so it runs whichever players are in the game.
  */
@@ -109,12 +112,13 @@ function isWaitingAt(worker: Unit, gasBuilding: Unit): boolean {
 
 // The unit a worker was sent at, read as its order changes. On its way it follows that unit. Sent from beside the
 // unit, its Follow ends before the program looks, and the first order read is Guard: the order's target is gone by
-// then, and the unit its movement was aimed at is still there.
+// then, and the unit its movement was aimed at is still there. Sent on the very frame it comes to a stand, it reads
+// Guard before the click and Guard after it, which is no change of order, and PlayerGuard is the first change heard.
 function unitSentAt(worker: Unit, order: Order): Unit | null {
   if (order == orders.Follow) {
     return worker.orderTarget;
   }
-  if (order == orders.Guard) {
+  if (order == orders.Guard || order == orders.PlayerGuard) {
     return worker.moveTarget;
   }
   return null;
@@ -183,11 +187,13 @@ export function autoMining() {
     const awaitedGasBuildings: Unit[] = [];
 
     on.order((unit, currentOrder, previousOrder) => {
-      if ((currentOrder == orders.Follow || currentOrder == orders.Guard) && isWorker(unit)) {
+      const isSentOrStands = currentOrder == orders.Follow || currentOrder == orders.Guard || currentOrder == orders.PlayerGuard;
+      if (isSentOrStands && isWorker(unit)) {
         const sentAt = unitSentAt(unit, currentOrder);
         if (sentAt) {
           if (isUnfinishedGasBuildingOf(unit, sentAt) && ownerIsHuman(unit)) {
-            // A worker heard in Follow is heard again as it comes to a stand: one entry for a worker and a building.
+            // A worker heard in Follow is heard again as it comes to a stand, in Guard and then in PlayerGuard: one
+            // entry for a worker and a building.
             let isListed = false;
             for (let i = 0; i < waitingWorkers.length; i++) {
               if (waitingWorkers[i] == unit && awaitedGasBuildings[i] == sentAt) {

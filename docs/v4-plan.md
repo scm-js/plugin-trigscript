@@ -7133,6 +7133,11 @@ placed by the game's own Build command and the right-click given as a player's c
   unfinished gas building, one entry for a worker and a building (a worker heard in Follow is heard again as it comes
   to a stand). Staying listed is as before, Follow at the building or standing within 128 pixels: the pushed SCV is
   why the field does not serve there.
+- *Clicked on the frame it comes to a stand:* a worker that ends a walk and is right-clicked in the same frame reads
+  Move, Guard (no unit for its movement), Guard (the building), PlayerGuard: its Follow ran between the two looks that
+  read Guard, and Guard to Guard is no change of order. So the listener asks again as the order becomes PlayerGuard,
+  where the movement still names the building. Found with the probe map: an SCV walked to a geyser's side and clicked
+  38 frames after the Refinery appeared stood to the end, 1 of 16 click frames; with the second look, 0 of 16.
 - *After, in the lifted game:* the same click frames, 0 missed of 46, 21, 21 and 21; every worker gathers when the
   building finishes. Not sent, as before: the worker that placed the building and was not clicked, one
   right-clicked onto the ground beside it (Probe, SCV, Drone), one stopped on the way. A worker stopped right beside
@@ -7144,9 +7149,16 @@ placed by the game's own Build command and the right-click given as a player's c
 
 **Open:**
 - *`moveTarget` is not yet played in Remastered.* `data/allowlist.json` has the dword read-allowed, from the dump of
-  Remastered's EUD emulator, and no probe has read it in a game. The probe map `trigscript-4-6-gas-wait.scx` asks.
+  Remastered's EUD emulator, and no probe has read it in a game. The probe `probes/gas-wait.ts` asks (the map
+  `trigscript-4-6-gas-wait.scx`, with four geysers by each of three bases).
+- *Several workers sent at once:* on the probe map, three SCVs, three Drones and four Probes right-clicked together
+  all started, except one Probe of the four clicked 24 frames after the placement (at 60 and at 200 frames all four
+  went). It was listed, came to a stand 88 pixels off on top of another Probe, and the game slid it away at 4 to 5
+  pixels a frame with its order still PlayerGuard: ten frames later it was past 128 pixels and left the list, and it
+  was back beside the building when that finished. The same with the library before this change. Not decided: a
+  wider reach, or a worker's own time to settle before the distance counts.
 - *Not measured:* the rally path from beside the building (a new worker whose producer stands within 96 pixels of
-  it); several workers sent at once; a worker told to do something else with a queued (shift) command.
+  it); a worker told to do something else with a queued (shift) command.
 - *`isFinished` is early:* true 1 frame before a Refinery's completed flag and 8 frames before an Extractor's. Both
   gathered in every run (a Drone given the gather order 5 pixels off succeeds up to 12 frames early), so it is left.
 - *A right-click on the ground at the very pixel the worker's movement was last aimed at* (where it stands after
