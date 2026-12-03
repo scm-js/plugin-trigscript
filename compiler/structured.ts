@@ -11667,9 +11667,9 @@ export class Structured {
       if (got && got.result?.kind !== "unit") { this.c.error(e, `${got.name ?? "This"} does not give a unit.`); return null; }
       return got ? this.mark<UnitExpr>({ kind: "call", call: got }, e) : null;
     }
-    if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.name) && e.name.text === "orderTarget" && this.isUnitTyped(e.expression)) {
+    if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.name) && (e.name.text === "orderTarget" || e.name.text === "moveTarget") && this.isUnitTyped(e.expression)) {
       const of = this.unitExpr(e.expression);
-      return of ? this.mark<UnitExpr>({ kind: "unitOrderTarget", unit: of, at: this.at(e) }, e) : null;
+      return of ? this.mark<UnitExpr>({ kind: e.name.text === "orderTarget" ? "unitOrderTarget" : "unitMoveTarget", unit: of, at: this.at(e) }, e) : null;
     }
     if (ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
       const kept = this.bindingOf(e);

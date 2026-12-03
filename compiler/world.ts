@@ -34,6 +34,8 @@ export interface SimUnit {
   acidSpores: number; orderState: number; queuedOrders: number;
   /** The unit its order is aimed at, if any. */
   orderTarget?: SimUnit;
+  /** The unit it was last sent toward by an order at a unit, if any: kept when that order ends. The test world moves nothing, so a test gives it. */
+  moveTarget?: SimUnit;
   hallucinated: boolean; cloaked: boolean; burrowed: boolean; invincible: boolean; underAttack: boolean; speedUpgrade: boolean; hasTarget: boolean; inTransport: boolean;
   opticalFlare: boolean;
   /** Still on the map. */
