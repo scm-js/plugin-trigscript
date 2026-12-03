@@ -40,7 +40,13 @@
  * A worker clicked on the frame it comes to a stand from a walk reads Move, Guard, Guard, PlayerGuard: its Follow ran
  * between the two looks that read Guard, the first with no unit for its movement and the second with the building, so
  * the order is asked again as it becomes PlayerGuard (an SCV walked to a geyser's side and clicked 38 frames after
- * the Refinery appeared, of 16 click frames tried). Remastered has not been asked for `moveTarget` yet.
+ * the Refinery appeared, of 16 click frames tried).
+ *
+ * `moveTarget` played in StarCraft: Remastered (2026-12-02, the gas-wait probe map, nobody in slot 1): it reads there
+ * what 1.16.1 reads, the building after a right-click onto it and nothing for the worker that placed it, one walked
+ * beside it or one right-clicked onto the ground. The Probe that placed an Assimilator and was right-clicked straight
+ * back, a second Probe beside it, three SCVs and three Drones all started when their building finished; none of the
+ * workers that were not sent at it did.
  *
  * It is one program for the whole map, with no owner, so it runs whichever players are in the game.
  */

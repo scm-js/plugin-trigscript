@@ -7148,9 +7148,14 @@ placed by the game's own Build command and the right-click given as a player's c
   the game every frame.
 
 **Open:**
-- *`moveTarget` is not yet played in Remastered.* `data/allowlist.json` has the dword read-allowed, from the dump of
-  Remastered's EUD emulator, and no probe has read it in a game. The probe `probes/gas-wait.ts` asks (the map
-  `trigscript-4-6-gas-wait.scx`, with four geysers by each of three bases).
+- *`moveTarget` in Remastered: PLAYED 2026-12-02* (`probes/gas-wait.ts`, recording 19.11.39). No EUD error; it reads
+  the building after a right-click onto it and nothing for the placer, a worker walked beside it and a ground click,
+  as 1.16.1 does. Started when the building finished: the Probe that placed Assimilator 4 and was right-clicked
+  straight back plus a second Probe beside it (the case that failed on 12-01), three SCVs, three Drones; no worker
+  that read nothing started. Only one clean Protoss case: one Probe placed all four Assimilators, each command
+  undoing its earlier right-click. The probe map's "another unit" lines are its own: `unfinishedGasBuildingBy` takes
+  the first unfinished building within 200 pixels, not the one the worker was sent at, and two Assimilators stood
+  that close. The library compares with the unit the worker was sent at.
 - *Several workers sent at once:* on the probe map, three SCVs, three Drones and four Probes right-clicked together
   all started, except one Probe of the four clicked 24 frames after the placement (at 60 and at 200 frames all four
   went). It was listed, came to a stand 88 pixels off on top of another Probe, and the game slid it away at 4 to 5
@@ -7167,7 +7172,7 @@ placed by the game's own Build command and the right-click given as a player's c
 - *The SCV that builds instead:* the scm-js guide's sentence on right-clicking a gas building still going up should
   say that an SCV right-clicked onto a Refinery nobody is building takes up building it.
 - *scm-js:* the guides' lists of a unit's fields (`docs/trigscript.md`, `docs/trigscript-language.md`) do not have
-  `moveTarget` yet; they wait on what Remastered says.
+  `moveTarget` yet; Remastered has answered, so they go with the 4.6.0 pin (scm-js #317).
 
 ### A program given no owner (2026-11-28)
 
