@@ -60,7 +60,7 @@ import type * as TS from "typescript";
 import { ActionFlag, ActionType, ConditionFlag, PlayerGroup } from "../vendor/triggers";
 import type { ActionRecord } from "../vendor/triggers";
 import type { HoistedThunks, ProgramPlan } from "./hoist";
-import { clockCall, declarationOf, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, ON_EVENTS, scriptArrow } from "./hoist";
+import { actsInGame, clockCall, declarationOf, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, ON_EVENTS, scriptArrow } from "./hoist";
 import { CAST_ORDERS, ORDER_NAMES } from "./orders";
 import { TECH_NAMES } from "../vendor/gameNames";
 import { DEAF_KEYS, KEY_NAMES, keyName, parseChatPattern, type ChatPattern, type InputSource } from "./input";
@@ -783,6 +783,12 @@ export class Structured {
     return !!decl && this.ts.isFunctionLike(decl) && !!(decl as TS.FunctionLikeDeclaration).body && !decl.getSourceFile().isDeclarationFile && keepsState(this.ts, this.c.checker, decl);
   }
 
+  /** Whether a call is of a function of the script's own that makes an action and lets it go (`actsInGame` in hoist.ts). */
+  private actsInGame(call: TS.CallExpression): boolean {
+    const decl = this.c.checker.getResolvedSignature(call)?.declaration;
+    return !!decl && this.ts.isFunctionLike(decl) && !!(decl as TS.FunctionLikeDeclaration).body && !decl.getSourceFile().isDeclarationFile && actsInGame(this.ts, this.c.checker, decl);
+  }
+
   private varOf(expr: TS.Expression): VarDecl | undefined {
     const b = this.bindingOf(expr);
     return b?.kind === "var" ? b.v : undefined;
@@ -852,6 +858,9 @@ export class Structured {
       // A function that changes what outlives the call (`keepsState`) — a closure made when the script was built, a method
       // writing its instance — would change it once, here, however often the program calls it.
       if (this.keepsState(e)) return undefined;
+      // One that makes an action and lets it go (`function pay(p, n) { setResources(…); }`) gives back undefined here, and
+      // the action would go nowhere: its body is walked as the program's.
+      if (this.actsInGame(e)) return undefined;
       const self = ts.isPropertyAccessExpression(e.expression) ? sub(e.expression.expression)?.value : undefined;
       const args: unknown[] = [];
       for (const a of e.arguments) {
@@ -6974,6 +6983,13 @@ export class Structured {
     // `xs.flatMap((x) => …)`: a method of the program's that takes a function, which this one is not.
     if (ts.isPropertyAccessExpression(e.expression) && e.arguments.some((a) => ts.isArrowFunction(this.unwrap(a)) || ts.isFunctionExpression(this.unwrap(a)))) {
       this.c.error(e, `${e.expression.name.text}() is not one of the methods a program has that take a function: forEach, map, filter, find, findIndex, findLast, findLastIndex, some, every, reduce and sort.`);
+      return;
+    }
+    // `u.pay(P2, 4)` through a namespace import: its actions are the program's to run (`actsInGame`), and a program runs
+    // a function of the script's that it calls by its name.
+    if (typeof callee === "function" && ts.isPropertyAccessExpression(e.expression) && this.actsInGame(e)) {
+      const name = e.expression.name.text;
+      this.c.error(e, `${e.expression.getText()}() makes actions, which only the program can run, and a program runs such a function when it calls it by its name. Import it by name (import { ${name} } from …) and call ${name}(…), or have it return its actions.`);
       return;
     }
     this.notConstant(e, "A call's arguments");

@@ -357,6 +357,82 @@ export function usesGame(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, se
   return found;
 }
 
+const actsMemo = new WeakMap<TS.Node, boolean>();
+
+/**
+ * Whether a function of the script's own makes an action and lets it go — `setResources(p, "add", n, "ore");` as a
+ * statement — itself, in a function it hands to `forEach`, or through another of the script's functions called as a
+ * statement. Worked out when the script is built, such a call gives back what the function returns, `undefined` for
+ * `function pay(p, n) { setResources(…); }`, and the action it made went nowhere: `pay(P2, 4)` in a program did
+ * nothing, and said nothing. So the call is the program's, and its body is walked there as a function declared in the
+ * program is. A function that returns its actions (`return setResources(…)`, `return [a, b]`) is still run when the
+ * script is built: what it gives stands where the call is.
+ */
+export function actsInGame(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, seen = new Set<TS.Node>()): boolean {
+  const hit = actsMemo.get(fn);
+  if (hit !== undefined) return hit;
+  if (seen.has(fn)) return false;
+  seen.add(fn);
+  const isAction = (t: TS.Type, depth = 0): boolean => {
+    if (depth > 4) return false;
+    if (t.isUnion()) return t.types.some((m) => isAction(m, depth + 1));
+    if (checker.getPropertyOfType(t, "__action")) return true;
+    const item = checker.isArrayLikeType(t) ? checker.getIndexTypeOfType(t, ts.IndexKind.Number) : undefined;
+    return !!item && isAction(item, depth + 1);
+  };
+  const strip = (e: TS.Expression): TS.Expression => {
+    while (ts.isParenthesizedExpression(e) || ts.isVoidExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e)) e = e.expression;
+    return e;
+  };
+  /** The function a call reaches when it is one of the script's own: by its name, or through a method or a namespace import. */
+  const own = (call: TS.CallExpression): TS.Node | undefined => {
+    const callee = strip(call.expression);
+    if (ts.isIdentifier(callee)) {
+      const decl = declarationOf(ts, checker, callee);
+      if (decl && isScriptFunction(ts, decl)) return decl;
+      const arrow = decl && scriptArrow(ts, decl);
+      if (arrow) return arrow;
+    }
+    const to = checker.getResolvedSignature(call)?.declaration;
+    return to && ts.isFunctionLike(to) && (to as TS.FunctionLikeDeclaration).body && !to.getSourceFile().isDeclarationFile ? to : undefined;
+  };
+  /** Whether what nobody keeps — a statement's value, a forEach callback's — is an action, or a call of a function that lets one go. */
+  const dropped = (e: TS.Expression): boolean => {
+    e = strip(e);
+    if (ts.isBinaryExpression(e)) {
+      const k = e.operatorToken.kind;
+      if (k === ts.SyntaxKind.CommaToken) return dropped(e.left) || dropped(e.right);
+      if (k === ts.SyntaxKind.AmpersandAmpersandToken || k === ts.SyntaxKind.BarBarToken || k === ts.SyntaxKind.QuestionQuestionToken) return dropped(e.right);
+      return false;
+    }
+    if (ts.isConditionalExpression(e)) return dropped(e.whenTrue) || dropped(e.whenFalse);
+    if (!ts.isCallExpression(e)) return false;
+    if (isAction(checker.getTypeAtLocation(e))) return true;
+    const to = own(e);
+    return !!to && actsInGame(ts, checker, to, seen);
+  };
+  /** `xs.forEach((x) => setResources(…))`: forEach throws away what its function gives. */
+  const forEachArrow = (n: TS.Node): n is TS.ArrowFunction => {
+    if (!ts.isArrowFunction(n) || ts.isBlock(n.body) || !isCallbackArgument(ts, n)) return false;
+    let at: TS.Node = n;
+    while (ts.isParenthesizedExpression(at.parent)) at = at.parent;
+    const call = at.parent as TS.CallExpression;
+    return ts.isPropertyAccessExpression(call.expression) && call.expression.name.text === "forEach";
+  };
+  let found = false;
+  const look = (n: TS.Node): void => {
+    if (found) return;
+    // A function written inside is its own business, unless it is handed to forEach and the like, which run it here.
+    if (n !== fn && ts.isFunctionLike(n) && !isCallbackArgument(ts, n)) return;
+    if (ts.isExpressionStatement(n) && dropped(n.expression)) { found = true; return; }
+    if (n !== fn && forEachArrow(n) && dropped(n.body as TS.Expression)) { found = true; return; }
+    ts.forEachChild(n, look);
+  };
+  if ((fn as TS.FunctionLikeDeclaration).body) look(fn);
+  actsMemo.set(fn, found);
+  return found;
+}
+
 const keepsStateMemo = new WeakMap<TS.Node, boolean>();
 
 /**
@@ -811,11 +887,12 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       if (readsMark(n)) { ok = false; return; }
       // A call of a game() function runs in the game, whatever its arguments are.
       if (ts.isCallExpression(n) && isGame(n)) { ok = false; return; }
-      // So does one of a function that changes what outlives the call, a closure's variable or a field (`keepsState`), and
-      // one that reaches program() or trigger() (`reachesForbidden`): a method, a function through a namespace import.
+      // So does one of a function that changes what outlives the call, a closure's variable or a field (`keepsState`), one
+      // that reaches program() or trigger() (`reachesForbidden`), and one that makes an action and lets it go
+      // (`actsInGame`: `function pay(p, n) { setResources(…); }`, whose action would go nowhere when the script is built).
       if (ts.isCallExpression(n)) {
         const callee = checker.getResolvedSignature(n)?.declaration;
-        if (callee && ts.isFunctionLike(callee) && (callee as TS.FunctionLikeDeclaration).body && !callee.getSourceFile().isDeclarationFile && (keepsState(ts, checker, callee) || reachesForbidden(ts, checker, callee))) { ok = false; return; }
+        if (callee && ts.isFunctionLike(callee) && (callee as TS.FunctionLikeDeclaration).body && !callee.getSourceFile().isDeclarationFile && (keepsState(ts, checker, callee) || reachesForbidden(ts, checker, callee) || actsInGame(ts, checker, callee))) { ok = false; return; }
       }
       if (ts.isCallExpression(n) && isReadCall(libraryCallName(ts, checker, n), n.arguments.length)) { ok = false; return; }
       if (ts.isBinaryExpression(n)) {
