@@ -255,7 +255,7 @@ export function checkLocal(program: Program): LocalCheck {
       case "throw": case "uncaught": if (L) fail(s.at, need("Throwing", L)); return;
       // A Select command from the player's computer, run on every computer: whatever chose the units, all agree.
       case "select": return;
-      case "syncSend": if (L) fail(s.at, need("sync()", L, "every computer has to reach the same sync() — test the value after it arrives instead")); return;
+      case "syncSend": if (L) fail(s.at, need("sync()", L, "every computer must reach the same sync() call; test the value after sync() returns it instead")); return;
       case "action": {
         if (SHOWN.has(s.record.type)) return;
         const name = Object.entries(ActionType).find(([, v]) => v === s.record.type)?.[0];
