@@ -147,6 +147,12 @@ ${kw}interface Unit {
   readonly orderId: Order;
   /** The unit the order is aimed at (the one followed, attacked, mined …), or null when it is aimed at a place or at nothing. */
   readonly orderTarget: Unit | null;
+  /**
+   * The unit this one was last sent toward by an order at a unit, or null. Kept after that order ends, when
+   * orderTarget is null again, and cleared by the unit's next command (a Stop or a move to the ground). Measured in
+   * the lifted game (2026-12-01) for a worker sent at a building; how Remastered answers is not yet played.
+   */
+  readonly moveTarget: Unit | null;
   /** Where the order is aimed, in pixels: where a Move goes, or the target unit's centre. */
   readonly orderTargetX: number;
   readonly orderTargetY: number;

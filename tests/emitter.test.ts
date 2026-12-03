@@ -1690,6 +1690,25 @@ describe("a map of our own, units", () => {
       runOwn(o.runs[0].graph, memory, o.values);
       expect(PRINTED.got).toEqual(["aimed at 400", "none"].map((text) => shown([...new TextEncoder().encode(text)])));
     });
+
+    it("reads the unit a unit was last sent toward from the movement's pointer (+0x14), apart from the order's", () => {
+      const r = compileScript(ts, { "main.ts": "program(() => {\n  const probe = first({ type: units.ProtossProbe })!;\n  const t = probe.moveTarget;\n  if (t && t.type == units.TerranRefinery && t.owner == probe.owner) print(`sent at ${t.x}`);\n  if (!probe.orderTarget) print(\"no order target\");\n  const scv = first({ type: units.TerranSCV })!;\n  if (!scv.moveTarget) print(\"none\");\n  if (scv.orderTarget == first({ type: units.MineralFieldType1 })) print(\"the order's\");\n});\n" }, defaultScriptNames(), { lib: defaultLib() });
+      expect(r.diagnostics).toEqual([]);
+      const o = emitOwn(r);
+      if (typeof o === "string") throw new Error(o);
+      const memory = memoryOf(GATHERING, {});
+      // The Probe stands after following the Refinery: the movement's pointer kept, the order's cleared. The SCV the other way about.
+      memory.set(place(1697) + 0x14, place(1698));
+      memory.set(place(1699) + 0x5c, place(0));
+      PRINTED.got = [];
+      runOwn(o.runs[0].graph, memory, o.values);
+      expect(PRINTED.got).toEqual(["sent at 400", "no order target", "none", "the order's"].map((text) => shown([...new TextEncoder().encode(text)])));
+    });
+
+    it("moveTarget is read only", () => {
+      const r = compileScript(ts, { "main.ts": "program(() => {\n  const probe = first({ type: units.ProtossProbe })!;\n  probe.moveTarget = null;\n});\n" }, defaultScriptNames(), { lib: defaultLib() });
+      expect(r.diagnostics.length).toBeGreaterThan(0);
+    });
   });
 
   describe("cast() and stop()", () => {

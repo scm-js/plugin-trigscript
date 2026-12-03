@@ -340,7 +340,7 @@ export function rangeNumbers(program: Program): void {
   function unit(u: UnitExpr, facts: Facts): void {
     if (u.kind === "unitAt") { num(u.ptr, facts); num(u.epd, facts); num(u.uid, facts); }
     else if (u.kind === "call") call(u.call, new Map());
-    else if (u.kind === "unitOrderTarget") unit(u.unit, facts);
+    else if (u.kind === "unitOrderTarget" || u.kind === "unitMoveTarget") unit(u.unit, facts);
   }
 
   /**

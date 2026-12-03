@@ -10480,6 +10480,73 @@ function usesGame(ts, checker, fn, seen = /* @__PURE__ */ new Set()) {
   usesGameMemo.set(fn, found);
   return found;
 }
+var actsMemo = /* @__PURE__ */ new WeakMap();
+function actsInGame(ts, checker, fn, seen = /* @__PURE__ */ new Set()) {
+  const hit = actsMemo.get(fn);
+  if (hit !== void 0) return hit;
+  if (seen.has(fn)) return false;
+  seen.add(fn);
+  const isAction2 = (t, depth = 0) => {
+    if (depth > 4) return false;
+    if (t.isUnion()) return t.types.some((m) => isAction2(m, depth + 1));
+    if (checker.getPropertyOfType(t, "__action")) return true;
+    const item = checker.isArrayLikeType(t) ? checker.getIndexTypeOfType(t, ts.IndexKind.Number) : void 0;
+    return !!item && isAction2(item, depth + 1);
+  };
+  const strip = (e) => {
+    while (ts.isParenthesizedExpression(e) || ts.isVoidExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e)) e = e.expression;
+    return e;
+  };
+  const own = (call) => {
+    const callee = strip(call.expression);
+    if (ts.isIdentifier(callee)) {
+      const decl = declarationOf(ts, checker, callee);
+      if (decl && isScriptFunction(ts, decl)) return decl;
+      const arrow = decl && scriptArrow(ts, decl);
+      if (arrow) return arrow;
+    }
+    const to = checker.getResolvedSignature(call)?.declaration;
+    return to && ts.isFunctionLike(to) && to.body && !to.getSourceFile().isDeclarationFile ? to : void 0;
+  };
+  const dropped = (e) => {
+    e = strip(e);
+    if (ts.isBinaryExpression(e)) {
+      const k4 = e.operatorToken.kind;
+      if (k4 === ts.SyntaxKind.CommaToken) return dropped(e.left) || dropped(e.right);
+      if (k4 === ts.SyntaxKind.AmpersandAmpersandToken || k4 === ts.SyntaxKind.BarBarToken || k4 === ts.SyntaxKind.QuestionQuestionToken) return dropped(e.right);
+      return false;
+    }
+    if (ts.isConditionalExpression(e)) return dropped(e.whenTrue) || dropped(e.whenFalse);
+    if (!ts.isCallExpression(e)) return false;
+    if (isAction2(checker.getTypeAtLocation(e))) return true;
+    const to = own(e);
+    return !!to && actsInGame(ts, checker, to, seen);
+  };
+  const forEachArrow = (n) => {
+    if (!ts.isArrowFunction(n) || ts.isBlock(n.body) || !isCallbackArgument(ts, n)) return false;
+    let at = n;
+    while (ts.isParenthesizedExpression(at.parent)) at = at.parent;
+    const call = at.parent;
+    return ts.isPropertyAccessExpression(call.expression) && call.expression.name.text === "forEach";
+  };
+  let found = false;
+  const look = (n) => {
+    if (found) return;
+    if (n !== fn && ts.isFunctionLike(n) && !isCallbackArgument(ts, n)) return;
+    if (ts.isExpressionStatement(n) && dropped(n.expression)) {
+      found = true;
+      return;
+    }
+    if (n !== fn && forEachArrow(n) && dropped(n.body)) {
+      found = true;
+      return;
+    }
+    ts.forEachChild(n, look);
+  };
+  if (fn.body) look(fn);
+  actsMemo.set(fn, found);
+  return found;
+}
 var keepsStateMemo = /* @__PURE__ */ new WeakMap();
 function keepsState(ts, checker, fn, seen = /* @__PURE__ */ new Set()) {
   const hit = keepsStateMemo.get(fn);
@@ -10949,7 +11016,7 @@ function planWithin(ts, checker, plan, arrow, options, forced) {
       }
       if (ts.isCallExpression(n)) {
         const callee = checker.getResolvedSignature(n)?.declaration;
-        if (callee && ts.isFunctionLike(callee) && callee.body && !callee.getSourceFile().isDeclarationFile && (keepsState(ts, checker, callee) || reachesForbidden(ts, checker, callee))) {
+        if (callee && ts.isFunctionLike(callee) && callee.body && !callee.getSourceFile().isDeclarationFile && (keepsState(ts, checker, callee) || reachesForbidden(ts, checker, callee) || actsInGame(ts, checker, callee))) {
           ok = false;
           return;
         }
@@ -26329,6 +26396,11 @@ var Structured = class _Structured {
     const decl = this.c.checker.getResolvedSignature(call)?.declaration;
     return !!decl && this.ts.isFunctionLike(decl) && !!decl.body && !decl.getSourceFile().isDeclarationFile && keepsState(this.ts, this.c.checker, decl);
   }
+  /** Whether a call is of a function of the script's own that makes an action and lets it go (`actsInGame` in hoist.ts). */
+  actsInGame(call) {
+    const decl = this.c.checker.getResolvedSignature(call)?.declaration;
+    return !!decl && this.ts.isFunctionLike(decl) && !!decl.body && !decl.getSourceFile().isDeclarationFile && actsInGame(this.ts, this.c.checker, decl);
+  }
   varOf(expr) {
     const b = this.bindingOf(expr);
     return b?.kind === "var" ? b.v : void 0;
@@ -26391,6 +26463,7 @@ var Structured = class _Structured {
       const callee = sub(e.expression);
       if (!callee || typeof callee.value !== "function" || isGameFunction(callee.value)) return void 0;
       if (this.keepsState(e)) return void 0;
+      if (this.actsInGame(e)) return void 0;
       const self = ts.isPropertyAccessExpression(e.expression) ? sub(e.expression.expression)?.value : void 0;
       const args = [];
       for (const a2 of e.arguments) {
@@ -33753,6 +33826,11 @@ var Structured = class _Structured {
     }
     if (ts.isPropertyAccessExpression(e.expression) && e.arguments.some((a2) => ts.isArrowFunction(this.unwrap(a2)) || ts.isFunctionExpression(this.unwrap(a2)))) {
       this.c.error(e, `${e.expression.name.text}() is not one of the methods a program has that take a function: forEach, map, filter, find, findIndex, findLast, findLastIndex, some, every, reduce and sort.`);
+      return;
+    }
+    if (typeof callee === "function" && ts.isPropertyAccessExpression(e.expression) && this.actsInGame(e)) {
+      const name = e.expression.name.text;
+      this.c.error(e, `${e.expression.getText()}() makes actions, which only the program can run, and a program runs such a function when it calls it by its name. Import it by name (import { ${name} } from \u2026) and call ${name}(\u2026), or have it return its actions.`);
       return;
     }
     this.notConstant(e, "A call's arguments");

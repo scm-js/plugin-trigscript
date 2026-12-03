@@ -215,7 +215,7 @@ export function inputsOf(programs: Program[]): { sources: InputSource[]; mouse: 
     if (u.kind === "call") call(u.call);
     else if (u.kind === "pick" && u.mouse !== undefined) { mouse = true; at ??= u.at; }
     else if (u.kind === "unitAt") { expr(u.ptr); expr(u.epd); expr(u.uid); }
-    else if (u.kind === "unitOrderTarget") unit(u.unit);
+    else if (u.kind === "unitOrderTarget" || u.kind === "unitMoveTarget") unit(u.unit);
   };
   const any = (e: NumExpr | BoolExpr | UnitExpr | TextExpr) => (isTextExpr(e) ? text(e) : isUnitExpr(e) ? unit(e) : expr(e));
   const looks: TextMap = { num: (e) => { expr(e); return e; }, bool: (e) => { expr(e); return e; }, call: (c) => { call(c); return c; } };

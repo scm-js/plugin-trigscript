@@ -7106,8 +7106,73 @@ of it. Played by the author in Remastered with all three buildings and workers, 
 
 **Open:**
 - *A worker already following another unit and then sent to the building* keeps the order Follow, so `on.order()` does
-  not hear it and it is not kept waiting.
+  not hear it. Since 2026-12-01 (below) it is listed as it comes to a stand at the building; one still on its way when
+  the building finishes is not.
 - *Not played in Remastered:* the follow-up's distance check; a two-human game.
+
+### A worker right-clicked from beside the building (2026-12-01)
+
+Seen in a play in Remastered on 2026-12-01: the Probe that had just placed an Assimilator, right-clicked straight back
+onto it, sometimes never started when it finished. Measured in the lifted 1.16.1 game the same day, with the building
+placed by the game's own Build command and the right-click given as a player's command.
+
+- *The cause:* within 96 pixels of the building the game ends Follow the first time it runs the order. When the
+  worker's order timer (+0x54) is 0 or 1 at the click, that is one frame after the order is given, between two looks
+  of the program: it reads PlayerGuard, Guard, PlayerGuard and no Follow, so `on.order()` never listed the worker. By
+  click frame, counted from the frame the building appears: the Probe that placed an Assimilator missed on 15 of 46, an
+  SCV 5 pixels from a Refinery on 4 of 21, a Drone 5 pixels from an Extractor on 5 of 21, a Probe 236 pixels away on 0
+  of 21.
+- *The field:* `u.moveTarget` (read only; `unitMoveTarget` in the IR), the unit pointer of the unit's movement, +0x14
+  of its record, beside the order's at +0x5C. On the look that reads Guard the order's target and its position are
+  already 0, and the movement's is still the building for a worker sent at it, whether Follow was read or not. It is 0
+  for the worker that placed the building and was not clicked back, for one right-clicked onto the ground beside it
+  and for one stopped. A Stop, Hold Position, Patrol, an attack-move, a Build and a move to the ground each cleared it.
+  Left alone it was still there 690 frames later, except that an SCV beside a Refinery is pushed aside by the SCV
+  building it and loses it 3 to 12 looks later.
+- *The fix:* `autoMining()` also lists a worker whose order becomes Guard with `moveTarget` its player's own
+  unfinished gas building, one entry for a worker and a building (a worker heard in Follow is heard again as it comes
+  to a stand). Staying listed is as before, Follow at the building or standing within 128 pixels: the pushed SCV is
+  why the field does not serve there.
+- *Clicked on the frame it comes to a stand:* a worker that ends a walk and is right-clicked in the same frame reads
+  Move, Guard (no unit for its movement), Guard (the building), PlayerGuard: its Follow ran between the two looks that
+  read Guard, and Guard to Guard is no change of order. So the listener asks again as the order becomes PlayerGuard,
+  where the movement still names the building. Found with the probe map: an SCV walked to a geyser's side and clicked
+  38 frames after the Refinery appeared stood to the end, 1 of 16 click frames; with the second look, 0 of 16.
+- *After, in the lifted game:* the same click frames, 0 missed of 46, 21, 21 and 21; every worker gathers when the
+  building finishes. Not sent, as before: the worker that placed the building and was not clicked, one
+  right-clicked onto the ground beside it (Probe, SCV, Drone), one stopped on the way. A worker stopped right beside
+  the building still goes, as one heard in Follow always did.
+- *Also measured:* an Assimilator's order is IncompleteWarping from its first frame until the frame its completed flag
+  is set; its build time reads 0 for the 71 frames before. An SCV right-clicked onto its player's unfinished Refinery
+  that nobody is building goes to ConstructingBuilding and builds it, with no Follow and no Guard. A program looks at
+  the game every frame.
+
+**Open:**
+- *`moveTarget` in Remastered: PLAYED 2026-12-02* (`probes/gas-wait.ts`, recording 19.11.39). No EUD error; it reads
+  the building after a right-click onto it and nothing for the placer, a worker walked beside it and a ground click,
+  as 1.16.1 does. Started when the building finished: the Probe that placed Assimilator 4 and was right-clicked
+  straight back plus a second Probe beside it (the case that failed on 12-01), three SCVs, three Drones; no worker
+  that read nothing started. Only one clean Protoss case: one Probe placed all four Assimilators, each command
+  undoing its earlier right-click. The probe map's "another unit" lines are its own: `unfinishedGasBuildingBy` takes
+  the first unfinished building within 200 pixels, not the one the worker was sent at, and two Assimilators stood
+  that close. The library compares with the unit the worker was sent at.
+- *Several workers sent at once:* on the probe map, three SCVs, three Drones and four Probes right-clicked together
+  all started, except one Probe of the four clicked 24 frames after the placement (at 60 and at 200 frames all four
+  went). It was listed, came to a stand 88 pixels off on top of another Probe, and the game slid it away at 4 to 5
+  pixels a frame with its order still PlayerGuard: ten frames later it was past 128 pixels and left the list, and it
+  was back beside the building when that finished. The same with the library before this change. Not decided: a
+  wider reach, or a worker's own time to settle before the distance counts.
+- *Not measured:* the rally path from beside the building (a new worker whose producer stands within 96 pixels of
+  it); a worker told to do something else with a queued (shift) command.
+- *`isFinished` is early:* true 1 frame before a Refinery's completed flag and 8 frames before an Extractor's. Both
+  gathered in every run (a Drone given the gather order 5 pixels off succeeds up to 12 frames early), so it is left.
+- *A right-click on the ground at the very pixel the worker's movement was last aimed at* (where it stands after
+  arriving) does not clear `moveTarget`, and the worker is listed again as it stops: it then goes when the building
+  finishes. Any other pixel clears it (ten tried). Before this change the Move was read and the worker left alone.
+- *The SCV that builds instead:* the scm-js guide's sentence on right-clicking a gas building still going up should
+  say that an SCV right-clicked onto a Refinery nobody is building takes up building it.
+- *scm-js:* the guides' lists of a unit's fields (`docs/trigscript.md`, `docs/trigscript-language.md`) do not have
+  `moveTarget` yet; Remastered has answered, so they go with the 4.6.0 pin (scm-js #317).
 
 ### A program given no owner (2026-11-28)
 

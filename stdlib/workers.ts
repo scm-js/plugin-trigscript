@@ -26,9 +26,31 @@
  * 96 pixels of it the game ends the order and the worker stands (Guard, then PlayerGuard). An Assimilator's build time
  * reaches 0 while it is still warping in (IncompleteWarping), and a worker sent to gather then gives up.
  *
+ * A worker right-clicked from beside the building, measured in the lifted 1.16.1 game (2026-12-01) after a play in
+ * Remastered the same day in which the Probe that had placed an Assimilator never started: within 96 pixels the game
+ * ends Follow the first time it runs the order, and when the worker's order timer is 0 or 1 at the click that is
+ * within one frame, between two looks of the program. The program then reads PlayerGuard, Guard, PlayerGuard and no
+ * Follow. The Probe that had just placed an Assimilator missed on 15 of 46 click frames, an SCV 5 pixels from a
+ * Refinery on 4 of 21, a Drone on 5 of 21, and a Probe 236 pixels away on none. What tells such a worker from one
+ * that only stands there is the unit its movement was last aimed at (`moveTarget`): on the look that reads Guard it
+ * is the building for a worker sent at it, whether Follow was read or not, and nothing for the worker that placed
+ * the building and was not clicked back, for one right-clicked onto the ground beside it and for one stopped (35
+ * runs). It is kept until the worker's next command, except that an SCV beside a Refinery is pushed aside by the SCV
+ * building it and loses it 3 to 12 looks later, so it says who was sent and the distance still says who is waiting.
+ * A worker clicked on the frame it comes to a stand from a walk reads Move, Guard, Guard, PlayerGuard: its Follow ran
+ * between the two looks that read Guard, the first with no unit for its movement and the second with the building, so
+ * the order is asked again as it becomes PlayerGuard (an SCV walked to a geyser's side and clicked 38 frames after
+ * the Refinery appeared, of 16 click frames tried).
+ *
+ * `moveTarget` played in StarCraft: Remastered (2026-12-02, the gas-wait probe map, nobody in slot 1): it reads there
+ * what 1.16.1 reads, the building after a right-click onto it and nothing for the worker that placed it, one walked
+ * beside it or one right-clicked onto the ground. The Probe that placed an Assimilator and was right-clicked straight
+ * back, a second Probe beside it, three SCVs and three Drones all started when their building finished; none of the
+ * workers that were not sent at it did.
+ *
  * It is one program for the whole map, with no owner, so it runs whichever players are in the game.
  */
-import { program, on, nextFrame, isHuman, allUnits, units, orders, P1, P2, P3, P4, P5, P6, P7, P8, type Unit } from "trigscript";
+import { program, on, nextFrame, isHuman, allUnits, units, orders, P1, P2, P3, P4, P5, P6, P7, P8, type Order, type Unit } from "trigscript";
 
 function ownerIsHuman(worker: Unit): boolean {
   const owner = worker.owner;
@@ -81,7 +103,8 @@ function isUnfinishedGasBuildingOf(worker: Unit, gasBuilding: Unit): boolean {
 const WAITING_REACH = 128;
 
 // A worker that reaches the building it follows stands: Follow, then Guard, then PlayerGuard. One the player stops on
-// the way stands too, with nothing else to tell the two apart, so a worker standing farther off is not waiting.
+// the way stands too, with nothing else to tell the two apart, so a worker standing farther off is not waiting. (The
+// unit its movement was aimed at does not serve here: a worker pushed aside while it waits loses it.)
 function isWaitingAt(worker: Unit, gasBuilding: Unit): boolean {
   const order = worker.orderId;
   if (order == orders.Follow) {
@@ -91,6 +114,20 @@ function isWaitingAt(worker: Unit, gasBuilding: Unit): boolean {
     return worker.distanceTo(gasBuilding) <= WAITING_REACH;
   }
   return false;
+}
+
+// The unit a worker was sent at, read as its order changes. On its way it follows that unit. Sent from beside the
+// unit, its Follow ends before the program looks, and the first order read is Guard: the order's target is gone by
+// then, and the unit its movement was aimed at is still there. Sent on the very frame it comes to a stand, it reads
+// Guard before the click and Guard after it, which is no change of order, and PlayerGuard is the first change heard.
+function unitSentAt(worker: Unit, order: Order): Unit | null {
+  if (order == orders.Follow) {
+    return worker.orderTarget;
+  }
+  if (order == orders.Guard || order == orders.PlayerGuard) {
+    return worker.moveTarget;
+  }
+  return null;
 }
 
 function gatherFromRally(worker: Unit) {
@@ -156,12 +193,23 @@ export function autoMining() {
     const awaitedGasBuildings: Unit[] = [];
 
     on.order((unit, currentOrder, previousOrder) => {
-      if (currentOrder == orders.Follow && isWorker(unit)) {
-        const followed = unit.orderTarget;
-        if (followed) {
-          if (isUnfinishedGasBuildingOf(unit, followed) && ownerIsHuman(unit)) {
-            waitingWorkers.push(unit);
-            awaitedGasBuildings.push(followed);
+      const isSentOrStands = currentOrder == orders.Follow || currentOrder == orders.Guard || currentOrder == orders.PlayerGuard;
+      if (isSentOrStands && isWorker(unit)) {
+        const sentAt = unitSentAt(unit, currentOrder);
+        if (sentAt) {
+          if (isUnfinishedGasBuildingOf(unit, sentAt) && ownerIsHuman(unit)) {
+            // A worker heard in Follow is heard again as it comes to a stand, in Guard and then in PlayerGuard: one
+            // entry for a worker and a building.
+            let isListed = false;
+            for (let i = 0; i < waitingWorkers.length; i++) {
+              if (waitingWorkers[i] == unit && awaitedGasBuildings[i] == sentAt) {
+                isListed = true;
+              }
+            }
+            if (!isListed) {
+              waitingWorkers.push(unit);
+              awaitedGasBuildings.push(sentAt);
+            }
           }
         }
       }
