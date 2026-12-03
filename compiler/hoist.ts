@@ -609,7 +609,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
   for (const p of arrow?.parameters ?? []) {
     if (!options.parameters) break;
     // `...xs`: the rest of a call's arguments, an array the call makes (structured.ts, inlineWith).
-    if (p.dotDotDotToken && !ts.isIdentifier(p.name)) error(p, "The rest of the arguments takes a name: ...xs: number[].");
+    if (p.dotDotDotToken && !ts.isIdentifier(p.name)) error(p, "A rest parameter needs a name, for example ...xs: number[].");
     else if (!ts.isIdentifier(p.name)) {
       // `({ label, value }: Props)`: each name taken out is the game's, as a parameter is (a component's props).
       const names = (n: TS.BindingName): void => { if (ts.isIdentifier(n)) return; for (const el of n.elements) if (!ts.isOmittedExpression(el)) { declare(el); names(el.name); } };

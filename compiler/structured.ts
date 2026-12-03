@@ -1161,7 +1161,7 @@ export class Structured {
 
   /** A `break` or a `continue` of the loop (or, for `break`, the switch) it is in: out through the finally blocks it leaves, the innermost first. */
   private jump(kind: "break" | "continue", ctx: Ctx, s: TS.Node) {
-    if (ctx.inFinally && (kind === "break" ? !ctx.canBreak : !ctx.canContinue)) { this.c.error(s, `A finally block runs on every way out of its try, an error's way too, so it does not ${kind} out of it: set a variable, and test it after the try.`); return; }
+    if (ctx.inFinally && (kind === "break" ? !ctx.canBreak : !ctx.canContinue)) { this.c.error(s, `A finally block cannot ${kind} out of it, because it also runs when an error is thrown. Set a variable instead, and test it after the try statement.`); return; }
     if (kind === "break" ? !ctx.canBreak : !ctx.canContinue) { this.c.error(s, `${kind} outside a loop.`); return; }
     const through = (kind === "break" ? ctx.exits?.break : ctx.exits?.continue) ?? [];
     for (let i = through.length - 1; i >= 0; i--) this.finallyBody(through[i], ctx.fn);
@@ -1205,7 +1205,7 @@ export class Structured {
   private labelled(s: TS.LabeledStatement, ctx: Ctx) {
     const { ts } = this;
     const loop = this.labelTarget(s);
-    if (!ts.isIterationStatement(loop, false)) { this.c.error(s.label, "A label names a loop: outer: for (…) { … break outer; }. A block of its own is a function that returns."); return; }
+    if (!ts.isIterationStatement(loop, false)) { this.c.error(s.label, "Only a loop can have a label: outer: for (…) { … break outer; }. To leave a block early, move it into a function and return from it."); return; }
     const jumps: (TS.BreakStatement | TS.ContinueStatement)[] = [];
     const scan = (n: TS.Node): void => {
       if (ts.isFunctionLike(n) || ts.isClassLike(n)) return;
@@ -1253,12 +1253,12 @@ export class Structured {
   private returnStatement(s: TS.ReturnStatement, ctx: Ctx) {
     if (!ctx.fn) {
       // `if (!raider) return;` at the top of a program: the program ends there, for good.
-      if (s.expression) { this.c.error(s.expression, "A program gives nothing back: return; alone ends it."); return; }
+      if (s.expression) { this.c.error(s.expression, "A program cannot return a value. Use return; on its own to end it."); return; }
       this.emit({ kind: "return", at: this.at(s), label: this.label(s) }, s);
       return;
     }
     const { fn } = ctx;
-    if (fn.inFinally) { this.c.error(s, "A finally block runs on every way out of its try, an error's way too, so it does not return: return after the try."); return; }
+    if (fn.inFinally) { this.c.error(s, "A finally block cannot return, because it also runs when an error is thrown. Return after the try statement instead."); return; }
     if (fn.finallies?.length) { this.returnThrough(s, ctx); return; }
     if (fn.instance || (fn.kind === "void" && s.expression && this.classOfType(this.c.checker.getTypeAtLocation(s.expression)))) {
       // `return this`, `return new Wave(n)`, `return other`: which instance the call gives, settled here. A call that does nothing with it only leaves.
@@ -1267,7 +1267,7 @@ export class Structured {
         const given = this.unwrap(s.expression);
         const { ts } = this;
         const made = ts.isArrayLiteralExpression(given) ? this.returnedArray(given, fn.instance.name) : ts.isCallExpression(given) ? this.listOf(given) ?? this.instanceCall(given, fn.instance.name) : this.bindingOf(given);
-        if (!made || !Structured.LIST_KINDS.has(made.kind)) { if (made !== null) this.c.error(s.expression, "A function gives an array it made (const xs: number[] = []; …; return xs), one written out, or one it was handed."); return; }
+        if (!made || !Structured.LIST_KINDS.has(made.kind)) { if (made !== null) this.c.error(s.expression, "A function can return only an array it created (const xs: number[] = []; …; return xs), an array literal, or an array passed to it."); return; }
         if (fn.instance.made && fn.instance.made !== made) { this.c.error(s, "Every return of this function has to give the same array: which one a call gives is settled when the script is built. Fill one array and return it."); return; }
         fn.instance.made = made;
         this.emit({ kind: "return", at: this.at(s), label: this.label(s) }, s);
@@ -1278,7 +1278,7 @@ export class Structured {
         const made = this.madeInstance(given, fn.instance.name);
         if (made?.kind !== "record") { if (made !== null) this.c.error(s.expression, "A function gives a record or an instance it made (return { x, y }, return new Wave(…)), itself (return this), or one it was handed."); return; }
         if (fn.instance.made && fn.instance.made !== made && made.cls && this.needRef(this.instanceClasses(this.c.checker.getTypeAtLocation(s.expression)) ?? [made.cls])) { this.c.error(s, "This function gives one instance or another: their class is kept by reference."); return; }
-        if (fn.instance.made && fn.instance.made !== made) { this.c.error(s, "Every return of this function has to give the same instance: which one a call gives is settled when the script is built. Give the place of a row of an array instead, and let the caller take the row."); return; }
+        if (fn.instance.made && fn.instance.made !== made) { this.c.error(s, "Every return of this function must give the same instance, because which one a call returns is decided when the script is built. Return the index of a row in an array instead, and let the caller read the row."); return; }
         fn.instance.made = made;
       }
       this.emit({ kind: "return", at: this.at(s), label: this.label(s) }, s);
@@ -1426,7 +1426,7 @@ export class Structured {
    */
   private errorFields(self: Instance, message: TS.Expression | undefined, name: string, at: TS.Node): boolean {
     const where = this.at(at), label = this.label(at);
-    if (this.onRow.has(self)) { this.c.error(at, "An error is made where it is thrown — throw new OutOfGold(…) — and not kept in an array."); return false; }
+    if (this.onRow.has(self)) { this.c.error(at, "Create an error where you throw it (throw new OutOfGold(…)). Errors cannot be stored in an array."); return false; }
     const text = message ? this.text(message) : { kind: "text" as const, text: "" };
     if (!text) return false;
     const m = this.newVar(`${name}.message`, "text", where, { text: "made" });
@@ -1667,7 +1667,7 @@ export class Structured {
     this.flightOf(s);
     // A finally is walked once for every way out; what it may not do is said once, and it is then left out.
     const leaving = s.finallyBlock && this.leavesFinally(s.finallyBlock);
-    if (leaving) this.c.error(leaving, `A finally block runs on every way out of its try, an error's way too, so it does not ${this.ts.isReturnStatement(leaving) ? "return: return after the try" : `${this.ts.isBreakStatement(leaving) ? "break" : "continue"} out of it: set a variable, and test it after the try`}.`);
+    if (leaving) this.c.error(leaving, `${this.ts.isReturnStatement(leaving) ? "A finally block cannot return, because it also runs when an error is thrown. Return after the try statement instead" : `A finally block cannot ${this.ts.isBreakStatement(leaving) ? "break" : "continue"} out of it, because it also runs when an error is thrown. Set a variable instead, and test it after the try statement`}.`);
     const fin = leaving ? undefined : s.finallyBlock;
     const inner: Ctx = fin
       ? { ...ctx, ...(ctx.fn ? { fn: { ...ctx.fn, finallies: [...(ctx.fn.finallies ?? []), fin] } } : {}), exits: { break: [...(ctx.exits?.break ?? []), fin], continue: [...(ctx.exits?.continue ?? []), fin] } }
@@ -1724,7 +1724,7 @@ export class Structured {
     const caught: Caught = { name: d && ts.isIdentifier(d.name) ? d.name.text : "(caught)", at, label, entry: { kind: "block", body: [], at }, fields: new Map(), rethrown: false };
     const scope = new Scope(this.scope);
     if (d) {
-      if (!ts.isIdentifier(d.name)) this.c.error(d.name, "catch takes the error whole — catch (e) { … e.message … } — not taken apart.");
+      if (!ts.isIdentifier(d.name)) this.c.error(d.name, "Destructuring is not supported in catch. Write catch (e) and read e.message inside it.");
       else {
         const record: Instance = { kind: "record", fields: new CaughtFields((key) => this.caughtField(caught, key)) };
         this.caughtRecords.set(record, caught);
@@ -1877,7 +1877,7 @@ export class Structured {
       if (this.body.plan.consts.has(d)) { this.constValue(d); continue; }
       if (!ts.isIdentifier(d.name)) {
         // `const { x, y } = mouse(P1)`, `const [a, b] = pair`: every name a variable of its own.
-        if (!d.initializer) { this.c.error(d, "A pattern is taken from something: const { x, y } = p."); continue; }
+        if (!d.initializer) { this.c.error(d, "A destructuring pattern needs a value to take apart, for example const { x, y } = p."); continue; }
         let given: TS.Expression = d.initializer;
         while (ts.isParenthesizedExpression(given)) given = given.expression;
         const all = ts.isAwaitExpression(given) ? this.unwrap(given.expression) : undefined;
@@ -1953,7 +1953,7 @@ export class Structured {
           const mine = !(list.flags & ts.NodeFlags.Const) && this.assigns(this.body.plan.body, d);
           const theirs = !!from && this.assigns(this.body.plan.body, from);
           if ((mine || theirs) && !same.ref) {
-            if (!same.cls && (this.fieldsWritten(d) || (from && this.fieldsWritten(from)))) { this.c.error(d, `${d.name.text} is another name for a record that is given whole, and a field of one is written: the two would not stay one record. Copy the fields it needs ({ ...${init.getText(this.body.sf)} }), or keep one name.`); continue; }
+            if (!same.cls && (this.fieldsWritten(d) || (from && this.fieldsWritten(from)))) { this.c.error(d, `${d.name.text} would be a second name for the same record, and a field of one of them is changed, so the two would drift apart. Copy the fields it needs ({ ...${init.getText(this.body.sf)} }), or keep one name.`); continue; }
             this.scope.bind(d, this.recordCopy(same, d.name.text, d));
             continue;
           }
@@ -2815,7 +2815,7 @@ export class Structured {
     const empty = ts.isArrayLiteralExpression(given) && given.elements.length === 0;
     const b = field.kind === "inner" ? { kind: "array" as const, a: this.innerOf(field.lists, field.index, e) } : this.unitsOf(field, e);
     if (b.kind === "array") {
-      if (!b.a.dynamic && !b.a.through) { this.c.error(e.left, `${b.a.name} has ${b.a.length} cells for good; assign them one by one, or declare it empty ([]) and push to it, and it is one that can start over.`); return; }
+      if (!b.a.dynamic && !b.a.through) { this.c.error(e.left, `${b.a.name} has a fixed size of ${b.a.length} cells. Assign its cells one at a time, or declare it empty ([]) and push to it if it must be cleared and refilled.`); return; }
       this.emit({ kind: "declareArray", array: b.a.id, init: [], at, label }, e);
       if (!empty) this.fillInner(b.a, b.a.kind, e.right);
       return;
@@ -3227,7 +3227,7 @@ export class Structured {
 
   /** An array something pushes to, pops from or sets the length of grows. One met through a parameter is found here; a list computed when the script was built cannot. */
   private grows(a: ArrayDecl, at: TS.Node): boolean {
-    if (a.slice) { this.c.error(at, `${a.name} is a row of an array of arrays, which is one flat array: every row has its ${a.length} cells, and whole rows are pushed to the outer array.`); return false; }
+    if (a.slice) { this.c.error(at, `${a.name} is a row of a nested array, which is stored as one flat array with ${a.length} cells in every row. A row cannot grow or shrink; push whole rows to the outer array instead.`); return false; }
     if (a.values) { this.c.error(at, `${a.name} was computed when the script was built and is only read in a program; declare it with let inside the program to change it.`); return false; }
     a.dynamic = true;
     return true;
@@ -3302,7 +3302,7 @@ export class Structured {
         return this.mark<NumExpr | BoolExpr>({ kind: "call", call }, e);
       }
       case "at": {
-        if (e.arguments.length !== 1) return wrong("at() takes the place: from the end when below zero.");
+        if (e.arguments.length !== 1) return wrong("at() takes one index; a negative index counts from the end.");
         if (as === "statement") return wrong(`${a.name}.at(…) is a value: use it or store it.`);
         if ((as === "number") !== (a.kind === "number")) return wrong(`${a.name} holds ${a.kind}s.`);
         const i = this.num(e.arguments[0]);
@@ -4164,7 +4164,7 @@ export class Structured {
   private copiedList(e: TS.CallExpression, name: string | undefined, where: TS.Node): Binding | null {
     const { ts } = this;
     if (!ts.isPropertyAccessExpression(e.expression)) return null;
-    if (this.inLoopCondition > 0) { this.c.error(e, "This makes an array, and a loop's condition is worked out again every turn: make it before the loop, or inside it."); return null; }
+    if (this.inLoopCondition > 0) { this.c.error(e, "This creates an array in a loop condition, which is evaluated again on every pass. Create it before the loop or inside the loop body."); return null; }
     const method = e.expression.name.text;
     const source = method === "from" ? e.arguments[0] : e.expression.expression;
     const held = this.bindingOf(source);
@@ -4292,7 +4292,7 @@ export class Structured {
     // `waves.forEach(({ count, delay }) => …)`: taken apart when the function starts, inside its body, where a turn's copies belong.
     const patterns: (() => void)[] = [];
     fn.parameters.forEach((p, i) => {
-      if (p.dotDotDotToken) { this.c.error(p, "A function given to an array method is handed the item, its place and the array; there is no rest of them."); ok = false; return; }
+      if (p.dotDotDotToken) { this.c.error(p, "An array method's callback receives the item, its index and the array. A rest parameter is not supported here."); ok = false; return; }
       if (!ts.isIdentifier(p.name)) {
         const from = bound[i];
         if (!from) { this.c.error(p, `${method}() hands its function ${bound.length} value${bound.length === 1 ? "" : "s"}; there is nothing here to take apart.`); ok = false; return; }
@@ -4315,7 +4315,7 @@ export class Structured {
         scope.bind(p, { kind: "var", v: copy });
         return;
       }
-      if (b.kind === "value" && this.assigns(fn.body, p)) { this.c.error(p, `${p.name.text} is a value the script has here, not a variable: keep it in a let of the function's own to change it.`); ok = false; return; }
+      if (b.kind === "value" && this.assigns(fn.body, p)) { this.c.error(p, `${p.name.text} is fixed when the script is built, so it is not a variable. To change it, copy it into a let inside the function.`); ok = false; return; }
       scope.bind(p, b);
     });
     if (!ok) return undefined;
@@ -4584,11 +4584,11 @@ export class Structured {
     if (!over) { this.notConstant(e.expression.expression, `What ${method}() runs over`); return null; }
     if (method === "sort" || method === "reverse") {
       if (over.kind === "grid" || over.kind === "lists") return (method === "sort" ? this.sortList(e, over) : this.reverseList(e, over)) ? over : null;
-      if (over.kind === "values" || over.kind === "query") { this.c.error(e, over.kind === "query" ? "The units of the game come in no order; keep them in an array first: unitsOf(…).filter(() => true)." : `${over.name} is a list the script has; ${method}() changes a list in place, which takes an array of the program.`); return null; }
+      if (over.kind === "values" || over.kind === "query") { this.c.error(e, over.kind === "query" ? "Units from the game have no fixed order, so they cannot be sorted or reordered directly. Copy them into an array first: unitsOf(…).filter(() => true)." : `${over.name} is a list the script has; ${method}() changes a list in place, which takes an array of the program.`); return null; }
       if (this.arraysOf(over).some((a) => a.values)) { this.c.error(e, `${this.overName(over)} was computed when the script was built and is only read in a program.`); return null; }
       return (method === "sort" ? this.sortList(e, over) : this.reverseList(e, over)) ? over : null;
     }
-    if (this.inLoopCondition > 0) { this.c.error(e, `${method}() makes an array, and a loop's condition is worked out again every turn: make it before the loop, or inside it.`); return null; }
+    if (this.inLoopCondition > 0) { this.c.error(e, `${method}() creates an array in a loop condition, which is evaluated again on every pass. Create it before the loop or inside the loop body.`); return null; }
     if (e.arguments.length > 1) { this.c.error(e.arguments[1], `${method}() takes the function alone; there is no this in a program.`); return null; }
     const given = name ?? `(${this.overName(over)}.${method})`;
     const source = this.sourceOf(where);
@@ -4827,7 +4827,7 @@ export class Structured {
     const at = this.at(e);
     const label = this.label(e);
     const name = this.overName(list);
-    if (!e.arguments[0] && !outOfOrder) { this.c.error(e, `sort() wants its function — ${name}.sort((a, b) => a - b): without one JavaScript sorts numbers as text, 10 before 9.`); return false; }
+    if (!e.arguments[0] && !outOfOrder) { this.c.error(e, `sort() needs a compare function, for example ${name}.sort((a, b) => a - b). Without one, JavaScript sorts numbers as text (10 before 9).`); return false; }
     const ops = this.rowOps(list, e);
     if (!ops) return false;
     const i = this.newVar(`(index of ${name})`, "number", at, { temp: true });
@@ -4897,7 +4897,7 @@ export class Structured {
     let kind = element ? this.kindOf(element) : null;
     // `let xs = []` says nothing of what it holds, and TypeScript works it out from the pushes; a program wants it said.
     if (element && !kind && element.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never) && ts.isArrayLiteralExpression(this.unwrap(initializer)) && (this.unwrap(initializer) as TS.ArrayLiteralExpression).elements.length === 0) {
-      this.c.error(at, `Say what ${name} holds: let ${name}: number[] = [] (or boolean[]).`);
+      this.c.error(at, `An empty array needs a type: let ${name}: number[] = [] (or boolean[]).`);
       return null;
     }
     // `new Array(12).fill(0)` is an any[] to TypeScript: what it is filled with says what it holds.
@@ -5312,7 +5312,7 @@ export class Structured {
   private hoistedStatement(expr: TS.Expression, h: Hoisted) {
     const v = h.value;
     if (v === undefined || v === null) return;
-    if (isDuration(v)) { this.c.error(expr, "A duration does nothing on its own; sleep(seconds(2)) pauses the program."); return; }
+    if (isDuration(v)) { this.c.error(expr, "A duration on its own does nothing. To pause, pass it to sleep: sleep(seconds(2))."); return; }
     if (isAction(v)) { this.emitAction(v.record, expr); return; }
     if (isPrint(v)) { this.emitPrint(textParts(v.text), v.to, v.position, expr); return; }
     if (isRead(v)) { this.c.error(expr, `${v.ident}() reads a value and does nothing on its own: assign it to a variable, or compare it in an if.`); return; }
@@ -5460,7 +5460,7 @@ export class Structured {
     const v = this.newVar(name, "text", where, { text: keptAs, ...extra });
     const value = this.text(initializer);
     const fits = !value || keptAs === "made" || textHasId(value, this.keptAs);
-    if (!fits) this.c.error(initializer, `${name} was taken for a variable that only ever holds texts written in the script, and this one is made while the map is played. Give it such a text where it is declared — let ${name} = String(…) — and it is kept the other way.`);
+    if (!fits) this.c.error(initializer, `${name} was set up to hold only text written in the script, but this text is built while the map is played. Declare it with text built at play time, such as let ${name} = String(…), and it is stored that way instead.`);
     this.emit({ kind: "declare", decl: v, init: value && fits ? value : { kind: "text", text: "" }, ...(value && fits ? {} : { failed: true }), at: this.at(at), label: this.label(at) }, at);
     if (!extra.temp) this.emit({ kind: "remark", short: keptAs === "id" ? "a text of the map" : "a text that is made", text: keptAs === "id"
       ? `${name} only ever holds texts written in the script, so it is kept as the text's number in the built map's string table: assigning it and comparing it cost what a number's do, and any action's text takes it.`
@@ -5579,7 +5579,7 @@ export class Structured {
       }
       case "replace": case "replaceAll": {
         if (!wants(2, 2, "the text to find and the text to put in its place")) return null;
-        if (this.ts.isRegularExpressionLiteral(this.unwrap(args[0]))) { this.c.error(args[0], `${method}() of a program finds a text, not a regular expression: ${method}("a", "b").`); return null; }
+        if (this.ts.isRegularExpressionLiteral(this.unwrap(args[0]))) { this.c.error(args[0], `In a program, ${method}() searches for plain text, not a regular expression: ${method}("a", "b").`); return null; }
         if (this.isFunctionType(this.c.checker.getTypeAtLocation(args[1]))) { this.c.error(args[1], `${method}() of a program puts a text in place of what it finds, not what a function gives.`); return null; }
         const of = this.text(receiver), find = this.text(args[0]), by = this.text(args[1]);
         return of && find && by ? this.textReplace(of, find, by, method === "replaceAll", e) : null;
@@ -5590,7 +5590,7 @@ export class Structured {
         return of ? this.textCase(of, method.includes("Upper"), e) : null;
       }
       default:
-        this.c.error(e, `${method}() is not something a text of a program does; it has ${Structured.TEXT_METHODS}. A text the script has (nothing of the program in it) takes any method JavaScript has.`);
+        this.c.error(e, `Text in a program does not support ${method}(). It supports ${Structured.TEXT_METHODS}. Text fixed when the script is built (with nothing from the program in it) supports every JavaScript method.`);
         return null;
     }
   }
@@ -5807,7 +5807,7 @@ export class Structured {
       const of = this.bindingOf(e.expression.expression);
       if (of?.kind === "texts" && e.expression.name.text === "join") return this.textsJoin(e, of);
       if (of?.kind === "texts" && e.expression.name.text === "at") {
-        if (e.arguments.length !== 1) { this.c.error(e, "at() takes the place: from the end when below zero."); return null; }
+        if (e.arguments.length !== 1) { this.c.error(e, "at() takes one index; a negative index counts from the end."); return null; }
         const i = this.num(e.arguments[0]);
         return i ? this.textAtCells(this.textAtIndex(of, this.temp(this.fromEnd(i, { kind: "length", array: [...of.rows.fields.values()][0].id, at: this.at(e) }, e), e)), e) : null;
       }
@@ -5943,7 +5943,7 @@ export class Structured {
     else if (op === ts.SyntaxKind.PlusEqualsToken) { const more = this.textOf(e.right); value = more ? this.textFrom([{ kind: "value", text: { kind: "textVar", id: target.id } }, ...more], e) : null; }
     else { this.c.error(e, "A text takes = and += only."); return; }
     if (!value) return;
-    if (target.text === "id" && !textHasId(value, this.keptAs)) { this.c.error(e.right, `${target.name} was taken for a variable that only ever holds texts written in the script, and this one is made while the map is played. Declare it with a made text — let ${target.name} = String(…) — and it is kept the other way.`); return; }
+    if (target.text === "id" && !textHasId(value, this.keptAs)) { this.c.error(e.right, `${target.name} was set up to hold only text written in the script, but this text is built while the map is played. Declare it with text built at play time, such as let ${target.name} = String(…), and it is stored that way instead.`); return; }
     this.emit({ kind: "assignText", target: target.id, value, at: this.at(e), label: this.label(e) }, e);
   }
 
@@ -6114,7 +6114,7 @@ export class Structured {
     const e = this.unwrap(arg);
     const unit = ts.isCallExpression(e) && e.arguments.length === 1 ? ["frames", "cycles", "seconds", "minutes"].find((n) => this.isLibraryCall(e, n)) : undefined;
     if (!unit || !ts.isCallExpression(e)) { this.notConstant(arg, "A duration"); return; }
-    if (unit === "seconds" && this.widthOf(this.c.checker.getTypeAtLocation(e.arguments[0])).fixed) { this.c.error(e.arguments[0], "seconds() of a fixed number the game holds: say it in frames — sleep(frames(n)), 24 a second."); return; }
+    if (unit === "seconds" && this.widthOf(this.c.checker.getTypeAtLocation(e.arguments[0])).fixed) { this.c.error(e.arguments[0], "seconds() needs a number known when the script is built. For a value the game holds, use frames: sleep(frames(n)), 24 frames a second."); return; }
     const n = this.num(e.arguments[0]);
     if (!n) return;
     const at = this.at(call), label = this.label(call);

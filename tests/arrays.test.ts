@@ -134,7 +134,7 @@ describe("arrays that grow", () => {
   it("an array pushed to inside a function it was handed to grows too; a list computed at build time cannot", () => {
     const sim = run("let xs = [1]; function add(list: number[], v: number) { list.push(v); } add(xs, 2); let n = 3; add(xs, n);");
     expect(sim.list("xs")).toEqual([1, 2, 3]);
-    expect(messages("let xs = []; xs.push(1);")[0]).toMatch(/Say what xs holds/);
+    expect(messages("let xs = []; xs.push(1);")[0]).toMatch(/An empty array needs a type: let xs/);
   });
   it("fill, includes and indexOf are loops the game runs; indexOf is -1 when there is none", () => {
     const sim = run("let xs = [4, 5, 6]; let v = 5; let at = 9; let none = 9; let has = false; at = xs.indexOf(v); none = xs.indexOf(v + 9); has = xs.includes(6) && !xs.includes(v * 3); let flags = [false, true]; let f = false; f = flags.includes(true); xs.fill(v + 2);");

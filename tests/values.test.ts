@@ -36,7 +36,7 @@ describe("a record given whole", () => {
     same("let k = 1; let p = { x: k }; const q = p; p = { x: 9 }; print(`${p.x} ${q.x}`);");
   });
   it("and is said when a field is written", () => {
-    expect(messages("let k = 1; let p = { x: k }; const q = p; q.x = 5; p = { x: 9 }; print(`${p.x} ${q.x}`);").join("\n")).toMatch(/would not stay one record/);
+    expect(messages("let k = 1; let p = { x: k }; const q = p; q.x = 5; p = { x: 9 }; print(`${p.x} ${q.x}`);").join("\n")).toMatch(/the two would drift apart/);
   });
 });
 

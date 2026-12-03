@@ -43,7 +43,7 @@ describe("labelled break and continue", () => {
     expect(shown(body)).toEqual(["5"]);
   });
   it("a label must name a loop", () => {
-    expect(messages("let x = 1; blk: { if (x) break blk; }")[0]).toMatch(/^A label names a loop/);
+    expect(messages("let x = 1; blk: { if (x) break blk; }")[0]).toMatch(/^Only a loop can have a label/);
   });
 });
 

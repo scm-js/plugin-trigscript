@@ -156,9 +156,9 @@ describe("refused", () => {
     expect(messages("let k = 1; throw k;")).toEqual([expect.stringContaining("throw takes an error")]);
   });
   it("a return or a break out of a finally", () => {
-    expect(messages("function f() { try { return 1; } finally { return 2; } } let k = f();")).toEqual([expect.stringContaining("does not return")]);
+    expect(messages("function f() { try { return 1; } finally { return 2; } } let k = f();")).toEqual([expect.stringContaining("cannot return")]);
     expect(messages("let i = 0; while (i < 3) { i++; try { } finally { for (const x of [1, 2]) { if (x == i) break; } } }")).toEqual([]);
-    expect(messages("let i = 0; while (i < 3) { i++; try { } finally { break; } }")).toEqual([expect.stringContaining("does not break")]);
+    expect(messages("let i = 0; while (i < 3) { i++; try { } finally { break; } }")).toEqual([expect.stringContaining("cannot break")]);
   });
 });
 
