@@ -7197,6 +7197,37 @@ only while its player was in the game. That held for any script's `program(() =>
   listener started by a program owned by a player who has left still hears. Not decided whether that is wanted.
 - *`scmjs map cost` on a map whose Player 1 slot is empty* fails before it runs (reported with #100, on 4.5.0 too).
 
+### Idle workers marked, and what a unit is morphing into (2026-11-29, reworked 2026-12-25)
+
+A contributor's work (mstephenhunt, PR #106), reworked on `idle-worker-marker` after its review.
+
+- *Library:* `trigscript/workers` `markIdleWorkers()`: a pulsing light above every human player's idle SCV, Probe or
+  Drone (PlayerGuard or Guard, not loaded). It is the graphic of Optical Flare's hit, drawn by sprite 380, which the
+  game makes where a Scanner Sweep is created; the scanner itself is removed at once.
+- *What the rework changed:* the tables it patches (the scanner's StarEdit availability, sprite 380's image, three
+  iscripts, the scanner's sight and hit points) are read first and put back in the same pass; the PR wrote the stock
+  values over them, a map's or a mod's own included, and left the availability changed. A marker lights nothing: the
+  PR's scanners lit 404 tiles around one SCV, which alone sees 185. A scanner the game puts beside the spot (a flyer
+  over the worker, the map's top edge) is removed too, told by its hit points: the PR left up to 82 on the map. One
+  program for the map and not one a player: 451,330 bytes of payload against 1,729,894. The location is reserved by the call, so a map that only mines keeps
+  all of its own. On a full map no marker is tried, since Create Unit writes "Cannot create more units." each time.
+- *Sight:* the game works out what units see on one frame in 100 (the countdown at 0x51CE98), and a removed scanner is
+  still there in the frame after. The program waits a frame when the next one is such a frame.
+- *Language:* `u.morphingInto`, the type an Egg, a Lurker Egg, a Cocoon or a morphing building becomes, else
+  `units.None` (228). The number is the first build queue entry (+0x98), which a building training a unit and a worker
+  sent to build use too, so it is read only under the orders ZergUnitMorph, ZergBuildingMorph and IncompleteMorphing.
+  By the order and not the type, so that a mod's own eggs are read as well. `createUnit(…, units.None, …)` is an error
+  when the script is built.
+- *Tested in the lifted 1.16.1 game* (`probes/game-idle-markers.ts`), beside the simulator, which has no fog.
+
+**Open:**
+- *The rework is not played in Remastered.* The PR's version was (2026-11-29). To look at: the marker's look, no light
+  around a marker, a Comsat scan as usual with the library on, and an Egg, a Lurker Egg, a Cocoon and a Lair read.
+- *With `trigscript/fog`, or another script that writes the sight countdown,* a marker's scanner can light its
+  surroundings for a moment.
+- *Workers are fixed types here too,* as for `autoMining()` above.
+- *scm-js:* the library guide and the language guide, with the release that has this.
+
 ## Work outside this repository
 
 - **scm-sim:** the EUD-permitting module build (A0); the trigger hooks (A1); `run(…)` with

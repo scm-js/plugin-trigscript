@@ -188,6 +188,18 @@ describe("the raw level", () => {
     expect(e.diagnostics[0].message).toMatch(/undefined/);
   });
 
+  it("createUnit() refuses units.None; a trigger whose unit was never chosen still prints and comes back as it was", () => {
+    const refused = "createUnit: units.None is no unit to make. It is what u.morphingInto reads on a unit that isn't morphing.";
+    expect(compile(`trigger(P1, [always()], [createUnit(P1, units.None, 1, locations.Anywhere)]);`).diagnostics.map((d) => d.message)).toEqual([refused]);
+    expect(compile(`program(() => { createUnit(P1, units.None, 1, locations.Anywhere); });`).diagnostics.map((d) => d.message)).toEqual([expect.stringContaining(refused)]);
+    const made = compile(`trigger(P1, [always()], [createUnit(P1, units.TerranMarine, 1, locations.Anywhere)]);`).triggers[0];
+    const t = { ...made, actions: made.actions.map((a) => ({ ...a, unitId: 228 })) };
+    const back = compile(printScript([t], { names: NAMES, string: () => null }, { imports: true }));
+    expect(back.diagnostics).toEqual([]);
+    // (The raw form carries no flags: StarEdit's "unit type used" bit is not in what comes back.)
+    expect(back.triggers[0].actions).toEqual(t.actions.map((a) => ({ ...a, flags: 0 })));
+  });
+
   it("limits and ranges", () => {
     const many = Array.from({ length: 17 }, () => "always()").join(", ");
     expect(compile(`trigger(P1, [${many}], [victory()]);`).diagnostics.map((d) => d.message)).toEqual(["A trigger holds at most 16 conditions (got 17)."]);

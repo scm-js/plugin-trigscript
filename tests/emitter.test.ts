@@ -19,6 +19,7 @@ import { defaultScriptNames } from "../compiler/names";
 import { emitOwn } from "../compiler/backend/own";
 import { ownErrors } from "../compiler/backend/errors";
 import { virtualKey } from "../compiler/input";
+import { ORDER_NAMES } from "../compiler/orders";
 import { simulatePrograms } from "../compiler/simulateIr";
 import { Simulation } from "../compiler/simulate";
 import type { SimBounds, SimUnitInit } from "../compiler/world";
@@ -1810,8 +1811,12 @@ describe("a map of our own, units", () => {
       "    else print(`${u.morphingInto}`);",
       "  }",
     ].join("\n"), [
-      { type: 0, owner: 0, x: 100, y: 100, morphingInto: 42 },
+      { type: 36, owner: 0, x: 100, y: 100, orderId: ORDER_NAMES.indexOf("ZergUnitMorph"), morphingInto: 42 },
+      { type: 131, owner: 0, x: 200, y: 100, orderId: ORDER_NAMES.indexOf("IncompleteMorphing"), morphingInto: 132 },
       { type: 1, owner: 0, x: 120, y: 100 },
+      // (A Barracks training a Marine and an SCV on its way to build hold a type in the same place, and are not morphing.)
+      { type: 111, owner: 0, x: 300, y: 100, orderId: 23, morphingInto: 0 },
+      { type: 7, owner: 0, x: 400, y: 100, orderId: 30, morphingInto: 109 },
     ]);
   });
 

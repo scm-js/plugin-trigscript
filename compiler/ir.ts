@@ -226,6 +226,10 @@ export type UnitNumField = "hp" | "maxHp" | "shields" | "maxShields" | "energy" 
 /** The ones a program may write; the rest the game keeps for itself (a position write ends the game). */
 export const UNIT_WRITABLE: ReadonlySet<string> = new Set(["hp", "shields", "energy", "kills", "cooldown", "resources", "stim", "ensnare", "plague", "lockdown", "maelstrom", "irradiate", "stasis", "buildTime", "rank", "matrix", "invincible", "hallucinated", "speedUpgrade"]);
 export const UNIT_NUM_FIELDS: readonly UnitNumField[] = ["hp", "maxHp", "shields", "maxShields", "energy", "owner", "type", "x", "y", "kills", "orderId", "cooldown", "resources", "stim", "ensnare", "plague", "lockdown", "maelstrom", "irradiate", "stasis", "buildTime", "rank", "matrix", "speed", "orderTargetX", "orderTargetY", "acidSpores", "orderState", "queuedOrders", "morphingInto"];
+/** The orders of a unit that is morphing — ZergUnitMorph (an Egg, a Lurker Egg, a Cocoon), ZergBuildingMorph and IncompleteMorphing (a building) — which `morphingInto` is read under. */
+export const MORPH_ORDERS: readonly number[] = [42, 43, 45];
+/** The game's "no unit type", `units.None`: an empty build queue entry, and what `morphingInto` reads on a unit that isn't morphing. */
+export const NO_UNIT_TYPE = 228;
 /** A true / false of a unit on the map; `invincible`, `hallucinated` and `speedUpgrade` take a write. */
 export type UnitFlag = "hallucinated" | "cloaked" | "burrowed" | "invincible" | "underAttack" | "speedUpgrade" | "hasTarget" | "inTransport" | "opticalFlare";
 export const UNIT_FLAGS: readonly UnitFlag[] = ["hallucinated", "cloaked", "burrowed", "invincible", "underAttack", "speedUpgrade", "hasTarget", "inTransport", "opticalFlare"];

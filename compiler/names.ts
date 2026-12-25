@@ -18,6 +18,7 @@
  * `Terran_Mason`), and the unit table reaches every type the set has. Without one, the
  * tables are the game's own, exactly as they were.
  */
+import { NO_UNIT_TYPE } from "./ir";
 import { PlayerGroup, SWITCH_COUNT } from "../vendor/triggers";
 import { AI_SCRIPT_CHOICES, aiScriptCode, PLAYER_GROUP_CHOICES, UNIT_CLASS_CHOICES } from "../vendor/triggerDefs";
 import { UNIT_NAMES } from "../vendor/units";
@@ -163,8 +164,8 @@ export function playerEntries(forceNames: (string | null)[] = []): NameEntry[] {
   });
 }
 
-/** The game's "no unit type" (228), what an empty build queue entry holds: `units.None`. */
-const unitNone: NameEntry = { value: UNIT_NAMES.length, keys: ["None"] };
+/** The game's "no unit type" (228), what `u.morphingInto` reads on a unit that isn't morphing: `units.None`. */
+const unitNone: NameEntry = { value: NO_UNIT_TYPE, keys: ["None"] };
 
 export function unitEntries(customName: (id: number) => string | null = () => null): NameEntry[] {
   const out: NameEntry[] = UNIT_NAMES.map((name, id) => ({ value: id, keys: keysFor(name, customName(id) || null) }));

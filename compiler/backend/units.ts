@@ -17,6 +17,7 @@
  * What it does not take — a unit an event gives (step 11), a pick near the mouse and the selection read (step 12) —
  * it leaves as it was, for the emitter to refuse in a script's words.
  */
+import { MORPH_ORDERS, NO_UNIT_TYPE } from "../ir";
 import type { ArrayDecl, At, BoolExpr, Call, CompareOp, FuncDecl, NumExpr, Program, Stmt, UnitExpr, UnitFilter, UnitFlag, UnitNumField, VarDecl } from "../ir";
 import type { ActionRecord, ConditionRecord } from "../../vendor/triggers";
 import { CAST_ORDERS, GATHER_ORDERS, GATHER_WORKERS, STOP_ORDER } from "../orders";
@@ -724,6 +725,9 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
         body.push(...through(bin("+", k(MAX_SHIELDS), V(th)), (h) => when(cmp("==", bin("&", ty, k(1)), k(0)), [set(t, h(0xffff))], [set(t, h(0xffff0000, 16))])));
         break;
       }
+      // The first entry of the build queue, which a building training a unit and a worker on its way to build use too: read
+      // under a morph's orders alone.
+      case "morphingInto": body.push(set(t, k(NO_UNIT_TYPE)), ...when(any(MORPH_ORDERS.map((o) => cmp("==", bits(e, ORDER), k(o * 2 ** ORDER.shift)))), readInto(t, e, FIELDS.morphingInto!))); break;
       default: {
         const b = FIELDS[f];
         if (!b) throw new Leave();
