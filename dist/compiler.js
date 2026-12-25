@@ -1042,6 +1042,7 @@ var World = class {
       acidSpores: 0,
       orderState: 0,
       queuedOrders: 0,
+      morphingInto: 228,
       hallucinated: false,
       cloaked: false,
       burrowed: false,
@@ -1559,7 +1560,9 @@ function stackDepth(value) {
   return typeof value === "number" && Number.isFinite(value) ? Math.min(STACK_DEPTH_MAX, Math.max(STACK_DEPTH_MIN, Math.floor(value))) : STACK_DEPTH;
 }
 var UNIT_WRITABLE = /* @__PURE__ */ new Set(["hp", "shields", "energy", "kills", "cooldown", "resources", "stim", "ensnare", "plague", "lockdown", "maelstrom", "irradiate", "stasis", "buildTime", "rank", "matrix", "invincible", "hallucinated", "speedUpgrade"]);
-var UNIT_NUM_FIELDS = ["hp", "maxHp", "shields", "maxShields", "energy", "owner", "type", "x", "y", "kills", "orderId", "cooldown", "resources", "stim", "ensnare", "plague", "lockdown", "maelstrom", "irradiate", "stasis", "buildTime", "rank", "matrix", "speed", "orderTargetX", "orderTargetY", "acidSpores", "orderState", "queuedOrders"];
+var UNIT_NUM_FIELDS = ["hp", "maxHp", "shields", "maxShields", "energy", "owner", "type", "x", "y", "kills", "orderId", "cooldown", "resources", "stim", "ensnare", "plague", "lockdown", "maelstrom", "irradiate", "stasis", "buildTime", "rank", "matrix", "speed", "orderTargetX", "orderTargetY", "acidSpores", "orderState", "queuedOrders", "morphingInto"];
+var MORPH_ORDERS = [42, 43, 45];
+var NO_UNIT_TYPE = 228;
 var UNIT_FLAGS = ["hallucinated", "cloaked", "burrowed", "invincible", "underAttack", "speedUpgrade", "hasTarget", "inTransport", "opticalFlare"];
 var I32_MAX = 2147483647;
 var I32_MIN = -2147483648;
@@ -3041,6 +3044,7 @@ var ProgramRun = class {
         return this.sim.read(e.read) | 0;
       case "unitField": {
         const u3 = yield* this.living(e.unit);
+        if (u3 && e.field === "morphingInto" && !MORPH_ORDERS.includes(u3.orderId)) return NO_UNIT_TYPE;
         return u3 ? u3[e.field] | 0 : 0;
       }
       case "unitDistance": {
@@ -5788,13 +5792,15 @@ function playerEntries(forceNames = []) {
     return { value: c2.value, keys };
   });
 }
+var unitNone = { value: NO_UNIT_TYPE, keys: ["None"] };
 function unitEntries(customName = () => null) {
   const out = UNIT_NAMES.map((name, id) => ({ value: id, keys: keysFor(name, customName(id) || null) }));
+  out.push(unitNone);
   for (const c2 of UNIT_CLASS_CHOICES) out.push({ value: c2.value, keys: keysFor(c2.label, ...c2.aliases ?? []) });
   return out;
 }
 function dataSetUnitEntries(names, customName = () => null) {
-  const classes = UNIT_CLASS_CHOICES.map((c2) => ({ value: c2.value, keys: keysFor(c2.label, ...c2.aliases ?? []) }));
+  const classes = [unitNone, ...UNIT_CLASS_CHOICES.map((c2) => ({ value: c2.value, keys: keysFor(c2.label, ...c2.aliases ?? []) }))];
   const list = names.map((n, id) => id >= UNIT_NAMES.length && id <= UNIT_NAMES.length + UNIT_CLASS_CHOICES.length ? "" : n);
   const classKeys = new Set(classes.flatMap((c2) => c2.keys));
   const named = /* @__PURE__ */ new Set();
@@ -8424,6 +8430,7 @@ function createRuntime(names, collector, options = {}) {
       const v = argValue(p.arg.kind, args[i], `${ident}: ${p.name}`);
       if (p.arg.kind === "textFlags") record.flags = record.flags & ~ActionFlag.AlwaysDisplay | v;
       else record[p.arg.field] = v;
+      if (ident === "createUnit" && p.arg.kind === "unit" && v === NO_UNIT_TYPE) throw new ScriptError("createUnit: units.None is no unit to make. It is what u.morphingInto reads on a unit that isn't morphing.");
     });
     if (def.args.some((a2) => a2.kind === "unit")) record.flags |= kind === "condition" ? ConditionFlag.UnitTypeUsed : ActionFlag.UnitTypeUsed;
     return kind === "condition" ? condition(record) : action(record);
@@ -9063,6 +9070,11 @@ ${kw}interface Unit {
    * button for are not counted.
    */
   readonly queuedOrders: number;
+  /**
+   * What the unit is turning into: the type an Egg, a Lurker Egg or a Cocoon will hatch, already set on the frame it
+   * becomes one, or the building a Zerg building is becoming (a Hatchery its Lair). units.None when it isn't morphing.
+   */
+  readonly morphingInto: UnitType;
   /** Frames until the unit can attack or cast again, 0 \u2026 255; writing it holds the unit's fire that long (the ground weapon's, the air weapon's and the spells' alike). */
   cooldown: number;
   /**
@@ -11752,7 +11764,381 @@ var STDLIB_SOURCES = {
   "spells": "/**\n * Spells that cast themselves: the standard library's \"trigscript/spells\" (TrigScript 4).\n *\n *   import { autoRestore } from \"trigscript/spells\";\n *\n *   autoRestore();                                             // at the top of the script, once\n *   autoRestore({ switch: \"Medics trained\", keepEnergy: 25 }); // or tied to a switch, keeping 25 energy\n *\n * With auto-restore on, a human player's Medic that is idle, or healing on its own from idle, casts Restoration on a\n * unit of its owner's, or of a player its owner has allied, that is within the spell's range and carries Lockdown,\n * Irradiate, Plague, Ensnare, Maelstrom, Acid Spores or Optical Flare. It is a real cast: the owner must have researched\n * Restoration, the Medic must have its energy (and `keepEnergy` more), and the cast shows and costs as a player's\n * does. The nearest Medic goes to the nearest afflicted unit, one Medic to a unit; one that is moving, attack-moving,\n * holding, patrolling or casting for the player is never used, nor one that could not cast for the player: in stasis,\n * under Maelstrom, or loaded in a transport or a Bunker. A Medic never walks to reach a unit. Parasite\n * alone, a unit in stasis or invincible, a hallucination (Restoration kills it) and the Medic itself are left alone.\n * Computer players' Medics are left to the computer, which casts Restoration itself.\n *\n * Played in StarCraft: Remastered (2026-11-11): the order written to the Medic (CastRestoration at the unit) is cast,\n * mid-heal too, and the Medic heals on afterwards. How it tells a Medic healing from idle from one the player sent,\n * from `map trace` (2026-11-11): either way the order is MedicHeal, but an attack-move or a patrol waits behind it in\n * the Medic's queue (`queuedOrders` 1 or 2), and the queue of one healing from idle holds nothing the game counts.\n */\nimport { program, nextFrame, isHuman, switchIs, switches, allUnits, stats, units, orders, techs, weapons, P1, P2, P3, P4, P5, P6, P7, P8, type Player, type Unit } from \"trigscript\";\n\nfunction ownerIsHuman(medic: Unit): boolean {\n  const owner = medic.owner;\n  if (owner == P1) return isHuman(P1);\n  if (owner == P2) return isHuman(P2);\n  if (owner == P3) return isHuman(P3);\n  if (owner == P4) return isHuman(P4);\n  if (owner == P5) return isHuman(P5);\n  if (owner == P6) return isHuman(P6);\n  if (owner == P7) return isHuman(P7);\n  if (owner == P8) return isHuman(P8);\n  return false;\n}\n\nfunction ownerHasRestoration(medic: Unit): boolean {\n  const owner = medic.owner;\n  if (owner == P1) return stats(P1).researched[techs.Restoration];\n  if (owner == P2) return stats(P2).researched[techs.Restoration];\n  if (owner == P3) return stats(P3).researched[techs.Restoration];\n  if (owner == P4) return stats(P4).researched[techs.Restoration];\n  if (owner == P5) return stats(P5).researched[techs.Restoration];\n  if (owner == P6) return stats(P6).researched[techs.Restoration];\n  if (owner == P7) return stats(P7).researched[techs.Restoration];\n  if (owner == P8) return stats(P8).researched[techs.Restoration];\n  return false;\n}\n\nfunction playerHasAllied(player: Player, target: Unit): boolean {\n  const owner = target.owner;\n  if (owner == P1) return stats(player).allied[P1];\n  if (owner == P2) return stats(player).allied[P2];\n  if (owner == P3) return stats(player).allied[P3];\n  if (owner == P4) return stats(player).allied[P4];\n  if (owner == P5) return stats(player).allied[P5];\n  if (owner == P6) return stats(player).allied[P6];\n  if (owner == P7) return stats(player).allied[P7];\n  if (owner == P8) return stats(player).allied[P8];\n  return false;\n}\n\nfunction isFriendly(medic: Unit, target: Unit): boolean {\n  const owner = medic.owner;\n  if (target.owner == owner) return true;\n  if (owner == P1) return playerHasAllied(P1, target);\n  if (owner == P2) return playerHasAllied(P2, target);\n  if (owner == P3) return playerHasAllied(P3, target);\n  if (owner == P4) return playerHasAllied(P4, target);\n  if (owner == P5) return playerHasAllied(P5, target);\n  if (owner == P6) return playerHasAllied(P6, target);\n  if (owner == P7) return playerHasAllied(P7, target);\n  if (owner == P8) return playerHasAllied(P8, target);\n  return false;\n}\n\nfunction isIdleOrHealingFromIdle(medic: Unit): boolean {\n  const order = medic.orderId;\n  if (order == orders.Medic) return true;\n  return (order == orders.MedicHeal || order == orders.MedicHealToIdle) && medic.queuedOrders == 0;\n}\n\n/** Whether the Medic could cast for its player now: not in stasis or under Maelstrom, and not loaded in a transport or a Bunker. */\nfunction canCast(medic: Unit): boolean {\n  return medic.stasis == 0 && medic.maelstrom == 0 && !medic.inTransport;\n}\n\nfunction hasRestorableEffect(target: Unit): boolean {\n  return target.lockdown > 0 || target.irradiate > 0 || target.plague > 0 || target.ensnare > 0 || target.maelstrom > 0 || target.acidSpores > 0 || target.opticalFlare;\n}\n\nfunction includes(list: Unit[], unit: Unit): boolean {\n  for (const each of list) if (each == unit) return true;\n  return false;\n}\n\nlet programBuilt = false;\n\n/**\n * Turn auto-restore on: every human player's idle or self-healing Medic casts Restoration on the nearest afflicted\n * unit of its owner's or an ally's within range. `switch`: a switch of the map, by its name;\n * auto-restore runs only while it is set. `keepEnergy`: the energy a Medic keeps after the cast (default 0). Called at\n * the top of a script: it makes a program, and programs are made when the map is built, so a call inside a program is\n * an error. A call after the first adds nothing.\n */\nexport function autoRestore(options: { switch?: keyof typeof switches; keepEnergy?: number } = {}) {\n  if (programBuilt) return;\n  programBuilt = true;\n  const keepEnergy = options.keepEnergy ?? 0;\n  program(async () => {\n    const sentMedics: Unit[] = [];\n    const sentTargets: Unit[] = [];\n    while (true) {\n      const range = stats(weapons.Restoration).range;\n      for (let i = sentMedics.length - 1; i >= 0; i--) {\n        const medic = sentMedics[i], target = sentTargets[i];\n        if (medic.orderId == orders.CastRestoration && medic.orderTarget == target) {\n          // (State 2 is the cast under way, its energy spent: let it land.)\n          if (medic.orderState == 2 || medic.distanceTo(target) <= range) continue;\n          medic.stop();\n        }\n        sentMedics.splice(i, 1);\n        sentTargets.splice(i, 1);\n      }\n      if (options.switch !== undefined && !switchIs(switches[options.switch], \"set\")) {\n        await nextFrame();\n        continue;\n      }\n      const energy = stats(techs.Restoration).energy + keepEnergy;\n      const medics: Unit[] = [];\n      const castAt: Unit[] = [];\n      for (const medic of allUnits({ type: units.TerranMedic })) {\n        if (medic.orderId == orders.CastRestoration) {\n          const target = medic.orderTarget;\n          if (target) castAt.push(target);\n        } else if (isIdleOrHealingFromIdle(medic) && canCast(medic) && medic.energy >= energy && ownerIsHuman(medic) && ownerHasRestoration(medic)) {\n          medics.push(medic);\n        }\n      }\n      if (medics.length > 0) {\n        const pairMedics: Unit[] = [];\n        const pairTargets: Unit[] = [];\n        const pairDistances: number[] = [];\n        for (const target of allUnits({ type: units.Men })) {\n          if (!hasRestorableEffect(target) || target.stasis > 0 || target.hallucinated || target.invincible || includes(castAt, target)) continue;\n          for (const medic of medics) {\n            if (medic == target || !isFriendly(medic, target)) continue;\n            const distance = medic.distanceTo(target);\n            if (distance > range) continue;\n            pairMedics.push(medic);\n            pairTargets.push(target);\n            pairDistances.push(distance);\n          }\n        }\n        while (pairMedics.length > 0) {\n          let nearest = 0;\n          for (let i = 1; i < pairDistances.length; i++) if (pairDistances[i] < pairDistances[nearest]) nearest = i;\n          const medic = pairMedics[nearest], target = pairTargets[nearest];\n          medic.cast(techs.Restoration, target);\n          sentMedics.push(medic);\n          sentTargets.push(target);\n          for (let i = pairMedics.length - 1; i >= 0; i--) {\n            if (pairMedics[i] == medic || pairTargets[i] == target) {\n              pairMedics.splice(i, 1);\n              pairTargets.splice(i, 1);\n              pairDistances.splice(i, 1);\n            }\n          }\n        }\n      }\n      await nextFrame();\n    }\n  });\n}\n",
   "timers": "/**\n * Time in a program: the standard library's \"trigscript/timers\" (TrigScript 4).\n *\n *   import { every, after, Cooldown, Countdown, SECOND } from \"trigscript/timers\";\n *\n *   program(async () => {\n *     const spawner = every(10 * SECOND, (n) => spawnWave(n));   // every ten seconds, the wave's number handed over\n *     after(3 * SECOND, () => print(\"Go!\"));\n *     const shot = new Cooldown(12);\n *     while (true) {\n *       if (keyPressed(P1, \"Space\") && shot.use()) fire();\n *       if (boss.hp <= 0) spawner.cancel();\n *       await nextFrame();\n *     }\n *   });\n *\n *   for await (const b of over(bullets, { per: 50 })) b.x += b.dx;   // fifty a frame, on to the next frame after each fifty\n *\n * Time is counted in frames of the game, 24 a second on Fastest (`SECOND`). `every` and `after` run their function in a\n * task beside the program, so the program goes on at once; the Task they give back stops it (`cancel()`) and says\n * whether it still runs (`running`). Their function is kept for the task, with what it uses of the block it was written\n * in \u2014 written in a loop, each turn's is its own, as JavaScript has it \u2014 and it runs to its end within the frame (it\n * does not wait). Sixteen of one `every` or `after` written once can run at a time. `Cooldown`, `Countdown` and\n * `Stopwatch` read the game's frame counter: no task, nothing to stop.\n */\nimport { game, start, sleep, frames, nextFrame, memory, type Task } from \"trigscript\";\n\n/** Frames a second of game time on Fastest, the speed a map is played at. */\nexport const SECOND = 24;\n\n/** The frames of game time since the game began. */\nexport function now(): number {\n  return memory.game.frame;\n}\n\nconst repeating = game(async (period: number, fn: (count: number) => void, times: number) => {\n  let count = 0;\n  while (times <= 0 || count < times) {\n    await sleep(frames(period < 1 ? 1 : period));\n    count++;\n    fn(count);\n  }\n});\n\nconst later = game(async (delay: number, fn: () => void) => {\n  await sleep(frames(delay < 1 ? 1 : delay));\n  fn();\n});\n\n/**\n * Run `fn` every `period` frames, from `period` frames from now: forever, or `times` times. It is handed how many times\n * it has run, 1 the first time.\n * @param period Frames between one run and the next (24 a second).\n * @param fn What to run; it runs to its end within the frame.\n * @param times How many times, or 0 (the default) for as long as the game lasts.\n * @returns The task: `cancel()` stops it.\n */\nexport const every = game((period: number, fn: (count: number) => void, times: number = 0): Task => start(repeating(period, fn, times)));\n\n/**\n * Run `fn` once, `delay` frames from now.\n * @param delay Frames from now (24 a second).\n * @param fn What to run; it runs to its end within the frame.\n * @returns The task: `cancel()` before then and it never runs.\n */\nexport const after = game((delay: number, fn: () => void): Task => start(later(delay, fn)));\n\n/**\n * The elements of `list`, `per` of them a frame: a loop spread over frames, for work that need not be done in one \u2014\n * a thousand bullets moved, a map's cells looked at. What a frame costs stays what `per` turns cost.\n *\n *   for await (const b of over(bullets, { per: 50 })) b.x += b.dx;\n *\n * It reads the list's length as it goes, as `for\u2026of` does: what is pushed meanwhile is reached too, and an element\n * removed before it is reached moves the rest up, so one is passed over, as with an index. Each element is the list's\n * own: what is written to it stays. The loop goes on to the next frame only between elements, never after the last.\n * @param list The array to walk.\n * @param options `per`: how many elements a frame (1 at least).\n */\nexport async function* over<T>(list: T[], options: { per: number }) {\n  const per = options.per < 1 ? 1 : options.per;\n  let n = 0;\n  for (let i = 0; i < list.length; i++) {\n    yield list[i];\n    n++;\n    if (n >= per && i + 1 < list.length) {\n      n = 0;\n      await nextFrame();\n    }\n  }\n}\n\n/**\n * 0, 1, \u2026 `count` \u2212 1, `per` of them a frame: `over` for a count rather than an array.\n *\n *   for await (const y of spread(96, { per: 8 })) drawRow(y);   // twelve frames for 96 rows\n * @param count How many numbers, from 0.\n * @param options `per`: how many a frame (1 at least).\n */\nexport async function* spread(count: number, options: { per: number }) {\n  const per = options.per < 1 ? 1 : options.per;\n  let n = 0;\n  for (let i = 0; i < count; i++) {\n    yield i;\n    n++;\n    if (n >= per && i + 1 < count) {\n      n = 0;\n      await nextFrame();\n    }\n  }\n}\n\n/**\n * Something that can be done once every so many frames: a weapon's reload, a spell's cooldown.\n *\n *   const blink = new Cooldown(5 * SECOND);\n *   if (keyPressed(P1, \"B\") && blink.use()) teleport();\n */\nexport class Cooldown {\n  period: number;\n  until = 0;\n\n  /** Ready at once, then once every `period` frames. */\n  constructor(period: number) {\n    this.period = period;\n  }\n\n  /** Whether it is ready now. */\n  ready(): boolean {\n    return now() >= this.until;\n  }\n\n  /** If it is ready, use it \u2014 it is ready again `period` frames from now \u2014 and say true; else false. */\n  use(): boolean {\n    if (now() < this.until) return false;\n    this.until = now() + this.period;\n    return true;\n  }\n\n  /** Frames until it is ready again: 0 when it is. */\n  left(): number {\n    return this.until > now() ? this.until - now() : 0;\n  }\n\n  /** Ready again at once. */\n  reset() {\n    this.until = 0;\n  }\n}\n\n/**\n * A length of time that runs down while the game runs: a round's clock, a bomb's fuse.\n *\n *   const round = new Countdown(90 * SECOND);\n *   ui.lines(P1, () => <line>{clock(round.left())}</line>);\n *   await until(() => round.done());\n */\nexport class Countdown {\n  end = 0;\n\n  /** Running, done `length` frames from now (0: done already). */\n  constructor(length: number = 0) {\n    this.end = now() + length;\n  }\n\n  /** Start again, done `length` frames from now. */\n  restart(length: number) {\n    this.end = now() + length;\n  }\n\n  /** Frames left: 0 once it is done. */\n  left(): number {\n    return this.end > now() ? this.end - now() : 0;\n  }\n\n  /** Whether it has run out. */\n  done(): boolean {\n    return now() >= this.end;\n  }\n\n  /** More time, or less (a number below zero). */\n  add(frames: number) {\n    this.end += frames;\n  }\n}\n\n/** How long since it was made, or last reset: a lap's time, a survival score. */\nexport class Stopwatch {\n  from = 0;\n\n  constructor() {\n    this.from = now();\n  }\n\n  /** Frames since it started. */\n  elapsed(): number {\n    return now() - this.from;\n  }\n\n  /** From 0 again. */\n  reset() {\n    this.from = now();\n  }\n}\n",
   "ui": '/**\n * A kit for the game\'s text lines: the standard library\'s "trigscript/ui" (TrigScript 4).\n *\n *   import { Meter, Panel, MenuList, DialogBox, choose, say, clock } from "trigscript/ui";\n *\n *   const ITEMS = ["Marine (50)", "Medic (75)", "Leave"];\n *   const shop = { selected: 0, open: false };\n *   const talk = { speaker: "", text: "", open: false };\n *\n *   program(async () => {\n *     ui.lines(P1, () => (\n *       <>\n *         <Panel title={`Wave ${wave}  ${clock(elapsed)}`}>\n *           <Meter label="Base" value={baseHp} max={1500} />\n *         </Panel>\n *         {shop.open && <MenuList items={ITEMS} selected={shop.selected} />}\n *         <DialogBox box={talk} />\n *       </>\n *     ));\n *     await say(P1, talk, "Raynor", "Hold the bridge until dawn.");\n *     const pick = await choose(P1, ITEMS.length, shop);\n *   });\n *\n * The text lines are one player\'s: a view is shown to that player only, rebuilt when what it reads changes (a function\n * it calls included) and shown again once a second as it was, so a menu, a dialog and a meter cost nothing while nothing\n * changes. Give a player one `ui.lines` and\n * put everything in it, as the example does: the components are pieces of one view, and the state they show is a\n * record of yours (`shop`, `talk`) that the functions here change.\n *\n * What the text lines can show, played in StarCraft: Remastered (the UI spike, 2026-10-16): eleven lines; colour codes\n * take no width; \u25A0 \u25A1 \u25CF are one width; after grey on a line every later colour code is ignored, so grey goes last.\n */\nimport { keyPressed, nextFrame, sleep, frames, game, textColors, type Player, type TextColor } from "trigscript";\n\n/** Frames a second of game time on Fastest, the speed a map is played at. */\nconst PER_SECOND = 24;\n\n/** "1:05": frames of game time as minutes and seconds (24 frames a second, on Fastest). */\nexport function clock(frames: number): string {\n  const seconds = Math.floor(frames / PER_SECOND);\n  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;\n}\n\n/** "12,345": a whole number with its thousands marked. */\nexport function thousands(n: number): string {\n  let rest = n < 0 ? -n : n;\n  let out = "";\n  while (rest >= 1000) {\n    out = `,${String(rest % 1000).padStart(3, "0")}${out}`;\n    rest = Math.floor(rest / 1000);\n  }\n  return `${n < 0 ? "-" : ""}${rest}${out}`;\n}\n\n/**\n * A labelled bar on a line of its own \u2014 "Base \u25A0\u25A0\u25A0\u25A0\u25A0\u25A0\u25A1\u25A1\u25A1\u25A1 900/1500" \u2014 green above half, yellow above a quarter, red below.\n * @param label What the bar is of.\n * @param value How much there is.\n * @param max How much there can be.\n * @param width How many squares the bar is (10 unless it says).\n */\nexport function Meter({ label, value, max, width }: { label: string; value: number; max: number; width?: number }) {\n  return (\n    <line>\n      {label} <bar value={value} max={max} width={width ?? 10} color={value * 2 > max ? textColors.green : value * 4 > max ? textColors.yellow : textColors.red} /> {value}/{max}\n    </line>\n  );\n}\n\n/**\n * A title over what is inside it: "-- Wave 3 --" in its colour (yellow unless it says), then the lines inside.\n * @param title The title.\n * @param color The title\'s colour.\n */\nexport function Panel({ title, children, color }: { title: string; children?: Children; color?: TextColor }) {\n  return (\n    <>\n      <line color={color ?? "yellow"}>-- {title} --</line>\n      <line>{children}</line>\n    </>\n  );\n}\n\n/**\n * A menu\'s lines: each item on a line of its own, the one at `selected` marked "> " and in its colour (cyan unless it\n * says). `items` is a list the script has, or an array of texts of the program.\n */\nexport function MenuList({ items, selected, color }: { items: readonly string[]; selected: number; color?: TextColor }) {\n  return (\n    <>\n      {items.map((item, i) => (\n        <line color={i === selected ? (color ?? "cyan") : "white"}>\n          {i === selected ? "> " : "  "}\n          {item}\n        </line>\n      ))}\n    </>\n  );\n}\n\n/**\n * Let a player choose one of `count` things: the menu opens (`menu.open`), W and S (or Up and Down) move\n * `menu.selected` (round from the last to the first), and Space chooses \u2014 the place chosen, once it is. (Not Enter:\n * in a game of several players Enter opens the chat.) Show it with `MenuList`, in the\n * player\'s `ui.lines`: `{shop.open && <MenuList items={ITEMS} selected={shop.selected} />}`.\n * @param player Who chooses: P1 \u2026 P8, known when the script is built.\n * @param count How many things there are to choose from.\n * @param menu The record a view shows: which is marked, and whether the menu is open.\n */\nexport const choose = game(async (player: Player, count: number, menu: { selected: number; open: boolean }): Promise<number> => {\n  menu.open = true;\n  while (true) {\n    if (keyPressed(player, "W") || keyPressed(player, "Up")) menu.selected = (menu.selected + count - 1) % count;\n    if (keyPressed(player, "S") || keyPressed(player, "Down")) menu.selected = (menu.selected + 1) % count;\n    if (keyPressed(player, "Space")) break;\n    await nextFrame();\n  }\n  menu.open = false;\n  return menu.selected;\n});\n\n/**\n * A text put into `into.text` a character at a time, one every `every` frames (2 unless it says): a view that shows\n * `into.text` shows it being typed. Done when the whole text is there.\n */\nexport const typewriter = game(async (into: { text: string }, text: string, every: number = 2) => {\n  let n = 0;\n  while (n < text.length) {\n    n++;\n    into.text = text.slice(0, n);\n    await sleep(frames(every));\n  }\n});\n\n/**\n * Someone says something to a player: the dialog opens (`box.open`), the speaker\'s name and the words typed in, and it\n * closes when the player presses Space. Show it with `DialogBox`.\n * @param player Who reads it: P1 \u2026 P8, known when the script is built.\n * @param box The record a view shows.\n * @param speaker Who speaks.\n * @param text What they say.\n */\nexport const say = game(async (player: Player, box: { speaker: string; text: string; open: boolean }, speaker: string, text: string) => {\n  box.open = true;\n  box.speaker = speaker;\n  box.text = "";\n  await typewriter(box, text);\n  while (!keyPressed(player, "Space")) await nextFrame();\n  box.open = false;\n});\n\n/** A dialog\'s lines while it is open: the speaker in yellow, the words, and what to press (Space). Nothing while it is closed. */\nexport function DialogBox({ box }: { box: { speaker: string; text: string; open: boolean } }) {\n  return box.open ? (\n    <>\n      <line color="yellow">{box.speaker}</line>\n      <line>{box.text}</line>\n      <line color="grey">(Space)</line>\n    </>\n  ) : null;\n}\n\n/** A line at the end of a log that keeps the last `keep` (6 unless it says), the oldest taken off the front. */\nexport const log = game((lines: string[], text: string, keep: number = 6) => {\n  lines.push(text);\n  while (lines.length > keep) lines.shift();\n});\n\n/** A log\'s lines, oldest first, each in its colour (white unless it says). */\nexport function LogLines({ lines, color }: { lines: readonly string[]; color?: TextColor }) {\n  return <>{lines.map((text) => <line color={color ?? "white"}>{text}</line>)}</>;\n}\n',
-  "workers": "/**\n * Workers that go to work: the standard library's \"trigscript/workers\" (TrigScript 4).\n *\n *   import { autoMining } from \"trigscript/workers\";\n *\n *   autoMining();   // at the top of the script, once: on for the whole game\n *\n * With auto-mining on, a human player's new SCV, Probe or Drone whose producer's rally point is on a mineral patch\n * starts mining that patch, instead of walking there and standing. One rallied to the player's own finished gas\n * building (Refinery, Extractor, Assimilator) starts gathering gas from it. Anywhere else \u2014 the ground, a bare geyser,\n * another player's gas building, a patch mined out \u2014 it walks to the rally point as it always does. A worker rallied to,\n * or right-clicked on, the player's own gas building still being built waits there, and starts gathering when the\n * building finishes, unless the player has given it another order since or stopped it on the way. Computer players'\n * workers and those a trigger makes (Create Unit) are left alone, and a busy patch or gas building is the game's to\n * sort out, as when the player right-clicks it.\n *\n * Played in StarCraft: Remastered (2026-11-07 and 2026-11-08): SCVs, Probes and Drones rallied to minerals and to gas\n * all went to work. How it sees a new worker, from `map trace` (2026-11-07): an SCV comes out of training with its\n * order changing from Nothing, and a Drone from ZergBirth, on the frame the rally is applied (a Probe was not traced;\n * in play it went to work as an SCV does). A rally on a patch gives the worker Move to the patch's exact centre with no target; one on a building gives\n * Follow with the building as the target. `gather()` then gives the order a right-click would: MoveToMinerals or\n * MoveToGas.\n *\n * A gas building still being built, played in StarCraft: Remastered (2026-11-27, a Refinery, an Extractor and an\n * Assimilator; SCVs, Probes and Drones, rallied and right-clicked): the worker follows the building, and once within\n * 96 pixels of it the game ends the order and the worker stands (Guard, then PlayerGuard). An Assimilator's build time\n * reaches 0 while it is still warping in (IncompleteWarping), and a worker sent to gather then gives up.\n *\n * A worker right-clicked from beside the building, measured in the lifted 1.16.1 game (2026-12-01) after a play in\n * Remastered the same day in which the Probe that had placed an Assimilator never started: within 96 pixels the game\n * ends Follow the first time it runs the order, and when the worker's order timer is 0 or 1 at the click that is\n * within one frame, between two looks of the program. The program then reads PlayerGuard, Guard, PlayerGuard and no\n * Follow. The Probe that had just placed an Assimilator missed on 15 of 46 click frames, an SCV 5 pixels from a\n * Refinery on 4 of 21, a Drone on 5 of 21, and a Probe 236 pixels away on none. What tells such a worker from one\n * that only stands there is the unit its movement was last aimed at (`moveTarget`): on the look that reads Guard it\n * is the building for a worker sent at it, whether Follow was read or not, and nothing for the worker that placed\n * the building and was not clicked back, for one right-clicked onto the ground beside it and for one stopped (35\n * runs). It is kept until the worker's next command, except that an SCV beside a Refinery is pushed aside by the SCV\n * building it and loses it 3 to 12 looks later, so it says who was sent and the distance still says who is waiting.\n * A worker clicked on the frame it comes to a stand from a walk reads Move, Guard, Guard, PlayerGuard: its Follow ran\n * between the two looks that read Guard, the first with no unit for its movement and the second with the building, so\n * the order is asked again as it becomes PlayerGuard (an SCV walked to a geyser's side and clicked 38 frames after\n * the Refinery appeared, of 16 click frames tried).\n *\n * `moveTarget` played in StarCraft: Remastered (2026-12-02, the gas-wait probe map, nobody in slot 1): it reads there\n * what 1.16.1 reads, the building after a right-click onto it and nothing for the worker that placed it, one walked\n * beside it or one right-clicked onto the ground. The Probe that placed an Assimilator and was right-clicked straight\n * back, a second Probe beside it, three SCVs and three Drones all started when their building finished; none of the\n * workers that were not sent at it did.\n *\n * It is one program for the whole map, with no owner, so it runs whichever players are in the game.\n */\nimport { program, on, nextFrame, isHuman, allUnits, units, orders, P1, P2, P3, P4, P5, P6, P7, P8, type Order, type Unit } from \"trigscript\";\n\nfunction ownerIsHuman(worker: Unit): boolean {\n  const owner = worker.owner;\n  if (owner == P1) {\n    return isHuman(P1);\n  }\n  if (owner == P2) {\n    return isHuman(P2);\n  }\n  if (owner == P3) {\n    return isHuman(P3);\n  }\n  if (owner == P4) {\n    return isHuman(P4);\n  }\n  if (owner == P5) {\n    return isHuman(P5);\n  }\n  if (owner == P6) {\n    return isHuman(P6);\n  }\n  if (owner == P7) {\n    return isHuman(P7);\n  }\n  if (owner == P8) {\n    return isHuman(P8);\n  }\n  return false;\n}\n\nfunction isWorker(unit: Unit): boolean {\n  return unit.type == units.TerranSCV || unit.type == units.ProtossProbe || unit.type == units.ZergDrone;\n}\n\nfunction isGasBuilding(unit: Unit): boolean {\n  return unit.type == units.TerranRefinery || unit.type == units.ProtossAssimilator || unit.type == units.ZergExtractor;\n}\n\n// A Protoss building's build time reaches 0 while it is still warping in, and a worker sent to it then gives up.\nfunction isFinished(building: Unit): boolean {\n  return building.buildTime == 0 && building.orderId != orders.IncompleteWarping;\n}\n\nfunction isUnfinishedGasBuildingOf(worker: Unit, gasBuilding: Unit): boolean {\n  return isGasBuilding(gasBuilding) && gasBuilding.owner == worker.owner && !isFinished(gasBuilding);\n}\n\n// How far from the building a worker that stands is still taken to be waiting for it. The game ends Follow within 96\n// pixels of a building; the rest is room for the workers beside it to push it about.\nconst WAITING_REACH = 128;\n\n// A worker that reaches the building it follows stands: Follow, then Guard, then PlayerGuard. One the player stops on\n// the way stands too, with nothing else to tell the two apart, so a worker standing farther off is not waiting. (The\n// unit its movement was aimed at does not serve here: a worker pushed aside while it waits loses it.)\nfunction isWaitingAt(worker: Unit, gasBuilding: Unit): boolean {\n  const order = worker.orderId;\n  if (order == orders.Follow) {\n    return worker.orderTarget == gasBuilding;\n  }\n  if (order == orders.Guard || order == orders.PlayerGuard) {\n    return worker.distanceTo(gasBuilding) <= WAITING_REACH;\n  }\n  return false;\n}\n\n// The unit a worker was sent at, read as its order changes. On its way it follows that unit. Sent from beside the\n// unit, its Follow ends before the program looks, and the first order read is Guard: the order's target is gone by\n// then, and the unit its movement was aimed at is still there. Sent on the very frame it comes to a stand, it reads\n// Guard before the click and Guard after it, which is no change of order, and PlayerGuard is the first change heard.\nfunction unitSentAt(worker: Unit, order: Order): Unit | null {\n  if (order == orders.Follow) {\n    return worker.orderTarget;\n  }\n  if (order == orders.Guard || order == orders.PlayerGuard) {\n    return worker.moveTarget;\n  }\n  return null;\n}\n\nfunction gatherFromRally(worker: Unit) {\n  if (!ownerIsHuman(worker)) {\n    return;\n  }\n\n  if (worker.orderId == orders.Follow) {\n    const gasBuilding = worker.orderTarget;\n    if (gasBuilding) {\n      const isOwnFinishedGasBuilding = isGasBuilding(gasBuilding) && gasBuilding.owner == worker.owner && isFinished(gasBuilding);\n      if (isOwnFinishedGasBuilding) {\n        worker.gather(gasBuilding);\n      }\n    }\n    return;\n  }\n\n  if (worker.orderId != orders.Move || worker.hasTarget) {\n    return;\n  }\n\n  const x = worker.orderTargetX;\n  const y = worker.orderTargetY;\n\n  for (const patch of allUnits({ type: units.MineralFieldType1 })) {\n    if (patch.x == x && patch.y == y) {\n      worker.gather(patch);\n      return;\n    }\n  }\n  for (const patch of allUnits({ type: units.MineralFieldType2 })) {\n    if (patch.x == x && patch.y == y) {\n      worker.gather(patch);\n      return;\n    }\n  }\n  for (const patch of allUnits({ type: units.MineralFieldType3 })) {\n    if (patch.x == x && patch.y == y) {\n      worker.gather(patch);\n      return;\n    }\n  }\n}\n\nlet programBuilt = false;\n\n/**\n * Turn auto-mining on for the whole game: every human player's new SCV, Probe or Drone rallied to a mineral patch or\n * the player's own finished gas building starts gathering from it, and one sent to the player's own gas building still\n * being built starts when it finishes. Called at the top of a script: it makes a program,\n * and programs are made when the map is built, so a call inside a program is an error. A call after the first adds\n * nothing.\n */\nexport function autoMining() {\n  if (programBuilt) {\n    return;\n  }\n  programBuilt = true;\n\n  program(async () => {\n    const waitingWorkers: Unit[] = [];\n    const awaitedGasBuildings: Unit[] = [];\n\n    on.order((unit, currentOrder, previousOrder) => {\n      const isSentOrStands = currentOrder == orders.Follow || currentOrder == orders.Guard || currentOrder == orders.PlayerGuard;\n      if (isSentOrStands && isWorker(unit)) {\n        const sentAt = unitSentAt(unit, currentOrder);\n        if (sentAt) {\n          if (isUnfinishedGasBuildingOf(unit, sentAt) && ownerIsHuman(unit)) {\n            // A worker heard in Follow is heard again as it comes to a stand, in Guard and then in PlayerGuard: one\n            // entry for a worker and a building.\n            let isListed = false;\n            for (let i = 0; i < waitingWorkers.length; i++) {\n              if (waitingWorkers[i] == unit && awaitedGasBuildings[i] == sentAt) {\n                isListed = true;\n              }\n            }\n            if (!isListed) {\n              waitingWorkers.push(unit);\n              awaitedGasBuildings.push(sentAt);\n            }\n          }\n        }\n      }\n\n      if (unit.type == units.ZergDrone) {\n        if (previousOrder == orders.ZergBirth) {\n          gatherFromRally(unit);\n        }\n      } else if (previousOrder == orders.Nothing) {\n        const isScvOrProbe = unit.type == units.TerranSCV || unit.type == units.ProtossProbe;\n        if (isScvOrProbe) {\n          gatherFromRally(unit);\n        }\n      }\n    });\n\n    while (true) {\n      for (let i = waitingWorkers.length - 1; i >= 0; i--) {\n        const worker = waitingWorkers[i];\n        const gasBuilding = awaitedGasBuildings[i];\n\n        // A kept unit that has died reads as nothing, whatever took its place since: a worker with no order is not\n        // waiting, and a building of no type is not a gas building. Either ends the wait.\n        if (isWaitingAt(worker, gasBuilding) && isGasBuilding(gasBuilding)) {\n          if (!isFinished(gasBuilding)) {\n            continue;\n          }\n          worker.gather(gasBuilding);\n        }\n\n        waitingWorkers.splice(i, 1);\n        awaitedGasBuildings.splice(i, 1);\n      }\n      await nextFrame();\n    }\n  });\n}\n"
+  "workers": `/**
+ * Workers that go to work: the standard library's "trigscript/workers" (TrigScript 4).
+ *
+ *   import { autoMining } from "trigscript/workers";
+ *
+ *   autoMining();   // at the top of the script, once: on for the whole game
+ *
+ *   import { markIdleWorkers } from "trigscript/workers";
+ *
+ *   markIdleWorkers();   // likewise: a pulsing light above every idle worker of a human player
+ *
+ * With auto-mining on, a human player's new SCV, Probe or Drone whose producer's rally point is on a mineral patch
+ * starts mining that patch, instead of walking there and standing. One rallied to the player's own finished gas
+ * building (Refinery, Extractor, Assimilator) starts gathering gas from it. Anywhere else \u2014 the ground, a bare geyser,
+ * another player's gas building, a patch mined out \u2014 it walks to the rally point as it always does. A worker rallied to,
+ * or right-clicked on, the player's own gas building still being built waits there, and starts gathering when the
+ * building finishes, unless the player has given it another order since or stopped it on the way. Computer players'
+ * workers and those a trigger makes (Create Unit) are left alone, and a busy patch or gas building is the game's to
+ * sort out, as when the player right-clicks it.
+ *
+ * Played in StarCraft: Remastered (2026-11-07 and 2026-11-08): SCVs, Probes and Drones rallied to minerals and to gas
+ * all went to work. How it sees a new worker, from \`map trace\` (2026-11-07): an SCV comes out of training with its
+ * order changing from Nothing, and a Drone from ZergBirth, on the frame the rally is applied (a Probe was not traced;
+ * in play it went to work as an SCV does). A rally on a patch gives the worker Move to the patch's exact centre with no target; one on a building gives
+ * Follow with the building as the target. \`gather()\` then gives the order a right-click would: MoveToMinerals or
+ * MoveToGas.
+ *
+ * A gas building still being built, played in StarCraft: Remastered (2026-11-27, a Refinery, an Extractor and an
+ * Assimilator; SCVs, Probes and Drones, rallied and right-clicked): the worker follows the building, and once within
+ * 96 pixels of it the game ends the order and the worker stands (Guard, then PlayerGuard). An Assimilator's build time
+ * reaches 0 while it is still warping in (IncompleteWarping), and a worker sent to gather then gives up.
+ *
+ * A worker right-clicked from beside the building, measured in the lifted 1.16.1 game (2026-12-01) after a play in
+ * Remastered the same day in which the Probe that had placed an Assimilator never started: within 96 pixels the game
+ * ends Follow the first time it runs the order, and when the worker's order timer is 0 or 1 at the click that is
+ * within one frame, between two looks of the program. The program then reads PlayerGuard, Guard, PlayerGuard and no
+ * Follow. The Probe that had just placed an Assimilator missed on 15 of 46 click frames, an SCV 5 pixels from a
+ * Refinery on 4 of 21, a Drone on 5 of 21, and a Probe 236 pixels away on none. What tells such a worker from one
+ * that only stands there is the unit its movement was last aimed at (\`moveTarget\`): on the look that reads Guard it
+ * is the building for a worker sent at it, whether Follow was read or not, and nothing for the worker that placed
+ * the building and was not clicked back, for one right-clicked onto the ground beside it and for one stopped (35
+ * runs). It is kept until the worker's next command, except that an SCV beside a Refinery is pushed aside by the SCV
+ * building it and loses it 3 to 12 looks later, so it says who was sent and the distance still says who is waiting.
+ * A worker clicked on the frame it comes to a stand from a walk reads Move, Guard, Guard, PlayerGuard: its Follow ran
+ * between the two looks that read Guard, the first with no unit for its movement and the second with the building, so
+ * the order is asked again as it becomes PlayerGuard (an SCV walked to a geyser's side and clicked 38 frames after
+ * the Refinery appeared, of 16 click frames tried).
+ *
+ * \`moveTarget\` played in StarCraft: Remastered (2026-12-02, the gas-wait probe map, nobody in slot 1): it reads there
+ * what 1.16.1 reads, the building after a right-click onto it and nothing for the worker that placed it, one walked
+ * beside it or one right-clicked onto the ground. The Probe that placed an Assimilator and was right-clicked straight
+ * back, a second Probe beside it, three SCVs and three Drones all started when their building finished; none of the
+ * workers that were not sent at it did.
+ *
+ * It is one program for the whole map, with no owner, so it runs whichever players are in the game.
+ */
+import { program, on, nextFrame, sleep, frames, isHuman, allUnits, units, orders, stats, memory, deaths, setDeaths, centerLocation, reserveLocation, createUnit, P1, P2, P3, P4, P5, P6, P7, P8, type Location, type Order, type Player, type Unit, type UnitType } from "trigscript";
+
+function ownerIsHuman(worker: Unit): boolean {
+  const owner = worker.owner;
+  if (owner == P1) {
+    return isHuman(P1);
+  }
+  if (owner == P2) {
+    return isHuman(P2);
+  }
+  if (owner == P3) {
+    return isHuman(P3);
+  }
+  if (owner == P4) {
+    return isHuman(P4);
+  }
+  if (owner == P5) {
+    return isHuman(P5);
+  }
+  if (owner == P6) {
+    return isHuman(P6);
+  }
+  if (owner == P7) {
+    return isHuman(P7);
+  }
+  if (owner == P8) {
+    return isHuman(P8);
+  }
+  return false;
+}
+
+function isWorker(unit: Unit): boolean {
+  return unit.type == units.TerranSCV || unit.type == units.ProtossProbe || unit.type == units.ZergDrone;
+}
+
+function isGasBuilding(unit: Unit): boolean {
+  return unit.type == units.TerranRefinery || unit.type == units.ProtossAssimilator || unit.type == units.ZergExtractor;
+}
+
+// A Protoss building's build time reaches 0 while it is still warping in, and a worker sent to it then gives up.
+function isFinished(building: Unit): boolean {
+  return building.buildTime == 0 && building.orderId != orders.IncompleteWarping;
+}
+
+function isUnfinishedGasBuildingOf(worker: Unit, gasBuilding: Unit): boolean {
+  return isGasBuilding(gasBuilding) && gasBuilding.owner == worker.owner && !isFinished(gasBuilding);
+}
+
+// How far from the building a worker that stands is still taken to be waiting for it. The game ends Follow within 96
+// pixels of a building; the rest is room for the workers beside it to push it about.
+const WAITING_REACH = 128;
+
+// A worker that reaches the building it follows stands: Follow, then Guard, then PlayerGuard. One the player stops on
+// the way stands too, with nothing else to tell the two apart, so a worker standing farther off is not waiting. (The
+// unit its movement was aimed at does not serve here: a worker pushed aside while it waits loses it.)
+function isWaitingAt(worker: Unit, gasBuilding: Unit): boolean {
+  const order = worker.orderId;
+  if (order == orders.Follow) {
+    return worker.orderTarget == gasBuilding;
+  }
+  if (order == orders.Guard || order == orders.PlayerGuard) {
+    return worker.distanceTo(gasBuilding) <= WAITING_REACH;
+  }
+  return false;
+}
+
+// The unit a worker was sent at, read as its order changes. On its way it follows that unit. Sent from beside the
+// unit, its Follow ends before the program looks, and the first order read is Guard: the order's target is gone by
+// then, and the unit its movement was aimed at is still there. Sent on the very frame it comes to a stand, it reads
+// Guard before the click and Guard after it, which is no change of order, and PlayerGuard is the first change heard.
+function unitSentAt(worker: Unit, order: Order): Unit | null {
+  if (order == orders.Follow) {
+    return worker.orderTarget;
+  }
+  if (order == orders.Guard || order == orders.PlayerGuard) {
+    return worker.moveTarget;
+  }
+  return null;
+}
+
+function gatherFromRally(worker: Unit) {
+  if (!ownerIsHuman(worker)) {
+    return;
+  }
+
+  if (worker.orderId == orders.Follow) {
+    const gasBuilding = worker.orderTarget;
+    if (gasBuilding) {
+      const isOwnFinishedGasBuilding = isGasBuilding(gasBuilding) && gasBuilding.owner == worker.owner && isFinished(gasBuilding);
+      if (isOwnFinishedGasBuilding) {
+        worker.gather(gasBuilding);
+      }
+    }
+    return;
+  }
+
+  if (worker.orderId != orders.Move || worker.hasTarget) {
+    return;
+  }
+
+  const x = worker.orderTargetX;
+  const y = worker.orderTargetY;
+
+  for (const patch of allUnits({ type: units.MineralFieldType1 })) {
+    if (patch.x == x && patch.y == y) {
+      worker.gather(patch);
+      return;
+    }
+  }
+  for (const patch of allUnits({ type: units.MineralFieldType2 })) {
+    if (patch.x == x && patch.y == y) {
+      worker.gather(patch);
+      return;
+    }
+  }
+  for (const patch of allUnits({ type: units.MineralFieldType3 })) {
+    if (patch.x == x && patch.y == y) {
+      worker.gather(patch);
+      return;
+    }
+  }
+}
+
+let programBuilt = false;
+
+/**
+ * Turn auto-mining on for the whole game: every human player's new SCV, Probe or Drone rallied to a mineral patch or
+ * the player's own finished gas building starts gathering from it, and one sent to the player's own gas building still
+ * being built starts when it finishes. Called at the top of a script: it makes a program,
+ * and programs are made when the map is built, so a call inside a program is an error. A call after the first adds
+ * nothing.
+ */
+export function autoMining() {
+  if (programBuilt) {
+    return;
+  }
+  programBuilt = true;
+
+  program(async () => {
+    const waitingWorkers: Unit[] = [];
+    const awaitedGasBuildings: Unit[] = [];
+
+    on.order((unit, currentOrder, previousOrder) => {
+      const isSentOrStands = currentOrder == orders.Follow || currentOrder == orders.Guard || currentOrder == orders.PlayerGuard;
+      if (isSentOrStands && isWorker(unit)) {
+        const sentAt = unitSentAt(unit, currentOrder);
+        if (sentAt) {
+          if (isUnfinishedGasBuildingOf(unit, sentAt) && ownerIsHuman(unit)) {
+            // A worker heard in Follow is heard again as it comes to a stand, in Guard and then in PlayerGuard: one
+            // entry for a worker and a building.
+            let isListed = false;
+            for (let i = 0; i < waitingWorkers.length; i++) {
+              if (waitingWorkers[i] == unit && awaitedGasBuildings[i] == sentAt) {
+                isListed = true;
+              }
+            }
+            if (!isListed) {
+              waitingWorkers.push(unit);
+              awaitedGasBuildings.push(sentAt);
+            }
+          }
+        }
+      }
+
+      if (unit.type == units.ZergDrone) {
+        if (previousOrder == orders.ZergBirth) {
+          gatherFromRally(unit);
+        }
+      } else if (previousOrder == orders.Nothing) {
+        const isScvOrProbe = unit.type == units.TerranSCV || unit.type == units.ProtossProbe;
+        if (isScvOrProbe) {
+          gatherFromRally(unit);
+        }
+      }
+    });
+
+    while (true) {
+      for (let i = waitingWorkers.length - 1; i >= 0; i--) {
+        const worker = waitingWorkers[i];
+        const gasBuilding = awaitedGasBuildings[i];
+
+        // A kept unit that has died reads as nothing, whatever took its place since: a worker with no order is not
+        // waiting, and a building of no type is not a gas building. Either ends the wait.
+        if (isWaitingAt(worker, gasBuilding) && isGasBuilding(gasBuilding)) {
+          if (!isFinished(gasBuilding)) {
+            continue;
+          }
+          worker.gather(gasBuilding);
+        }
+
+        waitingWorkers.splice(i, 1);
+        awaitedGasBuildings.splice(i, 1);
+      }
+      await nextFrame();
+    }
+  });
+}
+
+const OWNERS = [P1, P2, P3, P4, P5, P6, P7, P8];
+
+function isIdle(worker: Unit): boolean {
+  return (worker.orderId == orders.PlayerGuard || worker.orderId == orders.Guard) && !worker.inTransport;
+}
+
+// The game's tables the marker needs changed for the length of a pass, a dword each. (A sight range and hit points are
+// fields of stats().)
+const EDITOR_FLAGS = 0x661558; // units.dat: the StarEdit availability of unit 32, and in the high half of 33, the Scanner Sweep
+const SPRITE_IMAGE = 0x666458; // sprites.dat: the image of sprite 380, and in the high half of 381
+const UNITS_IN_USE = 0x6283f0; // how many of the game's 1,700 units are on the map
+const FLARE_SCRIPTS = [0x66fb88, 0x66fb8c, 0x66fb90]; // images.dat: the iscripts of images 976, 977 and 978
+
+// A dword of the game's memory is a player's deaths of unit 0, counted from the deaths table on.
+const NO_TYPE = 0 as UnitType;
+const cell = (address: number) => ((address - 0x58a364) / 4) as Player;
+
+/**
+ * One pass: a marker above every idle worker, an Optical Flare's hit graphic: \`size\` 0 small, 1 medium, 2 large.
+ *
+ * The game makes sprite 380 where a Scanner Sweep is created, and the sprite lives on without the unit. So a scanner is
+ * created above each worker and removed at once, and while they are created sprite 380 has the flare's image (976 small,
+ * 977 medium, 978 large) and that image iscript 250 (\`playfram 0; wait 2; end\`), so a marker is gone 2 frames later.
+ *
+ * Every value changed is read first and put back before the pass ends, so the tables are the map's own, or a mod's,
+ * whenever the game itself runs. Measured in the lifted 1.16.1 game (2026-12-25):
+ *
+ * - A scanner made over a flyer, over another scanner or at the map's top edge is put beside the spot (its sprite is
+ *   not), so ours are told by their hit points, one more than a real scan can have, and not by where they are.
+ * - A scanner lights the map as it is created, when its sight here is 0, and again on the frame in 100 in which the
+ *   game works out sight. It is removed by its order, so it is still there in the frame after the pass: no pass comes
+ *   just before such a frame (markIdleWorkers()).
+ */
+function drawMarkers(spot: Location, size: number) {
+  let isPatched = false;
+  let editorFlags = 0;
+  let spriteImage = 0;
+  const flareScripts = [0, 0, 0];
+  let sight = 0;
+  let maxHp = 0;
+
+  for (const worker of allUnits()) {
+    if (!isWorker(worker) || !isIdle(worker) || !ownerIsHuman(worker)) {
+      continue;
+    }
+    // (On a full map Create Unit makes nothing and writes "Cannot create more units." on the screen, each time.)
+    if (deaths(cell(UNITS_IN_USE), NO_TYPE) >= 1700) {
+      break;
+    }
+    if (!isPatched) {
+      isPatched = true;
+      editorFlags = deaths(cell(EDITOR_FLAGS), NO_TYPE);
+      spriteImage = deaths(cell(SPRITE_IMAGE), NO_TYPE);
+      FLARE_SCRIPTS.forEach((address, i) => { flareScripts[i] = deaths(cell(address), NO_TYPE); });
+      sight = stats(units.ScannerSweep).sight;
+      maxHp = stats(units.ScannerSweep).maxHp;
+      // (Create Unit makes nothing of a type without this bit.)
+      setDeaths(cell(EDITOR_FLAGS), NO_TYPE, "set", editorFlags | 0x20000);
+      setDeaths(cell(SPRITE_IMAGE), NO_TYPE, "set", (spriteImage & -0x10000) + 976 + size);
+      FLARE_SCRIPTS.forEach((address) => { setDeaths(cell(address), NO_TYPE, "set", 250); });
+      stats(units.ScannerSweep).sight = 0;
+      stats(units.ScannerSweep).maxHp = maxHp + 1;
+    }
+    const y = worker.y;
+    centerLocation(spot, worker.x, y < 24 ? 0 : y - 24);
+    const owner = worker.owner;
+    OWNERS.forEach((player) => {
+      if (owner == player) {
+        createUnit(player, units.ScannerSweep, 1, spot);
+      }
+    });
+  }
+  if (!isPatched) {
+    return;
+  }
+
+  setDeaths(cell(EDITOR_FLAGS), NO_TYPE, "set", editorFlags);
+  setDeaths(cell(SPRITE_IMAGE), NO_TYPE, "set", spriteImage);
+  FLARE_SCRIPTS.forEach((address, i) => { setDeaths(cell(address), NO_TYPE, "set", flareScripts[i]); });
+  stats(units.ScannerSweep).sight = sight;
+  stats(units.ScannerSweep).maxHp = maxHp;
+  for (const made of allUnits({ type: units.ScannerSweep })) {
+    if (made.hp > maxHp) {
+      made.remove();
+    }
+  }
+}
+
+let markerProgramBuilt = false;
+
+/**
+ * Mark every human player's idle SCV, Probe and Drone \u2014 standing, stopped or done with its work, and not holding its
+ * position \u2014 with an Optical Flare's hit graphic that grows and shrinks above it, for the whole game. Everyone who sees
+ * the worker sees its marker, not only its owner. Not for a map that draws with \`trigscript/fog\`, where the markers can
+ * show as lit tiles. Called at the top of a script: it makes a program, and programs are made when the map is built, so
+ * a call inside a program is an error. A call after the first adds nothing.
+ */
+export function markIdleWorkers() {
+  if (markerProgramBuilt) {
+    return;
+  }
+  markerProgramBuilt = true;
+  // (Taken here, not at the top of the module: a map that only mines keeps the location.)
+  const spot = reserveLocation("workers: where an idle worker's marker is drawn");
+
+  program(async () => {
+    const sizes = [0, 1, 2, 1];
+    let step = 0;
+    while (true) {
+      // A pass every other frame, 100 frames from one working out of sight to the next: one frame waited here once, and
+      // the passes keep clear of it from then on.
+      if (memory.vision.countdown == 1) {
+        await nextFrame();
+      }
+      drawMarkers(spot, sizes[step]);
+      step = (step + 1) % 4;
+      await sleep(frames(2));
+    }
+  });
+}
+`
 };
 var STDLIB_EXTENSIONS = { "cutscene": ".ts", "fog": ".ts", "math": ".ts", "music": ".ts", "random": ".ts", "screen": ".tsx", "signals": ".ts", "spells": ".ts", "timers": ".ts", "ui": ".tsx", "workers": ".ts" };
 
@@ -13685,7 +14071,8 @@ var UNIT_FIELD = {
   stasis: [0, 65535],
   acidSpores: [0, 255],
   orderState: [0, 255],
-  queuedOrders: [0, 255]
+  queuedOrders: [0, 255],
+  morphingInto: [0, 65535]
 };
 var STMT_KINDS = /* @__PURE__ */ new Set([
   "declare",
@@ -23459,7 +23846,8 @@ var FIELDS = {
   orderTargetY: word(90, 2),
   acidSpores: word(294, 1),
   orderState: ORDER_STATE,
-  queuedOrders: word(132, 1)
+  queuedOrders: word(132, 1),
+  morphingInto: word(152, 2)
 };
 var HP = 8 >> 2;
 var SHIELDS = 96 >> 2;
@@ -23983,6 +24371,11 @@ function unitValues(program, events, carrier) {
         body3.push(...through2(bin("+", k3(MAX_SHIELDS), V2(th)), (h) => when(cmp2("==", bin("&", ty, k3(1)), k3(0)), [set(t, h(65535))], [set(t, h(4294901760, 16))])));
         break;
       }
+      // The first entry of the build queue, which a building training a unit and a worker on its way to build use too: read
+      // under a morph's orders alone.
+      case "morphingInto":
+        body3.push(set(t, k3(NO_UNIT_TYPE)), ...when(any(MORPH_ORDERS.map((o) => cmp2("==", bits(e, ORDER), k3(o * 2 ** ORDER.shift)))), readInto(t, e, FIELDS.morphingInto)));
+        break;
       default: {
         const b = FIELDS[f];
         if (!b) throw new Leave();

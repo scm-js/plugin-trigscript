@@ -579,7 +579,7 @@ type EventSource$1 = "created" | "died" | "killed" | "ordered" | "morphed";
  * A number of a unit on the map. Hit points, shields and energy are whole points; the timers, the cooldown and the
  * remaining build time frames; `matrix` the defensive matrix's frames; `speed` the current speed in 256ths of a pixel a frame.
  */
-export type UnitNumField = "hp" | "maxHp" | "shields" | "maxShields" | "energy" | "owner" | "type" | "x" | "y" | "kills" | "orderId" | "cooldown" | "resources" | "stim" | "ensnare" | "plague" | "lockdown" | "maelstrom" | "irradiate" | "stasis" | "buildTime" | "rank" | "matrix" | "speed" | "orderTargetX" | "orderTargetY" | "acidSpores" | "orderState" | "queuedOrders";
+export type UnitNumField = "hp" | "maxHp" | "shields" | "maxShields" | "energy" | "owner" | "type" | "x" | "y" | "kills" | "orderId" | "cooldown" | "resources" | "stim" | "ensnare" | "plague" | "lockdown" | "maelstrom" | "irradiate" | "stasis" | "buildTime" | "rank" | "matrix" | "speed" | "orderTargetX" | "orderTargetY" | "acidSpores" | "orderState" | "queuedOrders" | "morphingInto";
 /** A true / false of a unit on the map; `invincible`, `hallucinated` and `speedUpgrade` take a write. */
 export type UnitFlag = "hallucinated" | "cloaked" | "burrowed" | "invincible" | "underAttack" | "speedUpgrade" | "hasTarget" | "inTransport" | "opticalFlare";
 /** A unit on the map, or none. */
@@ -1741,6 +1741,7 @@ export interface SimUnit {
 	acidSpores: number;
 	orderState: number;
 	queuedOrders: number;
+	morphingInto: number;
 	/** The unit its order is aimed at, if any. */
 	orderTarget?: SimUnit;
 	/** The unit it was last sent toward by an order at a unit, if any: kept when that order ends. The test world moves nothing, so a test gives it. */

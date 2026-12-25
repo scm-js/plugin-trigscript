@@ -697,6 +697,7 @@ var World = class {
       acidSpores: 0,
       orderState: 0,
       queuedOrders: 0,
+      morphingInto: 228,
       hallucinated: false,
       cloaked: false,
       burrowed: false,
@@ -1212,6 +1213,8 @@ var STACK_CELLS_MAX = 1 << 20;
 function stackDepth(value) {
   return typeof value === "number" && Number.isFinite(value) ? Math.min(STACK_DEPTH_MAX, Math.max(STACK_DEPTH_MIN, Math.floor(value))) : STACK_DEPTH;
 }
+var MORPH_ORDERS = [42, 43, 45];
+var NO_UNIT_TYPE = 228;
 var UNIT_FLAGS = ["hallucinated", "cloaked", "burrowed", "invincible", "underAttack", "speedUpgrade", "hasTarget", "inTransport", "opticalFlare"];
 var TEXT_BYTES = 1023;
 var TEXT_FIELD_BYTES = 255;
@@ -2610,6 +2613,7 @@ var ProgramRun = class {
         return this.sim.read(e.read) | 0;
       case "unitField": {
         const u = yield* this.living(e.unit);
+        if (u && e.field === "morphingInto" && !MORPH_ORDERS.includes(u.orderId)) return NO_UNIT_TYPE;
         return u ? u[e.field] | 0 : 0;
       }
       case "unitDistance": {
@@ -7197,6 +7201,7 @@ function createRuntime(names, collector, options = {}) {
       const v = argValue(p.arg.kind, args[i], `${ident}: ${p.name}`);
       if (p.arg.kind === "textFlags") record.flags = record.flags & ~ActionFlag.AlwaysDisplay | v;
       else record[p.arg.field] = v;
+      if (ident === "createUnit" && p.arg.kind === "unit" && v === NO_UNIT_TYPE) throw new ScriptError("createUnit: units.None is no unit to make. It is what u.morphingInto reads on a unit that isn't morphing.");
     });
     if (def.args.some((a2) => a2.kind === "unit")) record.flags |= kind === "condition" ? ConditionFlag.UnitTypeUsed : ActionFlag.UnitTypeUsed;
     return kind === "condition" ? condition(record) : action(record);
@@ -7996,7 +8001,8 @@ var FIELDS = {
   orderTargetY: word(90, 2),
   acidSpores: word(294, 1),
   orderState: ORDER_STATE,
-  queuedOrders: word(132, 1)
+  queuedOrders: word(132, 1),
+  morphingInto: word(152, 2)
 };
 var HP = 8 >> 2;
 var SHIELDS = 96 >> 2;
@@ -8374,6 +8380,9 @@ var GameUnit = class {
   }
   get queuedOrders() {
     return this.read("queuedOrders", () => this.game.u8[this.at + 132]);
+  }
+  get morphingInto() {
+    return this.read("morphingInto", () => MORPH_ORDERS.includes(this.game.u8[this.at + 77]) ? this.m.getUint16(this.at + 152, true) : NO_UNIT_TYPE);
   }
   get opticalFlare() {
     return this.read("opticalFlare", () => this.game.u8[this.at + 291] !== 0);
