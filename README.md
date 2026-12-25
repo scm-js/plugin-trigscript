@@ -50,7 +50,7 @@ Manage Plugins…** and press **Add**:
 https://github.com/scm-js/plugin-trigscript
 ```
 
-To pin a version, add a tag: `github:scm-js/plugin-trigscript@v4.6.2`.
+To pin a version, add a tag: `github:scm-js/plugin-trigscript@v4.6.3`.
 
 The first time the TrigScript window opens, it downloads the code editor (Monaco),
 TypeScript and the standard library's declarations from jsDelivr. So it needs an internet
@@ -361,13 +361,13 @@ Some notes for working on it:
 - To load Monaco from a local server while developing, set the browser's
   `scmjs.plugin.trigscript.monacoDist` storage key to, for example,
   `"http://localhost:3000/dist"`.
-- After a Monaco update, run `npm run bundle`, commit `dist/`, tag
+- After a Monaco update, or a change to `bundle/lib.mjs`, run `npm run bundle`, commit `dist/`, tag
   `monaco-<version>-<n>`, and move `DIST_TAG` in `monaco.ts` to the new tag.
 - Commit `dist/plugin.js` and `dist/compiler.js` before tagging a release. The copy of
   TrigScript compiled into the editor loads `dist/compiler.js` for its compile worker.
 - `dist/testing.js` is for other repositories' tests. It parses and runs trigger text, and
   compiles a script. Add a devDependency on a tag's tarball
-  (`https://github.com/scm-js/plugin-trigscript/archive/refs/tags/v4.6.2.tar.gz`), then
+  (`https://github.com/scm-js/plugin-trigscript/archive/refs/tags/v4.6.3.tar.gz`), then
   `import { parseTriggers, Simulation } from "scmjs-plugin-trigscript/testing"`.
 - Copies of Blizzard's maps in `fixtures/maps/` (gitignored) let the tests check that every
   trigger turns into script and back into the same record.
