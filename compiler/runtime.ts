@@ -21,6 +21,7 @@ import { ACTION_IDENTS, CANONICAL, choiceOf, choiceWords, CONDITION_IDENTS, orde
 import { ACTION_FIELDS, CONDITION_FIELDS } from "./record";
 import { hyperTriggers, negateCondition, PLAYER_SLOTS } from "./lower";
 import { allTables, type NameTable, type ScriptNames } from "./names";
+import { NO_UNIT_TYPE } from "./ir";
 import type { RaceId, ReadSource, TableCell, TextPart, UnitFilter } from "./ir";
 import { DEAF_KEYS, keyName, KEY_NAMES, LAST_SLOT, MOUSE_BUTTONS, parseChatPattern, type ChatPattern, type InputSource, type MouseButton } from "./input";
 import { JSX_FRAGMENT, TEXT_COLORS, builtText, jsxAtBuild } from "./jsx";
@@ -347,6 +348,7 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
       const v = argValue(p.arg.kind, args[i], `${ident}: ${p.name}`);
       if (p.arg.kind === "textFlags") record.flags = (record.flags & ~ActionFlag.AlwaysDisplay) | v;
       else record[p.arg.field] = v;
+      if (ident === "createUnit" && p.arg.kind === "unit" && v === NO_UNIT_TYPE) throw new ScriptError("createUnit: units.None is no unit to make. It is what u.morphingInto reads on a unit that isn't morphing.");
     });
     if (def.args.some((a) => a.kind === "unit")) record.flags |= kind === "condition" ? ConditionFlag.UnitTypeUsed : ActionFlag.UnitTypeUsed;
     return kind === "condition" ? condition(record as unknown as ConditionRecord) : action(record as unknown as ActionRecord);

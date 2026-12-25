@@ -19,6 +19,7 @@ import { defaultScriptNames } from "../compiler/names";
 import { emitOwn } from "../compiler/backend/own";
 import { ownErrors } from "../compiler/backend/errors";
 import { virtualKey } from "../compiler/input";
+import { ORDER_NAMES } from "../compiler/orders";
 import { simulatePrograms } from "../compiler/simulateIr";
 import { Simulation } from "../compiler/simulate";
 import type { SimBounds, SimUnitInit } from "../compiler/world";
@@ -1491,6 +1492,7 @@ describe("a map of our own, units", () => {
       put(at + 0x114, u.matrix ?? 0, 1);
       put(at + 0x4e, u.orderState ?? 0, 1);
       put(at + 0x84, u.queuedOrders ?? 0, 1);
+      put(at + 0x98, u.morphingInto ?? 228, 2);
       put(at + 0x123, u.opticalFlare ? 1 : 0, 1);
       put(at + 0x126, u.acidSpores ?? 0, 1);
       put(at + 0xdc, (u.invincible ? 0x04000000 : 0) | (u.hallucinated ? 0x40000000 : 0) | (u.speedUpgrade ? 0x10000000 : 0) | (u.inTransport ? 0x40 : 0) | (u.burrowed ? 0x10 : 0));
@@ -1800,6 +1802,22 @@ describe("a map of our own, units", () => {
     const want = ["183", "195", "107", "0", "3"].map((text) => shown([...new TextEncoder().encode(text)]));
     expect(r.want).toEqual(want);
     expect(r.got).toEqual(want);
+  });
+
+  it("reads what a unit is morphing into from its build queue, units.None when nothing", () => {
+    same([
+      "  for (const u of allUnits({})) {",
+      "    if (u.morphingInto == units.None) print(\"none\");",
+      "    else print(`${u.morphingInto}`);",
+      "  }",
+    ].join("\n"), [
+      { type: 36, owner: 0, x: 100, y: 100, orderId: ORDER_NAMES.indexOf("ZergUnitMorph"), morphingInto: 42 },
+      { type: 131, owner: 0, x: 200, y: 100, orderId: ORDER_NAMES.indexOf("IncompleteMorphing"), morphingInto: 132 },
+      { type: 1, owner: 0, x: 120, y: 100 },
+      // (A Barracks training a Marine and an SCV on its way to build hold a type in the same place, and are not morphing.)
+      { type: 111, owner: 0, x: 300, y: 100, orderId: 23, morphingInto: 0 },
+      { type: 7, owner: 0, x: 400, y: 100, orderId: 30, morphingInto: 109 },
+    ]);
   });
 
   it("reads whether one player has another as an ally, one way", () => {

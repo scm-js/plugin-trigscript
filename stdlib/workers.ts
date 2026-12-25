@@ -5,6 +5,10 @@
  *
  *   autoMining();   // at the top of the script, once: on for the whole game
  *
+ *   import { markIdleWorkers } from "trigscript/workers";
+ *
+ *   markIdleWorkers();   // likewise: a pulsing light above every idle worker of a human player
+ *
  * With auto-mining on, a human player's new SCV, Probe or Drone whose producer's rally point is on a mineral patch
  * starts mining that patch, instead of walking there and standing. One rallied to the player's own finished gas
  * building (Refinery, Extractor, Assimilator) starts gathering gas from it. Anywhere else — the ground, a bare geyser,
@@ -50,7 +54,7 @@
  *
  * It is one program for the whole map, with no owner, so it runs whichever players are in the game.
  */
-import { program, on, nextFrame, isHuman, allUnits, units, orders, P1, P2, P3, P4, P5, P6, P7, P8, type Order, type Unit } from "trigscript";
+import { program, on, nextFrame, sleep, frames, isHuman, allUnits, units, orders, stats, memory, deaths, setDeaths, centerLocation, reserveLocation, createUnit, P1, P2, P3, P4, P5, P6, P7, P8, type Location, type Order, type Player, type Unit, type UnitType } from "trigscript";
 
 function ownerIsHuman(worker: Unit): boolean {
   const owner = worker.owner;
@@ -244,6 +248,127 @@ export function autoMining() {
         awaitedGasBuildings.splice(i, 1);
       }
       await nextFrame();
+    }
+  });
+}
+
+const OWNERS = [P1, P2, P3, P4, P5, P6, P7, P8];
+
+function isIdle(worker: Unit): boolean {
+  return (worker.orderId == orders.PlayerGuard || worker.orderId == orders.Guard) && !worker.inTransport;
+}
+
+// The game's tables the marker needs changed for the length of a pass, a dword each. (A sight range and hit points are
+// fields of stats().)
+const EDITOR_FLAGS = 0x661558; // units.dat: the StarEdit availability of unit 32, and in the high half of 33, the Scanner Sweep
+const SPRITE_IMAGE = 0x666458; // sprites.dat: the image of sprite 380, and in the high half of 381
+const UNITS_IN_USE = 0x6283f0; // how many of the game's 1,700 units are on the map
+const FLARE_SCRIPTS = [0x66fb88, 0x66fb8c, 0x66fb90]; // images.dat: the iscripts of images 976, 977 and 978
+
+// A dword of the game's memory is a player's deaths of unit 0, counted from the deaths table on.
+const NO_TYPE = 0 as UnitType;
+const cell = (address: number) => ((address - 0x58a364) / 4) as Player;
+
+/**
+ * One pass: a marker above every idle worker, an Optical Flare's hit graphic: `size` 0 small, 1 medium, 2 large.
+ *
+ * The game makes sprite 380 where a Scanner Sweep is created, and the sprite lives on without the unit. So a scanner is
+ * created above each worker and removed at once, and while they are created sprite 380 has the flare's image (976 small,
+ * 977 medium, 978 large) and that image iscript 250 (`playfram 0; wait 2; end`), so a marker is gone 2 frames later.
+ *
+ * Every value changed is read first and put back before the pass ends, so the tables are the map's own, or a mod's,
+ * whenever the game itself runs. Measured in the lifted 1.16.1 game (2026-12-25):
+ *
+ * - A scanner made over a flyer, over another scanner or at the map's top edge is put beside the spot (its sprite is
+ *   not), so ours are told by their hit points, one more than a real scan can have, and not by where they are.
+ * - A scanner lights the map as it is created, when its sight here is 0, and again on the frame in 100 in which the
+ *   game works out sight. It is removed by its order, so it is still there in the frame after the pass: no pass comes
+ *   just before such a frame (markIdleWorkers()).
+ */
+function drawMarkers(spot: Location, size: number) {
+  let isPatched = false;
+  let editorFlags = 0;
+  let spriteImage = 0;
+  const flareScripts = [0, 0, 0];
+  let sight = 0;
+  let maxHp = 0;
+
+  for (const worker of allUnits()) {
+    if (!isWorker(worker) || !isIdle(worker) || !ownerIsHuman(worker)) {
+      continue;
+    }
+    // (On a full map Create Unit makes nothing and writes "Cannot create more units." on the screen, each time.)
+    if (deaths(cell(UNITS_IN_USE), NO_TYPE) >= 1700) {
+      break;
+    }
+    if (!isPatched) {
+      isPatched = true;
+      editorFlags = deaths(cell(EDITOR_FLAGS), NO_TYPE);
+      spriteImage = deaths(cell(SPRITE_IMAGE), NO_TYPE);
+      FLARE_SCRIPTS.forEach((address, i) => { flareScripts[i] = deaths(cell(address), NO_TYPE); });
+      sight = stats(units.ScannerSweep).sight;
+      maxHp = stats(units.ScannerSweep).maxHp;
+      // (Create Unit makes nothing of a type without this bit.)
+      setDeaths(cell(EDITOR_FLAGS), NO_TYPE, "set", editorFlags | 0x20000);
+      setDeaths(cell(SPRITE_IMAGE), NO_TYPE, "set", (spriteImage & -0x10000) + 976 + size);
+      FLARE_SCRIPTS.forEach((address) => { setDeaths(cell(address), NO_TYPE, "set", 250); });
+      stats(units.ScannerSweep).sight = 0;
+      stats(units.ScannerSweep).maxHp = maxHp + 1;
+    }
+    const y = worker.y;
+    centerLocation(spot, worker.x, y < 24 ? 0 : y - 24);
+    const owner = worker.owner;
+    OWNERS.forEach((player) => {
+      if (owner == player) {
+        createUnit(player, units.ScannerSweep, 1, spot);
+      }
+    });
+  }
+  if (!isPatched) {
+    return;
+  }
+
+  setDeaths(cell(EDITOR_FLAGS), NO_TYPE, "set", editorFlags);
+  setDeaths(cell(SPRITE_IMAGE), NO_TYPE, "set", spriteImage);
+  FLARE_SCRIPTS.forEach((address, i) => { setDeaths(cell(address), NO_TYPE, "set", flareScripts[i]); });
+  stats(units.ScannerSweep).sight = sight;
+  stats(units.ScannerSweep).maxHp = maxHp;
+  for (const made of allUnits({ type: units.ScannerSweep })) {
+    if (made.hp > maxHp) {
+      made.remove();
+    }
+  }
+}
+
+let markerProgramBuilt = false;
+
+/**
+ * Mark every human player's idle SCV, Probe and Drone — standing, stopped or done with its work, and not holding its
+ * position — with an Optical Flare's hit graphic that grows and shrinks above it, for the whole game. Everyone who sees
+ * the worker sees its marker, not only its owner. Not for a map that draws with `trigscript/fog`, where the markers can
+ * show as lit tiles. Called at the top of a script: it makes a program, and programs are made when the map is built, so
+ * a call inside a program is an error. A call after the first adds nothing.
+ */
+export function markIdleWorkers() {
+  if (markerProgramBuilt) {
+    return;
+  }
+  markerProgramBuilt = true;
+  // (Taken here, not at the top of the module: a map that only mines keeps the location.)
+  const spot = reserveLocation("workers: where an idle worker's marker is drawn");
+
+  program(async () => {
+    const sizes = [0, 1, 2, 1];
+    let step = 0;
+    while (true) {
+      // A pass every other frame, 100 frames from one working out of sight to the next: one frame waited here once, and
+      // the passes keep clear of it from then on.
+      if (memory.vision.countdown == 1) {
+        await nextFrame();
+      }
+      drawMarkers(spot, sizes[step]);
+      step = (step + 1) % 4;
+      await sleep(frames(2));
     }
   });
 }

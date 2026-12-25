@@ -13,7 +13,7 @@
  * line it prints ("TrigScript: …"), its line not known.
  */
 import { ActionType } from "../vendor/triggers";
-import type { At } from "./ir";
+import { MORPH_ORDERS, NO_UNIT_TYPE, type At } from "./ir";
 import { virtualKey } from "./input";
 import { programVariables, type VariableMap } from "./gameVariables";
 import type { CostLines, GameCostTap, TestCost } from "./gameCost";
@@ -228,6 +228,7 @@ class GameUnit implements SimUnit {
   get orderTargetY() { return this.read("orderTargetY", () => this.m.getUint16(this.at + 0x5a, true)); }
   get orderState() { return this.read("orderState", () => this.game.u8[this.at + 0x4e]); }
   get queuedOrders() { return this.read("queuedOrders", () => this.game.u8[this.at + 0x84]); }
+  get morphingInto() { return this.read("morphingInto", () => (MORPH_ORDERS.includes(this.game.u8[this.at + 0x4d]) ? this.m.getUint16(this.at + 0x98, true) : NO_UNIT_TYPE)); }
   get opticalFlare() { return this.read("opticalFlare", () => this.game.u8[this.at + 0x123] !== 0); }
   get acidSpores() { return this.read("acidSpores", () => this.game.u8[this.at + 0x126]); }
   // Not read from the game yet: the spell timers and whether the unit is under attack.

@@ -7,6 +7,7 @@
  * for unknown types — so any record prints, and printing then running gives the record
  * back.
  */
+import { NO_UNIT_TYPE } from "./ir";
 import { ActionFlag, ConditionFlag, PlayerGroup, type ActionRecord, type ConditionRecord, type TriggerRecord } from "../vendor/triggers";
 import { actionDef, aiScriptName, conditionDef, type ArgKind } from "../vendor/triggerDefs";
 import { actionIdent, choiceWord, conditionIdent, memberAccess, MODULE_NAME, scriptParams, TRIGGER_OPTION_NAMES } from "./api";
@@ -79,7 +80,8 @@ export function printAction(a: ActionRecord, ctx: PrintContext): string {
   const ident = actionIdent(a.type);
   const off = (a.flags & ActionFlag.Disabled) !== 0;
   const r = a as unknown as Record<string, number>;
-  if (!def || !ident) return wrapDisabled(`${use(ctx, "action")}(${ACTION_FIELDS.map((f) => r[f]).join(", ")})`, off, ctx);
+  // (A Create Unit whose unit was never chosen is printed raw: createUnit() refuses units.None.)
+  if (!def || !ident || (ident === "createUnit" && a.unitId === NO_UNIT_TYPE)) return wrapDisabled(`${use(ctx, "action")}(${ACTION_FIELDS.map((f) => r[f]).join(", ")})`, off, ctx);
   const args: string[] = [];
   for (const p of scriptParams(def)) {
     if (p.arg.kind === "textFlags") { if (!(r.flags & ActionFlag.AlwaysDisplay)) args.push("false"); continue; }

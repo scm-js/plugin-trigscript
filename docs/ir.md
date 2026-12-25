@@ -667,7 +667,7 @@ flags, as a trigger counts them); `owner` a slot or 13; `at` a 1-based location 
 holds the unit's centre, edges included. An absent part matches all, and a unit that is
 dying matches nothing. Number fields: `hp` (whole points, a started point counting, as
 the game shows it), `maxHp`, `shields`, `maxShields`, `energy`, `owner`, `type`, `x`, `y`,
-`kills`, `orderId`, `orderTargetX`, `orderTargetY` (where the order is aimed, in pixels), `orderState`, `queuedOrders` (the orders waiting behind it that the game counts: those with a button), `cooldown`, `resources`, the timers `stim` `ensnare` `plague`
+`kills`, `orderId`, `orderTargetX`, `orderTargetY` (where the order is aimed, in pixels), `orderState`, `queuedOrders` (the orders waiting behind it that the game counts: those with a button), `morphingInto` (what an Egg, a Lurker Egg, a Cocoon or a morphing building becomes: the first build queue entry, read only under the orders ZergUnitMorph, ZergBuildingMorph and IncompleteMorphing, since a building training a unit and a worker sent to build use the entry too; 228, `units.None`, otherwise), `cooldown`, `resources`, the timers `stim` `ensnare` `plague`
 `lockdown` `maelstrom` `irradiate` `stasis`, and `acidSpores` (the stacks, 0–9). A written value stops at what the game's
 cell holds: 255 for a byte (kills, cooldown, timers, energy points), 65 535 for
 resources, 2²⁴ − 1 hit points.

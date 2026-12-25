@@ -16,6 +16,7 @@ import { stdlibImports } from "../compiler/stdlib";
 import { bodiesOf, type Program, type Stmt } from "../compiler/ir";
 import { ProgramSimulation } from "../compiler/simulateIr";
 import { ORDER_NAMES } from "../compiler/orders";
+import { ActionType } from "../vendor/triggers";
 
 const LIB = defaultLib();
 const NAMES = defaultScriptNames();
@@ -559,6 +560,52 @@ describe("trigscript/workers", () => {
   it("is on again in the next build", () => {
     ok(`${IMPORTED}autoMining();`);
     expect(ok(`${IMPORTED}autoMining();`).ir.map((p) => p.at?.file)).toEqual(["__trigscript__/workers.ts"]);
+  });
+});
+
+describe("trigscript/workers markIdleWorkers()", () => {
+  const IMPORTED = `import { markIdleWorkers } from "trigscript/workers";\n`;
+  const order = (name: string) => ORDER_NAMES.indexOf(name);
+
+  it("at the top of a script is the library's program; called again, it adds nothing", () => {
+    expect(ok(`${IMPORTED}markIdleWorkers();`).ir.map((p) => p.at?.file)).toEqual(["__trigscript__/workers.ts"]);
+    expect(ok(`${IMPORTED}markIdleWorkers();\nmarkIdleWorkers();`).ir.map((p) => p.at?.file)).toEqual(["__trigscript__/workers.ts"]);
+  });
+
+  it("makes a Scanner Sweep above each idle worker only, and removes it in the same pass", () => {
+    const r = ok(`${IMPORTED}markIdleWorkers();`);
+    const sim = new ProgramSimulation(r.ir, { strings: r.strings, players: [0], units: [
+      { type: 7, owner: 0, x: 300, y: 300, orderId: order("PlayerGuard") },
+      { type: 64, owner: 0, x: 400, y: 300, orderId: order("Guard") },
+      { type: 41, owner: 0, x: 500, y: 300, orderId: order("MiningMinerals") },
+      { type: 7, owner: 0, x: 600, y: 300, orderId: order("HoldPosition") },
+      { type: 7, owner: 0, x: 700, y: 300, orderId: order("PlayerGuard"), inTransport: true },
+    ] });
+    sim.run(1);
+    const scanners = sim.events.filter((e) => e.action.type === ActionType.CreateUnit && e.action.unitId === 33);
+    expect(scanners).toHaveLength(2);
+    const removed = sim.events.filter((e) => e.action.type === ActionType.RemoveUnit && e.action.unitId === 33);
+    expect(removed).toHaveLength(2);
+  });
+
+  it("is one program for the map, and marks the workers of whoever is in the game", () => {
+    const r = ok(`${IMPORTED}markIdleWorkers();`);
+    expect(r.ir).toHaveLength(1);
+    expect(r.ir[0]).toMatchObject({ always: true, owners: [0] });
+    const sim = new ProgramSimulation(r.ir, { strings: r.strings, players: [3, 5], units: [
+      { type: 7, owner: 3, x: 300, y: 300, orderId: order("PlayerGuard") },
+      { type: 7, owner: 5, x: 500, y: 300, orderId: order("PlayerGuard") },
+      { type: 7, owner: 6, x: 700, y: 300, orderId: order("PlayerGuard") },
+    ] });
+    sim.run(1);
+    expect(sim.events.filter((e) => e.action.type === ActionType.CreateUnit).map((e) => e.action.player).sort()).toEqual([3, 5]);
+  });
+
+  it("takes a location only when it is called: a map that only mines keeps all of its own", () => {
+    const names = { ...NAMES, locations: { ...NAMES.locations, entries: Array.from({ length: 63 }, (_, i) => ({ value: i + 1, keys: [`Place${i + 1}`] })) } };
+    const run = (call: string) => compileScript(ts, { "main.ts": `import { ${call} } from "trigscript/workers";\n${call}();` }, names, { lib: LIB }).diagnostics.map((d) => d.message).join("\n");
+    expect(run("autoMining")).toBe("");
+    expect(run("markIdleWorkers")).toMatch(/the map uses every one of its first 63 locations/);
   });
 });
 
