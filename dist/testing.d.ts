@@ -632,6 +632,12 @@ export type UnitExpr = {
 	kind: "unitOrderTarget";
 	unit: UnitExpr;
 	at: At;
+}
+/** The unit `unit` was last sent toward by an order at a unit (`u.moveTarget`), or none. */
+ | {
+	kind: "unitMoveTarget";
+	unit: UnitExpr;
+	at: At;
 };
 /** What a unit is told to do. `to` and `target` are known when the script is built; an amount is the program's. */
 export type UnitVerb = {
@@ -1737,6 +1743,8 @@ export interface SimUnit {
 	queuedOrders: number;
 	/** The unit its order is aimed at, if any. */
 	orderTarget?: SimUnit;
+	/** The unit it was last sent toward by an order at a unit, if any: kept when that order ends. The test world moves nothing, so a test gives it. */
+	moveTarget?: SimUnit;
 	hallucinated: boolean;
 	cloaked: boolean;
 	burrowed: boolean;

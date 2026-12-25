@@ -41,6 +41,51 @@ describe("functions from any file", () => {
   });
 });
 
+describe("a function at the top that makes actions and lets them go", () => {
+  // Called with values the script knows, it used to run when the script was built: it gave back undefined, the actions it
+  // made went nowhere, and `pay(P2, 4)` in a program did nothing, with no word about it.
+  const ORE = 26; // SetResources
+  const acted = (src: string, frames = 1) => {
+    const r = compile({ "main.ts": src });
+    const sim = simulatePrograms(r.ir, frames, { strings: r.strings });
+    expect(sim.faults).toEqual([]);
+    return sim.events.map((e) => (e.text !== undefined ? e.text : e.action?.type === ORE ? `ore ${e.action.player} +${e.action.target}` : `action ${e.action?.type}`));
+  };
+
+  it("the guide's pay(P2, 4): one action, as statements", () => {
+    expect(acted("function pay(p: Player, n: number) { setResources(p, 'add', n, 'ore'); } program(() => { pay(P2, 4); print('done'); });")).toEqual(["ore 1 +4", "done"]);
+  });
+  it("with no arguments at all", () => {
+    expect(acted("function give() { setResources(P2, 'add', 4, 'ore'); } program(() => { give(); print('done'); });")).toEqual(["ore 1 +4", "done"]);
+  });
+  it("a const arrow at the top with a block body", () => {
+    expect(acted("const give = () => { setResources(P2, 'add', 4, 'ore'); }; program(() => { give(); print('done'); });")).toEqual(["ore 1 +4", "done"]);
+  });
+  it("in a loop, in forEach, and through another function of the script's", () => {
+    expect(acted("function wave(n: number) { for (let i = 0; i < n; i++) setResources(P2, 'add', 1, 'ore'); } program(() => { wave(2); print('done'); });")).toEqual(["ore 1 +1", "ore 1 +1", "done"]);
+    expect(acted("function wave(n: number) { [1, 2].forEach((i) => setResources(P2, 'add', n * i, 'ore')); } program(() => { wave(4); print('done'); });")).toEqual(["ore 1 +4", "ore 1 +8", "done"]);
+    expect(acted("function a() { setResources(P2, 'add', 4, 'ore'); } function b() { a(); } program(() => { b(); print('done'); });")).toEqual(["ore 1 +4", "done"]);
+  });
+  it("from another file by name; through a namespace import it is refused, where it did nothing", () => {
+    const util = "export function pay(p: Player, n: number) { setResources(p, 'add', n, 'ore'); }";
+    const r = compile({ "main.ts": "import { pay } from './util'; program(() => { pay(P2, 4); print('done'); });", "util.ts": util });
+    expect(simulatePrograms(r.ir, 1, { strings: r.strings }).events.map((e) => e.text ?? e.action?.type)).toEqual([ORE, "done"]);
+    expect(raw({ "main.ts": "import * as u from './util'; program(() => { u.pay(P2, 4); });", "util.ts": util }).diagnostics.map((d) => d.message)).toEqual([
+      "u.pay() makes actions, which only the program can run, and a program runs such a function when it calls it by its name. Import it by name (import { pay } from …) and call pay(…), or have it return its actions.",
+    ]);
+  });
+  it("what a death count is set to is there for the program's next line", () => {
+    expect(acted("function k() { setDeaths(P1, units.TerranMarine, 'set', 3); } program(() => { k(); if (deaths(P1, units.TerranMarine) >= 3) print('three'); });")).toEqual(["three"]);
+  });
+  it("one that gives its actions back still runs when the script is built, and what it gives stands where the call is", () => {
+    expect(acted("function two() { return [setResources(P2, 'add', 1, 'ore'), setResources(P2, 'add', 2, 'ore')]; } program(() => { two(); print('done'); });")).toEqual(["ore 1 +1", "ore 1 +2", "done"]);
+    expect(acted("function one() { return setResources(P2, 'add', 1, 'ore'); } program(() => { one(); print('done'); });")).toEqual(["ore 1 +1", "done"]);
+  });
+  it("one that only works something out still does so when the script is built, whatever JavaScript it uses", () => {
+    expect(acted("function table(n: number) { return Array.from({ length: n }, (_, i) => i * i).join(','); } program(() => { print(table(4)); });")).toEqual(["0,1,4,9"]);
+  });
+});
+
 describe("a function that keeps a state", () => {
   // Worked out when the script was built, a call changed the state once where it was written: a loop printed 1, 1, 1.
   const COUNTER = "function counter() { let n = 0; return () => { n += 1; return n; }; }";

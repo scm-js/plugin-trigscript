@@ -795,7 +795,7 @@ describe("structured: time, edges, lists and players", () => {
   });
 
   it("a bare duration, sleep outside a program and a bad argument are all told where they belong", () => {
-    expect(messagesOf(program("seconds(2);"))).toEqual(["A duration does nothing on its own; sleep(seconds(2)) pauses the program."]);
+    expect(messagesOf(program("seconds(2);"))).toEqual(["A duration on its own does nothing. To pause, pass it to sleep: sleep(seconds(2))."]);
     expect(messagesOf("sleep(seconds(2));")).toEqual(["sleep() pauses a program: use it inside program(), as a statement — sleep(seconds(2))."]);
     expect(messagesOf(program("sleep(5 as any);"))).toEqual(["sleep() takes a duration from seconds(), minutes() or frames(), got number 5."]);
   });

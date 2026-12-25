@@ -2191,7 +2191,7 @@ function eachStart(root, visit) {
   if (o.kind === "start" && typeof o.task === "number" && o.call && typeof o.call === "object") visit(o);
   for (const v of Object.values(o)) if (v && typeof v === "object") eachStart(v, visit);
 }
-var isUnitExpr = (e) => e.kind === "unitNull" || e.kind === "unitVar" || e.kind === "pick" || e.kind === "unitAt" || e.kind === "unitOrderTarget" || e.kind === "call" && e.call.result?.kind === "unit";
+var isUnitExpr = (e) => e.kind === "unitNull" || e.kind === "unitVar" || e.kind === "pick" || e.kind === "unitAt" || e.kind === "unitOrderTarget" || e.kind === "unitMoveTarget" || e.kind === "call" && e.call.result?.kind === "unit";
 var isNumExpr = (e) => {
   switch (e.kind) {
     case "textLength":
@@ -2422,7 +2422,7 @@ function declarations(body2) {
       expr(u2.ptr);
       expr(u2.epd);
       expr(u2.uid);
-    } else if (u2.kind === "unitOrderTarget") unit(u2.unit);
+    } else if (u2.kind === "unitOrderTarget" || u2.kind === "unitMoveTarget") unit(u2.unit);
   };
   const expr = (e) => {
     switch (e.kind) {
@@ -2745,7 +2745,7 @@ function inputsOf(programs) {
       expr(u2.ptr);
       expr(u2.epd);
       expr(u2.uid);
-    } else if (u2.kind === "unitOrderTarget") unit(u2.unit);
+    } else if (u2.kind === "unitOrderTarget" || u2.kind === "unitMoveTarget") unit(u2.unit);
   };
   const any = (e) => isTextExpr(e) ? text(e) : isUnitExpr(e) ? unit(e) : expr(e);
   const looks = { num: (e) => {
@@ -3442,6 +3442,8 @@ var ProgramRun = class {
         return this.sim.selectedUnit(e.index);
       case "unitOrderTarget":
         return (yield* this.living(e.unit))?.orderTarget ?? null;
+      case "unitMoveTarget":
+        return (yield* this.living(e.unit))?.moveTarget ?? null;
     }
   }
   /** The unit, when there is one and it is still on the map. */
@@ -9346,6 +9348,12 @@ ${kw}interface Unit {
   readonly orderId: Order;
   /** The unit the order is aimed at (the one followed, attacked, mined \u2026), or null when it is aimed at a place or at nothing. */
   readonly orderTarget: Unit | null;
+  /**
+   * The unit this one was last sent toward by an order at a unit, or null. Kept after that order ends, when
+   * orderTarget is null again, and cleared by the unit's next command (a Stop or a move to the ground). Measured in
+   * the lifted game (2026-12-01) for a worker sent at a building; how Remastered answers is not yet played.
+   */
+  readonly moveTarget: Unit | null;
   /** Where the order is aimed, in pixels: where a Move goes, or the target unit's centre. */
   readonly orderTargetX: number;
   readonly orderTargetY: number;
@@ -10782,6 +10790,73 @@ function usesGame(ts, checker, fn, seen = /* @__PURE__ */ new Set()) {
   usesGameMemo.set(fn, found);
   return found;
 }
+var actsMemo = /* @__PURE__ */ new WeakMap();
+function actsInGame(ts, checker, fn, seen = /* @__PURE__ */ new Set()) {
+  const hit = actsMemo.get(fn);
+  if (hit !== void 0) return hit;
+  if (seen.has(fn)) return false;
+  seen.add(fn);
+  const isAction2 = (t, depth = 0) => {
+    if (depth > 4) return false;
+    if (t.isUnion()) return t.types.some((m) => isAction2(m, depth + 1));
+    if (checker.getPropertyOfType(t, "__action")) return true;
+    const item = checker.isArrayLikeType(t) ? checker.getIndexTypeOfType(t, ts.IndexKind.Number) : void 0;
+    return !!item && isAction2(item, depth + 1);
+  };
+  const strip = (e) => {
+    while (ts.isParenthesizedExpression(e) || ts.isVoidExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e)) e = e.expression;
+    return e;
+  };
+  const own = (call) => {
+    const callee = strip(call.expression);
+    if (ts.isIdentifier(callee)) {
+      const decl = declarationOf(ts, checker, callee);
+      if (decl && isScriptFunction(ts, decl)) return decl;
+      const arrow = decl && scriptArrow(ts, decl);
+      if (arrow) return arrow;
+    }
+    const to = checker.getResolvedSignature(call)?.declaration;
+    return to && ts.isFunctionLike(to) && to.body && !to.getSourceFile().isDeclarationFile ? to : void 0;
+  };
+  const dropped = (e) => {
+    e = strip(e);
+    if (ts.isBinaryExpression(e)) {
+      const k4 = e.operatorToken.kind;
+      if (k4 === ts.SyntaxKind.CommaToken) return dropped(e.left) || dropped(e.right);
+      if (k4 === ts.SyntaxKind.AmpersandAmpersandToken || k4 === ts.SyntaxKind.BarBarToken || k4 === ts.SyntaxKind.QuestionQuestionToken) return dropped(e.right);
+      return false;
+    }
+    if (ts.isConditionalExpression(e)) return dropped(e.whenTrue) || dropped(e.whenFalse);
+    if (!ts.isCallExpression(e)) return false;
+    if (isAction2(checker.getTypeAtLocation(e))) return true;
+    const to = own(e);
+    return !!to && actsInGame(ts, checker, to, seen);
+  };
+  const forEachArrow = (n) => {
+    if (!ts.isArrowFunction(n) || ts.isBlock(n.body) || !isCallbackArgument(ts, n)) return false;
+    let at = n;
+    while (ts.isParenthesizedExpression(at.parent)) at = at.parent;
+    const call = at.parent;
+    return ts.isPropertyAccessExpression(call.expression) && call.expression.name.text === "forEach";
+  };
+  let found = false;
+  const look = (n) => {
+    if (found) return;
+    if (n !== fn && ts.isFunctionLike(n) && !isCallbackArgument(ts, n)) return;
+    if (ts.isExpressionStatement(n) && dropped(n.expression)) {
+      found = true;
+      return;
+    }
+    if (n !== fn && forEachArrow(n) && dropped(n.body)) {
+      found = true;
+      return;
+    }
+    ts.forEachChild(n, look);
+  };
+  if (fn.body) look(fn);
+  actsMemo.set(fn, found);
+  return found;
+}
 var keepsStateMemo = /* @__PURE__ */ new WeakMap();
 function keepsState(ts, checker, fn, seen = /* @__PURE__ */ new Set()) {
   const hit = keepsStateMemo.get(fn);
@@ -10940,7 +11015,7 @@ function planWithin(ts, checker, plan, arrow, options, forced) {
   const declare = (node) => plan.game.add(node);
   for (const p of arrow?.parameters ?? []) {
     if (!options.parameters) break;
-    if (p.dotDotDotToken && !ts.isIdentifier(p.name)) error(p, "The rest of the arguments takes a name: ...xs: number[].");
+    if (p.dotDotDotToken && !ts.isIdentifier(p.name)) error(p, "A rest parameter needs a name, for example ...xs: number[].");
     else if (!ts.isIdentifier(p.name)) {
       const names = (n) => {
         if (ts.isIdentifier(n)) return;
@@ -11251,7 +11326,7 @@ function planWithin(ts, checker, plan, arrow, options, forced) {
       }
       if (ts.isCallExpression(n)) {
         const callee = checker.getResolvedSignature(n)?.declaration;
-        if (callee && ts.isFunctionLike(callee) && callee.body && !callee.getSourceFile().isDeclarationFile && (keepsState(ts, checker, callee) || reachesForbidden(ts, checker, callee))) {
+        if (callee && ts.isFunctionLike(callee) && callee.body && !callee.getSourceFile().isDeclarationFile && (keepsState(ts, checker, callee) || reachesForbidden(ts, checker, callee) || actsInGame(ts, checker, callee))) {
           ok = false;
           return;
         }
@@ -11979,208 +12054,7 @@ var STDLIB_SOURCES = {
   "spells": "/**\n * Spells that cast themselves: the standard library's \"trigscript/spells\" (TrigScript 4).\n *\n *   import { autoRestore } from \"trigscript/spells\";\n *\n *   autoRestore();                                             // at the top of the script, once\n *   autoRestore({ switch: \"Medics trained\", keepEnergy: 25 }); // or tied to a switch, keeping 25 energy\n *\n * With auto-restore on, a human player's Medic that is idle, or healing on its own from idle, casts Restoration on a\n * unit of its owner's, or of a player its owner has allied, that is within the spell's range and carries Lockdown,\n * Irradiate, Plague, Ensnare, Maelstrom, Acid Spores or Optical Flare. It is a real cast: the owner must have researched\n * Restoration, the Medic must have its energy (and `keepEnergy` more), and the cast shows and costs as a player's\n * does. The nearest Medic goes to the nearest afflicted unit, one Medic to a unit; one that is moving, attack-moving,\n * holding, patrolling or casting for the player is never used, nor one that could not cast for the player: in stasis,\n * under Maelstrom, or loaded in a transport or a Bunker. A Medic never walks to reach a unit. Parasite\n * alone, a unit in stasis or invincible, a hallucination (Restoration kills it) and the Medic itself are left alone.\n * Computer players' Medics are left to the computer, which casts Restoration itself.\n *\n * Played in StarCraft: Remastered (2026-11-11): the order written to the Medic (CastRestoration at the unit) is cast,\n * mid-heal too, and the Medic heals on afterwards. How it tells a Medic healing from idle from one the player sent,\n * from `map trace` (2026-11-11): either way the order is MedicHeal, but an attack-move or a patrol waits behind it in\n * the Medic's queue (`queuedOrders` 1 or 2), and the queue of one healing from idle holds nothing the game counts.\n */\nimport { program, nextFrame, isHuman, switchIs, switches, allUnits, stats, units, orders, techs, weapons, P1, P2, P3, P4, P5, P6, P7, P8, type Player, type Unit } from \"trigscript\";\n\nfunction ownerIsHuman(medic: Unit): boolean {\n  const owner = medic.owner;\n  if (owner == P1) return isHuman(P1);\n  if (owner == P2) return isHuman(P2);\n  if (owner == P3) return isHuman(P3);\n  if (owner == P4) return isHuman(P4);\n  if (owner == P5) return isHuman(P5);\n  if (owner == P6) return isHuman(P6);\n  if (owner == P7) return isHuman(P7);\n  if (owner == P8) return isHuman(P8);\n  return false;\n}\n\nfunction ownerHasRestoration(medic: Unit): boolean {\n  const owner = medic.owner;\n  if (owner == P1) return stats(P1).researched[techs.Restoration];\n  if (owner == P2) return stats(P2).researched[techs.Restoration];\n  if (owner == P3) return stats(P3).researched[techs.Restoration];\n  if (owner == P4) return stats(P4).researched[techs.Restoration];\n  if (owner == P5) return stats(P5).researched[techs.Restoration];\n  if (owner == P6) return stats(P6).researched[techs.Restoration];\n  if (owner == P7) return stats(P7).researched[techs.Restoration];\n  if (owner == P8) return stats(P8).researched[techs.Restoration];\n  return false;\n}\n\nfunction playerHasAllied(player: Player, target: Unit): boolean {\n  const owner = target.owner;\n  if (owner == P1) return stats(player).allied[P1];\n  if (owner == P2) return stats(player).allied[P2];\n  if (owner == P3) return stats(player).allied[P3];\n  if (owner == P4) return stats(player).allied[P4];\n  if (owner == P5) return stats(player).allied[P5];\n  if (owner == P6) return stats(player).allied[P6];\n  if (owner == P7) return stats(player).allied[P7];\n  if (owner == P8) return stats(player).allied[P8];\n  return false;\n}\n\nfunction isFriendly(medic: Unit, target: Unit): boolean {\n  const owner = medic.owner;\n  if (target.owner == owner) return true;\n  if (owner == P1) return playerHasAllied(P1, target);\n  if (owner == P2) return playerHasAllied(P2, target);\n  if (owner == P3) return playerHasAllied(P3, target);\n  if (owner == P4) return playerHasAllied(P4, target);\n  if (owner == P5) return playerHasAllied(P5, target);\n  if (owner == P6) return playerHasAllied(P6, target);\n  if (owner == P7) return playerHasAllied(P7, target);\n  if (owner == P8) return playerHasAllied(P8, target);\n  return false;\n}\n\nfunction isIdleOrHealingFromIdle(medic: Unit): boolean {\n  const order = medic.orderId;\n  if (order == orders.Medic) return true;\n  return (order == orders.MedicHeal || order == orders.MedicHealToIdle) && medic.queuedOrders == 0;\n}\n\n/** Whether the Medic could cast for its player now: not in stasis or under Maelstrom, and not loaded in a transport or a Bunker. */\nfunction canCast(medic: Unit): boolean {\n  return medic.stasis == 0 && medic.maelstrom == 0 && !medic.inTransport;\n}\n\nfunction hasRestorableEffect(target: Unit): boolean {\n  return target.lockdown > 0 || target.irradiate > 0 || target.plague > 0 || target.ensnare > 0 || target.maelstrom > 0 || target.acidSpores > 0 || target.opticalFlare;\n}\n\nfunction includes(list: Unit[], unit: Unit): boolean {\n  for (const each of list) if (each == unit) return true;\n  return false;\n}\n\nlet programBuilt = false;\n\n/**\n * Turn auto-restore on: every human player's idle or self-healing Medic casts Restoration on the nearest afflicted\n * unit of its owner's or an ally's within range. `switch`: a switch of the map, by its name;\n * auto-restore runs only while it is set. `keepEnergy`: the energy a Medic keeps after the cast (default 0). Called at\n * the top of a script: it makes a program, and programs are made when the map is built, so a call inside a program is\n * an error. A call after the first adds nothing.\n */\nexport function autoRestore(options: { switch?: keyof typeof switches; keepEnergy?: number } = {}) {\n  if (programBuilt) return;\n  programBuilt = true;\n  const keepEnergy = options.keepEnergy ?? 0;\n  program(async () => {\n    const sentMedics: Unit[] = [];\n    const sentTargets: Unit[] = [];\n    while (true) {\n      const range = stats(weapons.Restoration).range;\n      for (let i = sentMedics.length - 1; i >= 0; i--) {\n        const medic = sentMedics[i], target = sentTargets[i];\n        if (medic.orderId == orders.CastRestoration && medic.orderTarget == target) {\n          // (State 2 is the cast under way, its energy spent: let it land.)\n          if (medic.orderState == 2 || medic.distanceTo(target) <= range) continue;\n          medic.stop();\n        }\n        sentMedics.splice(i, 1);\n        sentTargets.splice(i, 1);\n      }\n      if (options.switch !== undefined && !switchIs(switches[options.switch], \"set\")) {\n        await nextFrame();\n        continue;\n      }\n      const energy = stats(techs.Restoration).energy + keepEnergy;\n      const medics: Unit[] = [];\n      const castAt: Unit[] = [];\n      for (const medic of allUnits({ type: units.TerranMedic })) {\n        if (medic.orderId == orders.CastRestoration) {\n          const target = medic.orderTarget;\n          if (target) castAt.push(target);\n        } else if (isIdleOrHealingFromIdle(medic) && canCast(medic) && medic.energy >= energy && ownerIsHuman(medic) && ownerHasRestoration(medic)) {\n          medics.push(medic);\n        }\n      }\n      if (medics.length > 0) {\n        const pairMedics: Unit[] = [];\n        const pairTargets: Unit[] = [];\n        const pairDistances: number[] = [];\n        for (const target of allUnits({ type: units.Men })) {\n          if (!hasRestorableEffect(target) || target.stasis > 0 || target.hallucinated || target.invincible || includes(castAt, target)) continue;\n          for (const medic of medics) {\n            if (medic == target || !isFriendly(medic, target)) continue;\n            const distance = medic.distanceTo(target);\n            if (distance > range) continue;\n            pairMedics.push(medic);\n            pairTargets.push(target);\n            pairDistances.push(distance);\n          }\n        }\n        while (pairMedics.length > 0) {\n          let nearest = 0;\n          for (let i = 1; i < pairDistances.length; i++) if (pairDistances[i] < pairDistances[nearest]) nearest = i;\n          const medic = pairMedics[nearest], target = pairTargets[nearest];\n          medic.cast(techs.Restoration, target);\n          sentMedics.push(medic);\n          sentTargets.push(target);\n          for (let i = pairMedics.length - 1; i >= 0; i--) {\n            if (pairMedics[i] == medic || pairTargets[i] == target) {\n              pairMedics.splice(i, 1);\n              pairTargets.splice(i, 1);\n              pairDistances.splice(i, 1);\n            }\n          }\n        }\n      }\n      await nextFrame();\n    }\n  });\n}\n",
   "timers": "/**\n * Time in a program: the standard library's \"trigscript/timers\" (TrigScript 4).\n *\n *   import { every, after, Cooldown, Countdown, SECOND } from \"trigscript/timers\";\n *\n *   program(async () => {\n *     const spawner = every(10 * SECOND, (n) => spawnWave(n));   // every ten seconds, the wave's number handed over\n *     after(3 * SECOND, () => print(\"Go!\"));\n *     const shot = new Cooldown(12);\n *     while (true) {\n *       if (keyPressed(P1, \"Space\") && shot.use()) fire();\n *       if (boss.hp <= 0) spawner.cancel();\n *       await nextFrame();\n *     }\n *   });\n *\n *   for await (const b of over(bullets, { per: 50 })) b.x += b.dx;   // fifty a frame, on to the next frame after each fifty\n *\n * Time is counted in frames of the game, 24 a second on Fastest (`SECOND`). `every` and `after` run their function in a\n * task beside the program, so the program goes on at once; the Task they give back stops it (`cancel()`) and says\n * whether it still runs (`running`). Their function is kept for the task, with what it uses of the block it was written\n * in \u2014 written in a loop, each turn's is its own, as JavaScript has it \u2014 and it runs to its end within the frame (it\n * does not wait). Sixteen of one `every` or `after` written once can run at a time. `Cooldown`, `Countdown` and\n * `Stopwatch` read the game's frame counter: no task, nothing to stop.\n */\nimport { game, start, sleep, frames, nextFrame, memory, type Task } from \"trigscript\";\n\n/** Frames a second of game time on Fastest, the speed a map is played at. */\nexport const SECOND = 24;\n\n/** The frames of game time since the game began. */\nexport function now(): number {\n  return memory.game.frame;\n}\n\nconst repeating = game(async (period: number, fn: (count: number) => void, times: number) => {\n  let count = 0;\n  while (times <= 0 || count < times) {\n    await sleep(frames(period < 1 ? 1 : period));\n    count++;\n    fn(count);\n  }\n});\n\nconst later = game(async (delay: number, fn: () => void) => {\n  await sleep(frames(delay < 1 ? 1 : delay));\n  fn();\n});\n\n/**\n * Run `fn` every `period` frames, from `period` frames from now: forever, or `times` times. It is handed how many times\n * it has run, 1 the first time.\n * @param period Frames between one run and the next (24 a second).\n * @param fn What to run; it runs to its end within the frame.\n * @param times How many times, or 0 (the default) for as long as the game lasts.\n * @returns The task: `cancel()` stops it.\n */\nexport const every = game((period: number, fn: (count: number) => void, times: number = 0): Task => start(repeating(period, fn, times)));\n\n/**\n * Run `fn` once, `delay` frames from now.\n * @param delay Frames from now (24 a second).\n * @param fn What to run; it runs to its end within the frame.\n * @returns The task: `cancel()` before then and it never runs.\n */\nexport const after = game((delay: number, fn: () => void): Task => start(later(delay, fn)));\n\n/**\n * The elements of `list`, `per` of them a frame: a loop spread over frames, for work that need not be done in one \u2014\n * a thousand bullets moved, a map's cells looked at. What a frame costs stays what `per` turns cost.\n *\n *   for await (const b of over(bullets, { per: 50 })) b.x += b.dx;\n *\n * It reads the list's length as it goes, as `for\u2026of` does: what is pushed meanwhile is reached too, and an element\n * removed before it is reached moves the rest up, so one is passed over, as with an index. Each element is the list's\n * own: what is written to it stays. The loop goes on to the next frame only between elements, never after the last.\n * @param list The array to walk.\n * @param options `per`: how many elements a frame (1 at least).\n */\nexport async function* over<T>(list: T[], options: { per: number }) {\n  const per = options.per < 1 ? 1 : options.per;\n  let n = 0;\n  for (let i = 0; i < list.length; i++) {\n    yield list[i];\n    n++;\n    if (n >= per && i + 1 < list.length) {\n      n = 0;\n      await nextFrame();\n    }\n  }\n}\n\n/**\n * 0, 1, \u2026 `count` \u2212 1, `per` of them a frame: `over` for a count rather than an array.\n *\n *   for await (const y of spread(96, { per: 8 })) drawRow(y);   // twelve frames for 96 rows\n * @param count How many numbers, from 0.\n * @param options `per`: how many a frame (1 at least).\n */\nexport async function* spread(count: number, options: { per: number }) {\n  const per = options.per < 1 ? 1 : options.per;\n  let n = 0;\n  for (let i = 0; i < count; i++) {\n    yield i;\n    n++;\n    if (n >= per && i + 1 < count) {\n      n = 0;\n      await nextFrame();\n    }\n  }\n}\n\n/**\n * Something that can be done once every so many frames: a weapon's reload, a spell's cooldown.\n *\n *   const blink = new Cooldown(5 * SECOND);\n *   if (keyPressed(P1, \"B\") && blink.use()) teleport();\n */\nexport class Cooldown {\n  period: number;\n  until = 0;\n\n  /** Ready at once, then once every `period` frames. */\n  constructor(period: number) {\n    this.period = period;\n  }\n\n  /** Whether it is ready now. */\n  ready(): boolean {\n    return now() >= this.until;\n  }\n\n  /** If it is ready, use it \u2014 it is ready again `period` frames from now \u2014 and say true; else false. */\n  use(): boolean {\n    if (now() < this.until) return false;\n    this.until = now() + this.period;\n    return true;\n  }\n\n  /** Frames until it is ready again: 0 when it is. */\n  left(): number {\n    return this.until > now() ? this.until - now() : 0;\n  }\n\n  /** Ready again at once. */\n  reset() {\n    this.until = 0;\n  }\n}\n\n/**\n * A length of time that runs down while the game runs: a round's clock, a bomb's fuse.\n *\n *   const round = new Countdown(90 * SECOND);\n *   ui.lines(P1, () => <line>{clock(round.left())}</line>);\n *   await until(() => round.done());\n */\nexport class Countdown {\n  end = 0;\n\n  /** Running, done `length` frames from now (0: done already). */\n  constructor(length: number = 0) {\n    this.end = now() + length;\n  }\n\n  /** Start again, done `length` frames from now. */\n  restart(length: number) {\n    this.end = now() + length;\n  }\n\n  /** Frames left: 0 once it is done. */\n  left(): number {\n    return this.end > now() ? this.end - now() : 0;\n  }\n\n  /** Whether it has run out. */\n  done(): boolean {\n    return now() >= this.end;\n  }\n\n  /** More time, or less (a number below zero). */\n  add(frames: number) {\n    this.end += frames;\n  }\n}\n\n/** How long since it was made, or last reset: a lap's time, a survival score. */\nexport class Stopwatch {\n  from = 0;\n\n  constructor() {\n    this.from = now();\n  }\n\n  /** Frames since it started. */\n  elapsed(): number {\n    return now() - this.from;\n  }\n\n  /** From 0 again. */\n  reset() {\n    this.from = now();\n  }\n}\n",
   "ui": '/**\n * A kit for the game\'s text lines: the standard library\'s "trigscript/ui" (TrigScript 4).\n *\n *   import { Meter, Panel, MenuList, DialogBox, choose, say, clock } from "trigscript/ui";\n *\n *   const ITEMS = ["Marine (50)", "Medic (75)", "Leave"];\n *   const shop = { selected: 0, open: false };\n *   const talk = { speaker: "", text: "", open: false };\n *\n *   program(async () => {\n *     ui.lines(P1, () => (\n *       <>\n *         <Panel title={`Wave ${wave}  ${clock(elapsed)}`}>\n *           <Meter label="Base" value={baseHp} max={1500} />\n *         </Panel>\n *         {shop.open && <MenuList items={ITEMS} selected={shop.selected} />}\n *         <DialogBox box={talk} />\n *       </>\n *     ));\n *     await say(P1, talk, "Raynor", "Hold the bridge until dawn.");\n *     const pick = await choose(P1, ITEMS.length, shop);\n *   });\n *\n * The text lines are one player\'s: a view is shown to that player only, rebuilt when what it reads changes (a function\n * it calls included) and shown again once a second as it was, so a menu, a dialog and a meter cost nothing while nothing\n * changes. Give a player one `ui.lines` and\n * put everything in it, as the example does: the components are pieces of one view, and the state they show is a\n * record of yours (`shop`, `talk`) that the functions here change.\n *\n * What the text lines can show, played in StarCraft: Remastered (the UI spike, 2026-10-16): eleven lines; colour codes\n * take no width; \u25A0 \u25A1 \u25CF are one width; after grey on a line every later colour code is ignored, so grey goes last.\n */\nimport { keyPressed, nextFrame, sleep, frames, game, textColors, type Player, type TextColor } from "trigscript";\n\n/** Frames a second of game time on Fastest, the speed a map is played at. */\nconst PER_SECOND = 24;\n\n/** "1:05": frames of game time as minutes and seconds (24 frames a second, on Fastest). */\nexport function clock(frames: number): string {\n  const seconds = Math.floor(frames / PER_SECOND);\n  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;\n}\n\n/** "12,345": a whole number with its thousands marked. */\nexport function thousands(n: number): string {\n  let rest = n < 0 ? -n : n;\n  let out = "";\n  while (rest >= 1000) {\n    out = `,${String(rest % 1000).padStart(3, "0")}${out}`;\n    rest = Math.floor(rest / 1000);\n  }\n  return `${n < 0 ? "-" : ""}${rest}${out}`;\n}\n\n/**\n * A labelled bar on a line of its own \u2014 "Base \u25A0\u25A0\u25A0\u25A0\u25A0\u25A0\u25A1\u25A1\u25A1\u25A1 900/1500" \u2014 green above half, yellow above a quarter, red below.\n * @param label What the bar is of.\n * @param value How much there is.\n * @param max How much there can be.\n * @param width How many squares the bar is (10 unless it says).\n */\nexport function Meter({ label, value, max, width }: { label: string; value: number; max: number; width?: number }) {\n  return (\n    <line>\n      {label} <bar value={value} max={max} width={width ?? 10} color={value * 2 > max ? textColors.green : value * 4 > max ? textColors.yellow : textColors.red} /> {value}/{max}\n    </line>\n  );\n}\n\n/**\n * A title over what is inside it: "-- Wave 3 --" in its colour (yellow unless it says), then the lines inside.\n * @param title The title.\n * @param color The title\'s colour.\n */\nexport function Panel({ title, children, color }: { title: string; children?: Children; color?: TextColor }) {\n  return (\n    <>\n      <line color={color ?? "yellow"}>-- {title} --</line>\n      <line>{children}</line>\n    </>\n  );\n}\n\n/**\n * A menu\'s lines: each item on a line of its own, the one at `selected` marked "> " and in its colour (cyan unless it\n * says). `items` is a list the script has, or an array of texts of the program.\n */\nexport function MenuList({ items, selected, color }: { items: readonly string[]; selected: number; color?: TextColor }) {\n  return (\n    <>\n      {items.map((item, i) => (\n        <line color={i === selected ? (color ?? "cyan") : "white"}>\n          {i === selected ? "> " : "  "}\n          {item}\n        </line>\n      ))}\n    </>\n  );\n}\n\n/**\n * Let a player choose one of `count` things: the menu opens (`menu.open`), W and S (or Up and Down) move\n * `menu.selected` (round from the last to the first), and Space chooses \u2014 the place chosen, once it is. (Not Enter:\n * in a game of several players Enter opens the chat.) Show it with `MenuList`, in the\n * player\'s `ui.lines`: `{shop.open && <MenuList items={ITEMS} selected={shop.selected} />}`.\n * @param player Who chooses: P1 \u2026 P8, known when the script is built.\n * @param count How many things there are to choose from.\n * @param menu The record a view shows: which is marked, and whether the menu is open.\n */\nexport const choose = game(async (player: Player, count: number, menu: { selected: number; open: boolean }): Promise<number> => {\n  menu.open = true;\n  while (true) {\n    if (keyPressed(player, "W") || keyPressed(player, "Up")) menu.selected = (menu.selected + count - 1) % count;\n    if (keyPressed(player, "S") || keyPressed(player, "Down")) menu.selected = (menu.selected + 1) % count;\n    if (keyPressed(player, "Space")) break;\n    await nextFrame();\n  }\n  menu.open = false;\n  return menu.selected;\n});\n\n/**\n * A text put into `into.text` a character at a time, one every `every` frames (2 unless it says): a view that shows\n * `into.text` shows it being typed. Done when the whole text is there.\n */\nexport const typewriter = game(async (into: { text: string }, text: string, every: number = 2) => {\n  let n = 0;\n  while (n < text.length) {\n    n++;\n    into.text = text.slice(0, n);\n    await sleep(frames(every));\n  }\n});\n\n/**\n * Someone says something to a player: the dialog opens (`box.open`), the speaker\'s name and the words typed in, and it\n * closes when the player presses Space. Show it with `DialogBox`.\n * @param player Who reads it: P1 \u2026 P8, known when the script is built.\n * @param box The record a view shows.\n * @param speaker Who speaks.\n * @param text What they say.\n */\nexport const say = game(async (player: Player, box: { speaker: string; text: string; open: boolean }, speaker: string, text: string) => {\n  box.open = true;\n  box.speaker = speaker;\n  box.text = "";\n  await typewriter(box, text);\n  while (!keyPressed(player, "Space")) await nextFrame();\n  box.open = false;\n});\n\n/** A dialog\'s lines while it is open: the speaker in yellow, the words, and what to press (Space). Nothing while it is closed. */\nexport function DialogBox({ box }: { box: { speaker: string; text: string; open: boolean } }) {\n  return box.open ? (\n    <>\n      <line color="yellow">{box.speaker}</line>\n      <line>{box.text}</line>\n      <line color="grey">(Space)</line>\n    </>\n  ) : null;\n}\n\n/** A line at the end of a log that keeps the last `keep` (6 unless it says), the oldest taken off the front. */\nexport const log = game((lines: string[], text: string, keep: number = 6) => {\n  lines.push(text);\n  while (lines.length > keep) lines.shift();\n});\n\n/** A log\'s lines, oldest first, each in its colour (white unless it says). */\nexport function LogLines({ lines, color }: { lines: readonly string[]; color?: TextColor }) {\n  return <>{lines.map((text) => <line color={color ?? "white"}>{text}</line>)}</>;\n}\n',
-  "workers": `/**
- * Workers that go to work: the standard library's "trigscript/workers" (TrigScript 4).
- *
- *   import { autoMining } from "trigscript/workers";
- *
- *   autoMining();   // at the top of the script, once: on for the whole game
- *
- * With auto-mining on, a human player's new SCV, Probe or Drone whose producer's rally point is on a mineral patch
- * starts mining that patch, instead of walking there and standing. One rallied to the player's own finished gas
- * building (Refinery, Extractor, Assimilator) starts gathering gas from it. Anywhere else \u2014 the ground, a bare geyser,
- * another player's gas building, a patch mined out \u2014 it walks to the rally point as it always does. A worker rallied to,
- * or right-clicked on, the player's own gas building still being built waits there, and starts gathering when the
- * building finishes, unless the player has given it another order since or stopped it on the way. Computer players'
- * workers and those a trigger makes (Create Unit) are left alone, and a busy patch or gas building is the game's to
- * sort out, as when the player right-clicks it.
- *
- * Played in StarCraft: Remastered (2026-11-07 and 2026-11-08): SCVs, Probes and Drones rallied to minerals and to gas
- * all went to work. How it sees a new worker, from \`map trace\` (2026-11-07): an SCV comes out of training with its
- * order changing from Nothing, and a Drone from ZergBirth, on the frame the rally is applied (a Probe was not traced;
- * in play it went to work as an SCV does). A rally on a patch gives the worker Move to the patch's exact centre with no target; one on a building gives
- * Follow with the building as the target. \`gather()\` then gives the order a right-click would: MoveToMinerals or
- * MoveToGas.
- *
- * A gas building still being built, played in StarCraft: Remastered (2026-11-27, a Refinery, an Extractor and an
- * Assimilator; SCVs, Probes and Drones, rallied and right-clicked): the worker follows the building, and once within
- * 96 pixels of it the game ends the order and the worker stands (Guard, then PlayerGuard). An Assimilator's build time
- * reaches 0 while it is still warping in (IncompleteWarping), and a worker sent to gather then gives up.
- *
- * It is one program for the whole map, with no owner, so it runs whichever players are in the game.
- */
-import { program, on, nextFrame, isHuman, allUnits, units, orders, P1, P2, P3, P4, P5, P6, P7, P8, type Unit } from "trigscript";
-
-function ownerIsHuman(worker: Unit): boolean {
-  const owner = worker.owner;
-  if (owner == P1) {
-    return isHuman(P1);
-  }
-  if (owner == P2) {
-    return isHuman(P2);
-  }
-  if (owner == P3) {
-    return isHuman(P3);
-  }
-  if (owner == P4) {
-    return isHuman(P4);
-  }
-  if (owner == P5) {
-    return isHuman(P5);
-  }
-  if (owner == P6) {
-    return isHuman(P6);
-  }
-  if (owner == P7) {
-    return isHuman(P7);
-  }
-  if (owner == P8) {
-    return isHuman(P8);
-  }
-  return false;
-}
-
-function isWorker(unit: Unit): boolean {
-  return unit.type == units.TerranSCV || unit.type == units.ProtossProbe || unit.type == units.ZergDrone;
-}
-
-function isGasBuilding(unit: Unit): boolean {
-  return unit.type == units.TerranRefinery || unit.type == units.ProtossAssimilator || unit.type == units.ZergExtractor;
-}
-
-// A Protoss building's build time reaches 0 while it is still warping in, and a worker sent to it then gives up.
-function isFinished(building: Unit): boolean {
-  return building.buildTime == 0 && building.orderId != orders.IncompleteWarping;
-}
-
-function isUnfinishedGasBuildingOf(worker: Unit, gasBuilding: Unit): boolean {
-  return isGasBuilding(gasBuilding) && gasBuilding.owner == worker.owner && !isFinished(gasBuilding);
-}
-
-// How far from the building a worker that stands is still taken to be waiting for it. The game ends Follow within 96
-// pixels of a building; the rest is room for the workers beside it to push it about.
-const WAITING_REACH = 128;
-
-// A worker that reaches the building it follows stands: Follow, then Guard, then PlayerGuard. One the player stops on
-// the way stands too, with nothing else to tell the two apart, so a worker standing farther off is not waiting.
-function isWaitingAt(worker: Unit, gasBuilding: Unit): boolean {
-  const order = worker.orderId;
-  if (order == orders.Follow) {
-    return worker.orderTarget == gasBuilding;
-  }
-  if (order == orders.Guard || order == orders.PlayerGuard) {
-    return worker.distanceTo(gasBuilding) <= WAITING_REACH;
-  }
-  return false;
-}
-
-function gatherFromRally(worker: Unit) {
-  if (!ownerIsHuman(worker)) {
-    return;
-  }
-
-  if (worker.orderId == orders.Follow) {
-    const gasBuilding = worker.orderTarget;
-    if (gasBuilding) {
-      const isOwnFinishedGasBuilding = isGasBuilding(gasBuilding) && gasBuilding.owner == worker.owner && isFinished(gasBuilding);
-      if (isOwnFinishedGasBuilding) {
-        worker.gather(gasBuilding);
-      }
-    }
-    return;
-  }
-
-  if (worker.orderId != orders.Move || worker.hasTarget) {
-    return;
-  }
-
-  const x = worker.orderTargetX;
-  const y = worker.orderTargetY;
-
-  for (const patch of allUnits({ type: units.MineralFieldType1 })) {
-    if (patch.x == x && patch.y == y) {
-      worker.gather(patch);
-      return;
-    }
-  }
-  for (const patch of allUnits({ type: units.MineralFieldType2 })) {
-    if (patch.x == x && patch.y == y) {
-      worker.gather(patch);
-      return;
-    }
-  }
-  for (const patch of allUnits({ type: units.MineralFieldType3 })) {
-    if (patch.x == x && patch.y == y) {
-      worker.gather(patch);
-      return;
-    }
-  }
-}
-
-let programBuilt = false;
-
-/**
- * Turn auto-mining on for the whole game: every human player's new SCV, Probe or Drone rallied to a mineral patch or
- * the player's own finished gas building starts gathering from it, and one sent to the player's own gas building still
- * being built starts when it finishes. Called at the top of a script: it makes a program,
- * and programs are made when the map is built, so a call inside a program is an error. A call after the first adds
- * nothing.
- */
-export function autoMining() {
-  if (programBuilt) {
-    return;
-  }
-  programBuilt = true;
-
-  program(async () => {
-    const waitingWorkers: Unit[] = [];
-    const awaitedGasBuildings: Unit[] = [];
-
-    on.order((unit, currentOrder, previousOrder) => {
-      if (currentOrder == orders.Follow && isWorker(unit)) {
-        const followed = unit.orderTarget;
-        if (followed) {
-          if (isUnfinishedGasBuildingOf(unit, followed) && ownerIsHuman(unit)) {
-            waitingWorkers.push(unit);
-            awaitedGasBuildings.push(followed);
-          }
-        }
-      }
-
-      if (unit.type == units.ZergDrone) {
-        if (previousOrder == orders.ZergBirth) {
-          gatherFromRally(unit);
-        }
-      } else if (previousOrder == orders.Nothing) {
-        const isScvOrProbe = unit.type == units.TerranSCV || unit.type == units.ProtossProbe;
-        if (isScvOrProbe) {
-          gatherFromRally(unit);
-        }
-      }
-    });
-
-    while (true) {
-      for (let i = waitingWorkers.length - 1; i >= 0; i--) {
-        const worker = waitingWorkers[i];
-        const gasBuilding = awaitedGasBuildings[i];
-
-        // A kept unit that has died reads as nothing, whatever took its place since: a worker with no order is not
-        // waiting, and a building of no type is not a gas building. Either ends the wait.
-        if (isWaitingAt(worker, gasBuilding) && isGasBuilding(gasBuilding)) {
-          if (!isFinished(gasBuilding)) {
-            continue;
-          }
-          worker.gather(gasBuilding);
-        }
-
-        waitingWorkers.splice(i, 1);
-        awaitedGasBuildings.splice(i, 1);
-      }
-      await nextFrame();
-    }
-  });
-}
-`
+  "workers": "/**\n * Workers that go to work: the standard library's \"trigscript/workers\" (TrigScript 4).\n *\n *   import { autoMining } from \"trigscript/workers\";\n *\n *   autoMining();   // at the top of the script, once: on for the whole game\n *\n * With auto-mining on, a human player's new SCV, Probe or Drone whose producer's rally point is on a mineral patch\n * starts mining that patch, instead of walking there and standing. One rallied to the player's own finished gas\n * building (Refinery, Extractor, Assimilator) starts gathering gas from it. Anywhere else \u2014 the ground, a bare geyser,\n * another player's gas building, a patch mined out \u2014 it walks to the rally point as it always does. A worker rallied to,\n * or right-clicked on, the player's own gas building still being built waits there, and starts gathering when the\n * building finishes, unless the player has given it another order since or stopped it on the way. Computer players'\n * workers and those a trigger makes (Create Unit) are left alone, and a busy patch or gas building is the game's to\n * sort out, as when the player right-clicks it.\n *\n * Played in StarCraft: Remastered (2026-11-07 and 2026-11-08): SCVs, Probes and Drones rallied to minerals and to gas\n * all went to work. How it sees a new worker, from `map trace` (2026-11-07): an SCV comes out of training with its\n * order changing from Nothing, and a Drone from ZergBirth, on the frame the rally is applied (a Probe was not traced;\n * in play it went to work as an SCV does). A rally on a patch gives the worker Move to the patch's exact centre with no target; one on a building gives\n * Follow with the building as the target. `gather()` then gives the order a right-click would: MoveToMinerals or\n * MoveToGas.\n *\n * A gas building still being built, played in StarCraft: Remastered (2026-11-27, a Refinery, an Extractor and an\n * Assimilator; SCVs, Probes and Drones, rallied and right-clicked): the worker follows the building, and once within\n * 96 pixels of it the game ends the order and the worker stands (Guard, then PlayerGuard). An Assimilator's build time\n * reaches 0 while it is still warping in (IncompleteWarping), and a worker sent to gather then gives up.\n *\n * A worker right-clicked from beside the building, measured in the lifted 1.16.1 game (2026-12-01) after a play in\n * Remastered the same day in which the Probe that had placed an Assimilator never started: within 96 pixels the game\n * ends Follow the first time it runs the order, and when the worker's order timer is 0 or 1 at the click that is\n * within one frame, between two looks of the program. The program then reads PlayerGuard, Guard, PlayerGuard and no\n * Follow. The Probe that had just placed an Assimilator missed on 15 of 46 click frames, an SCV 5 pixels from a\n * Refinery on 4 of 21, a Drone on 5 of 21, and a Probe 236 pixels away on none. What tells such a worker from one\n * that only stands there is the unit its movement was last aimed at (`moveTarget`): on the look that reads Guard it\n * is the building for a worker sent at it, whether Follow was read or not, and nothing for the worker that placed\n * the building and was not clicked back, for one right-clicked onto the ground beside it and for one stopped (35\n * runs). It is kept until the worker's next command, except that an SCV beside a Refinery is pushed aside by the SCV\n * building it and loses it 3 to 12 looks later, so it says who was sent and the distance still says who is waiting.\n * A worker clicked on the frame it comes to a stand from a walk reads Move, Guard, Guard, PlayerGuard: its Follow ran\n * between the two looks that read Guard, the first with no unit for its movement and the second with the building, so\n * the order is asked again as it becomes PlayerGuard (an SCV walked to a geyser's side and clicked 38 frames after\n * the Refinery appeared, of 16 click frames tried).\n *\n * `moveTarget` played in StarCraft: Remastered (2026-12-02, the gas-wait probe map, nobody in slot 1): it reads there\n * what 1.16.1 reads, the building after a right-click onto it and nothing for the worker that placed it, one walked\n * beside it or one right-clicked onto the ground. The Probe that placed an Assimilator and was right-clicked straight\n * back, a second Probe beside it, three SCVs and three Drones all started when their building finished; none of the\n * workers that were not sent at it did.\n *\n * It is one program for the whole map, with no owner, so it runs whichever players are in the game.\n */\nimport { program, on, nextFrame, isHuman, allUnits, units, orders, P1, P2, P3, P4, P5, P6, P7, P8, type Order, type Unit } from \"trigscript\";\n\nfunction ownerIsHuman(worker: Unit): boolean {\n  const owner = worker.owner;\n  if (owner == P1) {\n    return isHuman(P1);\n  }\n  if (owner == P2) {\n    return isHuman(P2);\n  }\n  if (owner == P3) {\n    return isHuman(P3);\n  }\n  if (owner == P4) {\n    return isHuman(P4);\n  }\n  if (owner == P5) {\n    return isHuman(P5);\n  }\n  if (owner == P6) {\n    return isHuman(P6);\n  }\n  if (owner == P7) {\n    return isHuman(P7);\n  }\n  if (owner == P8) {\n    return isHuman(P8);\n  }\n  return false;\n}\n\nfunction isWorker(unit: Unit): boolean {\n  return unit.type == units.TerranSCV || unit.type == units.ProtossProbe || unit.type == units.ZergDrone;\n}\n\nfunction isGasBuilding(unit: Unit): boolean {\n  return unit.type == units.TerranRefinery || unit.type == units.ProtossAssimilator || unit.type == units.ZergExtractor;\n}\n\n// A Protoss building's build time reaches 0 while it is still warping in, and a worker sent to it then gives up.\nfunction isFinished(building: Unit): boolean {\n  return building.buildTime == 0 && building.orderId != orders.IncompleteWarping;\n}\n\nfunction isUnfinishedGasBuildingOf(worker: Unit, gasBuilding: Unit): boolean {\n  return isGasBuilding(gasBuilding) && gasBuilding.owner == worker.owner && !isFinished(gasBuilding);\n}\n\n// How far from the building a worker that stands is still taken to be waiting for it. The game ends Follow within 96\n// pixels of a building; the rest is room for the workers beside it to push it about.\nconst WAITING_REACH = 128;\n\n// A worker that reaches the building it follows stands: Follow, then Guard, then PlayerGuard. One the player stops on\n// the way stands too, with nothing else to tell the two apart, so a worker standing farther off is not waiting. (The\n// unit its movement was aimed at does not serve here: a worker pushed aside while it waits loses it.)\nfunction isWaitingAt(worker: Unit, gasBuilding: Unit): boolean {\n  const order = worker.orderId;\n  if (order == orders.Follow) {\n    return worker.orderTarget == gasBuilding;\n  }\n  if (order == orders.Guard || order == orders.PlayerGuard) {\n    return worker.distanceTo(gasBuilding) <= WAITING_REACH;\n  }\n  return false;\n}\n\n// The unit a worker was sent at, read as its order changes. On its way it follows that unit. Sent from beside the\n// unit, its Follow ends before the program looks, and the first order read is Guard: the order's target is gone by\n// then, and the unit its movement was aimed at is still there. Sent on the very frame it comes to a stand, it reads\n// Guard before the click and Guard after it, which is no change of order, and PlayerGuard is the first change heard.\nfunction unitSentAt(worker: Unit, order: Order): Unit | null {\n  if (order == orders.Follow) {\n    return worker.orderTarget;\n  }\n  if (order == orders.Guard || order == orders.PlayerGuard) {\n    return worker.moveTarget;\n  }\n  return null;\n}\n\nfunction gatherFromRally(worker: Unit) {\n  if (!ownerIsHuman(worker)) {\n    return;\n  }\n\n  if (worker.orderId == orders.Follow) {\n    const gasBuilding = worker.orderTarget;\n    if (gasBuilding) {\n      const isOwnFinishedGasBuilding = isGasBuilding(gasBuilding) && gasBuilding.owner == worker.owner && isFinished(gasBuilding);\n      if (isOwnFinishedGasBuilding) {\n        worker.gather(gasBuilding);\n      }\n    }\n    return;\n  }\n\n  if (worker.orderId != orders.Move || worker.hasTarget) {\n    return;\n  }\n\n  const x = worker.orderTargetX;\n  const y = worker.orderTargetY;\n\n  for (const patch of allUnits({ type: units.MineralFieldType1 })) {\n    if (patch.x == x && patch.y == y) {\n      worker.gather(patch);\n      return;\n    }\n  }\n  for (const patch of allUnits({ type: units.MineralFieldType2 })) {\n    if (patch.x == x && patch.y == y) {\n      worker.gather(patch);\n      return;\n    }\n  }\n  for (const patch of allUnits({ type: units.MineralFieldType3 })) {\n    if (patch.x == x && patch.y == y) {\n      worker.gather(patch);\n      return;\n    }\n  }\n}\n\nlet programBuilt = false;\n\n/**\n * Turn auto-mining on for the whole game: every human player's new SCV, Probe or Drone rallied to a mineral patch or\n * the player's own finished gas building starts gathering from it, and one sent to the player's own gas building still\n * being built starts when it finishes. Called at the top of a script: it makes a program,\n * and programs are made when the map is built, so a call inside a program is an error. A call after the first adds\n * nothing.\n */\nexport function autoMining() {\n  if (programBuilt) {\n    return;\n  }\n  programBuilt = true;\n\n  program(async () => {\n    const waitingWorkers: Unit[] = [];\n    const awaitedGasBuildings: Unit[] = [];\n\n    on.order((unit, currentOrder, previousOrder) => {\n      const isSentOrStands = currentOrder == orders.Follow || currentOrder == orders.Guard || currentOrder == orders.PlayerGuard;\n      if (isSentOrStands && isWorker(unit)) {\n        const sentAt = unitSentAt(unit, currentOrder);\n        if (sentAt) {\n          if (isUnfinishedGasBuildingOf(unit, sentAt) && ownerIsHuman(unit)) {\n            // A worker heard in Follow is heard again as it comes to a stand, in Guard and then in PlayerGuard: one\n            // entry for a worker and a building.\n            let isListed = false;\n            for (let i = 0; i < waitingWorkers.length; i++) {\n              if (waitingWorkers[i] == unit && awaitedGasBuildings[i] == sentAt) {\n                isListed = true;\n              }\n            }\n            if (!isListed) {\n              waitingWorkers.push(unit);\n              awaitedGasBuildings.push(sentAt);\n            }\n          }\n        }\n      }\n\n      if (unit.type == units.ZergDrone) {\n        if (previousOrder == orders.ZergBirth) {\n          gatherFromRally(unit);\n        }\n      } else if (previousOrder == orders.Nothing) {\n        const isScvOrProbe = unit.type == units.TerranSCV || unit.type == units.ProtossProbe;\n        if (isScvOrProbe) {\n          gatherFromRally(unit);\n        }\n      }\n    });\n\n    while (true) {\n      for (let i = waitingWorkers.length - 1; i >= 0; i--) {\n        const worker = waitingWorkers[i];\n        const gasBuilding = awaitedGasBuildings[i];\n\n        // A kept unit that has died reads as nothing, whatever took its place since: a worker with no order is not\n        // waiting, and a building of no type is not a gas building. Either ends the wait.\n        if (isWaitingAt(worker, gasBuilding) && isGasBuilding(gasBuilding)) {\n          if (!isFinished(gasBuilding)) {\n            continue;\n          }\n          worker.gather(gasBuilding);\n        }\n\n        waitingWorkers.splice(i, 1);\n        awaitedGasBuildings.splice(i, 1);\n      }\n      await nextFrame();\n    }\n  });\n}\n"
 };
 var STDLIB_EXTENSIONS = { "cutscene": ".ts", "fog": ".ts", "math": ".ts", "music": ".ts", "random": ".ts", "screen": ".tsx", "signals": ".ts", "spells": ".ts", "timers": ".ts", "ui": ".tsx", "workers": ".ts" };
 
@@ -12256,7 +12130,7 @@ function expressions(body2, visit, pick) {
       expr(u2.ptr);
       expr(u2.epd);
       expr(u2.uid);
-    } else if (u2.kind === "unitOrderTarget") unit(u2.unit);
+    } else if (u2.kind === "unitOrderTarget" || u2.kind === "unitMoveTarget") unit(u2.unit);
   };
   const any = (e) => isTextExpr(e) ? text(e) : isUnitExpr(e) ? unit(e) : expr(e);
   const looks = { num: (e) => {
@@ -12764,7 +12638,7 @@ var WINDOWS = /* @__PURE__ */ new Map();
 var whole2 = (array) => WINDOWS.get(array) ?? array;
 function unitReads(u2, into) {
   if (u2.kind === "unitVar") into.add(u2.id);
-  else if (u2.kind === "unitOrderTarget") {
+  else if (u2.kind === "unitOrderTarget" || u2.kind === "unitMoveTarget") {
     into.add(THE_GAME);
     unitReads(u2.unit, into);
   }
@@ -13323,7 +13197,7 @@ function checkLocal(program) {
       case "select":
         return;
       case "syncSend":
-        if (L) fail(s.at, need("sync()", L, "every computer has to reach the same sync() \u2014 test the value after it arrives instead"));
+        if (L) fail(s.at, need("sync()", L, "every computer must reach the same sync() call; test the value after sync() returns it instead"));
         return;
       case "action": {
         if (SHOWN.has(s.record.type)) return;
@@ -13841,7 +13715,7 @@ function typeNumbers(program) {
       u2.ptr = num5(u2.ptr)[0];
       u2.epd = num5(u2.epd)[0];
       u2.uid = num5(u2.uid)[0];
-    } else if (u2.kind === "unitOrderTarget") unit(u2.unit);
+    } else if (u2.kind === "unitOrderTarget" || u2.kind === "unitMoveTarget") unit(u2.unit);
   };
   const stored = (decl, value, at) => {
     if (decl?.bits) return floor(value, at, true);
@@ -14599,7 +14473,7 @@ function rangeNumbers(program) {
       num5(u2.epd, facts);
       num5(u2.uid, facts);
     } else if (u2.kind === "call") call(u2.call, /* @__PURE__ */ new Map());
-    else if (u2.kind === "unitOrderTarget") unit(u2.unit, facts);
+    else if (u2.kind === "unitOrderTarget" || u2.kind === "unitMoveTarget") unit(u2.unit, facts);
   }
   const verdicts = /* @__PURE__ */ new Map();
   const judge = (e, l, r) => {
@@ -15479,6 +15353,7 @@ function unlowered(s, decls, arrays) {
       case "unitAt":
       case "selected":
       case "unitOrderTarget":
+      case "unitMoveTarget":
         return "a unit";
       case "textLength":
         return "a text's length";
@@ -23898,6 +23773,7 @@ var FLARED = word(291, 1);
 var FLAG_BITS = { invincible: 67108864, hallucinated: 1073741824, burrowed: 16, cloaked: 768, speedUpgrade: 268435456, inTransport: 64 };
 var TAKES_NO_ORDER = 16 | 64;
 var ORDER_TARGET2 = 92 >> 2;
+var MOVE_TARGET = 20 >> 2;
 var MATRIX_HP = word(274, 2);
 var MATRIX_POINTS = 250 * 256;
 var TOPS = { hp: 16777215, shields: 16777215, energy: 255, kills: 255, cooldown: 255, resources: 65535, stim: 255, ensnare: 255, plague: 255, lockdown: 255, maelstrom: 255, irradiate: 255, stasis: 255, buildTime: 65535, rank: 255, matrix: 255 };
@@ -24350,12 +24226,13 @@ function unitValues(program, events, carrier) {
         return pick(e, pre);
       case "selected":
         return fix(e, pre);
-      case "unitOrderTarget": {
+      case "unitOrderTarget":
+      case "unitMoveTarget": {
         const holder = held(unit(e.unit, pre), pre);
         if (isNone(holder)) return NONE;
         const p = fresh("aim");
         pre.push(dec(p, k3(0), 1073741823), ...when(alive(holder), [
-          ...through2(of(holder.e, ORDER_TARGET2), (h) => [set(p, h(POINTER, 2))]),
+          ...through2(of(holder.e, e.kind === "unitOrderTarget" ? ORDER_TARGET2 : MOVE_TARGET), (h) => [set(p, h(POINTER, 2))]),
           ...when(cmp2(">=", V2(p), k3(IN_TABLE)), [set(p, bin("-", V2(p), k3(DEATHS4 / 4)))], [set(p, k3(0))])
         ]));
         return { e: ranged(V2(p), 0, UNIT_TABLE2 + STRIDE2 * PLACES), k: null, none: true, killed: true };
@@ -25238,6 +25115,7 @@ function settleRecursion(program) {
         case "intrinsic":
           return { ...e, args: operands(e.args.map((a2) => ({ e: a2, kind: "number" })), pre, w) };
         case "unitOrderTarget":
+        case "unitMoveTarget":
           return { ...e, unit: one(e.unit, "unit") };
         case "unitAt": {
           const [ptr, epd3, uid] = operands([e.ptr, e.epd, e.uid].map((x) => ({ e: x, kind: "number" })), pre, w);
@@ -26631,6 +26509,11 @@ var Structured = class _Structured {
     const decl = this.c.checker.getResolvedSignature(call)?.declaration;
     return !!decl && this.ts.isFunctionLike(decl) && !!decl.body && !decl.getSourceFile().isDeclarationFile && keepsState(this.ts, this.c.checker, decl);
   }
+  /** Whether a call is of a function of the script's own that makes an action and lets it go (`actsInGame` in hoist.ts). */
+  actsInGame(call) {
+    const decl = this.c.checker.getResolvedSignature(call)?.declaration;
+    return !!decl && this.ts.isFunctionLike(decl) && !!decl.body && !decl.getSourceFile().isDeclarationFile && actsInGame(this.ts, this.c.checker, decl);
+  }
   varOf(expr) {
     const b = this.bindingOf(expr);
     return b?.kind === "var" ? b.v : void 0;
@@ -26693,6 +26576,7 @@ var Structured = class _Structured {
       const callee = sub(e.expression);
       if (!callee || typeof callee.value !== "function" || isGameFunction(callee.value)) return void 0;
       if (this.keepsState(e)) return void 0;
+      if (this.actsInGame(e)) return void 0;
       const self = ts.isPropertyAccessExpression(e.expression) ? sub(e.expression.expression)?.value : void 0;
       const args = [];
       for (const a2 of e.arguments) {
@@ -27068,7 +26952,7 @@ var Structured = class _Structured {
   /** A `break` or a `continue` of the loop (or, for `break`, the switch) it is in: out through the finally blocks it leaves, the innermost first. */
   jump(kind, ctx, s) {
     if (ctx.inFinally && (kind === "break" ? !ctx.canBreak : !ctx.canContinue)) {
-      this.c.error(s, `A finally block runs on every way out of its try, an error's way too, so it does not ${kind} out of it: set a variable, and test it after the try.`);
+      this.c.error(s, `A finally block cannot ${kind} out of it, because it also runs when an error is thrown. Set a variable instead, and test it after the try statement.`);
       return;
     }
     if (kind === "break" ? !ctx.canBreak : !ctx.canContinue) {
@@ -27113,7 +26997,7 @@ var Structured = class _Structured {
     const { ts } = this;
     const loop = this.labelTarget(s);
     if (!ts.isIterationStatement(loop, false)) {
-      this.c.error(s.label, "A label names a loop: outer: for (\u2026) { \u2026 break outer; }. A block of its own is a function that returns.");
+      this.c.error(s.label, "Only a loop can have a label: outer: for (\u2026) { \u2026 break outer; }. To leave a block early, move it into a function and return from it.");
       return;
     }
     const jumps = [];
@@ -27176,7 +27060,7 @@ var Structured = class _Structured {
   returnStatement(s, ctx) {
     if (!ctx.fn) {
       if (s.expression) {
-        this.c.error(s.expression, "A program gives nothing back: return; alone ends it.");
+        this.c.error(s.expression, "A program cannot return a value. Use return; on its own to end it.");
         return;
       }
       this.emit({ kind: "return", at: this.at(s), label: this.label(s) }, s);
@@ -27184,7 +27068,7 @@ var Structured = class _Structured {
     }
     const { fn } = ctx;
     if (fn.inFinally) {
-      this.c.error(s, "A finally block runs on every way out of its try, an error's way too, so it does not return: return after the try.");
+      this.c.error(s, "A finally block cannot return, because it also runs when an error is thrown. Return after the try statement instead.");
       return;
     }
     if (fn.finallies?.length) {
@@ -27197,7 +27081,7 @@ var Structured = class _Structured {
         const { ts } = this;
         const made2 = ts.isArrayLiteralExpression(given) ? this.returnedArray(given, fn.instance.name) : ts.isCallExpression(given) ? this.listOf(given) ?? this.instanceCall(given, fn.instance.name) : this.bindingOf(given);
         if (!made2 || !_Structured.LIST_KINDS.has(made2.kind)) {
-          if (made2 !== null) this.c.error(s.expression, "A function gives an array it made (const xs: number[] = []; \u2026; return xs), one written out, or one it was handed.");
+          if (made2 !== null) this.c.error(s.expression, "A function can return only an array it created (const xs: number[] = []; \u2026; return xs), an array literal, or an array passed to it.");
           return;
         }
         if (fn.instance.made && fn.instance.made !== made2) {
@@ -27220,7 +27104,7 @@ var Structured = class _Structured {
           return;
         }
         if (fn.instance.made && fn.instance.made !== made2) {
-          this.c.error(s, "Every return of this function has to give the same instance: which one a call gives is settled when the script is built. Give the place of a row of an array instead, and let the caller take the row.");
+          this.c.error(s, "Every return of this function must give the same instance, because which one a call returns is decided when the script is built. Return the index of a row in an array instead, and let the caller read the row.");
           return;
         }
         fn.instance.made = made2;
@@ -27374,7 +27258,7 @@ var Structured = class _Structured {
   errorFields(self, message, name, at) {
     const where = this.at(at), label = this.label(at);
     if (this.onRow.has(self)) {
-      this.c.error(at, "An error is made where it is thrown \u2014 throw new OutOfGold(\u2026) \u2014 and not kept in an array.");
+      this.c.error(at, "Create an error where you throw it (throw new OutOfGold(\u2026)). Errors cannot be stored in an array.");
       return false;
     }
     const text = message ? this.text(message) : { kind: "text", text: "" };
@@ -27622,7 +27506,7 @@ var Structured = class _Structured {
     const at = this.at(s), label = this.label(s);
     this.flightOf(s);
     const leaving = s.finallyBlock && this.leavesFinally(s.finallyBlock);
-    if (leaving) this.c.error(leaving, `A finally block runs on every way out of its try, an error's way too, so it does not ${this.ts.isReturnStatement(leaving) ? "return: return after the try" : `${this.ts.isBreakStatement(leaving) ? "break" : "continue"} out of it: set a variable, and test it after the try`}.`);
+    if (leaving) this.c.error(leaving, `${this.ts.isReturnStatement(leaving) ? "A finally block cannot return, because it also runs when an error is thrown. Return after the try statement instead" : `A finally block cannot ${this.ts.isBreakStatement(leaving) ? "break" : "continue"} out of it, because it also runs when an error is thrown. Set a variable instead, and test it after the try statement`}.`);
     const fin = leaving ? void 0 : s.finallyBlock;
     const inner = fin ? { ...ctx, ...ctx.fn ? { fn: { ...ctx.fn, finallies: [...ctx.fn.finallies ?? [], fin] } } : {}, exits: { break: [...ctx.exits?.break ?? [], fin], continue: [...ctx.exits?.continue ?? [], fin] } } : ctx;
     this.tries++;
@@ -27684,7 +27568,7 @@ var Structured = class _Structured {
     const caught = { name: d && ts.isIdentifier(d.name) ? d.name.text : "(caught)", at, label, entry: { kind: "block", body: [], at }, fields: /* @__PURE__ */ new Map(), rethrown: false };
     const scope = new Scope2(this.scope);
     if (d) {
-      if (!ts.isIdentifier(d.name)) this.c.error(d.name, "catch takes the error whole \u2014 catch (e) { \u2026 e.message \u2026 } \u2014 not taken apart.");
+      if (!ts.isIdentifier(d.name)) this.c.error(d.name, "Destructuring is not supported in catch. Write catch (e) and read e.message inside it.");
       else {
         const record = { kind: "record", fields: new CaughtFields((key) => this.caughtField(caught, key)) };
         this.caughtRecords.set(record, caught);
@@ -27854,7 +27738,7 @@ var Structured = class _Structured {
       }
       if (!ts.isIdentifier(d.name)) {
         if (!d.initializer) {
-          this.c.error(d, "A pattern is taken from something: const { x, y } = p.");
+          this.c.error(d, "A destructuring pattern needs a value to take apart, for example const { x, y } = p.");
           continue;
         }
         let given = d.initializer;
@@ -27953,7 +27837,7 @@ var Structured = class _Structured {
           const theirs = !!from && this.assigns(this.body.plan.body, from);
           if ((mine || theirs) && !same2.ref) {
             if (!same2.cls && (this.fieldsWritten(d) || from && this.fieldsWritten(from))) {
-              this.c.error(d, `${d.name.text} is another name for a record that is given whole, and a field of one is written: the two would not stay one record. Copy the fields it needs ({ ...${init.getText(this.body.sf)} }), or keep one name.`);
+              this.c.error(d, `${d.name.text} would be a second name for the same record, and a field of one of them is changed, so the two would drift apart. Copy the fields it needs ({ ...${init.getText(this.body.sf)} }), or keep one name.`);
               continue;
             }
             this.scope.bind(d, this.recordCopy(same2, d.name.text, d));
@@ -28993,7 +28877,7 @@ var Structured = class _Structured {
     const b = field.kind === "inner" ? { kind: "array", a: this.innerOf(field.lists, field.index, e) } : this.unitsOf(field, e);
     if (b.kind === "array") {
       if (!b.a.dynamic && !b.a.through) {
-        this.c.error(e.left, `${b.a.name} has ${b.a.length} cells for good; assign them one by one, or declare it empty ([]) and push to it, and it is one that can start over.`);
+        this.c.error(e.left, `${b.a.name} has a fixed size of ${b.a.length} cells. Assign its cells one at a time, or declare it empty ([]) and push to it if it must be cleared and refilled.`);
         return;
       }
       this.emit({ kind: "declareArray", array: b.a.id, init: [], at, label }, e);
@@ -29484,7 +29368,7 @@ var Structured = class _Structured {
   /** An array something pushes to, pops from or sets the length of grows. One met through a parameter is found here; a list computed when the script was built cannot. */
   grows(a2, at) {
     if (a2.slice) {
-      this.c.error(at, `${a2.name} is a row of an array of arrays, which is one flat array: every row has its ${a2.length} cells, and whole rows are pushed to the outer array.`);
+      this.c.error(at, `${a2.name} is a row of a nested array, which is stored as one flat array with ${a2.length} cells in every row. A row cannot grow or shrink; push whole rows to the outer array instead.`);
       return false;
     }
     if (a2.values) {
@@ -29580,7 +29464,7 @@ var Structured = class _Structured {
         return this.mark({ kind: "call", call }, e);
       }
       case "at": {
-        if (e.arguments.length !== 1) return wrong("at() takes the place: from the end when below zero.");
+        if (e.arguments.length !== 1) return wrong("at() takes one index; a negative index counts from the end.");
         if (as === "statement") return wrong(`${a2.name}.at(\u2026) is a value: use it or store it.`);
         if (as === "number" !== (a2.kind === "number")) return wrong(`${a2.name} holds ${a2.kind}s.`);
         const i = this.num(e.arguments[0]);
@@ -30592,7 +30476,7 @@ var Structured = class _Structured {
     const { ts } = this;
     if (!ts.isPropertyAccessExpression(e.expression)) return null;
     if (this.inLoopCondition > 0) {
-      this.c.error(e, "This makes an array, and a loop's condition is worked out again every turn: make it before the loop, or inside it.");
+      this.c.error(e, "This creates an array in a loop condition, which is evaluated again on every pass. Create it before the loop or inside the loop body.");
       return null;
     }
     const method = e.expression.name.text;
@@ -30745,7 +30629,7 @@ var Structured = class _Structured {
     const patterns = [];
     fn.parameters.forEach((p, i) => {
       if (p.dotDotDotToken) {
-        this.c.error(p, "A function given to an array method is handed the item, its place and the array; there is no rest of them.");
+        this.c.error(p, "An array method's callback receives the item, its index and the array. A rest parameter is not supported here.");
         ok = false;
         return;
       }
@@ -30780,7 +30664,7 @@ var Structured = class _Structured {
         return;
       }
       if (b.kind === "value" && this.assigns(fn.body, p)) {
-        this.c.error(p, `${p.name.text} is a value the script has here, not a variable: keep it in a let of the function's own to change it.`);
+        this.c.error(p, `${p.name.text} is fixed when the script is built, so it is not a variable. To change it, copy it into a let inside the function.`);
         ok = false;
         return;
       }
@@ -31073,7 +30957,7 @@ var Structured = class _Structured {
     if (method === "sort" || method === "reverse") {
       if (over.kind === "grid" || over.kind === "lists") return (method === "sort" ? this.sortList(e, over) : this.reverseList(e, over)) ? over : null;
       if (over.kind === "values" || over.kind === "query") {
-        this.c.error(e, over.kind === "query" ? "The units of the game come in no order; keep them in an array first: unitsOf(\u2026).filter(() => true)." : `${over.name} is a list the script has; ${method}() changes a list in place, which takes an array of the program.`);
+        this.c.error(e, over.kind === "query" ? "Units from the game have no fixed order, so they cannot be sorted or reordered directly. Copy them into an array first: unitsOf(\u2026).filter(() => true)." : `${over.name} is a list the script has; ${method}() changes a list in place, which takes an array of the program.`);
         return null;
       }
       if (this.arraysOf(over).some((a2) => a2.values)) {
@@ -31083,7 +30967,7 @@ var Structured = class _Structured {
       return (method === "sort" ? this.sortList(e, over) : this.reverseList(e, over)) ? over : null;
     }
     if (this.inLoopCondition > 0) {
-      this.c.error(e, `${method}() makes an array, and a loop's condition is worked out again every turn: make it before the loop, or inside it.`);
+      this.c.error(e, `${method}() creates an array in a loop condition, which is evaluated again on every pass. Create it before the loop or inside the loop body.`);
       return null;
     }
     if (e.arguments.length > 1) {
@@ -31370,7 +31254,7 @@ var Structured = class _Structured {
     const label = this.label(e);
     const name = this.overName(list);
     if (!e.arguments[0] && !outOfOrder) {
-      this.c.error(e, `sort() wants its function \u2014 ${name}.sort((a, b) => a - b): without one JavaScript sorts numbers as text, 10 before 9.`);
+      this.c.error(e, `sort() needs a compare function, for example ${name}.sort((a, b) => a - b). Without one, JavaScript sorts numbers as text (10 before 9).`);
       return false;
     }
     const ops = this.rowOps(list, e);
@@ -31459,7 +31343,7 @@ var Structured = class _Structured {
     const element = this.c.checker.getIndexTypeOfType(type, ts.IndexKind.Number);
     let kind = element ? this.kindOf(element) : null;
     if (element && !kind && element.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never) && ts.isArrayLiteralExpression(this.unwrap(initializer)) && this.unwrap(initializer).elements.length === 0) {
-      this.c.error(at, `Say what ${name} holds: let ${name}: number[] = [] (or boolean[]).`);
+      this.c.error(at, `An empty array needs a type: let ${name}: number[] = [] (or boolean[]).`);
       return null;
     }
     if (element && !kind && element.flags & ts.TypeFlags.Any) {
@@ -31946,7 +31830,7 @@ var Structured = class _Structured {
     const v = h.value;
     if (v === void 0 || v === null) return;
     if (isDuration(v)) {
-      this.c.error(expr, "A duration does nothing on its own; sleep(seconds(2)) pauses the program.");
+      this.c.error(expr, "A duration on its own does nothing. To pause, pass it to sleep: sleep(seconds(2)).");
       return;
     }
     if (isAction(v)) {
@@ -32132,7 +32016,7 @@ var Structured = class _Structured {
     const v = this.newVar(name, "text", where, { text: keptAs, ...extra });
     const value = this.text(initializer);
     const fits2 = !value || keptAs === "made" || textHasId(value, this.keptAs);
-    if (!fits2) this.c.error(initializer, `${name} was taken for a variable that only ever holds texts written in the script, and this one is made while the map is played. Give it such a text where it is declared \u2014 let ${name} = String(\u2026) \u2014 and it is kept the other way.`);
+    if (!fits2) this.c.error(initializer, `${name} was set up to hold only text written in the script, but this text is built while the map is played. Declare it with text built at play time, such as let ${name} = String(\u2026), and it is stored that way instead.`);
     this.emit({ kind: "declare", decl: v, init: value && fits2 ? value : { kind: "text", text: "" }, ...value && fits2 ? {} : { failed: true }, at: this.at(at), label: this.label(at) }, at);
     if (!extra.temp) this.emit({ kind: "remark", short: keptAs === "id" ? "a text of the map" : "a text that is made", text: keptAs === "id" ? `${name} only ever holds texts written in the script, so it is kept as the text's number in the built map's string table: assigning it and comparing it cost what a number's do, and any action's text takes it.` : `${name} holds a text made while the map is played: its characters are in a block of the memory the programs' arrays and texts share, which ${name} owns \u2014 assigning it copies them, and what it held before goes back. At most ${TEXT_BYTES.toLocaleString("en-US")} bytes.`, at: this.at(at) }, at);
     return v;
@@ -32253,7 +32137,7 @@ var Structured = class _Structured {
       case "replaceAll": {
         if (!wants(2, 2, "the text to find and the text to put in its place")) return null;
         if (this.ts.isRegularExpressionLiteral(this.unwrap(args[0]))) {
-          this.c.error(args[0], `${method}() of a program finds a text, not a regular expression: ${method}("a", "b").`);
+          this.c.error(args[0], `In a program, ${method}() searches for plain text, not a regular expression: ${method}("a", "b").`);
           return null;
         }
         if (this.isFunctionType(this.c.checker.getTypeAtLocation(args[1]))) {
@@ -32272,7 +32156,7 @@ var Structured = class _Structured {
         return of ? this.textCase(of, method.includes("Upper"), e) : null;
       }
       default:
-        this.c.error(e, `${method}() is not something a text of a program does; it has ${_Structured.TEXT_METHODS}. A text the script has (nothing of the program in it) takes any method JavaScript has.`);
+        this.c.error(e, `Text in a program does not support ${method}(). It supports ${_Structured.TEXT_METHODS}. Text fixed when the script is built (with nothing from the program in it) supports every JavaScript method.`);
         return null;
     }
   }
@@ -32495,7 +32379,7 @@ var Structured = class _Structured {
       if (of?.kind === "texts" && e.expression.name.text === "join") return this.textsJoin(e, of);
       if (of?.kind === "texts" && e.expression.name.text === "at") {
         if (e.arguments.length !== 1) {
-          this.c.error(e, "at() takes the place: from the end when below zero.");
+          this.c.error(e, "at() takes one index; a negative index counts from the end.");
           return null;
         }
         const i = this.num(e.arguments[0]);
@@ -32647,7 +32531,7 @@ var Structured = class _Structured {
     }
     if (!value) return;
     if (target.text === "id" && !textHasId(value, this.keptAs)) {
-      this.c.error(e.right, `${target.name} was taken for a variable that only ever holds texts written in the script, and this one is made while the map is played. Declare it with a made text \u2014 let ${target.name} = String(\u2026) \u2014 and it is kept the other way.`);
+      this.c.error(e.right, `${target.name} was set up to hold only text written in the script, but this text is built while the map is played. Declare it with text built at play time, such as let ${target.name} = String(\u2026), and it is stored that way instead.`);
       return;
     }
     this.emit({ kind: "assignText", target: target.id, value, at: this.at(e), label: this.label(e) }, e);
@@ -32854,7 +32738,7 @@ var Structured = class _Structured {
       return;
     }
     if (unit === "seconds" && this.widthOf(this.c.checker.getTypeAtLocation(e.arguments[0])).fixed) {
-      this.c.error(e.arguments[0], "seconds() of a fixed number the game holds: say it in frames \u2014 sleep(frames(n)), 24 a second.");
+      this.c.error(e.arguments[0], "seconds() needs a number known when the script is built. For a value the game holds, use frames: sleep(frames(n)), 24 frames a second.");
       return;
     }
     const n = this.num(e.arguments[0]);
@@ -34055,6 +33939,11 @@ var Structured = class _Structured {
     }
     if (ts.isPropertyAccessExpression(e.expression) && e.arguments.some((a2) => ts.isArrowFunction(this.unwrap(a2)) || ts.isFunctionExpression(this.unwrap(a2)))) {
       this.c.error(e, `${e.expression.name.text}() is not one of the methods a program has that take a function: forEach, map, filter, find, findIndex, findLast, findLastIndex, some, every, reduce and sort.`);
+      return;
+    }
+    if (typeof callee === "function" && ts.isPropertyAccessExpression(e.expression) && this.actsInGame(e)) {
+      const name = e.expression.name.text;
+      this.c.error(e, `${e.expression.getText()}() makes actions, which only the program can run, and a program runs such a function when it calls it by its name. Import it by name (import { ${name} } from \u2026) and call ${name}(\u2026), or have it return its actions.`);
       return;
     }
     this.notConstant(e, "A call's arguments");
@@ -39275,9 +39164,9 @@ var Structured = class _Structured {
       }
       return got ? this.mark({ kind: "call", call: got }, e) : null;
     }
-    if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.name) && e.name.text === "orderTarget" && this.isUnitTyped(e.expression)) {
+    if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.name) && (e.name.text === "orderTarget" || e.name.text === "moveTarget") && this.isUnitTyped(e.expression)) {
       const of = this.unitExpr(e.expression);
-      return of ? this.mark({ kind: "unitOrderTarget", unit: of, at: this.at(e) }, e) : null;
+      return of ? this.mark({ kind: e.name.text === "orderTarget" ? "unitOrderTarget" : "unitMoveTarget", unit: of, at: this.at(e) }, e) : null;
     }
     if (ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
       const kept3 = this.bindingOf(e);

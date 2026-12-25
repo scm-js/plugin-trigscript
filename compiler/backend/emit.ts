@@ -232,7 +232,7 @@ export function unlowered(s: Stmt, decls: Map<string, VarDecl>, arrays: Map<stri
       case "unitSame": return "two units compared";
       case "unitDistance": return "how far apart two units are";
       case "unitFlag": return `a unit's flag ${o.flag as string}`;
-      case "unitNull": case "unitVar": case "pick": case "unitAt": case "selected": case "unitOrderTarget": return "a unit";
+      case "unitNull": case "unitVar": case "pick": case "unitAt": case "selected": case "unitOrderTarget": case "unitMoveTarget": return "a unit";
       case "textLength": return "a text's length";
       case "textIndexOf": return "a search in a text";
       case "textCode": return "a character's code";

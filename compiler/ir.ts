@@ -251,7 +251,9 @@ export type UnitExpr =
   /** The unit in slot `index` of this computer's selection (`local.selected` is slot 0; B5), or none: a Local value. */
   | { kind: "selected"; index: number; at: At }
   /** The unit `unit`'s order is aimed at (`u.orderTarget`), or none. */
-  | { kind: "unitOrderTarget"; unit: UnitExpr; at: At };
+  | { kind: "unitOrderTarget"; unit: UnitExpr; at: At }
+  /** The unit `unit` was last sent toward by an order at a unit (`u.moveTarget`), or none. */
+  | { kind: "unitMoveTarget"; unit: UnitExpr; at: At };
 
 /** What a unit is told to do. `to` and `target` are known when the script is built; an amount is the program's. */
 export type UnitVerb =
@@ -796,7 +798,7 @@ export function eachStart(root: unknown, visit: (s: Extract<Stmt, { kind: "start
 }
 
 export const isUnitExpr = (e: NumExpr | BoolExpr | UnitExpr | TextExpr): e is UnitExpr =>
-  e.kind === "unitNull" || e.kind === "unitVar" || e.kind === "pick" || e.kind === "unitAt" || e.kind === "unitOrderTarget" || (e.kind === "call" && e.call.result?.kind === "unit");
+  e.kind === "unitNull" || e.kind === "unitVar" || e.kind === "pick" || e.kind === "unitAt" || e.kind === "unitOrderTarget" || e.kind === "unitMoveTarget" || (e.kind === "call" && e.call.result?.kind === "unit");
 
 export const isNumExpr = (e: NumExpr | BoolExpr | UnitExpr | TextExpr): e is NumExpr => {
   switch (e.kind) {
@@ -874,7 +876,7 @@ export function declarations(body: Stmt[]): VarDecl[] {
       default: break;
     }
   };
-  const unit = (u: UnitExpr): void => { if (u.kind === "call") call(u.call); else if (u.kind === "unitAt") { expr(u.ptr); expr(u.epd); expr(u.uid); } else if (u.kind === "unitOrderTarget") unit(u.unit); };
+  const unit = (u: UnitExpr): void => { if (u.kind === "call") call(u.call); else if (u.kind === "unitAt") { expr(u.ptr); expr(u.epd); expr(u.uid); } else if (u.kind === "unitOrderTarget" || u.kind === "unitMoveTarget") unit(u.unit); };
   const expr = (e: NumExpr) => {
     switch (e.kind) {
       case "unitField": case "unitPart": unit(e.unit); break;

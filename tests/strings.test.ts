@@ -173,7 +173,7 @@ describe("patterns and closures", () => {
 
 describe("what is refused", () => {
   it("says what a text of a program can do", () => {
-    expect(messages("let n = 1; let s = `a${n}`; let t = s.normalize();").join("\n")).toMatch(/normalize\(\) is not something a text of a program does/);
+    expect(messages("let n = 1; let s = `a${n}`; let t = s.normalize();").join("\n")).toMatch(/Text in a program does not support normalize\(\)/);
     expect(messages("let n = 1; let s = `a${n}`; let k = parseFloat(s);").join("\n")).toMatch(/parseFloat\(\)/);
     expect(messages("let names: string[] = []; names.push(\"a\"); names.fill(\"b\");").join("\n")).toMatch(/An array of texts has push\(text\), pop\(\)/);
     // A function that calls itself may hold a text since 3.9 (tests/leftovers.test.ts); a loop over one around such a call may not.

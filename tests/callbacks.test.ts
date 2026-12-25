@@ -183,7 +183,7 @@ describe("what is refused, and how", () => {
     expect(messages("let xs = [2, 1]; let a = 0; a = xs.reduce((s, x) => s + x);")).toEqual([expect.stringMatching(/starts from/)]);
   });
   it("an array made in a loop's condition", () => {
-    expect(messages("let xs = [2, 1]; while (xs.filter((x) => x > 0).length > 0) { xs[0] = 0; xs[1] = 0; }")).toContainEqual(expect.stringMatching(/before the loop, or inside it/));
+    expect(messages("let xs = [2, 1]; while (xs.filter((x) => x > 0).length > 0) { xs[0] = 0; xs[1] = 0; }")).toContainEqual(expect.stringMatching(/before the loop or inside the loop body/));
   });
   it("what a method is not handed", () => {
     expect(messages("let xs = [2, 1]; let a = 0; a = xs.reduce((s, x, i, all, extra) => s + x, 0);").join("\n")).toMatch(/would be undefined|Expected|arguments/);

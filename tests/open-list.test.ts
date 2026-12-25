@@ -76,7 +76,7 @@ describe("the program ends at a return of its own", () => {
   it("nothing after it runs, in a program and in an async one", () => {
     expect(shown(run("let n = 1; displayText('a'); if (n > 0) return; displayText('b');"))).toEqual(["a"]);
     expect(shown(run("displayText('a'); await sleep(frames(1)); return; displayText('b');", "", true))).toEqual(["a"]);
-    expect(messages("let n = 1; return n;").join("\n")).toMatch(/gives nothing back/);
+    expect(messages("let n = 1; return n;").join("\n")).toMatch(/cannot return a value/);
   });
 });
 

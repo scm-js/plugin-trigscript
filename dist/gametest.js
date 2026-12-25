@@ -1282,7 +1282,7 @@ function eachStart(root, visit) {
   if (o.kind === "start" && typeof o.task === "number" && o.call && typeof o.call === "object") visit(o);
   for (const v of Object.values(o)) if (v && typeof v === "object") eachStart(v, visit);
 }
-var isUnitExpr = (e) => e.kind === "unitNull" || e.kind === "unitVar" || e.kind === "pick" || e.kind === "unitAt" || e.kind === "unitOrderTarget" || e.kind === "call" && e.call.result?.kind === "unit";
+var isUnitExpr = (e) => e.kind === "unitNull" || e.kind === "unitVar" || e.kind === "pick" || e.kind === "unitAt" || e.kind === "unitOrderTarget" || e.kind === "unitMoveTarget" || e.kind === "call" && e.call.result?.kind === "unit";
 var isNumExpr = (e) => {
   switch (e.kind) {
     case "textLength":
@@ -1513,7 +1513,7 @@ function declarations(body) {
       expr(u.ptr);
       expr(u.epd);
       expr(u.uid);
-    } else if (u.kind === "unitOrderTarget") unit(u.unit);
+    } else if (u.kind === "unitOrderTarget" || u.kind === "unitMoveTarget") unit(u.unit);
   };
   const expr = (e) => {
     switch (e.kind) {
@@ -1836,7 +1836,7 @@ function inputsOf(programs) {
       expr(u.ptr);
       expr(u.epd);
       expr(u.uid);
-    } else if (u.kind === "unitOrderTarget") unit(u.unit);
+    } else if (u.kind === "unitOrderTarget" || u.kind === "unitMoveTarget") unit(u.unit);
   };
   const any = (e) => isTextExpr(e) ? text(e) : isUnitExpr(e) ? unit(e) : expr(e);
   const looks = { num: (e) => {
@@ -2477,6 +2477,8 @@ var ProgramRun = class {
         return this.sim.selectedUnit(e.index);
       case "unitOrderTarget":
         return (yield* this.living(e.unit))?.orderTarget ?? null;
+      case "unitMoveTarget":
+        return (yield* this.living(e.unit))?.moveTarget ?? null;
     }
   }
   /** The unit, when there is one and it is still on the map. */
@@ -8005,6 +8007,7 @@ var ATTACKED = word(135, 1);
 var FLARED = word(291, 1);
 var TAKES_NO_ORDER = 16 | 64;
 var ORDER_TARGET2 = 92 >> 2;
+var MOVE_TARGET = 20 >> 2;
 var MATRIX_HP = word(274, 2);
 var MATRIX_POINTS = 250 * 256;
 var MADE_N = "@ev.madeN";
@@ -8346,7 +8349,16 @@ var GameUnit = class {
   /** The unit the order is aimed at: the pointer `hasTarget` reads, to a slot of the unit table. None once this unit is gone. */
   get orderTarget() {
     if (!this.alive) return void 0;
-    const slot = (this.m.getUint32(this.at + 92, true) - UNITS) / UNIT_BYTES;
+    return this.pointed(92);
+  }
+  /** The unit it was last sent toward: the movement's own target unit, which the game keeps when the order ends. */
+  get moveTarget() {
+    if (!this.alive) return void 0;
+    return this.pointed(20);
+  }
+  /** The unit a pointer of this one's record names, when it is one of the table's and on the map. */
+  pointed(offset) {
+    const slot = (this.m.getUint32(this.at + offset, true) - UNITS) / UNIT_BYTES;
     if (!Number.isInteger(slot) || slot < 0 || slot >= UNIT_COUNT) return void 0;
     const target = this.unitOf(slot);
     return target.alive ? target : void 0;

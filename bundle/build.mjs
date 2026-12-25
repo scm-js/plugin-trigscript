@@ -46,6 +46,23 @@ const cssInject = {
   },
 };
 
+/**
+ * Monaco carries a copy of DOMPurify inside its own sources, which `npm audit` and an
+ * `overrides` entry do not reach. The bundle takes the `dompurify` package instead, so
+ * updating that package updates what ships.
+ */
+let replaced = 0;
+const patchedDompurify = {
+  name: "patched-dompurify",
+  setup(b) {
+    b.onResolve({ filter: /dompurify\/dompurify\.js$/ }, (args) => {
+      if (!/[\\/]monaco-editor[\\/]/.test(args.importer)) return undefined;
+      replaced++;
+      return b.resolve("dompurify", { kind: args.kind, resolveDir: process.cwd() });
+    });
+  },
+};
+
 await build({
   entryPoints: {
     monaco: "bundle/monaco.entry.ts",
@@ -58,10 +75,12 @@ await build({
   outdir: "dist",
   minify: true,
   legalComments: "linked",
-  plugins: [cssInject],
+  plugins: [cssInject, patchedDompurify],
   loader: { ".ttf": "dataurl" },
   logLevel: "info",
 });
+
+if (!replaced) throw new Error("Monaco no longer imports its own DOMPurify: check which copy the bundle carries.");
 
 await writeFile("dist/lib.d.ts", defaultLib());
 console.log("dist/lib.d.ts written");
