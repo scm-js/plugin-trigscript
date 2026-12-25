@@ -361,7 +361,7 @@ Some notes for working on it:
 - To load Monaco from a local server while developing, set the browser's
   `scmjs.plugin.trigscript.monacoDist` storage key to, for example,
   `"http://localhost:3000/dist"`.
-- After a Monaco update, run `npm run bundle`, commit `dist/`, tag
+- After a Monaco update, or a change to `bundle/lib.mjs`, run `npm run bundle`, commit `dist/`, tag
   `monaco-<version>-<n>`, and move `DIST_TAG` in `monaco.ts` to the new tag.
 - Commit `dist/plugin.js` and `dist/compiler.js` before tagging a release. The copy of
   TrigScript compiled into the editor loads `dist/compiler.js` for its compile worker.
