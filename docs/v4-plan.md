@@ -7219,10 +7219,15 @@ A contributor's work (mstephenhunt, PR #106), reworked on `idle-worker-marker` a
   By the order and not the type, so that a mod's own eggs are read as well. `createUnit(…, units.None, …)` is an error
   when the script is built.
 - *Tested in the lifted 1.16.1 game* (`probes/game-idle-markers.ts`), beside the simulator, which has no fog.
+- *Played in Remastered 2026-12-25* (`probes/idle-markers.ts`, measured in the recording): the light is on an idle SCV,
+  Probe and Drone and not on the computer's SCV, goes while a worker moves or is in a Dropship, and has no gap in 8
+  seconds at 120 frames a second. An idle SCV lights as much as a Marine, who sees as far, and the dark beside it did
+  not change in 8 seconds. A Drone under an Overlord left no scanner. Two Comsat scans looked as usual, and the count
+  went back to 0. Eggs read Drone and Zergling at once.
 
 **Open:**
-- *The rework is not played in Remastered.* The PR's version was (2026-11-29). To look at: the marker's look, no light
-  around a marker, a Comsat scan as usual with the library on, and an Egg, a Lurker Egg, a Cocoon and a Lair read.
+- *Not played in Remastered yet:* a Lurker Egg, a Cocoon and a Hatchery becoming a Lair read by `morphingInto`, a
+  Barracks in training beside them, and the marker in Classic graphics. All but the last were run in the lifted game.
 - *With `trigscript/fog`, or another script that writes the sight countdown,* a marker's scanner can light its
   surroundings for a moment.
 - *Workers are fixed types here too,* as for `autoMining()` above.
