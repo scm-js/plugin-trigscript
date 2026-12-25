@@ -8512,7 +8512,7 @@ function replaceReferences(files, refs, object, renames) {
 }
 
 // monaco.ts
-var DIST_TAG = "monaco-0.56.0-3";
+var DIST_TAG = "monaco-0.56.0-4";
 var DEFAULT_DIST = `https://cdn.jsdelivr.net/gh/scm-js/plugin-trigscript@${DIST_TAG}/dist`;
 var DIST_STORAGE_KEY = "monacoDist";
 var THEME = "scm";
@@ -8981,7 +8981,7 @@ function createScriptEditor(monaco, host, files, active, onChange, onMark, onBre
 }
 
 // version.ts
-var VERSION5 = "4.6.2";
+var VERSION5 = "4.6.3";
 
 // compile.ts
 var TS_URL = "https://cdn.jsdelivr.net/npm/typescript@6.0.3/lib/typescript.js";
