@@ -75,7 +75,7 @@ import { CLOSURE_CAP, countReferences, FN_BASE, makePool, type ClosurePool, type
 import { HANDLE_PARTS, Scope, TEXT_PARTS, THIS, UNIT_PARTS, type Binding, type FnValue, type Place, type RowField, type RowShape, type TypeArgs } from "./scope";
 import { ACTIONS_WITH_MODIFIER, LowerError } from "./lower";
 import { FIXED_MAX, FIXED_MIN, fixedRaw } from "./numbers";
-import { ERROR_CODES, FIRST_ERROR_CLASS, I32_MAX, I32_MIN, TASK_MAX, TEXT_BYTES, U32_MAX, UNIT_FLAGS, UNIT_NUM_FIELDS, UNIT_WRITABLE, declarations, eachCall, eachStart, programDeclarations, textHasId, type ActionVariable, type ArithOp, type ArrayDecl, type At, type BoolExpr, type Call, type CompareOp, type EventSource, type FuncDecl, type NumExpr, type Program, type Stmt, type TextExpr, type TextPart, type UnitExpr, type UnitFlag, type UnitNumField, type UnitVerb, type VarDecl } from "./ir";
+import { ERROR_CODES, FIRST_ERROR_CLASS, I32_MAX, I32_MIN, TASK_MAX, TEXT_BYTES, U32_MAX, UNIT_FLAGS, UNIT_NUM_FIELDS, UNIT_WRITABLE, declarations, eachCall, eachStart, isOnce, programDeclarations, textHasId, type ActionVariable, type ArithOp, type ArrayDecl, type At, type BoolExpr, type Call, type CompareOp, type EventSource, type FuncDecl, type NumExpr, type Program, type Stmt, type TextExpr, type TextPart, type UnitExpr, type UnitFlag, type UnitNumField, type UnitVerb, type VarDecl } from "./ir";
 
 /** Where the numbers that say which class a row of the object table is start (B9), in the pool's function column: apart from functions', for whoever reads the column. */
 const OBJECT_TAG = 1 << 22;
@@ -2243,8 +2243,8 @@ export class Structured {
   /** A place counted from the end when below zero: `at(-1)` is the last. */
   private fromEnd(i: NumExpr, length: NumExpr, e: TS.Node): NumExpr {
     if (i.kind === "const") return i.value >= 0 ? i : { kind: "binary", op: "+", left: length, right: i, at: this.at(e), label: this.label(e) };
-    const t = this.temp(i, e);
-    return { kind: "ternary", cond: { kind: "compare", op: "<", left: t, right: num(0), at: this.at(e), label: this.label(e) }, whenTrue: { kind: "binary", op: "+", left: length, right: t, at: this.at(e), label: this.label(e) }, whenFalse: t, at: this.at(e), label: this.label(e) };
+    const [first, t] = this.twice(i, e);
+    return { kind: "ternary", cond: { kind: "compare", op: "<", left: first, right: num(0), at: this.at(e), label: this.label(e) }, whenTrue: { kind: "binary", op: "+", left: length, right: t, at: this.at(e), label: this.label(e) }, whenFalse: t, at: this.at(e), label: this.label(e) };
   }
 
   /** `start` and `deleteCount` of a `splice`, and the items after them; `shift` and `unshift` are splices too. Null with a diagnostic. */
@@ -2594,7 +2594,8 @@ export class Structured {
         let got: { value: NumExpr | BoolExpr; there: BoolExpr } | null;
         if ("value" in src) got = src.value === undefined || src.value === null ? { value: f.of === "number" ? num(0) : FALSE, there: FALSE } : (() => { const v = f.of === "number" ? this.constOf({ value: src.value }, where) : typeof src.value === "boolean" ? { kind: "const" as const, value: src.value } : null; return v ? { value: v, there: TRUE } : null; })();
         else if ("expr" in src) got = this.maybeValue(src.expr, f.of);
-        else got = src.binding.kind === "maybe" ? { value: this.valueOf(src.binding.value, f.of, where) as NumExpr | BoolExpr, there: this.thereOf(src.binding, where) } : (() => { const v = this.valueOf(src.binding, f.of, where) as NumExpr | BoolExpr | null; return v ? { value: v, there: TRUE } : null; })();
+        else if (src.binding.kind === "maybe") { const both = this.bothOf(src.binding, where, true); got = { value: this.valueOf(both.value, f.of, where) as NumExpr | BoolExpr, there: this.thereOf(both, where) }; }
+        else got = (() => { const v = this.valueOf(src.binding, f.of, where) as NumExpr | BoolExpr | null; return v ? { value: v, there: TRUE } : null; })();
         if (!got) return false;
         out.cells.set(key, got.value);
         out.cells.set(`${key} there`, got.there);
@@ -6089,13 +6090,16 @@ export class Structured {
     if (ts.isElementAccessExpression(e) && ts.isCallExpression(this.unwrap(e.expression)) && this.isSplit(this.unwrap(e.expression) as TS.CallExpression)) {
       // `s.split(",")[1]`: the piece at that place.
       const split = this.unwrap(e.expression) as TS.CallExpression;
-      const piece = (ahead: boolean) => {
-        const pieces = this.splitTexts(split, "(split)", e);
-        const i = pieces ? this.num(e.argumentExpression) : null;
+      const place = e.argumentExpression;
+      const piece = (pieces: Texts | null, ahead: boolean) => {
+        const i = pieces ? this.num(place) : null;
         return pieces && i ? this.textAtCells(this.textAtIndex(pieces, ahead ? this.temp(i, e) : i), e) : null;
       };
-      if (this.splitAhead(split, e) && !(this.testOf(e) && this.does(e.argumentExpression))) return piece(!this.testOf(e));
-      return this.ownCall("(split)", "text", e, () => piece(true));
+      if (!this.splitAhead(split, e)) return this.ownCall("(split)", "text", e, () => piece(this.splitTexts(split, "(split)", e), true));
+      // The pieces ahead; the place too where nothing stands before it, else where it is read.
+      const pieces = this.splitTexts(split, "(split)", e);
+      if (this.leads(e) || !this.staysPut(e)) return piece(pieces, true);
+      return this.does(place) ? this.ownCall("(split)", "text", e, () => piece(pieces, true)) : piece(pieces, false);
     }
     if (ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
       const b = this.bindingOf(e);
@@ -6153,37 +6157,7 @@ export class Structured {
       if (call.result?.kind !== "text") { this.c.error(e, "This function does not return a text."); return null; }
       return this.mark<TextExpr>({ kind: "textCall", call }, e);
     }
-    if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) {
-      // `s.at(i) ?? other`: what TypeScript asks for, since at() past either end is undefined there. Any other text is never undefined.
-      const left = this.unwrap(e.left);
-      if (ts.isCallExpression(left) && ts.isPropertyAccessExpression(left.expression) && left.expression.name.text === "at" && left.arguments.length === 1 && this.isTextTyped(left.expression.expression)) {
-        const given = this.text(left.expression.expression);
-        if (!given) return null;
-        const where = { at: this.at(e), label: this.label(e) };
-        return this.fromText(given, left.expression.expression, [left.arguments[0]], e, (of) => {
-          const index = this.num(left.arguments[0]);
-          if (!index) return null;
-          const length = this.mark<NumExpr>({ kind: "textLength", of, ...where }, e);
-          const [i1, i] = this.twice(index, e);
-          const [first, place] = this.twice(this.mark<NumExpr>({ kind: "ternary", cond: { kind: "compare", op: "<", left: i1, right: num(0), ...where }, whenTrue: this.mark<NumExpr>({ kind: "binary", op: "+", left: length, right: i, ...where }, e), whenFalse: i, ...where }, e), e);
-          const inside: BoolExpr = { kind: "and", items: [{ kind: "compare", op: ">=", left: first, right: num(0), ...where }, { kind: "compare", op: "<", left: place, right: length, ...where }] };
-          const other = this.text(e.right);
-          if (!other) return null;
-          const one = this.mark<TextExpr>({ kind: "textSlice", of, start: place, end: this.mark<NumExpr>({ kind: "binary", op: "+", left: place, right: num(1), ...where }, e), ...where }, e);
-          return this.mark<TextExpr>({ kind: "textTernary", cond: inside, whenTrue: one, whenFalse: other, ...where }, e);
-        });
-      }
-      // `names.pop() ?? other`, `names.shift() ?? other`: the other text when the array was empty, as JavaScript's undefined would have it.
-      const popped = ts.isCallExpression(left) && ts.isPropertyAccessExpression(left.expression) && /^(pop|shift)$/.test(left.expression.name.text) && left.arguments.length === 0 ? this.bindingOf(left.expression.expression) : undefined;
-      if (popped?.kind === "texts") return this.kept(e, () => {
-        const before = this.temp({ kind: "length", array: [...popped.rows.fields.values()][0].id, at: this.at(e) }, e, true);
-        const last = this.takenText(left as TS.CallExpression, popped, (left as TS.CallExpression & { expression: TS.PropertyAccessExpression }).expression.name.text as "pop" | "shift");
-        const other = this.text(e.right);
-        if (!other) return null;
-        return this.mark<TextExpr>({ kind: "textTernary", cond: { kind: "compare", op: ">", left: before, right: num(0), at: this.at(e), label: this.label(e) }, whenTrue: last, whenFalse: other, at: this.at(e), label: this.label(e) }, e);
-      });
-      return this.text(e.left);
-    }
+    if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) return this.textOr(e.left, () => this.text(e.right), e);
     if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.BarBarToken) {
       // `s || "none"`: the other text when this one is empty.
       const given = this.text(e.left);
@@ -6194,6 +6168,66 @@ export class Structured {
     }
     this.c.error(e, "Expected a text: one written out, a text variable, a template, or a method of one.");
     return null;
+  }
+
+  /**
+   * `s[i] ?? other`, `s.at(i) ?? other` of a text, and of a list of them: the other text for a place past either end,
+   * where JavaScript has undefined (`at` counts one below zero from the end). `names.pop() ?? other`: when the list was
+   * empty. Any other text is never undefined. `e`: the place it stands, which says whether it is reached (`leads`): of
+   * `a ?? names.pop() ?? other`, and of a side of a `?:`, its own.
+   */
+  private textOr(given: TS.Expression, other: () => TextExpr | null, e: TS.Expression): TextExpr | null {
+    const { ts } = this;
+    const left = this.unwrap(given);
+    if (ts.isBinaryExpression(left) && left.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) return this.textOr(left.left, () => this.textOr(left.right, other, left.right), left);
+    const where = { at: this.at(e), label: this.label(e) };
+    if (ts.isConditionalExpression(left)) {
+      const known = this.knownCondition(left.condition);
+      if (known !== undefined) return this.textOr(known ? left.whenTrue : left.whenFalse, other, e);
+      const cond = this.bool(left.condition), whenTrue = this.textOr(left.whenTrue, other, left.whenTrue), whenFalse = this.textOr(left.whenFalse, other, left.whenFalse);
+      return whenTrue && whenFalse && this.mark<TextExpr>({ kind: "textTernary", cond, whenTrue, whenFalse, ...where }, e);
+    }
+    const called = ts.isCallExpression(left) && ts.isPropertyAccessExpression(left.expression) ? { on: left.expression.expression, method: left.expression.name.text, args: left.arguments } : undefined;
+    const fromEnd = called?.method === "at" && called.args.length === 1;
+    const [source, index] = fromEnd ? [called.on, called.args[0]] : ts.isElementAccessExpression(left) ? [left.expression, left.argumentExpression] : [];
+    if (source && index) {
+      const chosen = (length: NumExpr, one: (place: NumExpr) => TextExpr): TextExpr | null => {
+        const i0 = this.num(index);
+        if (!i0) return null;
+        const [i1, i] = this.twice(i0, e);
+        const [first, place] = !fromEnd ? [i1, i] : this.twice(this.mark<NumExpr>({ kind: "ternary", cond: { kind: "compare", op: "<", left: i1, right: num(0), ...where }, whenTrue: this.mark<NumExpr>({ kind: "binary", op: "+", left: length, right: i, ...where }, e), whenFalse: i, ...where }, e), e);
+        const inside: BoolExpr = { kind: "and", items: [{ kind: "compare", op: ">=", left: first, right: num(0), ...where }, { kind: "compare", op: "<", left: place, right: length, ...where }] };
+        const whenFalse = other();
+        return whenFalse && this.mark<TextExpr>({ kind: "textTernary", cond: inside, whenTrue: one(place), whenFalse, ...where }, e);
+      };
+      if (this.isTextTyped(source)) {
+        const text = this.text(source);
+        return text && this.fromText(text, source, [index], e, (of) => chosen(this.mark<NumExpr>({ kind: "textLength", of, ...where }, e),
+          (place) => this.mark<TextExpr>({ kind: "textSlice", of, start: place, end: this.mark<NumExpr>({ kind: "binary", op: "+", left: place, right: num(1), ...where }, e), ...where }, e)));
+      }
+      const known = this.evaluate(source)?.value;
+      if (Array.isArray(known) && known.length && known.every((v) => typeof v === "string") && !this.evaluate(left)) {
+        const table = this.textTable(known, source);
+        return table && chosen(num(known.length), (place) => this.mark<TextExpr>({ kind: "textOf", array: table.id, index: place, at: where.at }, e));
+      }
+      const split = this.unwrap(source), held = this.bindingOf(source);
+      const cut = ts.isCallExpression(split) && this.isSplit(split) ? split : undefined;
+      if (cut || held?.kind === "texts") {
+        const pick = () => {
+          const list = cut ? this.splitTexts(cut, "(split)", e) : held as Texts;
+          return list && chosen({ kind: "length", array: [...list.rows.fields.values()][0].id, at: where.at }, (place) => this.textAtCells(this.textAtIndex(list, place), e));
+        };
+        return cut || this.does(index) ? this.kept(e, pick) : pick();
+      }
+    }
+    const popped = called && /^(pop|shift)$/.test(called.method) && !called.args.length ? this.bindingOf(called.on) : undefined;
+    if (popped?.kind === "texts") return this.kept(e, () => {
+      const before = this.temp({ kind: "length", array: [...popped.rows.fields.values()][0].id, at: where.at }, e, true);
+      const last = this.takenText(left as TS.CallExpression, popped, called!.method as "pop" | "shift");
+      const whenFalse = other();
+      return whenFalse && this.mark<TextExpr>({ kind: "textTernary", cond: { kind: "compare", op: ">", left: before, right: num(0), ...where }, whenTrue: last, whenFalse, ...where }, e);
+    });
+    return this.text(given);
   }
 
   /** `s = value`, `s += more` for a text variable. */
@@ -6813,6 +6847,7 @@ export class Structured {
       params.push({ decl, init, label });
       return { kind: "var", v: decl };
     };
+    if (b.kind === "maybe") b = this.bothOf(b, at, true);
     switch (b.kind) {
       case "record": {
         const { truth, ...rest } = b;
@@ -10792,8 +10827,19 @@ export class Structured {
   }
 
   /**
+   * A binding whose two cells are both read: a place that does something (`rows[i++].v`) is worked out by the reading that
+   * comes first, whether there is one — or the value, `valueFirst` — and the other reads at that place.
+   */
+  private bothOf(b: Extract<Binding, { kind: "maybe" }>, at: TS.Node, valueFirst = false): Extract<Binding, { kind: "maybe" }> {
+    if (b.value.kind !== "cell" || b.there.kind !== "cell" || !isOnce(b.value.index)) return b;
+    const [first, again] = this.twice(b.value.index, at);
+    return { kind: "maybe", value: { ...b.value, index: valueFirst ? first : again }, there: { ...b.there, index: valueFirst ? again : first } };
+  }
+
+  /**
    * What an expression of `number | undefined` is, as a value and whether there is one: nothing (`undefined`), a number,
-   * another such variable, `xs.find(…)`, `m.get(k)`, `c ? a : b`. Null, with a diagnostic, for anything else.
+   * another such variable, `xs.find(…)`, `m.get(k)`, `c ? a : b`. Null, with a diagnostic, for anything else. The value is
+   * to be worked out first: what the two share (a place, a key) is worked out there.
    */
   private maybeValue(expr: TS.Expression, kind: "number" | "boolean"): { value: NumExpr | BoolExpr; there: BoolExpr } | null {
     const { ts } = this;
@@ -10803,7 +10849,7 @@ export class Structured {
     const h = this.evaluate(e);
     if (h && (h.value === undefined || h.value === null)) return none;
     const b = ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e) ? this.bindingOf(e) : undefined;
-    if (b?.kind === "maybe") return { value: this.valueOf(b.value, kind, e) as NumExpr | BoolExpr, there: this.thereOf(b, e) };
+    if (b?.kind === "maybe") { const both = this.bothOf(b, e, true); return { value: this.valueOf(both.value, kind, e) as NumExpr | BoolExpr, there: this.thereOf(both, e) }; }
     if (ts.isConditionalExpression(e)) {
       const known = this.knownCondition(e.condition);
       if (known !== undefined) return this.maybeValue(known ? e.whenTrue : e.whenFalse, kind);
@@ -10833,12 +10879,16 @@ export class Structured {
       if (method === "get" && e.arguments.length === 1) {
         const table = this.bindingOf(e.expression.expression);
         if (table?.kind === "hash" && table.values?.kind === kind) {
-          const there = this.hashMethod(e, table, "has", "boolean"), value = this.hashMethod(e, table, "get", kind);
-          return there && value && there !== true && value !== true ? { value: value as NumExpr | BoolExpr, there: there as BoolExpr } : null;
+          // (The key looked up once: the call that gives the value leaves the entry it found.)
+          const value = this.hashMethod(e, table, "get", kind) as Extract<NumExpr, { kind: "call" }> | null;
+          const found = value?.call.body[0];
+          return value && found?.kind === "declare" ? { value, there: this.mark<BoolExpr>({ kind: "compare", op: ">=", left: varRef(found.decl), right: num(0), at, label }, e) } : null;
         }
         if (table?.kind === "keyed" && table.values?.kind === kind) {
-          const there = this.keyedCall(e, table, "has", "boolean"), value = this.keyedCall(e, table, "get", kind);
-          return there && value && there !== true && value !== true ? { value: value as NumExpr | BoolExpr, there: there as BoolExpr } : null;
+          const key = this.keyIndex(table, e.arguments[0]);
+          if (!key || !table.present) return null;
+          const both = this.bothOf({ kind: "maybe", value: { kind: "cell", a: table.values, index: key }, there: { kind: "cell", a: table.present, index: key } }, e, true);
+          return { value: this.valueOf(both.value, kind, e) as NumExpr | BoolExpr, there: this.thereOf(both, e) };
         }
       }
     }
@@ -10851,6 +10901,11 @@ export class Structured {
     const { ts } = this;
     const at = this.at(e), label = this.label(e);
     const kind: "number" | "boolean" = b.value.kind === "var" ? (b.value.v.kind as "number" | "boolean") : b.value.kind === "cell" ? b.value.a.kind : "number";
+    if (b.value.kind === "cell" && b.there.kind === "cell" && (isOnce(b.value.index) || this.does(e.right))) {
+      // (The place both go to: once, and before the value is.)
+      const index = this.temp(b.value.index, e, true);
+      b = { kind: "maybe", value: { ...b.value, index }, there: { ...b.there, index } };
+    }
     const put = (into: Binding, value: NumExpr | BoolExpr) => {
       if (into.kind === "var") this.emit(into.v.kind === "boolean" ? { kind: "assignBool", target: into.v.id, value: value as BoolExpr, at, label } : { kind: "assign", target: into.v.id, value: value as NumExpr, at, label }, e);
       else if (into.kind === "cell") this.emit({ kind: "store", array: into.a.id, index: into.index, value, at, label }, e);
@@ -10865,9 +10920,15 @@ export class Structured {
     }
     const given = this.maybeValue(e.right, kind);
     if (!given) return;
+    let { value } = given;
+    if (isOnce(value)) {
+      const held = this.newVar("(value)", kind, at, { temp: true, ...(kind === "number" ? this.widthOf(this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(e.right))) : {}) });
+      this.emit({ kind: "declare", decl: held, init: value, at, label }, e);
+      value = kind === "number" ? varRef(held) : boolRef(held);
+    }
     const there = this.newVar("(there)", "boolean", at, { temp: true });
     this.emit({ kind: "declare", decl: there, init: given.there, at, label }, e);
-    put(b.value, given.value);
+    put(b.value, value);
     put(b.there, boolRef(there));
   }
 
@@ -11669,7 +11730,7 @@ export class Structured {
       const maybeArg = ts.isIdentifier(fresh) || ts.isPropertyAccessExpression(fresh) || ts.isElementAccessExpression(fresh) ? this.bindingOf(fresh) : undefined;
       if (maybeArg?.kind === "maybe") {
         const binding = maybeArg;
-        if (copies) scope.bind(p, this.asParams(binding, p.name.text, arg, out.params));
+        if (copies || (binding.value.kind === "cell" && isOnce(binding.value.index))) scope.bind(p, this.asParams(binding, p.name.text, arg, out.params));
         else if (this.assigns(body, p)) {
           const kindM = binding.value.kind === "var" ? binding.value.v.kind as "number" | "boolean" : binding.value.kind === "cell" ? binding.value.a.kind : "number";
           const copy = this.declareMaybe(p.name.text, kindM, this.c.checker.getTypeAtLocation(p.name), arg, p);
@@ -12224,9 +12285,9 @@ export class Structured {
       const left = this.unwrap(e.left);
       const b = ts.isIdentifier(left) || ts.isPropertyAccessExpression(left) || ts.isElementAccessExpression(left) ? this.bindingOf(left) : undefined;
       if (b?.kind === "maybe") {
-        const value = this.valueOf(b.value, "number", e), other = this.num(e.right);
+        const both = this.bothOf(b, e), value = this.valueOf(both.value, "number", e), other = this.num(e.right);
         if (!value || !other) return null;
-        return this.mark<NumExpr>({ kind: "ternary", cond: this.thereOf(b, e), whenTrue: value as NumExpr, whenFalse: other, at: this.at(e), label: this.label(e) }, e);
+        return this.mark<NumExpr>({ kind: "ternary", cond: this.thereOf(both, e), whenTrue: value as NumExpr, whenFalse: other, at: this.at(e), label: this.label(e) }, e);
       }
     }
     // `t?.hp ?? 0` of a row find() gave, or of what chatted() found: the other value when there was none.
@@ -12373,8 +12434,8 @@ export class Structured {
         if (!i || !other) return null;
         const at = this.at(e), label = this.label(e);
         const length: NumExpr = { kind: "length", array: atOf.a.id, at };
-        const place = this.temp(this.fromEnd(i, length, e), e);
-        return this.mark<NumExpr>({ kind: "ternary", cond: { kind: "and", items: [{ kind: "compare", op: ">=", left: place, right: num(0), at, label }, { kind: "compare", op: "<", left: place, right: length, at, label }] }, whenTrue: { kind: "element", array: atOf.a.id, index: place, at }, whenFalse: other, at, label }, e);
+        const [first, place] = this.twice(this.fromEnd(i, length, e), e);
+        return this.mark<NumExpr>({ kind: "ternary", cond: { kind: "and", items: [{ kind: "compare", op: ">=", left: first, right: num(0), at, label }, { kind: "compare", op: "<", left: place, right: length, at, label }] }, whenTrue: { kind: "element", array: atOf.a.id, index: place, at }, whenFalse: other, at, label }, e);
       }
       const getter = ts.isCallExpression(left) && ts.isPropertyAccessExpression(left.expression) && left.expression.name.text === "get" ? left.expression.expression : undefined;
       const bound = getter ? this.bindingOf(getter) : undefined;
@@ -12383,11 +12444,12 @@ export class Structured {
       const table = bound?.kind === "keyed" ? bound : getter && !bound ? this.collectionOf(getter) : undefined;
       if (table?.kind === "keyed" && table.present && ts.isCallExpression(left) && left.arguments.length === 1) {
         // `price.get(k) ?? 100`: the other value for a key that was never set.
-        const index = this.keyIndex(table, left.arguments[0]);
-        const got = this.num(left);
+        const key = this.keyIndex(table, left.arguments[0]);
+        if (!key) return null;
+        const at = this.at(e), [index, again] = this.twice(key, e);
+        const got = table.values?.kind === "number" ? this.mark<NumExpr>({ kind: "element", array: table.values.id, index: again, at }, left) : this.num(left);
         const other = this.num(e.right);
-        if (!index || !got || !other) return null;
-        const at = this.at(e);
+        if (!got || !other) return null;
         return this.mark<NumExpr>({ kind: "ternary", cond: { kind: "element", array: table.present.id, index, at }, whenTrue: got, whenFalse: other, at, label: this.label(e) }, e);
       }
       if (list?.kind === "array") {
@@ -13142,8 +13204,8 @@ export class Structured {
       if (b?.kind === "record" && b.truth) return boolRef(b.truth);
       // `if (best)` of a number or nothing (B9): there is one, and it is not 0 (or false).
       if (b?.kind === "maybe") {
-        const there = this.thereOf(b, e);
-        const v = this.valueOf(b.value, b.value.kind === "var" ? (b.value.v.kind as Kind) : b.value.kind === "cell" ? b.value.a.kind : "number", e);
+        const both = this.bothOf(b, e), there = this.thereOf(both, e);
+        const v = this.valueOf(both.value, b.value.kind === "var" ? (b.value.v.kind as Kind) : b.value.kind === "cell" ? b.value.a.kind : "number", e);
         if (!v) return FALSE;
         return { kind: "and", items: [there, (b.value.kind === "var" && b.value.v.kind === "boolean") || (b.value.kind === "cell" && b.value.a.kind === "boolean") ? v as BoolExpr : this.mark<BoolExpr>({ kind: "test", expr: v as NumExpr, at: this.at(e), label: this.label(e) }, e)] };
       }
@@ -13223,6 +13285,25 @@ export class Structured {
     return call?.result ? this.mark<BoolExpr>({ kind: "call", call }, e) : FALSE;
   }
 
+  /**
+   * Whether two numbers, or two conditions, are the same. Two conditions are read twice each — both hold, or neither —
+   * so one that does something (`s[k++] === ","`, a call) is worked out before, the two in the script's order.
+   */
+  private sameValue(l: NumExpr | BoolExpr, r: NumExpr | BoolExpr, kind: Kind, e: TS.Node): BoolExpr {
+    if (kind !== "boolean") return { kind: "compare", op: "==", left: l as NumExpr, right: r as NumExpr, at: this.at(e), label: this.label(e) };
+    const same = (a: BoolExpr, b: BoolExpr): BoolExpr => ({ kind: "or", items: [{ kind: "and", items: [a, b] }, { kind: "and", items: [{ kind: "not", expr: a }, { kind: "not", expr: b }] }] });
+    return isOnce([l, r]) ? this.eachOnce([[l, "boolean"], [r, "boolean"]], e, ([a, b]) => same(a as BoolExpr, b as BoolExpr)) : same(l as BoolExpr, r as BoolExpr);
+  }
+
+  /** A condition over values each worked out once, in the order given, whatever `test` makes of them: a call of its own, the values its arguments. */
+  private eachOnce(values: [value: NumExpr | BoolExpr, kind: Kind, width?: ReturnType<Structured["widthOf"]>][], at: TS.Node, test: (held: (NumExpr | BoolExpr)[]) => BoolExpr): BoolExpr {
+    const where = { at: this.at(at), label: this.label(at) };
+    const params = values.map(([init, kind, width]) => ({ decl: this.newVar("(side)", kind, where.at, { temp: true, ...width }), init, label: where.label }));
+    const decl = this.newVar("(same)", "boolean", where.at, { temp: true });
+    const body: Stmt[] = [{ kind: "return", value: test(params.map((p) => (p.decl.kind === "boolean" ? boolRef(p.decl) : varRef(p.decl)))), ...where }];
+    return this.mark<BoolExpr>({ kind: "call", call: { name: "(same)", ...where, params, result: { decl, kind: "boolean" }, body } }, at);
+  }
+
   private comparison(e: TS.BinaryExpression, op: CompareOp, depth: number): BoolExpr {
     // Units: `target != null`, `u == target`.
     if (this.isUnitTyped(e.left) || this.isUnitTyped(e.right)) {
@@ -13255,24 +13336,34 @@ export class Structured {
       const maybeOf = (x: TS.Expression) => { const u = this.unwrap(x); const b = ts.isIdentifier(u) || ts.isPropertyAccessExpression(u) || ts.isElementAccessExpression(u) ? this.bindingOf(u) : undefined; return b?.kind === "maybe" ? b : undefined; };
       const nullish = (x: TS.Expression) => { const h = this.evaluate(x); return !!h && (h.value === null || h.value === undefined); };
       const lm = maybeOf(e.left), rm = maybeOf(e.right);
-      const m = lm ?? rm;
+      let m = lm ?? rm;
       if (m && (op === "==" || op === "!=")) {
         const other = lm ? e.right : e.left;
         if (nullish(other)) { const there = this.thereOf(m, e); return op === "!=" ? there : { kind: "not", expr: there }; }
+        m = this.bothOf(m, e);
         const kindM: Kind = m.value.kind === "var" ? (m.value.v.kind as Kind) : m.value.kind === "cell" ? m.value.a.kind : "number";
         const mv = this.valueOf(m.value, kindM, e);
-        const om = maybeOf(other);
+        const width = (x: TS.Expression) => this.widthOf(this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(x)));
+        let om = maybeOf(other);
         if (!mv) return FALSE;
         if (om) {
           // Both may be nothing: equal when neither is there, or both are and hold the same.
+          om = this.bothOf(om, e);
           const ov = this.valueOf(om.value, kindM, e);
           if (!ov) return FALSE;
-          const a = this.thereOf(m, e), b = this.thereOf(om, e);
-          const same: BoolExpr = { kind: "or", items: [{ kind: "and", items: [{ kind: "not", expr: a }, { kind: "not", expr: b }] }, { kind: "and", items: [a, b, kindM === "boolean" ? { kind: "or", items: [{ kind: "and", items: [mv as BoolExpr, ov as BoolExpr] }, { kind: "and", items: [{ kind: "not", expr: mv as BoolExpr }, { kind: "not", expr: ov as BoolExpr }] }] } : { kind: "compare", op: "==", left: mv as NumExpr, right: ov as NumExpr, at: this.at(e), label: this.label(e) }] }] };
+          const a = this.thereOf(m, e), b = this.thereOf(om, e), v = mv as NumExpr | BoolExpr, w = ov as NumExpr | BoolExpr;
+          const equal = (a: BoolExpr, v: NumExpr | BoolExpr, b: BoolExpr, w: NumExpr | BoolExpr): BoolExpr => ({ kind: "or", items: [{ kind: "and", items: [{ kind: "not", expr: a }, { kind: "not", expr: b }] }, { kind: "and", items: [a, b, this.sameValue(v, w, kindM, e)] }] });
+          const same = isOnce([a, b]) ? this.eachOnce([[a, "boolean"], [v, kindM, width(e.left)], [b, "boolean"], [w, kindM, width(other)]], e, ([a, v, b, w]) => equal(a as BoolExpr, v, b as BoolExpr, w)) : equal(a, v, b, w);
           return op === "==" ? same : { kind: "not", expr: same };
         }
-        const equal: BoolExpr = kindM === "boolean" ? (() => { const o = this.boolInner(other, depth + 1); return { kind: "or", items: [{ kind: "and", items: [mv as BoolExpr, o] }, { kind: "and", items: [{ kind: "not", expr: mv as BoolExpr }, { kind: "not", expr: o }] }] } as BoolExpr; })() : (() => { const o = this.num(other); return o ? { kind: "compare", op: "==", left: mv as NumExpr, right: o, at: this.at(e), label: this.label(e) } as BoolExpr : FALSE; })();
-        const same: BoolExpr = { kind: "and", items: [this.thereOf(m, e), equal] };
+        const o = kindM === "boolean" ? this.boolInner(other, depth + 1) : this.num(other);
+        if (!o) return FALSE;
+        const there = this.thereOf(m, e), v = mv as NumExpr | BoolExpr;
+        const equal = (there: BoolExpr, v: NumExpr | BoolExpr, o: NumExpr | BoolExpr): BoolExpr => ({ kind: "and", items: [there, this.sameValue(v, o, kindM, e)] });
+        // (A side that does something does it whether or not there is a number, and in its turn.)
+        const same = !isOnce(lm ? o : [o, there]) ? equal(there, v, o)
+          : lm ? this.eachOnce([[there, "boolean"], [v, kindM, width(e.left)], [o, kindM, width(other)]], e, ([t, a, b]) => equal(t as BoolExpr, a, b))
+            : this.eachOnce([[o, kindM, width(other)]], e, ([b]) => equal(there, v, b));
         return op === "==" ? same : { kind: "not", expr: same };
       }
     }
@@ -13296,7 +13387,7 @@ export class Structured {
       if (op !== "==" && op !== "!=") { this.c.error(e, "Booleans compare with == and != only."); return FALSE; }
       const l = this.boolInner(e.left, depth + 1);
       const r = this.boolInner(e.right, depth + 1);
-      const same: BoolExpr = { kind: "or", items: [{ kind: "and", items: [l, r] }, { kind: "and", items: [{ kind: "not", expr: l }, { kind: "not", expr: r }] }] };
+      const same = this.sameValue(l, r, "boolean", e);
       return op === "==" ? same : { kind: "not", expr: same };
     }
     // A function against undefined (B3): a function's number is never 0, and no function is.

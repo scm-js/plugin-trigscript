@@ -4640,9 +4640,35 @@ is laid out once, its address set at the program's start.
   `split` whose text, separator and limit nothing in the loop changes (`changes`) is still made once, before it. Any
   other method of the pieces in a loop's test (`s.split(",").some(…)`) is refused where the text may change.
   `s.at(-1)` with the number written out was always an empty text, and is the last character.
-  Left open, the same in the simulator: a field read by a text (`cost[pick()]`) is worked out before what stands to its
-  left and on a side that is not taken, which shows when the key is a call that counts; `names[i] ?? other` and
-  `names.at(i) ?? other` give an empty text past the list's end, not the other one.
+  *What the third review found, since the same day:* two conditions compared (`(s[k++] === ",") !== open`) were each
+  worked out twice, so a side that does something did it once or twice; each is now worked out once, in order
+  (`sameValue`, `eachOnce`), and `x === next()` of a number or nothing runs `next()` though there is none. The same
+  fault with a call or `k++` on a side, and the key of `prices.get(key()) ?? 0`, was main's own. A text a call gives,
+  to the left of a call that calls the function again, is made from what it was handed before the variables between
+  changed (`settledText`, `recursion.ts`); where it reads them otherwise, the build refuses it in words. The place in
+  `s.split(",")[next()]` is worked out where it stands. `s[i] ?? other`, and the same of a list's text (`names[i]`,
+  `names.at(i)`, `titles[i]`) and of a piece of a `split`, gives the other text past either end, as `s.at(i) ?? other`
+  did, however many `??` follow one another (`textOr`). The random programs compare conditions and read texts so too.
+  *And the fourth:* in `a ?? names.pop() ?? other`, and on a side of a `?:` left of a `??`, the pop, the shift or the
+  split is done only where it is reached (`textOr` asks about the link's own place, not the whole chain's). A row's number
+  or nothing at a place that does something (`waves[i++].size === w`, `?? 9`, `const v = waves[next()].size`, handed to a
+  function) works that place out once, for whether there is one and for the value (`bothOf`); so does a Map's value kept,
+  `const v = m.get(next())`, which looks its key up once now. The number `xs.at(next()) ?? 0` is worked out where it
+  stands, and may be a loop's test.
+  Left open, the same in the simulator: a field or a Map read by a text (`cost[pick()]`) is worked out before what stands to its
+  left and on a side that is not taken, which shows when the key is a call that counts; a text past the end kept in a
+  variable first (`const c = s[i]; c ?? "x"`) is an empty text, not undefined.
+  *Older faults found on the way, silent and the same on main, open:*
+  - **A boolean or nothing is a boolean:** `seen?: boolean` holds no more than true or false, undefined being false, so
+    `r.seen === false` is true of one left out and `r.seen === undefined` of a false one (`kindOf` answers before
+    `maybeKind` is asked). To hold it as a number or nothing is held takes `heldMaybe` for variables and fields, and then
+    what gives one as a value: `q && x`, a function's `boolean | undefined`, a parameter `on?: boolean`.
+  - **A row taken whole at a place that does something** works the place out once a field: `const { x, y } = rows[i++]`,
+    `{ ...rows[i++] }`, `r = rows[i++]`, `f(rows[i++])`. (`const r = rows[i++]` is right.) `placed`, of the branch
+    `fix-tasks`, is where a record's fields would share one.
+  - **Rows written out with calls in them** are worked out a column at a time: `[{ x: next(), y: next() }, { … }]` gives
+    1 3 / 2 4; and `rows.push({ v, w: f() })` where `f` pushes to `rows` too mixes the two rows.
+  - Stores at a place that does something (`xs[i++] += 2`, `rows[i++].v!++`) are mended on `fix-tasks`.
 - **Made**: templates, `padStart` / `padEnd`, `repeat`, `slice` (of one byte a character: from the byte; else walked),
   `for … of` over its characters; the library's `trim`, case, `replace`, `parseInt`, `join`, `clock` and `thousands`,
   which stand on these.

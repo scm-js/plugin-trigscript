@@ -837,6 +837,14 @@ export function borrowed(functions: readonly FuncDecl[], arrays: readonly ArrayD
   return out;
 }
 
+const ONCE: ReadonlySet<string> = new Set(["call", "textCall", "pop", "edge", "random", "randomInt"]);
+/** Whether an expression is to be worked out once, and never not at all: it does something — a call, a pop, `rose()` — or is by chance. */
+export function isOnce(x: unknown): boolean {
+  if (Array.isArray(x)) return x.some(isOnce);
+  if (!x || typeof x !== "object") return false;
+  return ONCE.has((x as { kind: string }).kind) || Object.values(x).some((v) => !!v && typeof v === "object" && isOnce(v));
+}
+
 /** Every `start` of a piece of IR, in the order of their numbers: outer ones before the ones in their bodies. */
 export function eachStart(root: unknown, visit: (s: Extract<Stmt, { kind: "start" }>) => void): void {
   if (Array.isArray(root)) { for (const x of root) eachStart(x, visit); return; }

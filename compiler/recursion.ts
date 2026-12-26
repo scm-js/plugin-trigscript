@@ -259,7 +259,8 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
      * what it is made from may be changed on the way: then it is made, and kept.
      */
     const settledText = (t: TextExpr, later: unknown[], pre: Stmt[], w: Where): TextExpr => {
-      const number = (e: Expr, kind: Kind): Expr => (steady(e, later) ? e : kept(e, kind, pre, w));
+      // (Each is before what follows it in the text too: `s.slice(q, q++)`.)
+      const settled = (x: Expr | TextExpr, kind: Kind | "text", after: unknown[]): Expr | TextExpr => (isTextExpr(x) ? settledText(x, [...after, ...later], pre, w) : steady(x, [...after, ...later]) ? x : kept(x, framed(kind), pre, w));
       const made = (): TextExpr => {
         const decl: VarDecl = { id: `(kept)#r${nextId++}`, name: "(kept)", kind: "text", text: textHasId(t, keptAs) ? "id" : "made", shared: false, temp: true, at: w.at };
         own.add(decl.id);
@@ -270,21 +271,29 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
         case "text": case "built": return t;
         case "textVar": return touches(later, effects).writes.has(t.id) ? made() : t;
         case "textAt": if (touches(later, effects).writes.has(t.addr)) return made(); break;
-        case "textTernary": return sidesOf(t, (x, into) => settledText(x, later, into, w), pre, w);
+        case "textTernary": return sidesOf(t, (x, into) => settledText(x, later, into, w), pre, w, later);
         case "textCall": {
-          const mine = touches(t, effects), theirs = touches(later, effects), inside = new Set([...t.call.params.map((p) => p.decl), ...(t.call.result ? [t.call.result.decl] : []), ...declarations(t.call.body)].map((d) => d.id));
-          const clash = (a: Set<string>, b: Set<string>) => [...a].some((id) => b.has(id) && !inside.has(id) && !own.has(id));
-          return clash(mine.writes, theirs.writes) || clash(mine.writes, theirs.reads) || clash(mine.reads, theirs.writes) ? made() : t;
+          const c = t.call, after = touches(later, effects), inside = new Set([...c.params.map((p) => p.decl), ...(c.result ? [c.result.decl] : []), ...declarations(c.body)].map((d) => d.id));
+          const meets = (a: Set<string>, b: Set<string>) => [...a].some((id) => !inside.has(id) && b.has(id));
+          const clash = (x: unknown) => { const { reads, writes } = touches(x, effects); return meets(writes, after.writes) || meets(writes, after.reads) || meets(reads, after.writes); };
+          if (!clash(t)) return t;
+          if (clash({ ...t, call: { ...c, params: [] } })) return made();
+          // (What it is handed is all that changes: that is worked out now, and the text made after the call still.)
+          return { ...t, call: { ...c, params: c.params.map((p, i) => ({ ...p, init: settled(p.init, p.decl.kind, c.params.slice(i + 1).map((x) => x.init)) })) } } as TextExpr;
         }
         default: break;
       }
-      return mapText(t, { num: (e) => number(e, "number") as NumExpr, bool: (e) => number(e, "boolean") as BoolExpr, text: (x) => settledText(x, later, pre, w), call: (c) => c });
+      const parts: unknown[] = [];
+      mapText(t, { num: (e) => { parts.push(e); return e; }, bool: (e) => { parts.push(e); return e; }, text: (x) => { parts.push(x); return x; }, call: (c) => c });
+      let i = 0;
+      const one = (kind: Kind | "text") => (x: Expr | TextExpr) => settled(x, kind, parts.slice(++i));
+      return mapText(t, { num: one("number") as (e: NumExpr) => NumExpr, bool: one("boolean") as (e: BoolExpr) => BoolExpr, text: one("text") as (x: TextExpr) => TextExpr, call: (c) => c });
     };
 
-    /** `c ? a : b` of two texts, what each needs done first (`side`) done only when it is the one taken. */
-    const sidesOf = (t: TextExpr & { kind: "textTernary" }, side: (x: TextExpr, into: Stmt[]) => TextExpr, pre: Stmt[], w: Where): TextExpr => {
+    /** `c ? a : b` of two texts, what each needs done first (`side`) done only when it is the one taken; `later`, what is worked out before the text is read. */
+    const sidesOf = (t: TextExpr & { kind: "textTernary" }, side: (x: TextExpr, into: Stmt[]) => TextExpr, pre: Stmt[], w: Where, later: unknown[] = []): TextExpr => {
       const given = rewrite(t.cond, "boolean", pre, w) as BoolExpr;
-      const cond = (steady(given, [t.whenTrue, t.whenFalse]) ? given : kept(given, "boolean", pre, w)) as BoolExpr;
+      const cond = (steady(given, [t.whenTrue, t.whenFalse, ...later]) ? given : kept(given, "boolean", pre, w)) as BoolExpr;
       const arm = (x: TextExpr, taken: BoolExpr): TextExpr => {
         const inner: Stmt[] = [];
         const value = side(x, inner);
@@ -421,7 +430,7 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
         switch (s.kind) {
           case "declare": s.init = isTextExpr(s.init) ? rewriteText(s.init, pre, w) : value(s.init, framed(s.decl.kind)); break;
           case "assignText": s.value = rewriteText(s.value, pre, w); break;
-          case "storeText": { const [v, i] = operands<Expr | TextExpr>([{ e: s.value, kind: "text" }, { e: s.index, kind: "number" }], pre, w); s.value = v as TextExpr; s.index = i as NumExpr; break; }
+          case "storeText": { const [i, v] = operands<Expr | TextExpr>([{ e: s.index, kind: "number" }, { e: s.value, kind: "text" }], pre, w); s.value = v as TextExpr; s.index = i as NumExpr; break; }
           case "releaseText": s.index = value(s.index, "number") as NumExpr; break;
           case "assign": s.value = value(s.value, "number") as NumExpr; break;
           case "assignBool": s.value = value(s.value, "boolean") as BoolExpr; break;
@@ -431,8 +440,8 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
             if (s.fill) s.fill = value(s.fill, arrayKind(s.array)) as NumExpr | BoolExpr;
             break;
           case "store": {
-            // The value first, then the index, as the backends take them.
-            const [v, i] = operands([{ e: s.value, kind: arrayKind(s.array) }, { e: s.index, kind: "number" }], pre, w);
+            // (Which cell first, then the value, as JavaScript has it.)
+            const [i, v] = operands([{ e: s.index, kind: "number" }, { e: s.value, kind: arrayKind(s.array) }], pre, w);
             s.value = v as NumExpr | BoolExpr;
             s.index = i as NumExpr;
             break;

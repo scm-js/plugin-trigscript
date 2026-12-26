@@ -300,6 +300,17 @@ export function growingArrays(program: Program, cells = HEAP_CELLS): Program {
     const v = num(`${h.decl.id}@pv`);
     return { params: [v], body: pushed(h, V(v.id)) };
   });
+  /** The values of a list written out, each worked out in turn: one that a later one may change is kept as it is now. */
+  const inTurn = (h: Handle, init: (NumExpr | BoolExpr)[], pre: Stmt[]): NumExpr[] => {
+    const last = init.reduce((at, e, i) => (impure(e) ? i : at), -1);
+    return init.map((e, i) => {
+      const v = kept(h, e);
+      if (i >= last || v.kind === "const" || !moves(e, init.slice(i + 1, last + 1), written)) return once(v, pre);
+      const t = fresh("t");
+      pre.push(dec(t, v));
+      return V(t);
+    });
+  };
   const setter = (h: Handle): FuncDecl => ownFn(h, "set", () => {
     // (The index first, then the value: as JavaScript works them out, and a call its arguments.)
     const i = num(`${h.decl.id}@si`), v = num(`${h.decl.id}@sv`);
@@ -441,7 +452,7 @@ export function growingArrays(program: Program, cells = HEAP_CELLS): Program {
         case "declareArray": {
           // Given back through the outer arrays' cells, which are 0 again; what it is declared with makes a new one.
           const filled = s.fill ? hold(s.fill)! : undefined;
-          const values = filled ? Array.from({ length: h.decl.length }, () => filled) : (s.init ?? []).map((e) => hold(e)!);
+          const values = filled ? Array.from({ length: h.decl.length }, () => filled) : inTurn(h, s.init ?? [], pre);
           const out: Stmt[] = [...pre, ...load(h), ...give(plain), set(h.e, V(h.p))];
           if (values.length) out.push(room(plain, k(values.length)), when(cmp("<=", k(values.length), V(h.r)), [
             ...values.map((v, i) => store(bin("+", V(h.p), k(i)), v)),
@@ -564,7 +575,7 @@ export function growingArrays(program: Program, cells = HEAP_CELLS): Program {
             }
             return out;
           }
-          for (const e of s.init ?? []) values.push(once(kept(h, e), out));
+          values.push(...inTurn(h, s.init ?? [], out));
           // (Outside a loop, a push each: where the block is, read in one place.)
           if (values.length && !hot) {
             out.push(room(h, k(values.length)), ...values.map((v) => callStmt(pusher(h), [v])));
