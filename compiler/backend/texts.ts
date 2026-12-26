@@ -1727,6 +1727,28 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
     return out;
   };
 
+  /**
+   * A function's body as rewritten, its calls that may come back (`Call.saves`) keeping no number that went with the
+   * call it was the result of. (A made text stays on the list, for the emitter to refuse.)
+   */
+  const savesOnly = (body: Stmt[]): Stmt[] => {
+    const still = new Set<string>(madeVars.keys());
+    const find = (x: unknown): void => {
+      if (!x || typeof x !== "object") return;
+      const o = x as { decl?: VarDecl };
+      if (o.decl && typeof o.decl.id === "string") still.add(o.decl.id);
+      for (const v of Object.values(o)) find(v);
+    };
+    find(body);
+    const trim = <T>(x: T): T => {
+      if (!x || typeof x !== "object") return x;
+      if (Array.isArray(x)) { const to = x.map(trim); return to.some((v, i) => v !== x[i]) ? (to as T) : x; }
+      const to = Object.entries(x).map(([key, v]) => [key, key === "saves" && v ? { ...v, vars: (v as { vars: string[] }).vars.filter((id) => still.has(id)) } : trim(v)] as const);
+      return to.some(([key, v]) => v !== (x as Record<string, unknown>)[key]) ? (Object.fromEntries(to) as T) : x;
+    };
+    return trim(body);
+  };
+
   const body = stmts(program.body);
   // (A called function that gives back a made text makes it into its result's block, and has no result of its own.)
   const functions = program.functions?.map((f) => {
@@ -1735,7 +1757,7 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
     const fbody = stmts(f.body);
     // (One of its texts not made: the function as it was, for the emitter to refuse.)
     if (results.pop()!.failed) return f;
-    return { ...f, body: fbody, ...(result ? { result: undefined } : {}) };
+    return { ...f, body: recursive.has(f.id) ? savesOnly(fbody) : fbody, ...(result ? { result: undefined } : {}) };
   });
   if (refused) return refused;
   // The run time's variables declared at the program's start, its functions beside the program's.

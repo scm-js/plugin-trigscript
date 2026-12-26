@@ -156,7 +156,42 @@ describe("the order things are done in, about a text looked into", () => {
     while (D.indexOf(s[next()]) >= 0) { if (p > 9) break; } let k = 0; do k++; while (k < 9 && s.slice(k + 1, k + 2) !== "x"); print(\`\${i} \${j} \${p} \${k}\`);`,
     ["3 3 4 3"]);
 
+  ordered("a list's text taken off, to the right of a reading of it and on a side that is not taken",
+    `const ns = ["a" + none, "bb" + none, "c" + none, "d" + none]; if (n > 30 && ns.pop() === "d") print("no");`
+    + says("ns.length", "ns.at(-1)", "ns.pop()", "ns.length * 10 + (ns.shift() ?? '').length", "ns.length", "n > 30 ? ns.pop() : 'x'", "ns.at(next() - 2)") + says("ns.pop() ?? 'z'", "ns.shift() ?? 'z'", "ns.shift() ?? 'z'", "ns.length"),
+    ["4 d d 31 2 x c", "c bb z 0"]);
+
   it("a known text sliced from a call's place is not taken for one sliced from the start", () => {
     expect(same(`${CALLS} print(\`\${"abcdef".slice(look(2), 4)}|\${"abcdef".slice(next()).length} \${E[next() - 3 + one].slice(look(1), 2).length}\`);`)).toEqual(["cd|4 1"]);
+  });
+});
+
+describe("a text in a loop's test, worked out again every turn", () => {
+  const loops = (name: string, body: string, lines: string[]) => it(name, () => { expect(same(`let k = 0; let s = "a,b,c,d"; s += none; const ns = ["a" + none, "b" + none, "c" + none, "c" + none];\n${body}`)).toEqual(lines); });
+  loops("s.at(-1), the number written out", `while (s.at(-1) !== "b") s = s.slice(0, -1); print(\`\${s} \${s.at(-1)} \${s.at(-3)} [\${s.at(-9) ?? "none"}]\`);`, ["a,b b a [none]"]);
+  loops("the pieces of a text its body cuts", `while (s.split(",").length > 2) { s = s.slice(2); k++; } print(\`\${s} \${k}\`); do { s += ",e"; k++; } while (s.split(",")[k - 1] !== "e"); print(\`\${s} \${k}\`);`, ["c,d 2", "c,d,e 3"]);
+  loops("the pieces of a text a function cuts, and of one nothing changes", `function cut() { s = s.slice(2); } while (s.split(",")[0] !== "c") cut(); print(s); while (s.split(",")[k + 1] !== "d") k++; for (let i = 0; i < s.split(",").length; i++) k += 10; print(\`\${k}\`);`, ["c,d", "20"]);
+  loops("a text taken off a list, and its last one", `while (ns.at(-1) === "c") { ns.pop(); k++; } print(\`\${k} \${ns.length}\`); while (ns.pop() !== "a") k++; print(\`\${k} \${ns.length}\`); ns.push("x"); ns.push("y"); for (; (ns.shift() ?? "z") !== "z";) k++; print(\`\${k}\`);`, ["2 2", "3 0", "5"]);
+  it("a method of the pieces is refused where the text changes, and says what to write", () => {
+    const r = compileScript(ts, { "main.ts": `program(() => {\n${PRE}\nlet s = "a,b"; s += none; while (s.split(",").some((x) => x === "b")) s = s.slice(0, -1);\n});\n` }, NAMES, { lib: LIB, own: OWN });
+    expect(r.diagnostics.map((d) => d.message).join("\n")).toContain("make it in the loop's body (or before the loop) into a variable");
+  });
+});
+
+describe("a text read in a function that calls itself", () => {
+  const SCRIPT = `let s = "((7)3)"; s += none; let k = 0; let g = 0; function next(): number { g += 1; return g; }`;
+  const recursive = (name: string, body: string, lines: string[]) => it(name, () => { expect(same(`${SCRIPT}\n${body}`)).toEqual(lines); });
+  recursive("a parser that reads a character and goes on", `function sum(): number { if (s[k++] !== "(") return s.charCodeAt(k - 1) - 48; let t = 0; while (s[k] !== ")") t += sum(); k++; return t; } print(\`\${sum()}\`);`, ["10"]);
+  recursive("the depth of the parentheses", `function depth(): number { let d = 0; while (k < s.length) { if (s[k++] === "(") { const e = depth() + 1; if (e > d) d = e; } else if (s[k - 1] === ")") return d; } return d; } print(\`\${depth()}\`);`, ["2"]);
+  recursive("a character, a slice and one from the end at a place that counts", `function walk(d: number): void { if (d <= 0) return; print(\`\${s[next()]} \${s.slice(next())} \${s.at(-next()) ?? "x"} \${s.substring(next(), d)}\`); walk(d - 1); } walk(2);`, ["( 7)3) ) 7)", ")  x (7)3)"]);
+  recursive("beside the call: what stands to its left is read as it was", `function f(d: number): number { if (d <= 0) return 0; print(\`\${s[k++]}\${k} \${f(d - 1)} \${s[k++] + s.slice(k, k + f(d - 1))}\`); return k; } f(2);`, ["(2 0 7", "35 0 )", "(1 3 )3)"]);
+  recursive("the call on one side of a choice of texts", `function f(d: number): number { g += 1; if (d <= 0) return 0; print(d > 1 ? \`x\${f(d - 1)}\` : "end"); return d; } f(3); print(\`\${g}\`);`, ["end", "x1", "x2", "3"]);
+  recursive("a known text the call changes", `let w = "ab"; if (n > 10) w = "cd"; function f(d: number): number { if (d <= 0) return 0; if (d > 1) w = "ef"; else w = "gh"; print(\`\${w}\${f(d - 1)}\${w}\`); return d; } f(2);`, ["gh0gh", "ef1gh"]);
+
+  it("a made text the call may change is kept in the simulator, and refused in words by the build", () => {
+    const r = compile(`${SCRIPT} function f(d: number): number { if (d <= 0) return 0; s += "c"; print(\`\${s} \${f(d - 1)}\`); return d; } f(2);`);
+    expect(simulatePrograms(r.ir, 1, { strings: r.strings }).events.flatMap((e) => e.text ?? [])).toEqual(["((7)3)cc 0", "((7)3)c 1"]);
+    const out = buildOwnMap({ chk: CHK, compiled: r });
+    expect(isRefused(out) && out.refused).toMatch(/a text \(kept\) made in f, which calls itself and keeps only numbers around the call: put what is needed of the text in a number first/);
   });
 });

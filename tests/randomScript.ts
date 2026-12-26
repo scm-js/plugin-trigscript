@@ -57,6 +57,8 @@ export type TExpr =
   | { k: "tlit"; s: string }
   | { k: "tvar"; name: string }
   | { k: "tmpl"; parts: (string | NExpr | TExpr)[] }
+  | { k: "tslice"; name: string; from: NExpr; to?: NExpr }
+  | { k: "tat"; name: string; i: NExpr }
   | { k: "ttern"; c: BExpr; t: TExpr; f: TExpr };
 export type Arg = NExpr | BExpr;
 
@@ -103,6 +105,8 @@ interface Scope {
   ro: string[];
   /** Inside a loop (break/continue allowed), inside a try (throw allowed), at the program's top (sleep allowed). */
   loop: boolean; tried: boolean; top: boolean;
+  /** The texts are read, never assigned: in a function of a script with one that calls itself. */
+  textsRead?: boolean;
   /** Inside a `finally`: no `return` leaves it. */
   finally?: boolean;
   fn?: Func;
@@ -136,7 +140,7 @@ export function randomProgram(r: Rng, label: string): ProgramTree {
     if (s.fixed.length) leaves.push(() => { const a = r.pick(s.fixed); return { k: "el", arr: a.name, idx: num(s, depth - 1), mask: a.mask }; });
     if (s.growing.length) leaves.push(() => ({ k: "len", arr: r.pick(s.growing) }), () => ({ k: "gel", arr: r.pick(s.growing), idx: num(pure(s), depth - 1) }));
     if (s.records.length) leaves.push(() => ({ k: "field", rec: r.pick(s.records), field: r.pick(["x", "y"]) }));
-    if (s.texts.length && r.chance(0.3)) leaves.push(() => ({ k: "tlen", text: text(s, 0) }));
+    if (s.texts.length && r.chance(0.3)) leaves.push(() => ({ k: "tlen", text: text(s, r.chance(0.5) && depth > 0 ? 1 : 0) }));
     if (r.chance(0.1)) leaves.push(() => ({ k: "deaths", unit: r.pick(UNITS) }));
     if (leaf) return r.pick(leaves)();
     const inner: (() => NExpr)[] = [
@@ -199,7 +203,7 @@ export function randomProgram(r: Rng, label: string): ProgramTree {
       // (A variable against a literal narrows the variable's type to it, and a second literal then has "no overlap": a text
       // of the variable's made new — a template of it — is a string to TypeScript; a variable is compared with a variable.)
       const name = r.pick(s.texts);
-      return r.chance(0.5) ? { k: "tcmp", op: r.pick(["===", "!=="]), l: { k: "tvar", name }, r: { k: "tvar", name: r.pick(s.texts) } } : { k: "tcmp", op: r.pick(["===", "!=="]), l: { k: "tmpl", parts: [{ k: "tvar", name }] }, r: text(s, 0) };
+      return r.chance(0.5) ? { k: "tcmp", op: r.pick(["===", "!=="]), l: { k: "tvar", name }, r: { k: "tvar", name: r.pick(s.texts) } } : { k: "tcmp", op: r.pick(["===", "!=="]), l: r.chance(0.5) ? { k: "tat", name, i: { k: "bin", op: "&", l: num(s, depth - 1), r: { k: "const", v: 3 } } } : { k: "tmpl", parts: [{ k: "tvar", name }] }, r: text(s, 0) };
     });
     if (leaf) return r.pick(leaves)();
     const inner: (() => BExpr)[] = [
@@ -220,6 +224,10 @@ export function randomProgram(r: Rng, label: string): ProgramTree {
       () => ({ k: "tmpl", parts: [r.pick(WORDS), num(s, 1), ...(r.chance(0.5) ? [text(s, depth - 1)] : [])] }),
       () => ({ k: "ttern", c: bool(s, 1, true), t: text(s, depth - 1), f: text(s, depth - 1) }),
     ];
+    if (s.texts.length) inner.push(
+      () => ({ k: "tat", name: r.pick(s.texts), i: r.chance(0.5) ? { k: "bin", op: "&", l: num(s, 1), r: { k: "const", v: 7 } } : num(s, 1) }),
+      () => ({ k: "tslice", name: r.pick(s.texts), from: { k: "bin", op: "%", l: num(s, 1), r: { k: "const", v: 5 } }, ...(r.chance(0.5) ? { to: num(s, 1) } : {}) }),
+    );
     return r.pick(inner)();
   };
   const printed = (s: Scope): Stmt => {
@@ -241,7 +249,7 @@ export function randomProgram(r: Rng, label: string): ProgramTree {
       () => ({ k: "assign", name: r.pick(targets), op: "=", e: num(s, 3) }),
     );
     if (s.bools.length) choices.push(() => ({ k: "bassign", name: r.pick(s.bools), e: bool(s, 2) }));
-    if (s.texts.length) choices.push(() => {
+    if (s.texts.length && !s.textsRead) choices.push(() => {
       const name = r.pick(s.texts);
       // (A made text grows by a few characters a turn: kept under forty, so no text nears what a made one holds.)
       const e = r.chance(0.5) ? text(s, 2) : { k: "tmpl", parts: [{ k: "tvar", name }, num(s, 1)] } as TExpr;
@@ -296,9 +304,9 @@ export function randomProgram(r: Rng, label: string): ProgramTree {
     const params: Param[] = recursive ? [{ name: fresh("d"), kind: "number" }] : Array.from({ length: r.int(3) }, () => ({ name: fresh("a"), kind: r.chance(0.75) ? "number" : "boolean" }));
     const locals = Array.from({ length: r.int(3) }, () => fresh("l"));
     const f: Func = { name, params, locals, returns, body: [], recursive };
-    // (No text made inside a function that calls itself: `t = \`${t}${f(d - 2)}\`` reads t after the inner call in the
-    // simulator and the map, before it in JavaScript — the plan's Open list, step 16.)
-    const inner: Scope = { ...scope, texts: recursive ? [] : scope.texts, calls: recursive ? [...functions, f] : [...functions], loop: false, tried: false, top: false, fn: f };
+    // (No text assigned in a script with a function that calls itself: `${t}${f(d - 2)}`, whose call may then change t,
+    // keeps t's old text around the call, which a map of our own refuses.)
+    const inner: Scope = { ...scope, textsRead: anyRecursive, calls: recursive ? [...functions, f] : [...functions], loop: false, tried: false, top: false, fn: f };
     const budget = { n: 4 + r.int(6) };
     if (recursive) {
       const d = params[0].name;
@@ -395,10 +403,12 @@ function rt(e: TExpr, m: Mode): string {
     case "tlit": return JSON.stringify(e.s);
     case "tvar": return e.name;
     case "tmpl": return "`" + e.parts.map((p) => (typeof p === "string" ? p : "${" + ("k" in p && isText(p) ? rt(p as TExpr, m) : rn(p as NExpr, m)) + "}")).join("") + "`";
+    case "tslice": return `${e.name}.slice(${rn(e.from, m)}${e.to ? `, ${rn(e.to, m)}` : ""})`;
+    case "tat": return `${e.name}.charAt(${rn(e.i, m)})`;
     case "ttern": return `(${rb(e.c, m)} ? ${rt(e.t, m)} : ${rt(e.f, m)})`;
   }
 }
-const isText = (e: NExpr | TExpr | BExpr): e is TExpr => e.k === "tlit" || e.k === "tvar" || e.k === "tmpl" || e.k === "ttern";
+const isText = (e: NExpr | TExpr | BExpr): e is TExpr => e.k === "tlit" || e.k === "tvar" || e.k === "tmpl" || e.k === "tslice" || e.k === "tat" || e.k === "ttern";
 const isBool = (e: Arg): e is BExpr => e.k === "bconst" || e.k === "bvar" || e.k === "cmp" || e.k === "and" || e.k === "or" || e.k === "not" || e.k === "tcmp" || e.k === "bcall" || e.k === "switchIs";
 const ra = (a: Arg, m: Mode) => (isBool(a) ? rb(a, m) : rn(a, m));
 

@@ -4613,7 +4613,9 @@ is laid out once, its address set at the program's start.
   from — is made before it is begun, so one text is made at a time.
 - **Calls**: a made text parameter is made into its block before the call; a `return` of a text makes it into the
   result's block (a call whose text cannot be made is refused whole — it gave an empty text once: "Time " for the
-  clock). A function that calls itself keeps no made text (refused).
+  clock). A function that calls itself keeps no made text around the call
+  (refused, in words that say what to keep instead); one made and read within a statement is not kept, so not refused
+  (2026-12-26: `if (s[k++] === "(")` in a parser).
 - **Read**: the length is its variable; a character's number is its byte when it has a byte a character, else a walk;
   `indexOf`, `includes`, `startsWith`, `endsWith` and the order of two texts by the run time's functions; a made text
   the same as a known one is a condition a dword. In a `while`'s test, the loop asks it at the top of its body.
@@ -4630,10 +4632,17 @@ is laid out once, its address set at the program's start.
   variables for a place in a text (`s[next()]`, `s.slice(i + 1)`) are worked out where they stand in a loop's test and
   in a statement that does something besides (`staysPut`, `structured.ts`): `while (s[i + 1] !== "x")` read the
   same character every turn.
-  Left open, the same in the simulator: what the front end still works out before the statement — the array of
-  `s.split(…)`, a text taken off an array (`names.pop()`), a field read by a text (`cost[pick()]`) — is worked out
-  before what stands to its left and on a side that is not taken, and `split` in a loop's test only once. It shows
-  when the text, the separator or the key is a call that counts, and always for `pop()` on a side.
+  *What takes statements to work out, since the same day:* a list's text taken off (`names.pop()`, `names.shift()`,
+  either with `?? other`), `names.at(i)`, and the pieces of a `split` read at once (`s.split(",")[i]`, `.length`) were
+  worked out ahead of the statement, so once for a whole loop when they stood in its test (`while (names.pop() !==
+  "a")`, `while (s.split(",").length > 2) s = s.slice(2)`), and on a side that is not taken. Now they are a call of
+  their own where they stand (`ownCall`, `kept`), unless they are the first thing their statement does (`leads`); a
+  `split` whose text, separator and limit nothing in the loop changes (`changes`) is still made once, before it. Any
+  other method of the pieces in a loop's test (`s.split(",").some(…)`) is refused where the text may change.
+  `s.at(-1)` with the number written out was always an empty text, and is the last character.
+  Left open, the same in the simulator: a field read by a text (`cost[pick()]`) is worked out before what stands to its
+  left and on a side that is not taken, which shows when the key is a call that counts; `names[i] ?? other` and
+  `names.at(i) ?? other` give an empty text past the list's end, not the other one.
 - **Made**: templates, `padStart` / `padEnd`, `repeat`, `slice` (of one byte a character: from the byte; else walked),
   `for … of` over its characters; the library's `trim`, case, `replace`, `parseInt`, `join`, `clock` and `thousands`,
   which stand on these.
@@ -5785,10 +5794,11 @@ are fixed above; the gate's part 2 is done.
   assign it does not lower": the length of the texts' address array, `(kept) addr`, `(objects) name.addr`) — a B9 shape
   the texts pass does not make; through eudplib until taken. *The `game-*.ts` probes that fail in the lifted game on
   the own build* (the table above) are to be gone through one by one at the start of step 17: most drove the players'
-  input, and the unit-properties record was the fault (2026-10-24); what is left after it is to be seen. *A text made inside a function that calls itself:* `t = \`${t}${f(d - 2)}\`` in `f` reads `t` after the inner call
-  in the simulator and in the map (the same in both), before it in JavaScript ("zzz000" against "zzz0000"); a template
-  with a call at the top of the program reads its parts in order. The generator leaves texts out of a function that
-  calls itself until this is taken. *Build-time functions* run as JavaScript: a function whose
+  input, and the unit-properties record was the fault (2026-10-24); what is left after it is to be seen. *A text made inside a function that calls itself:* `t = \`${t}${f(d - 2)}\`` in `f` read `t` after the inner call
+  in the simulator and in the map, before it in JavaScript ("zzz000" against "zzz0000"). Taken 2026-12-26
+  (`settledText`, `recursion.ts`): what a text to the left of such a call is made from is put in numbers before it, and
+  a text the call may change is made and kept — right in the simulator, refused by the build. The generator reads
+  texts, their characters and slices in such a function; it assigns none there. *Build-time functions* run as JavaScript: a function whose
   arguments and reads are all known when the script is built is called then, and its body's arithmetic does not wrap
   (`i + 2147483647` inside it is 2 147 483 648, then an error naming the result). *The lifted game's strings:* 1.16.1
   names the first 64 KB, so `--game` puts three seeds (nine programs) to a map and says so when a map is past it.
