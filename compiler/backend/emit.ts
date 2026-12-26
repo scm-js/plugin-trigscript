@@ -684,7 +684,11 @@ class Scope {
   call(c: Call): boolean {
     if (c.saves) {
       if (c.saves.arrays.length) return this.no(`a growing array declared in ${c.saves.within}, which calls itself`);
-      for (const id of c.saves.vars) if (!this.ok(id)) return this.no(`the variable ${this.decls.get(id)?.name ?? id} of ${c.saves.within}, which calls itself`);
+      for (const id of c.saves.vars) if (!this.ok(id)) {
+        // (Not declared any more: a text that is made, which the texts pass made numbers of.)
+        const d = this.decls.get(id), name = d?.name ?? id.replace(/#\w+$/, "");
+        return this.no(d ? `the variable ${name} of ${c.saves.within}, which calls itself` : `a text (${name.replace(/^\((.*)\)$/, "$1")}) made in ${c.saves.within}, which calls itself and keeps only numbers around the call: put what is needed of the text in a number first (its length, a character's charCodeAt)`);
+      }
       this.recursion = true;
       // (A program that keeps errors throws a RangeError where the stack runs out: the function that sets it.)
       if (this.errors) {

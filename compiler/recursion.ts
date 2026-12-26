@@ -11,14 +11,15 @@
  *   constant, or a variable of the function's own, which comes back with the frame). `c ? f(x) : 0`, `a && f(x)` and a
  *   loop's condition with such a call in it become the `if`s they mean, so the call runs only when JavaScript runs it.
  * - **Such a call says what to keep** (`Call.saves`): every variable of the function it is in but the call's own
- *   result, and the handle of every array declared in it. A backend puts those on the stack before the call and takes
+ *   result and the made texts of an inlined call that no such call is in (they are done with where that call ends),
+ *   and the handle of every array declared in it. A backend puts those on the stack before the call and takes
  *   them back after, with where the function returns to.
  * - **An array declared in a recursive function is one that grows**, whatever it was: its cells are a block of the heap
  *   reached through a handle, so a run of the function has its own by keeping four cells, not the whole array.
  *
  * A function off every cycle is left exactly as it was, and so is the program's body: only what recurses pays.
  */
-import { STACK_DEPTH, UNIT_FLAGS, declarations, eachCall, isTextExpr, mapText, mapTextOperands, type TextExpr, type TextMap, type At, type BoolExpr, type Call, type FuncDecl, type NumExpr, type Program, type Stmt, type UnitExpr, type VarDecl } from "./ir";
+import { STACK_DEPTH, UNIT_FLAGS, declarations, eachCall, isTextExpr, mapText, mapTextOperands, mapTextParts, textHasId, type TextExpr, type TextMap, type At, type BoolExpr, type Call, type FuncDecl, type NumExpr, type Program, type Stmt, type UnitExpr, type VarDecl } from "./ir";
 import type { ProgramDiagnostic } from "./check";
 
 type Kind = "number" | "boolean" | "unit";
@@ -38,6 +39,40 @@ function mentions(root: unknown, kind: string): boolean {
   const o = root as Record<string, unknown>;
   if (o.kind === kind) return true;
   return Object.values(o).some((v) => !!v && typeof v === "object" && mentions(v, kind));
+}
+
+/** Statements that show in the game, or that wait: `touches` has them write it. */
+const ACTS: ReadonlySet<string> = new Set(["action", "unitWrite", "unitDo", "tableWrite", "centerLocation", "syncSend", "select", "print", "buildText", "sleep", "start", "cancel", "throw", "parallel"]);
+/** Expressions that read the game. */
+const LOOKS: ReadonlySet<string> = new Set(["read", "tableRead", "cond", "edge", "unitField", "unitAlive", "unitFlag", "unitDistance", "unitOrderTarget", "unitMoveTarget", "pick", "running", "built"]);
+const ARRAY_WRITES: ReadonlySet<string> = new Set(["store", "push", "pop", "setLength", "declareArray"]);
+const THE_GAME = "(the game)";
+const NONE: Map<string, FuncDecl> = new Map();
+
+/** What a piece of IR reads and writes, by id, the functions it calls followed: their own variables aside, which each run has anew. */
+function touches(root: unknown, functions: Map<string, FuncDecl>): { reads: Set<string>; writes: Set<string> } {
+  const reads = new Set<string>(), writes = new Set<string>(), followed = new Set<string>();
+  const walk = (n: unknown): void => {
+    if (Array.isArray(n)) { n.forEach(walk); return; }
+    if (!n || typeof n !== "object") return;
+    const o = n as Record<string, unknown>, kind = o.kind as string;
+    if ((kind === "var" || kind === "unitVar" || kind === "textVar") && typeof o.id === "string") reads.add(o.id);
+    if (typeof o.target === "string") writes.add(o.target);
+    if (typeof o.array === "string") (ARRAY_WRITES.has(kind) ? writes : reads).add(o.array);
+    if (kind === "textAt") reads.add(o.addr as string);
+    if (kind === "storeText") writes.add(o.addr as string);
+    if (ACTS.has(kind)) writes.add(THE_GAME);
+    if (LOOKS.has(kind)) reads.add(THE_GAME);
+    const f = (kind === "call" || kind === "textCall") && o.call ? functions.get((o.call as Call).fn ?? "") : undefined;
+    if (f && !followed.has(f.id)) { followed.add(f.id); walk(f.body); }
+    for (const v of Object.values(o)) if (v && typeof v === "object") walk(v);
+  };
+  walk(root);
+  for (const id of followed) {
+    const f = functions.get(id)!;
+    for (const d of [...f.params, ...(f.result ? [f.result.decl] : []), ...declarations(f.body)]) { reads.delete(d.id); writes.delete(d.id); }
+  }
+  return { reads, writes };
 }
 
 /** The cells of one frame: what the call keeps, and where its function returns to. */
@@ -130,6 +165,9 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
   if (!component.size) return [];
   const errors: ProgramDiagnostic[] = [];
   const arrays = new Map(program.arrays.map((a) => [a.id, a]));
+  const byId = new Map(functions.map((f) => [f.id, f]));
+  const kinds = new Map([program.body, ...functions.map((f) => f.body)].flatMap(declarations).concat(functions.flatMap((f) => f.params)).map((d) => [d.id, d.text]));
+  const keptAs = (id: string) => kinds.get(id);
   let nextId = 0;
 
   for (const f of functions) {
@@ -152,28 +190,85 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
     /** Where a statement made here says it is: the statement being rewritten. */
     interface Where { at: At; label: string }
 
-    /** Whether an operand, already rewritten, reads the same after a call as before it. */
-    const steady = (e: Expr): boolean => e.kind === "const" || e.kind === "unitNull" || ((e.kind === "var" || e.kind === "unitVar") && own.has(e.id));
+    /** Whether an operand, already rewritten, reads the same after a call as before it, `later` what else is worked out in between: `n++` beside the call moves a variable of the function's own. */
+    const steady = (e: Expr, later: unknown): boolean => e.kind === "const" || e.kind === "unitNull" || ((e.kind === "var" || e.kind === "unitVar") && own.has(e.id) && !touches(later, NONE).writes.has(e.id));
 
     /** Operands in the order JavaScript evaluates them: each rewritten, and kept in a variable when a later one holds a call that may come back. */
-    const operands = (items: { e: Expr; kind: Kind }[], pre: Stmt[], w: Where): Expr[] => {
+    const operands = <E extends Expr | TextExpr = Expr>(items: { e: E; kind: Kind | "text" }[], pre: Stmt[], w: Where): E[] => {
       let last = -1;
       items.forEach((x, i) => { if (risky(x.e)) last = i; });
       return items.map((x, i) => {
-        const e = rewrite(x.e, x.kind, pre, w);
-        if (i >= last || steady(e)) return e;
-        const decl = temp("kept", x.kind, w.at);
-        pre.push({ kind: "declare", decl, init: e, at: w.at, label: w.label });
-        return ref(decl);
+        if (x.kind === "text") {
+          const t = rewriteText(x.e as TextExpr, pre, w);
+          return (i >= last ? t : settledText(t, items.slice(i + 1, last + 1).map((y) => y.e), pre, w)) as E;
+        }
+        const e = rewrite(x.e as Expr, x.kind, pre, w) as E & Expr;
+        if (i >= last || steady(e, items.slice(i + 1, last + 1).map((y) => y.e))) return e;
+        return kept(e, x.kind, pre, w) as E;
       });
+    };
+
+    /** A value put in a variable where the script works it out. */
+    const kept = (e: Expr, kind: Kind, pre: Stmt[], w: Where): Expr => {
+      const decl = temp("kept", kind, w.at);
+      pre.push({ kind: "declare", decl, init: e, at: w.at, label: w.label });
+      return ref(decl);
+    };
+
+    /** The numbers, conditions and texts something is worked out from (`map` hands them out in the order the script has them), as `operands` has them. */
+    const inOrder = <T>(map: (m: TextMap) => T, pre: Stmt[], w: Where): T => {
+      const items: { e: Expr | TextExpr; kind: Kind | "text" }[] = [];
+      map({ num: (e) => { items.push({ e, kind: "number" }); return e; }, bool: (e) => { items.push({ e, kind: "boolean" }); return e; }, text: (e) => { items.push({ e, kind: "text" }); return e; }, call: (c) => c });
+      const done = operands<Expr | TextExpr>(items, pre, w);
+      let i = 0;
+      return map({ num: () => done[i++] as NumExpr, bool: () => done[i++] as BoolExpr, text: () => done[i++] as TextExpr, call: (c) => c });
+    };
+
+    /**
+     * A text that stands to the left of a call that may come back, `later` what is worked out before it is read. It is
+     * still made after the call, from the numbers it had before — a frame keeps numbers for less than a text — unless
+     * what it is made from may be changed on the way: then it is made, and kept.
+     */
+    const settledText = (t: TextExpr, later: unknown[], pre: Stmt[], w: Where): TextExpr => {
+      const number = (e: Expr, kind: Kind): Expr => (steady(e, later) ? e : kept(e, kind, pre, w));
+      const made = (): TextExpr => {
+        const decl: VarDecl = { id: `(kept)#r${nextId++}`, name: "(kept)", kind: "text", text: textHasId(t, keptAs) ? "id" : "made", shared: false, temp: true, at: w.at };
+        own.add(decl.id);
+        pre.push({ kind: "declare", decl, init: t, at: w.at, label: w.label });
+        return { kind: "textVar", id: decl.id };
+      };
+      switch (t.kind) {
+        case "text": case "built": return t;
+        case "textVar": return touches(later, own.has(t.id) ? NONE : byId).writes.has(t.id) ? made() : t;
+        case "textAt": if (touches(later, byId).writes.has(t.addr)) return made(); break;
+        case "textTernary": return sidesOf(t, (x, into) => settledText(x, later, into, w), pre, w);
+        case "textCall": {
+          const mine = touches(t, byId), theirs = touches(later, byId), inside = new Set([...t.call.params.map((p) => p.decl), ...(t.call.result ? [t.call.result.decl] : []), ...declarations(t.call.body)].map((d) => d.id));
+          const clash = (a: Set<string>, b: Set<string>) => [...a].some((id) => b.has(id) && !inside.has(id) && !own.has(id));
+          return clash(mine.writes, theirs.writes) || clash(mine.writes, theirs.reads) || clash(mine.reads, theirs.writes) ? made() : t;
+        }
+        default: break;
+      }
+      return mapText(t, { num: (e) => number(e, "number") as NumExpr, bool: (e) => number(e, "boolean") as BoolExpr, text: (x) => settledText(x, later, pre, w), call: (c) => c });
+    };
+
+    /** `c ? a : b` of two texts, what each needs done first (`side`) done only when it is the one taken. */
+    const sidesOf = (t: TextExpr & { kind: "textTernary" }, side: (x: TextExpr, into: Stmt[]) => TextExpr, pre: Stmt[], w: Where): TextExpr => {
+      const given = rewrite(t.cond, "boolean", pre, w) as BoolExpr;
+      const cond = (steady(given, [t.whenTrue, t.whenFalse]) ? given : kept(given, "boolean", pre, w)) as BoolExpr;
+      const arm = (x: TextExpr, taken: BoolExpr): TextExpr => {
+        const inner: Stmt[] = [];
+        const value = side(x, inner);
+        if (inner.length) pre.push({ kind: "if", cond: taken, then: inner, at: w.at, label: w.label });
+        return value;
+      };
+      return { ...t, cond, whenTrue: arm(t.whenTrue, cond), whenFalse: arm(t.whenFalse, { kind: "not", expr: cond }) };
     };
 
     /** A call's arguments, and an inlined call's body. */
     const settleCall = (c: Call, pre: Stmt[], w: Where) => {
-      const plain = c.params.filter((p) => !isTextExpr(p.init));
-      const inits = operands(plain.map((p) => ({ e: p.init as Expr, kind: framed(p.decl.kind) })), pre, w);
-      plain.forEach((p, i) => { p.init = inits[i]; });
-      for (const p of c.params) if (isTextExpr(p.init)) p.init = rewriteText(p.init, pre, w);
+      const inits = operands(c.params.map((p) => ({ e: p.init as Expr | TextExpr, kind: isTextExpr(p.init) ? "text" as const : framed(p.decl.kind) })), pre, w);
+      c.params.forEach((p, i) => { p.init = inits[i]; });
       if (!c.fn) c.body = body(c.body, c.result ? framed(c.result.kind) : undefined);
     };
 
@@ -223,8 +318,8 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
         pre.push({ kind: "call", call: c, at: c.at, label: c.label });
         return c.result ? { kind: "textVar", id: c.result.decl.id } : { kind: "text", text: "" };
       }
-      const inside: TextMap = { num: (x) => rewrite(x, "number", pre, w) as NumExpr, bool: (x) => rewrite(x, "boolean", pre, w) as BoolExpr, call: (c) => c, text: (x) => rewriteText(x, pre, w) };
-      return mapText(t, inside);
+      if (t.kind === "textTernary" && (risky(t.whenTrue) || risky(t.whenFalse))) return sidesOf(t, (x, into) => rewriteText(x, into, w), pre, w);
+      return inOrder((m) => mapText(t, m), pre, w);
     };
 
     /** An expression with every call that may come back taken out of it, into `pre`. */
@@ -232,8 +327,8 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
       if (!risky(e)) return e;
       // A number or a condition worked out from texts: `f(n - 1).length`, `a == g(n)`.
       if (e.kind !== "call") {
-        const ofTexts = mapTextOperands(e as NumExpr | BoolExpr, { num: (x) => rewrite(x, "number", pre, w) as NumExpr, bool: (x) => rewrite(x, "boolean", pre, w) as BoolExpr, call: (c) => c, text: (x) => rewriteText(x, pre, w) });
-        if (ofTexts) return ofTexts;
+        const look: TextMap = { num: (x) => x, bool: (x) => x, call: (c) => c, text: (x) => x };
+        if (mapTextOperands(e as NumExpr | BoolExpr, look)) return inOrder((m) => mapTextOperands(e as NumExpr | BoolExpr, m)!, pre, w);
       }
       const one = (x: Expr, k: Kind) => rewrite(x, k, pre, w);
       switch (e.kind) {
@@ -297,7 +392,7 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
         switch (s.kind) {
           case "declare": s.init = isTextExpr(s.init) ? rewriteText(s.init, pre, w) : value(s.init, framed(s.decl.kind)); break;
           case "assignText": s.value = rewriteText(s.value, pre, w); break;
-          case "storeText": s.value = rewriteText(s.value, pre, w); s.index = value(s.index, "number") as NumExpr; break;
+          case "storeText": { const [v, i] = operands<Expr | TextExpr>([{ e: s.value, kind: "text" }, { e: s.index, kind: "number" }], pre, w); s.value = v as TextExpr; s.index = i as NumExpr; break; }
           case "releaseText": s.index = value(s.index, "number") as NumExpr; break;
           case "assign": s.value = value(s.value, "number") as NumExpr; break;
           case "assignBool": s.value = value(s.value, "boolean") as BoolExpr; break;
@@ -316,7 +411,7 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
           case "push": s.value = value(s.value, arrayKind(s.array)) as NumExpr | BoolExpr; break;
           case "setLength": s.value = value(s.value, "number") as NumExpr; break;
           case "unitWrite": {
-            const [u, v] = operands([{ e: s.unit, kind: "unit" }, { e: s.value, kind: FLAGS.has(s.field) ? "boolean" : "number" }], pre, w);
+            const [u, v] = operands<Expr>([{ e: s.unit, kind: "unit" }, { e: s.value, kind: FLAGS.has(s.field) ? "boolean" : "number" }], pre, w);
             s.unit = u as UnitExpr;
             s.value = v as NumExpr | BoolExpr;
             break;
@@ -335,9 +430,9 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
           case "tableWrite": s.value = isTextExpr(s.value) ? rewriteText(s.value, pre, w) : (value(s.value, s.boolean ? "boolean" : "number") as NumExpr | BoolExpr); break;
           case "return": if (s.value) s.value = isTextExpr(s.value) ? rewriteText(s.value, pre, w) : value(s.value, returns ?? "number"); break;
           case "action": {
-            const done = operands((s.variables ?? []).map((v) => ({ e: v.expr, kind: "number" as const })), pre, w) as NumExpr[];
-            s.variables?.forEach((v, i) => { v.expr = done[i]; });
-            if (s.text) s.text = rewriteText(s.text, pre, w);
+            const done = operands<Expr | TextExpr>([...(s.variables ?? []).map((v) => ({ e: v.expr, kind: "number" as const })), ...(s.text ? [{ e: s.text, kind: "text" as const }] : [])], pre, w);
+            s.variables?.forEach((v, i) => { v.expr = done[i] as NumExpr; });
+            if (s.text) s.text = done[done.length - 1] as TextExpr;
             break;
           }
           case "syncSend": { s.value = (operands([{ e: s.value, kind: "number" as const }], pre, w) as NumExpr[])[0]; break; }
@@ -347,13 +442,7 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
             if (s.size) s.size = { width: done[2], height: done[3] };
             break;
           }
-          case "print": case "buildText": {
-            const numbers = s.parts.filter((p) => p.kind === "number" || p.kind === "char");
-            const done = operands(numbers.map((p) => ({ e: p.expr, kind: "number" as const })), pre, w) as NumExpr[];
-            numbers.forEach((p, i) => { p.expr = done[i]; });
-            for (const p of s.parts) if (p.kind === "value") p.text = rewriteText(p.text, pre, w);
-            break;
-          }
+          case "print": case "buildText": { const parts = s.parts; s.parts = inOrder((m) => mapTextParts(parts, m), pre, w); break; }
           case "switch":
             s.value = value(s.value, "number") as NumExpr;
             for (const c of s.cases) c.body = body(c.body, returns);
@@ -439,7 +528,22 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
     find(f.body);
 
     // What each call that may come back keeps: everything of the function's but what the call itself is about to write.
-    const all = [...f.params, ...declarations(f.body)];
+    // A made text an inlined call keeps to itself is done with where that call ends: no other call finds it in use.
+    const times = (root: unknown, count = new Map<string, number>()): Map<string, number> => {
+      if (typeof root === "string") count.set(root, (count.get(root) ?? 0) + 1);
+      else if (root && typeof root === "object") for (const v of Object.values(root)) times(v, count);
+      return count;
+    };
+    const made = (d: VarDecl) => d.kind === "text" && d.text !== "id";
+    const everywhere = declarations(f.body).some(made) ? times(f.body) : new Map<string, number>();
+    const passing = new Set<string>();
+    eachCall(f.body, (c) => {
+      if (comesBack(c)) return;
+      const texts = [...c.params.map((p) => p.decl), ...(c.result ? [c.result.decl] : []), ...(c.fn ? [] : declarations(c.body))].filter(made);
+      const within = texts.length ? times(c) : undefined;
+      for (const d of texts) if (within!.get(d.id) === everywhere.get(d.id)) passing.add(d.id);
+    });
+    const all = [...f.params, ...declarations(f.body)].filter((d) => !passing.has(d.id));
     eachCall(f.body, (c) => {
       if (!c.fn || component.get(c.fn) !== mine) return;
       const result = c.result?.decl.id;

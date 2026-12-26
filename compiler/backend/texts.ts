@@ -10,12 +10,15 @@
  *
  * `knownTexts` rewrites a program's IR so; what it does not take it leaves as it was, for the emitter to refuse.
  */
-import { HEAP_CELLS, isTextExpr, programDeclarations, type ArrayDecl, type Call, type FuncDecl, type At, type BoolExpr, type CompareOp, type NumExpr, type Program, type Stmt, type TextExpr, type TextPart, type VarDecl } from "../ir";
+import { HEAP_CELLS, isTextExpr, isUnitExpr, programDeclarations, type ArrayDecl, type Call, type FuncDecl, type At, type BoolExpr, type CompareOp, type NumExpr, type Program, type Stmt, type TextExpr, type TextPart, type UnitExpr, type VarDecl } from "../ir";
+import { refusedAt } from "./emit";
 
 /** The most texts one choice may be: past it, part 2's way. */
 const MOST_CHOICES = 16;
 /** The most times a printed text is printed, once for each text it can be; past it, its choices are written byte by byte. */
 const MOST_PRINTS = 4;
+/** The most texts of a list read at a value that one looked into is told among by a test of each; past it, by tables. */
+const FEW_READ = 4;
 /** The most cells a table of what a function of a text gives at each value of a number may have. */
 const MOST_CELLS = 512;
 
@@ -52,6 +55,12 @@ export class TextPool {
     this.tables.push({ values, texts });
   }
 
+  /** The pool as it is now, to be put back to by what this gives: for what is only tried. */
+  mark(): () => void {
+    const refs = this.refs.length, tables = this.tables.length;
+    return () => { this.refs.length = refs; this.tables.length = tables; };
+  }
+
   get size(): number {
     return new Set([...this.refs.map((r) => r.text), ...this.tables.flatMap((t) => t.texts.filter((x): x is string => x !== null))]).size;
   }
@@ -69,9 +78,10 @@ export class TextPool {
 
 /**
  * A text that is one of `texts` in the game: `expr` is its number in the pool. `over`: it is the `index`-th of
- * `results`, a table's, read at a value (what a function of a text known when built gives at a variable).
+ * `results`, a table's, read at a value (what a function of a text known when built gives at a variable). `list`: the
+ * same of a list the script has, read at a value.
  */
-interface Choice { expr: NumExpr; texts: string[]; over?: { index: NumExpr; results: string[] } }
+interface Choice { expr: NumExpr; texts: string[]; over?: { index: NumExpr; results: string[] }; list?: { index: NumExpr; results: string[] } }
 
 const k = (value: number): NumExpr => ({ kind: "const", value });
 const chars = (s: string) => [...s];
@@ -112,10 +122,10 @@ function test(e: BoolExpr, env: Map<string, number>): boolean | undefined {
     case "const": return e.value;
     case "not": { const x = test(e.expr, env); return x === undefined ? undefined : !x; }
     case "compare": {
-      if (e.unsigned) return undefined;
       const a = evaluate(e.left, env), b = evaluate(e.right, env);
       if (a === undefined || b === undefined) return undefined;
-      return compare(e.op, a, b);
+      // (A side read from 0 up: `unsigned`.)
+      return compare(e.op, e.unsigned === true || e.unsigned === "left" ? a >>> 0 : a, e.unsigned === true || e.unsigned === "right" ? b >>> 0 : b);
     }
     default: return undefined;
   }
@@ -198,9 +208,9 @@ function through(e: NumExpr, temps: Map<string, NumExpr>): NumExpr {
 
 /**
  * Rewrites a program's texts known when built as numbers of `pool`; `base` is the string the pool's first text is
- * among the map's. Gives back the program as rewritten (its arrays, the tables' too).
+ * among the map's. Gives back the program as rewritten (its arrays, the tables' too), or why it is not.
  */
-export function knownTexts(program: Program, pool: TextPool, base: number): Program {
+export function knownTexts(program: Program, pool: TextPool, base: number): Program | string {
   // (Every declaration, a call's parameters and result among them, wherever the call is.)
   const decls = new Map(programDeclarations(program).map((d) => [d.id, d]));
   const deep = (x: unknown): void => {
@@ -287,7 +297,8 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
           arrayById.set(id, decl);
         }
         // (Past its end a list reads 0, and the pool's texts are in order: with the empty text among them, it is that one.)
-        return { expr: { kind: "element", array: id, index: num(t.index), at: t.at }, texts: listTexts(a, t.index) };
+        const index = num(t.index);
+        return { expr: { kind: "element", array: id, index, at: t.at }, texts: listTexts(a, t.index), list: { index, results: a.values.map((v) => a.texts![v] ?? "") } };
       }
       case "textSlice": {
         const of = choice(t.of);
@@ -304,30 +315,36 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
 
   /**
    * What `f` gives — a number, or a text — of the texts `of` and the numbers `nums` (absent: undefined), worked out
-   * when built: for each text the one choice can be, the numbers known; or, the texts one each, for each value of
-   * the one variable the numbers read. Null when there is more to it than that.
+   * when built: for each text a choice can be (two choices, for each two of theirs, when they are few), the numbers
+   * known; or, the texts one each, for each value of the one variable the numbers read. Null when there is more to it
+   * than that.
    */
   const table = <R extends number | string>(of: Choice[], nums: (NumExpr | undefined)[], f: (texts: string[], nums: (number | undefined)[]) => R, at: At): { expr: NumExpr; results: R[]; index?: NumExpr } | null => {
     const many = of.filter((c) => c.texts.length > 1);
     const known = nums.map((x) => (x === undefined ? undefined : evaluate(x, new Map())));
     const fixed = nums.every((x, i) => x === undefined || known[i] !== undefined);
     const value = (r: R): NumExpr => (typeof r === "string" ? pool.id(r) : k(r));
+    // (One of two is asked once below. Of one, or of more than two, what picks it is asked not at all, or again at each
+    // test: not when that does something, or is by chance — it is then kept in a number first, `looked`.)
+    if (of.some((c) => c.texts.length !== 2 && once(c.expr))) return null;
     if (!many.length && fixed) {
       const r = f(of.map((c) => c.texts[0]), known);
       return { expr: value(r), results: [r] };
     }
     if (many.length === 1 && fixed) {
-      // One choice: a test of which text it is, for each but the last.
-      const c = many[0];
+      // One choice: a test of which text it is, for each but the last. Of more texts than that, but read at a value:
+      // a table of what f gives of each, read there.
+      const c = many[0], read = c.list ?? c.over;
+      if (c.texts.length > MOST_CHOICES && read && read.results.length <= MOST_CELLS) return cells(read.results.map((s) => f(of.map((x) => (x === c ? s : x.texts[0])), known)), read.index, at);
       if (c.texts.length > MOST_CHOICES) return null;
       const results = c.texts.map((s) => f(of.map((x) => (x === c ? s : x.texts[0])), known));
       let expr = value(results[results.length - 1]);
       for (let i = results.length - 2; i >= 0; i--) expr = { kind: "ternary", cond: { kind: "compare", op: "==", left: c.expr, right: pool.id(c.texts[i]), at, label: "" }, whenTrue: value(results[i]), whenFalse: expr, at, label: "" };
       return { expr, results };
     }
-    if (many.length === 1 && many[0].texts.length <= MOST_CHOICES) {
+    if (many.length && many.reduce((m, c) => m * c.texts.length, 1) <= MOST_CHOICES) {
       // One choice, and numbers that read a variable: for each text it can be, a table of the variable (below), the one
-      // its text is picked by a test of which it is.
+      // its text is picked by a test of which it is. Two choices: for each text of the one, the other's.
       const c = many[0];
       const each = c.texts.map((s) => table(of.map((x) => (x === c ? { expr: pool.id(s), texts: [s] } : x)), nums, f, at));
       if (each.some((t) => !t)) return null;
@@ -344,7 +361,13 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
     if (reads.size !== 1) return null;
     const [v] = reads;
     const texts = of.map((c) => c.texts[0]);
-    const at_ = (i: number) => { const env = new Map([[v, i]]); return f(texts, nums.map((x) => (x === undefined ? undefined : evaluate(x, env)))); };
+    // (`unknown`: a number of them is not one this can work out, which would read as one left out.)
+    let unknown = false;
+    const at_ = (i: number) => {
+      const env = new Map([[v, i]]), values = nums.map((x) => (x === undefined ? undefined : evaluate(x, env)));
+      unknown ||= values.some((x, j) => x === undefined && nums[j] !== undefined);
+      return f(texts, values);
+    };
     // Where it can change: where each part of the numbers that moves with the variable as a line does (`c - 97`) is
     // within the texts' lengths, and a little more; past those it is the same as at their ends.
     const span = Math.max(...texts.map((s) => chars(s).length)) + 2;
@@ -360,13 +383,17 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
     if (hi - lo + 1 > MOST_CELLS) return null;
     const results: R[] = [];
     for (let i = lo; i <= hi; i++) results.push(at_(i));
+    if (unknown) return null;
+    // (The variable held between lo and hi, as a value of the table's place: lo from it.)
+    const held: NumExpr = { kind: "intrinsic", name: "max", args: [k(lo), { kind: "intrinsic", name: "min", args: [{ kind: "var", id: v }, k(hi)], at, label: "" }], at, label: "" };
+    return cells(results, { kind: "binary", op: "-", left: held, right: k(lo), at, label: "" }, at);
+  };
+  /** A table of numbers, or of texts' numbers, read at an index. */
+  const cells = <R extends number | string>(results: R[], index: NumExpr, at: At): { expr: NumExpr; results: R[]; index: NumExpr } => {
     const id = fresh("table");
     const values = results.map((r) => (typeof r === "number" ? r : 0));
     if (results.some((r) => typeof r === "string")) pool.table(values, results.map((r) => (typeof r === "string" ? r : null)));
     arrays.push({ id, name: id, kind: "number", length: values.length, shared: true, values, at });
-    // (The variable held between lo and hi, as a value of the table's place: lo from it.)
-    const held: NumExpr = { kind: "intrinsic", name: "max", args: [k(lo), { kind: "intrinsic", name: "min", args: [{ kind: "var", id: v }, k(hi)], at, label: "" }], at, label: "" };
-    const index: NumExpr = { kind: "binary", op: "-", left: held, right: k(lo), at, label: "" };
     return { expr: { kind: "element", array: id, index, at }, results, index };
   };
   const made = (of: Choice, nums: (NumExpr | undefined)[], f: (texts: string[], nums: (number | undefined)[]) => string, at: At): Choice | null => {
@@ -374,6 +401,9 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
     if (!t) return null;
     return { expr: t.expr, texts: [...new Set(t.results)], ...(t.index ? { over: { index: t.index, results: t.results } } : {}) };
   };
+
+  /** The one text a choice comes to, when working out which does nothing of its own. */
+  const knownOf = (c: Choice | null): string | undefined => (c?.texts.length === 1 && !once(c.expr) ? c.texts[0] : undefined);
 
   const num = (e: NumExpr): NumExpr => {
     switch (e.kind) {
@@ -387,9 +417,8 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
         const of = choice(e.of), find = choice(e.find);
         if (!of || !find) return e;
         const t = table([of, find], [e.from ? num(e.from) : undefined], ([s, f], [from]) => {
-          const c = chars(s), start = Math.max(0, from ?? 0);
-          const i = s.indexOf(f, c.slice(0, start).join("").length);
-          return i < 0 || start > c.length ? (f === "" && start <= c.length ? start : -1) : chars(s.slice(0, i)).length;
+          const i = s.indexOf(f, chars(s).slice(0, Math.max(0, from ?? 0)).join("").length);
+          return i < 0 ? -1 : chars(s.slice(0, i)).length;
         }, e.at);
         return t ? t.expr : e;
       }
@@ -407,7 +436,7 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
         const a = choice(e.left), b = choice(e.right);
         // A made text and a known one, the same or not.
         const mv = madeOf;
-        const [m, known] = mv(e.left) && b?.texts.length === 1 ? [mv(e.left), b.texts[0]] : mv(e.right) && a?.texts.length === 1 ? [mv(e.right), a.texts[0]] : [undefined, undefined];
+        const [m, known] = mv(e.left) && knownOf(b) !== undefined ? [mv(e.left), knownOf(b)] : mv(e.right) && knownOf(a) !== undefined ? [mv(e.right), knownOf(a)] : [undefined, undefined];
         if (m && known !== undefined && (e.op === "==" || e.op === "!=")) return equalsKnown(m, known, e.op);
         if (!a || !b) return e;
         // (Numbered as their texts compare: the same text, the same number.)
@@ -535,7 +564,7 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
    * its own (one a text, called wherever it is written), in one trigger for each byte of a dword the cursor may be at —
    * the current player pointed at the cursor and moved on a dword at each write, as eudplib writes a known text, then
    * back to the program's own player (`ME`, read at the program's start). Nothing written once the text is at its most.
-   * A longer one: copied from a block of the program's that holds it, as a made text's are.
+   * A longer one: copied from a block of the program's that holds it, as a made text's are (`keptText`).
    */
   const known = new Map<string, string>();
   const ME = G("me");
@@ -576,9 +605,14 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
     const b = enc.encode(text).length;
     if (!b) return [];
     if (b <= SLACK) return [writeKnown(text)];
+    return [...operands(keptText(text)), copyText()];
+  };
+  /** A text to look into: the EPD of its first dword, its length in bytes and in characters. */
+  interface Looked { e: NumExpr; n: NumExpr; c: NumExpr }
+  /** A known text in a block of the program's that holds it from the start. */
+  const keptText = (text: string): Looked => {
     if (!known.has(text)) known.set(text, `@text.known${known.size}`);
-    const id = known.get(text)!;
-    return [set(SE, V(`${id}@e`)), set(SN, k(b)), set(SC, k(chars(text).length)), copyText()];
+    return { e: V(`${known.get(text)!}@e`), n: k(enc.encode(text).length), c: k(chars(text).length) };
   };
   /**
    * A dword where the current player points: a value, or its bytes of the mask. (The cursor is read through the
@@ -799,7 +833,7 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
     const c = choice(t);
     if (c) {
       // (One text it can be: written as it is — its test still asked when a call in it does something, `f() ? t : t`.)
-      if (c.texts.length === 1) { const body = writeConst(c.texts[0]); return body ? { pre: holdsCall(c.expr) ? [dec(fresh("pick"), c.expr)] : [], body } : null; }
+      if (c.texts.length === 1) { const body = writeConst(c.texts[0]); return body ? { pre: once(c.expr) ? [dec(fresh("pick"), c.expr)] : [], body } : null; }
       // One of the texts it can be, by a test of its number.
       const pick = fresh("pick");
       const each = c.texts.map((text) => writeConst(text));
@@ -815,7 +849,7 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
         // makes no text, so the cursor is left as it is.)
         const a = write(t.whenTrue), b = write(t.whenFalse);
         if (!a || !b) return null;
-        if (!a.pre.length && !b.pre.length && !holdsCall(t.cond)) return { pre: [], body: [when(bool(t.cond), a.body, b.body)] };
+        if (!a.pre.length && !b.pre.length) return { pre: [], body: [when(bool(t.cond), a.body, b.body)] };
         // (The test is asked once, before the text is begun, its answer kept in a number of its own — it may call a
         // function, which may make a text of its own at the cursor — and what the side it picks needs done first is done
         // then, under it, as JavaScript does only the side taken. The sides' bodies write under the same answer.)
@@ -855,52 +889,12 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
       default: return null;
     }
   };
-  /** Whether an expression calls a function of the script's: one that may make a text of its own, or change what a part reads. */
-  const holdsCall = (x: unknown): boolean => {
-    if (Array.isArray(x)) return x.some(holdsCall);
-    if (!x || typeof x !== "object") return false;
-    const o = x as { kind?: string };
-    return o.kind === "call" || o.kind === "textCall" || Object.values(o).some((v) => v && typeof v === "object" && holdsCall(v));
-  };
-  /**
-   * A call among a text's parts runs before the text is begun (it may make a text of its own at the cursor), so every
-   * value up to the last call is worked out first, in the parts' order, as JavaScript reads them: a number into a
-   * variable of its own, a text of the map's into a number of its own (its texts the variable's), a made text copied
-   * into a block of its own (`made`) — what the call may change is read before it runs. The parts come back rewritten.
-   */
-  const ahead = (parts: TextPart[]): { pre: Stmt[]; parts: TextPart[]; made: Map<number, Made> } => {
-    const pre: Stmt[] = [], made = new Map<number, Made>();
-    const lastCall = parts.reduce((last, p, i) => (((p.kind === "number" || p.kind === "char") && holdsCall(p.expr)) || (p.kind === "value" && holdsCall(p.text)) ? i : last), -1);
-    const out = parts.map((p, i): TextPart => {
-      if (lastCall < 0 || i > lastCall) return p;
-      if ((p.kind === "number" || p.kind === "char") && !(p.kind === "number" && p.fixed)) {
-        const t = fresh("part");
-        pre.push(dec(t, num(p.expr)));
-        return { ...p, expr: V(t) };
-      }
-      if (p.kind !== "value" || (i === lastCall && !holdsCall(p.text))) return p;
-      // (Texts known when built, chosen among: the choice's number kept, its texts the new variable's.)
-      const c = holdsCall(p.text) ? null : choice(p.text);
-      if (c) {
-        const t = fresh("pick");
-        pre.push(dec(t, c.expr));
-        idVars.set(t, new Set(c.texts));
-        return { ...p, text: { kind: "textVar", id: t } };
-      }
-      const m = temp();
-      const body = make(p.text, m);
-      if (body) { pre.push(...blockOf(m), ...body); made.set(i, m); madeVars.set(m.block, m); }
-      return p;
-    });
-    return { pre, parts: out, made };
-  };
-  const writeParts = (given: TextPart[]): Writing | null => {
-    const first = ahead(given);
-    const out: Writing = { pre: first.pre, body: [] }, parts = first.parts;
-    for (const [i, p] of parts.entries()) {
+  /** (A part calls nothing: what does was put in variables before the text is begun, `hoist`.) */
+  const writeParts = (parts: TextPart[]): Writing | null => {
+    const out: Writing = { pre: [], body: [] };
+    for (const p of parts) {
       let part: Writing | null;
-      if (first.made.has(i)) part = { pre: [], body: writeMade(first.made.get(i)!) };
-      else if (p.kind === "text") { const body = writeConst(p.text); part = body ? { pre: [], body } : null; }
+      if (p.kind === "text") { const body = writeConst(p.text); part = body ? { pre: [], body } : null; }
       else if (p.kind === "number") part = p.fixed ? null : { pre: [], body: [set(X, num(p.expr)), number(!!p.unsigned)] };
       else if (p.kind === "value") part = write(p.text);
       else if (p.kind === "char") part = { pre: [], body: [set(B, bin("+", num(p.expr), k(0))), when(cmp("!=", V(B), k(0)), [put(), add(CC, 1)])] };
@@ -1038,16 +1032,18 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
     if (c.fn && recursive.has(c.fn)) return null;
     const pre: Stmt[] = [];
     const params: Call["params"] = [];
-    for (const p of c.params) {
-      if (p.decl.kind !== "text") { params.push({ ...p, init: walk(p.init) as NumExpr }); continue; }
+    // (All of them worked out before any is set: one may be a call of the same function.)
+    const inits = list(c.params.map((p) => p.init), pre, true);
+    for (const [i, p] of c.params.entries()) {
+      if (p.decl.kind !== "text") { params.push({ ...p, init: walk(inits[i]) as NumExpr }); continue; }
       const m = madeVars.get(p.decl.id);
       if (m) {
-        const body = make(p.init as TextExpr, m);
+        const body = make(inits[i] as TextExpr, m);
         if (!body) return null;
         pre.push(...blockOf(m), ...body);
         continue;
       }
-      const ch = idVars.has(p.decl.id) ? choice(p.init as TextExpr) : null;
+      const ch = idVars.has(p.decl.id) ? choice(inits[i] as TextExpr) : null;
       if (!ch) return null;
       pre.push({ kind: "declare", decl: { ...p.decl, kind: "number", text: undefined }, init: ch.expr, at: here, label: p.label });
     }
@@ -1111,13 +1107,14 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
   ]);
   /**
    * The place in characters of the first match of the made text at `FE` in the one at `SE`, at or after character
-   * `FROM`, or −1: at each byte that starts a character from there, `prefix` asked.
+   * `FROM`, or −1: at each byte that starts a character from there, `prefix` asked. (Nothing is found where it is
+   * looked for from, or at the end when that is past it, as JavaScript's indexOf.)
    */
   const find = (): Stmt => fn("find", () => {
     const ci = G("ci4"), at = G("at4"), found = G("found");
     return [
       set(FROM, { kind: "intrinsic", name: "max", args: [V(FROM), k(0)], at: here, label: "" } as NumExpr), set(found, k(-1)),
-      when(cmp("==", V(FN), k(0)), [when(cmp("<=", V(FROM), V(SC)), [set(found, V(FROM))])], [
+      when(cmp("==", V(FN), k(0)), [set(found, { kind: "intrinsic", name: "min", args: [V(FROM), V(SC)], at: here, label: "" } as NumExpr)], [
         ...reader(R, { e: V(SE) }), set(ci, k(0)),
         loop(all(cmp("<", V(R.i), V(SN), true), cmp("<", V(found), k(0))), [
           set(at, V(R.i)),
@@ -1138,75 +1135,324 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
       when(cmp("!=", V(R.b), V(F.b)), [set(RV, bin("-", V(R.b), V(F.b)))], [when(cmp("==", V(R.b), k(0)), [{ kind: "break", at: here, label: "" } as Stmt])]),
     ]),
   ]);
-  const operands = (m: Made): Stmt[] => [set(SE, V(m.e)), set(SN, V(m.n)), set(SC, V(m.c))];
-  const needle = (m: Made): Stmt[] => [set(FE, V(m.e)), set(FN, V(m.n))];
+  const operands = (t: Looked): Stmt[] => [set(SE, t.e), set(SN, t.n), set(SC, t.c)];
+  const needle = (t: Looked): Stmt[] => [set(FE, t.e), set(FN, t.n)];
   /**
-   * A number or a test of texts that are not all known when built, worked out by statements before the statement it is
-   * in: its value then a variable. Null when it is not one of those, or one of its texts is not made by this.
+   * `find` from `from` of the made text at `FE` in a known one with characters of one byte in it: a function of its
+   * own, which reads the place of a text of one byte (a character, `"0123456789".indexOf(ch)`) from a table by its
+   * code, from the lowest of the known text's to the highest. Any other goes the long way. Null: no such character.
    */
-  const measured = (o: { kind?: string }, pre: Stmt[]): NumExpr | BoolExpr | null => {
+  const findIn = (text: string, from: number): Stmt | null => {
+    const places = new Map<number, number>();
+    for (const [i, c] of chars(text).entries()) if (i >= from && c.codePointAt(0)! < 0x80 && !places.has(c.codePointAt(0)!)) places.set(c.codePointAt(0)!, i);
+    if (!places.size) return null;
+    const lo = Math.min(...places.keys()), hi = Math.max(...places.keys()), key = `${from} ${text}`;
+    if (!alphabets.has(key)) alphabets.set(key, alphabets.size);
+    return fn(`findIn${alphabets.get(key)}`, () => {
+      const table = cells(Array.from({ length: hi - lo + 1 }, (_, i) => places.get(lo + i) ?? -1), ranged(bin("-", V(R.b), k(lo)), 0, hi - lo), here).expr;
+      return [when(cmp("==", V(FN), k(1)), [
+        set(RV, k(-1)), pointAt(V(FE)), set(R.b, peek(AT_CURRENT, 0xff)), pointAt(V(ME)),
+        when(all(cmp(">=", V(R.b), k(lo)), cmp("<=", V(R.b), k(hi))), [set(RV, table)]),
+      ], [...operands(keptText(text)), set(FROM, k(from)), find()])];
+    });
+  };
+  const alphabets = new Map<string, number>();
+  /**
+   * A text to look into, whatever it is: a known one in a block that holds it from the start; one of several known
+   * ones where the one it is is, by a test of which it is, or, read at a value, by tables of where each is in one
+   * block of them all and of its lengths; a made variable as it is; anything else made into a block of its own first
+   * (`pre`).
+   */
+  const looked = (t: TextExpr, pre: Stmt[]): Looked | null => {
+    const c = choice(t);
+    if (c?.texts.length === 1) {
+      if (once(c.expr)) pre.push(dec(fresh("pick"), c.expr));
+      return keptText(c.texts[0]);
+    }
+    const read = c?.list ?? c?.over;
+    if (c && read && read.results.length > FEW_READ && read.results.length <= MOST_CELLS) {
+      // (Each text once, from a dword's start.)
+      const i = fresh("at"), starts = new Map<string, number>();
+      let all = "";
+      for (const text of read.results) if (!starts.has(text)) { starts.set(text, enc.encode(all).length / 4); all += text + "\0".repeat(4 - (enc.encode(text).length & 3)); }
+      const of = (f: (text: string) => number) => cells(read.results.map(f), V(i), here).expr;
+      const e = fresh("e"), n = fresh("n"), c = fresh("c");
+      pre.push(dec(i, read.index), dec(e, bin("+", keptText(all).e, of((text) => starts.get(text)!))), dec(n, of((text) => enc.encode(text).length)), dec(c, of((text) => chars(text).length)));
+      return { e: V(e), n: V(n), c: V(c) };
+    }
+    if (c) {
+      const pick = fresh("pick"), m: Made = { e: fresh("e"), n: fresh("n"), c: fresh("c"), block: "" };
+      const each = c.texts.map((text) => { const x = keptText(text); return [set(m.e, x.e), set(m.n, x.n), set(m.c, x.c)]; });
+      let rest = each[each.length - 1];
+      for (let j = each.length - 2; j >= 0; j--) rest = [when(cmp("==", V(pick), pool.id(c.texts[j])), each[j], rest)];
+      pre.push(dec(pick, c.expr), dec(m.e, k(0)), dec(m.n, k(0)), dec(m.c, k(0)), ...rest);
+      return { e: V(m.e), n: V(m.n), c: V(m.c) };
+    }
+    const src = source(t);
+    if (src) pre.push(...src.pre);
+    return src && { e: V(src.m.e), n: V(src.m.n), c: V(src.m.c) };
+  };
+  /**
+   * Whether a number or a test of texts known when built is one worked out when built (`num`, `bool`): asked of them,
+   * and what they made for the answer — tables, texts' numbers in the pool — taken out again.
+   */
+  const worked = (o: { kind?: string }): boolean => {
+    const back = pool.mark(), count = arrays.length, was = n;
+    const can = (NUMS.has(o.kind!) ? num(o as NumExpr) : bool(o as BoolExpr)) !== o;
+    back();
+    for (const a of arrays.splice(count)) arrayById.delete(a.id);
+    n = was;
+    return can;
+  };
+  /**
+   * A number or a test of texts that are not all known when built, or not worked out when built, worked out by
+   * statements before the statement it is in: its value then a variable. Null when it is not one of those, or one of
+   * its texts is not made by this. (What is in it is worked out already, `hoist`, and calls nothing.)
+   */
+  const measured = (o: Record<string, unknown>, pre: Stmt[]): NumExpr | BoolExpr | null => {
+    if (["of", "find", "left", "right"].every((f) => !o[f] || choice(o[f] as TextExpr)) && worked(o)) return o as unknown as NumExpr;
     const out = fresh("v");
-    const take = (t: TextExpr) => {
-      if (choice(t)) return null;
-      const src = source(t);
-      if (src) pre.push(...src.pre);
-      return src?.m ?? null;
-    };
-    /** A text read from that may be known: made into a block when it is not a made variable. */
-    const any = (t: TextExpr) => { const src = source(t); if (src) pre.push(...src.pre); return src?.m ?? null; };
     const answer = (stmts: Stmt[]): NumExpr => { pre.push(...stmts, dec(out, V(RV))); return V(out); };
     switch (o.kind) {
-      case "textLength": { const m = take((o as Extract<NumExpr, { kind: "textLength" }>).of); return m ? V(m.c) : null; }
+      case "textLength": return looked(o.of as TextExpr, pre)?.c ?? null;
       case "textCode": {
-        const e = o as Extract<NumExpr, { kind: "textCode" }>, m = take(e.of);
-        return m ? answer([...operands(m), set(IDX, num(e.index)), code()]) : null;
+        const m = looked(o.of as TextExpr, pre);
+        if (!m) return null;
+        return answer([...operands(m), set(IDX, num(o.index as NumExpr)), code()]);
       }
-      case "textIndexOf": {
-        const e = o as Extract<NumExpr, { kind: "textIndexOf" }>, m = take(e.of), f = m ? any(e.find) : null;
-        return m && f ? answer([...operands(m), ...needle(f), set(FROM, e.from ? num(e.from) : k(0)), find()]) : null;
-      }
-      case "textTest": {
-        const e = o as Extract<BoolExpr, { kind: "textTest" }>, m = take(e.of), f = m ? any(e.find) : null;
+      case "textIndexOf": case "textTest": {
+        const known = knownOf(choice(o.of as TextExpr)), test = o.test as Extract<BoolExpr, { kind: "textTest" }>["test"] | undefined;
+        const from = o.from ? evaluate(o.from as NumExpr, new Map()) : 0;
+        if (known !== undefined && from !== undefined && !choice(o.find as TextExpr) && (!test || test === "includes")) {
+          // (A made text in a known one: a character's place from a table.)
+          const f = looked(o.find as TextExpr, pre), quick = f && findIn(known, Math.max(0, from));
+          if (!f) return null;
+          const at = answer(quick ? [...needle(f), quick] : [...operands(keptText(known)), ...needle(f), set(FROM, k(from)), find()]);
+          return test ? cmp(">=", at, k(0)) : at;
+        }
+        const m = looked(o.of as TextExpr, pre), f = m && looked(o.find as TextExpr, pre);
         if (!m || !f) return null;
-        if (e.test === "includes") return cmp(">=", answer([...operands(m), ...needle(f), set(FROM, k(0)), find()]), k(0));
+        if (!test) return answer([...operands(m), ...needle(f), set(FROM, o.from ? num(o.from as NumExpr) : k(0)), find()]);
+        if (test === "includes") return cmp(">=", answer([...operands(m), ...needle(f), set(FROM, k(0)), find()]), k(0));
         // (Where it would start: 0, or the text's length less the other's, in bytes; nothing when it is longer.)
-        const off = e.test === "startsWith" ? k(0) : bin("-", V(m.n), V(f.n));
-        pre.push(dec(out, k(0)), when(cmp(">=", V(m.n), V(f.n), true), [...operands(m), ...needle(f), set(OFF, off), prefix(), set(out, V(RV))]));
+        const off = test === "startsWith" ? k(0) : bin("-", m.n, f.n);
+        pre.push(dec(out, k(0)), when(cmp(">=", m.n, f.n, true), [...operands(m), ...needle(f), set(OFF, off), prefix(), set(out, V(RV))]));
         return cmp("==", V(out), k(1));
       }
       case "textCompare": {
-        const e = o as Extract<BoolExpr, { kind: "textCompare" }>;
-        if (choice(e.left) && choice(e.right)) return null;
+        const e = o as unknown as Extract<BoolExpr, { kind: "textCompare" }>;
         // (A made variable the same as a known text, or not: one condition a dword, `equalsKnown`.)
-        const known = (t: TextExpr) => { const c = choice(t); return c?.texts.length === 1 ? c.texts[0] : undefined; };
+        const known = (t: TextExpr) => knownOf(choice(t));
         const mv = (t: TextExpr) => !!madeOf(t);
-        if ((e.op === "==" || e.op === "!=") && ((mv(e.left) && known(e.right) !== undefined) || (mv(e.right) && known(e.left) !== undefined))) return null;
-        const a = any(e.left), b = a ? any(e.right) : null;
+        if ((e.op === "==" || e.op === "!=") && ((mv(e.left) && known(e.right) !== undefined) || (mv(e.right) && known(e.left) !== undefined))) return e;
+        const a = looked(e.left, pre), b = a && looked(e.right, pre);
         if (!a || !b) return null;
-        return cmp(e.op, answer([set(SE, V(a.e)), set(FE, V(b.e)), order()]), k(0));
+        return cmp(e.op, answer([set(SE, a.e), set(FE, b.e), order()]), k(0));
       }
       default: return null;
     }
   };
 
-  /** A condition as a number, 1 or 0. */
-  const one = (cond: BoolExpr): NumExpr => ({ kind: "ternary", cond: bool(cond), whenTrue: k(1), whenFalse: k(0), at: here, label: "" });
-  /** A condition asked once, its answer kept: a test of that. */
-  const answerOf = (cond: BoolExpr, pre: Stmt[]): BoolExpr => { const c = fresh("cond"); pre.push(dec(c, one(cond))); return cmp("!=", V(c), k(0)); };
+  // ── In what order ──
+  //
+  // What is worked out by statements before the statement it is in — a text looked into, a call that is handed or gives
+  // a text — is worked out sooner than what stands to its left in the script, and whether or not its side of a `?:`,
+  // `&&` or `||` is taken. So, where it matters: what stands to the left is put in variables first (`list`), and what
+  // is on a side is worked out inside that side (`sides`). It matters when one changes what the other reads.
+
+  /** What a piece of the script reads and writes, as far as that says whether two may change places. */
+  interface Effects { reads: Set<string>; writes: Set<string>; stops: boolean }
+  const ofFunction = new Map<string, Effects>();
+  const effects = (x: unknown, inside?: Set<string>): Effects => {
+    const out: Effects = { reads: new Set(), writes: new Set(), stops: false }, own = new Set<string>();
+    const look = (y: unknown): void => {
+      if (Array.isArray(y)) { y.forEach(look); return; }
+      if (!y || typeof y !== "object") return;
+      const o = y as Record<string, unknown>, kind = o.kind as string;
+      for (const d of [o.decl, o.was] as (VarDecl | undefined)[]) if (typeof d?.id === "string") own.add(d.id);
+      if (typeof o.target === "string") out.writes.add(o.target);
+      if (typeof o.handle === "string") out.writes.add(o.handle);
+      if (typeof o.buffer === "string") (kind === "built" ? out.reads : out.writes).add(o.buffer);
+      if (kind === "var" || kind === "textVar" || kind === "unitVar") {
+        // (A made text by its lengths and where it is, `@c`: by the text's own name.)
+        out.reads.add((o.id as string).replace(/@[enc]$/, ""));
+        // (A scratch variable a table is made of what it was set to: `through`.)
+        if (temps.has(o.id as string)) look(temps.get(o.id as string));
+      }
+      else if (CELL_READS.has(kind) && !arrayById.get(o.array as string)?.values) out.reads.add("#cells");
+      if (CELL_WRITES.has(kind)) out.writes.add("#cells");
+      if (GAME_READS.has(kind)) out.reads.add("#game");
+      // (What the statements of a program do to the game; a print only says something.)
+      if (kind === "print" || kind === "showText") out.writes.add("#said");
+      else if (kind === "edge" || GAME_WRITES.has(kind)) out.writes.add("#game");
+      if (kind === "throw" || kind === "sleep" || kind === "parallel") out.stops = true;
+      const call = o.call as Call | undefined;
+      if (call?.saves) out.stops = true;
+      // (What a called function does, once for each: what it calls in turn is looked at with it.)
+      if (call?.fn && !inside?.has(call.fn)) {
+        const f = program.functions?.find((g) => g.id === call.fn);
+        if (inside) { inside.add(call.fn); look(f); }
+        else {
+          if (!ofFunction.has(call.fn)) ofFunction.set(call.fn, effects(f, new Set([call.fn])));
+          const e = ofFunction.get(call.fn)!;
+          e.reads.forEach((r) => out.reads.add(r));
+          e.writes.forEach((w) => out.writes.add(w));
+          out.stops ||= e.stops;
+        }
+      }
+      for (const [key, v] of Object.entries(o)) if (v && typeof v === "object" && key !== "at" && key !== "record" && key !== "decl" && key !== "was") look(v);
+    };
+    look(x);
+    for (const f of [...(inside ?? [])].map((id) => program.functions?.find((g) => g.id === id))) for (const d of f?.params ?? []) own.add(d.id);
+    for (const id of own) { out.reads.delete(id); out.writes.delete(id); }
+    return out;
+  };
+  /** Whether two pieces of the script may not change places: one writes what the other reads or writes, or never comes back from. */
+  const clash = (a: Effects, b: Effects): boolean => {
+    const meets = (x: Set<string>, y: Set<string>) => [...x].some((id) => y.has(id));
+    return meets(a.writes, b.reads) || meets(a.writes, b.writes) || meets(a.reads, b.writes) || (a.stops && (b.stops || b.writes.size > 0)) || (b.stops && a.writes.size > 0);
+  };
+
+  /** Why the program is not rewritten: something that would be worked out in the wrong order. */
+  let refused: string | undefined;
+  const refuse = (why: string) => { refused ??= `${why}${refusedAt(here)}`; };
+  const kindOf = (e: { kind?: string }): "number" | "boolean" | "unit" | "text" => {
+    const o = e as Record<string, unknown>;
+    if (isTextExpr(e as { kind: string })) return "text";
+    switch (e.kind) {
+      case "const": return typeof o.value === "boolean" ? "boolean" : "number";
+      case "var": return decls.get(o.id as string)?.kind === "boolean" ? "boolean" : "number";
+      case "element": case "pop": return arrayById.get(o.array as string)?.kind ?? "number";
+      case "ternary": return kindOf(o.whenTrue as object);
+      case "call": return (o.call as Call).result?.kind ?? "number";
+      default: return BOOL_KINDS.has(e.kind!) ? "boolean" : isUnitExpr(e as UnitExpr) ? "unit" : "number";
+    }
+  };
+  const resultOf = (c: Call): NumExpr | BoolExpr | UnitExpr => ({ kind: c.result!.kind === "unit" ? "unitVar" : "var", id: c.result!.decl.id });
+  const truth = (e: BoolExpr): NumExpr => ({ kind: "ternary", cond: bool(e), whenTrue: k(1), whenFalse: k(0), at: here, label: "" });
+  /** A value as it is now, kept in a variable (`pre`): what is read of it from then on. */
+  const keep = (x: unknown, pre: Stmt[]): unknown => {
+    if (Array.isArray(x)) return x.map((y) => keep(y, pre));
+    if (!x || typeof x !== "object") return x;
+    const e = x as { kind?: string };
+    if (!isExpr(e)) return Object.fromEntries(Object.entries(x).map(([key, v]) => [key, NOT_VALUES.has(key) ? v : keep(v, pre)]));
+    const { reads, writes } = effects(e);
+    if (!writes.size && !acts(e) && [...reads].every((id) => id.startsWith("@text."))) return e;
+    // (A call: a statement, and its result read from then on.)
+    const call = e.kind === "call" ? (e as { call: Call }).call : undefined;
+    // (One that only keeps a value and gives it, the front end's `twice`: the variable it is kept in.)
+    const [first, last] = call && !call.fn && !call.params.length && call.body.length === 2 ? call.body : [];
+    if (first?.kind === "declare" && last?.kind === "return" && last.value?.kind === "var" && last.value.id === first.decl.id) { pre.push(...stmts([first])); return last.value; }
+    if (call?.result) { pre.push(walk({ kind: "call", call, at: call.at, label: call.label }) as Stmt); return resultOf(call); }
+    const id = fresh("part");
+    switch (kindOf(e)) {
+      case "number": pre.push(dec(id, num(e as NumExpr))); return V(id);
+      case "boolean": pre.push(dec(id, truth(e as BoolExpr))); return cmp("!=", V(id), k(0));
+      case "unit": pre.push({ kind: "declare", decl: { id, name: "(unit)", kind: "unit", shared: false, at: here }, init: walk(e) as UnitExpr, at: here, label: "" }); return { kind: "unitVar", id };
+      case "text": {
+        const t = e as TextExpr;
+        if (t.kind === "textOf") return { ...t, index: keep(t.index, pre) };
+        // (Texts known when built, chosen among: the choice's number kept, its texts the new variable's.)
+        const c = choice(t);
+        if (c) { pre.push(dec(id, c.expr)); idVars.set(id, new Set(c.texts)); return { kind: "textVar", id }; }
+        const m = temp(), body = make(t, m);
+        if (!body) { refuse("a text with a call after it that may change it: keep the text in a variable of its own first"); return t; }
+        pre.push(...blockOf(m), ...body);
+        madeVars.set(m.block, m);
+        return { kind: "textVar", id: m.block };
+      }
+    }
+  };
+
   /**
-   * A statement's texts that are only made to be looked at — a call's result, a text compared or measured — made first,
-   * each into a block of its own, and looked at there.
+   * Values worked out one after another, each hoisted: what one needs done first is done after what stands before it
+   * and may not wait. `calm`: every call in them, and whatever else does something as it is worked out, is done first
+   * too (the values are a text's, which is written, or looked into, at one place of the program's a call may use too).
    */
-  const hoist = (x: unknown, pre: Stmt[]): unknown => {
-    if (Array.isArray(x)) return x.map((y) => hoist(y, pre));
+  const list = (values: unknown[], pre: Stmt[], calm: boolean): unknown[] => {
+    const out: unknown[] = [];
+    for (const x of values) {
+      const p: Stmt[] = [], y = hoist(x, p, calm);
+      if (p.length) {
+        const kept = [effects(x)], keeps = new Set<number>();
+        for (let j = out.length - 1; j >= 0; j--) {
+          const e = effects(out[j]);
+          if (kept.some((other) => clash(e, other))) { keeps.add(j); kept.push(e); }
+        }
+        for (const [j, e] of out.entries()) if (keeps.has(j)) out[j] = keep(e, pre);
+        pre.push(...p);
+      }
+      out.push(y);
+    }
+    return out;
+  };
+  /** What is in an expression, or in a statement but for its lists of statements (rewritten as theirs), hoisted. */
+  const fields = (o: object, pre: Stmt[], calm = false): object => {
+    const keys = Object.keys(o).filter((key) => { const v = (o as Record<string, unknown>)[key]; return v && typeof v === "object" && !NOT_VALUES.has(key); });
+    const values = list(keys.map((key) => (o as Record<string, unknown>)[key]), pre, calm);
+    return { ...o, ...Object.fromEntries(keys.map((key, i) => [key, values[i]])) };
+  };
+
+  /**
+   * `?:`, `&&` and `||`: what a side needs done first done inside that side, when it does something — as `if`s, the
+   * answer in a variable — or reads what the parts before it change. What only looks at texts is done before the whole.
+   */
+  const sides = (o: { kind?: string }, pre: Stmt[], calm: boolean): unknown => {
+    const inside = (before: unknown, x: unknown, p: Stmt[]) => p.length > 0 && (acts(x) || clash(effects(before), effects(x)));
+    const hoisted = (x: unknown, still = calm) => { const p: Stmt[] = []; return { x, p, e: hoist(x, p, still) }; };
+    if (o.kind === "and" || o.kind === "or") {
+      const items = (o as { items: BoolExpr[] }).items.map((x) => hoisted(x));
+      if (!items.some((s, i) => i > 0 && inside(items.slice(0, i).map((b) => b.e), s.x, s.p))) {
+        for (const s of items) pre.push(...s.p);
+        return { ...o, items: items.map((s) => s.e) };
+      }
+      // (Every part so: the answer is that of the last. The parts that need nothing done first with the one before them.)
+      const v = fresh("side"), and = o.kind === "and";
+      let then = [set(v, k(and ? 1 : 0))];
+      for (let last = items.length - 1; last >= 0;) {
+        let first = last;
+        while (first > 0 && !items[first].p.length) first--;
+        const parts = items.slice(first, last + 1).map((s) => bool(s.e as BoolExpr));
+        const test: BoolExpr = parts.length === 1 ? parts[0] : { kind: o.kind, items: parts };
+        then = [...items[first].p, when(and ? test : { kind: "not", expr: test }, then)];
+        last = first - 1;
+      }
+      pre.push(dec(v, k(and ? 0 : 1)), ...then);
+      return cmp("!=", V(v), k(0));
+    }
+    const t = o as Extract<NumExpr, { kind: "ternary" }>, text = o.kind === "textTernary";
+    const cond = hoisted(t.cond, calm || text), yes = hoisted(t.whenTrue), no = hoisted(t.whenFalse);
+    if (!inside(cond.e, yes.x, yes.p) && !inside(cond.e, no.x, no.p)) {
+      pre.push(...cond.p, ...yes.p, ...no.p);
+      return { ...o, cond: cond.e, whenTrue: yes.e, whenFalse: no.e };
+    }
+    const v = fresh("side"), test = bool(cond.e as BoolExpr);
+    if (text) {
+      const a = choice(yes.e as TextExpr), b = choice(no.e as TextExpr), texts = new Set([...(a?.texts ?? []), ...(b?.texts ?? [])]);
+      if (a && b && texts.size <= MOST_CHOICES) {
+        pre.push(...cond.p, dec(v, k(0)), when(test, [...yes.p, set(v, a.expr)], [...no.p, set(v, b.expr)]));
+        idVars.set(v, texts);
+        return { kind: "textVar", id: v };
+      }
+      const m = temp(), left = make(yes.e as TextExpr, m), right = make(no.e as TextExpr, m);
+      if (!left || !right) { refuse("a ?: of texts with a call in one side: write it as an if and an else"); return o; }
+      pre.push(...cond.p, ...blockOf(m), when(test, [...yes.p, ...left], [...no.p, ...right]));
+      madeVars.set(m.block, m);
+      return { kind: "textVar", id: m.block };
+    }
+    const truths = kindOf(t) === "boolean", value = (e: unknown) => set(v, truths ? truth(e as BoolExpr) : num(e as NumExpr));
+    pre.push(...cond.p, dec(v, k(0)), when(test, [...yes.p, value(yes.e)], [...no.p, value(no.e)]));
+    return truths ? cmp("!=", V(v), k(0)) : V(v);
+  };
+
+  /**
+   * An expression whose texts are only made to be looked at — a call's result, a text compared or measured — with them
+   * made first (`pre`), each into a block of its own, and looked at there. (`calm`: `list`.)
+   */
+  const hoist = (x: unknown, pre: Stmt[], calm = false): unknown => {
+    if (Array.isArray(x)) return list(x, pre, calm);
     if (!x || typeof x !== "object") return x;
     const o = x as { kind?: string };
-    if (o.kind === "textLength" || o.kind === "textCode" || o.kind === "textIndexOf" || o.kind === "textTest" || o.kind === "textCompare") {
-      // (A made variable's length, and a made text against a known one, need no statements: `num`, `bool`.)
-      const easy = o.kind === "textLength" ? !!madeOf((o as { of: TextExpr }).of) : false;
-      const v = easy ? null : measured(o, pre);
-      if (v) return v;
-    }
     if (o.kind === "textCall") {
       const c = (o as Extract<TextExpr, { kind: "textCall" }>).call;
       const r = call(c);
@@ -1222,45 +1468,23 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
       }
       return { kind: "textVar", id };
     }
-    // (A call of a number or a condition with texts among its parameters: a statement first, its result read after.)
+    // (A call of a number, a condition or a unit with texts among its parameters: a statement first, its result read after.)
     const c = (o as { call?: Call }).call;
     if (o.kind === "call" && c?.params.some((p) => p.decl.kind === "text") && c.result && c.result.kind !== "text") {
       const r = call(c);
       if (!r) return o;
       pre.push(...r.pre);
-      return { kind: "var", id: c.result.decl.id };
+      return resultOf(c);
     }
-    // (Of a choice, only the side taken is worked out, and of `a && b` and `a || b` the second only when it is asked:
-    // what a side needs made first — a function it calls, too — is made under the test, the test's answer kept.)
-    if (o.kind === "textTernary" || o.kind === "ternary") {
-      const t = o as { cond: BoolExpr; whenTrue: unknown; whenFalse: unknown };
-      const cond = hoist(t.cond, pre) as BoolExpr, a: Stmt[] = [], b: Stmt[] = [];
-      const whenTrue = hoist(t.whenTrue, a), whenFalse = hoist(t.whenFalse, b);
-      if (!a.length && !b.length) return { ...o, cond, whenTrue, whenFalse };
-      const asked = answerOf(cond, pre);
-      pre.push(when(asked, a, b));
-      return { ...o, cond: asked, whenTrue, whenFalse };
+    let out: unknown;
+    if (o.kind === "ternary" || o.kind === "textTernary" || o.kind === "and" || o.kind === "or") out = sides(o, pre, calm);
+    else {
+      const looks = NUMS.has(o.kind!) || BOOLS.has(o.kind!), text = !!o.kind && isTextExpr(o as { kind: string });
+      out = fields(o, pre, calm || looks || text);
+      // (A made variable's length, and a made text against a known one, need no statements: `num`, `bool`.)
+      if (looks && !(o.kind === "textLength" && madeOf((out as { of: TextExpr }).of))) out = measured(out as Record<string, unknown>, pre) ?? out;
     }
-    if ((o.kind === "and" || o.kind === "or") && Array.isArray((o as { items?: unknown }).items)) {
-      const items = (o as { items: BoolExpr[] }).items;
-      let left: BoolExpr[] = [];
-      for (const item of items) {
-        const needs: Stmt[] = [];
-        const next = hoist(item, left.length ? needs : pre) as BoolExpr;
-        if (needs.length) {
-          const so = fresh("so"), first: BoolExpr = left.length === 1 ? left[0] : ({ ...o, items: left } as BoolExpr);
-          pre.push(dec(so, one(first)));
-          const asked = cmp("!=", V(so), k(0));
-          pre.push(when(o.kind === "and" ? asked : cmp("==", V(so), k(0)), [...needs, set(so, one(next))]));
-          left = [asked];
-        } else left.push(next);
-      }
-      return left.length === 1 ? left[0] : { ...o, items: left };
-    }
-    // (Statement lists — a call's body among them — are not looked into: their statements are rewritten as theirs.)
-    const out: Record<string, unknown> = {};
-    for (const [key, v] of Object.entries(o)) out[key] = v && typeof v === "object" && key !== "body" && key !== "then" && key !== "else" ? hoist(v, pre) : v;
-    return out;
+    return calm && ACTS.has((out as { kind: string }).kind) && isExpr(out as object) && !isTextExpr(out as { kind: string }) ? keep(out, pre) : out;
   };
 
   const stmts = (body: Stmt[]): Stmt[] => body.flatMap((s) => {
@@ -1291,7 +1515,8 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
       return [{ ...s, cond: undefined, body: [...pre, when({ kind: "not", expr: bool(cond) }, [{ kind: "break", at: here, label: "" } as Stmt]), ...stmts(s.body)], update: stmts(s.update) }];
     }
     const pre: Stmt[] = [];
-    const t = { ...s, ...Object.fromEntries(Object.entries(s).filter(([key]) => key !== "then" && key !== "else" && key !== "body").map(([key, v]) => [key, v && typeof v === "object" ? hoist(v, pre) : v])) } as Stmt;
+    // (A printed text is written at one place, as any made one.)
+    const t = fields(s, pre, s.kind === "print" || s.kind === "buildText") as Stmt;
     return [...pre, ...stmt(t)];
   });
   /** How many cells an array of made texts has: fixed, or its length as it is. */
@@ -1431,12 +1656,7 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
    * current player). Otherwise printed once for each text each can be, under a test of which it is — each choice
    * worked out once, into a variable of its own.
    */
-  const print = (given: Extract<Stmt, { kind: "print" }>): Stmt[] => {
-    // (A call among the parts: what comes before it read first, `ahead`, as JavaScript reads it. A made text among the
-    // parts goes through `make`, which does the same once more and finds nothing left to do.)
-    const first = ahead(given.parts);
-    if (first.pre.length) return [...first.pre, ...print({ ...given, parts: first.parts.map((p, i) => (first.made.has(i) ? { kind: "value", text: { kind: "textVar", id: first.made.get(i)!.block } } : p)) })];
-    const s = given;
+  const print = (s: Extract<Stmt, { kind: "print" }>): Stmt[] => {
     const parts = s.parts.map((p) => (p.kind === "value" ? choice(p.text) : null));
     if (s.parts.some((p, i) => (p.kind === "value" && !parts[i]) || p.kind === "name" || p.kind === "color") && s.position === "chat") {
       // A made text in it, or a player's name or colour. Alone: its block shown as it is. Else the printed text made
@@ -1449,7 +1669,7 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
     }
     if (!parts.some((c) => c && c.texts.length > 1)) {
       // (A choice that comes to one text — `f() ? t : t` — still asks its test: a call in it runs, for what it does.)
-      const asked = parts.flatMap((c) => (c && holdsCall(c.expr) ? [dec(fresh("pick"), c.expr)] : []));
+      const asked = parts.flatMap((c) => (c && once(c.expr) ? [dec(fresh("pick"), c.expr)] : []));
       const plain = s.parts.map((p, i) => (parts[i] ? ({ kind: "text", text: parts[i]!.texts[0] } as TextPart) : p));
       return [...asked, walk({ ...s, parts: plain }) as Stmt];
     }
@@ -1517,6 +1737,28 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
     return out;
   };
 
+  /**
+   * A function's body as rewritten, its calls that may come back (`Call.saves`) keeping no number that went with the
+   * call it was the result of. (A made text stays on the list, for the emitter to refuse.)
+   */
+  const savesOnly = (body: Stmt[]): Stmt[] => {
+    const still = new Set<string>(madeVars.keys());
+    const find = (x: unknown): void => {
+      if (!x || typeof x !== "object") return;
+      const o = x as { decl?: VarDecl };
+      if (o.decl && typeof o.decl.id === "string") still.add(o.decl.id);
+      for (const v of Object.values(o)) find(v);
+    };
+    find(body);
+    const trim = <T>(x: T): T => {
+      if (!x || typeof x !== "object") return x;
+      if (Array.isArray(x)) { const to = x.map(trim); return to.some((v, i) => v !== x[i]) ? (to as T) : x; }
+      const to = Object.entries(x).map(([key, v]) => [key, key === "saves" && v ? { ...v, vars: (v as { vars: string[] }).vars.filter((id) => still.has(id)) } : trim(v)] as const);
+      return to.some(([key, v]) => v !== (x as Record<string, unknown>)[key]) ? (Object.fromEntries(to) as T) : x;
+    };
+    return trim(body);
+  };
+
   const body = stmts(program.body);
   // (A called function that gives back a made text makes it into its result's block, and has no result of its own.)
   const functions = program.functions?.map((f) => {
@@ -1525,8 +1767,9 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
     const fbody = stmts(f.body);
     // (One of its texts not made: the function as it was, for the emitter to refuse.)
     if (results.pop()!.failed) return f;
-    return { ...f, body: fbody, ...(result ? { result: undefined } : {}) };
+    return { ...f, body: recursive.has(f.id) ? savesOnly(fbody) : fbody, ...(result ? { result: undefined } : {}) };
   });
+  if (refused) return refused;
   // The run time's variables declared at the program's start, its functions beside the program's.
   here = program.at;
   // (The shared ones kept in one cell each — the cursor, the reader, the operands — and so each block's address.)
@@ -1585,6 +1828,29 @@ const DISPLAY_TEXT = 9;
 // (`call` and `pop` are numbers too: a list of numbers that starts with one is walked as statements, which does to
 // each what walking it as a number would.)
 const STMT_KINDS = new Set(["action", "assign", "assignBool", "assignText", "assignUnit", "block", "break", "buildText", "call", "cancel", "centerLocation", "continue", "declare", "declareArray", "do", "for", "if", "parallel", "pop", "print", "push", "releaseText", "remark", "return", "select", "setLength", "sleep", "start", "store", "storeText", "switch", "syncSend", "tableWrite", "textLoop", "throw", "try", "uncaught", "unitDo", "unitLoop", "unitWrite", "unrolled", "watch", "while"]);
+/** The fields of a statement or an expression that are no values of it to work out: what it declares, and its lists of statements. */
+const NOT_VALUES = new Set(["at", "decl", "was", "result", "record", "range", "saves", "body", "then", "else", "catch", "update", "before", "handler", "iterations", "branches"]);
+const BOOL_KINDS = new Set(["cond", "test", "compare", "and", "or", "not", "random", "running", "unitAlive", "unitSame", "unitFlag", "edge", "textCompare", "textTest"]);
+const NUM_KINDS = new Set(["const", "var", "element", "pop", "ternary", "call", "unitPart", "length", "unary", "cast", "binary", "read", "randomInt", "unitField", "unitDistance", "tableRead", "input", "intrinsic", "textLength", "textIndexOf", "textCode", "taskHandle"]);
+/** Whether it is an expression: a number, a condition, a unit or a text (not what holds some, as a printed text's part). */
+const isExpr = (o: { kind?: string }): boolean => !!o.kind && (NUM_KINDS.has(o.kind) || BOOL_KINDS.has(o.kind) || isTextExpr(o as { kind: string }) || UNIT_KINDS.has(o.kind));
+const UNIT_KINDS = new Set(["unitNull", "unitVar", "pick", "unitAt", "selected", "unitOrderTarget", "unitMoveTarget"]);
+/** What reads the cells of the program's arrays, what writes them, what reads the game, and the statements that change it. */
+const CELL_READS = new Set(["element", "length", "pop", "textAt", "textOf"]);
+const CELL_WRITES = new Set(["pop", "push", "store", "setLength", "declareArray", "storeText", "releaseText"]);
+const GAME_READS = new Set(["cond", "read", "running", "taskHandle", "tableRead", "input", "unitAlive", "unitSame", "unitFlag", "unitField", "unitDistance", "unitPart", "unitLoop", ...UNIT_KINDS].filter((x) => x !== "unitNull" && x !== "unitVar"));
+const GAME_WRITES = new Set(["action", "centerLocation", "tableWrite", "unitWrite", "unitDo", "select", "syncSend", "start", "cancel", "sleep", "parallel", "uncaught"]);
+/** Whether an expression holds one of these kinds, but for what a call's body does. */
+const holds = (x: unknown, kinds: ReadonlySet<string>): boolean => {
+  if (Array.isArray(x)) return x.some((y) => holds(y, kinds));
+  if (!x || typeof x !== "object") return false;
+  return kinds.has((x as { kind: string }).kind) || Object.entries(x).some(([key, v]) => v && typeof v === "object" && !NOT_VALUES.has(key) && holds(v, kinds));
+};
+const ACTS = new Set(["call", "textCall", "pop", "edge"]), CHANCE = new Set([...ACTS, "random", "randomInt"]);
+/** Whether working an expression out does something: a call, a pop, `rose()`. */
+const acts = (x: unknown): boolean => holds(x, ACTS);
+/** Whether an expression is to be worked out once, and never not at all: it does something, or is by chance. */
+const once = (x: unknown): boolean => holds(x, CHANCE);
 function isStmt(o: unknown): boolean {
   return !!o && typeof o === "object" && STMT_KINDS.has((o as { kind?: string }).kind ?? "");
 }

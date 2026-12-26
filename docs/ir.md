@@ -440,7 +440,8 @@ each. A function off every cycle, and the program's body, are left exactly as th
   the check. An inlined call whose body holds such a call is taken out the same way, whole.
 - **Such a call says what to keep** — `saves`. `vars`: every variable of the function it is
   in (parameters, locals, the parameters and results of what is inlined in it, other calls'
-  results, the temporaries above) but this call's own result. `arrays`: the growing arrays
+  results, the temporaries above) but this call's own result and the made texts of an inlined
+  call that holds no such call, which are done with where it ends. `arrays`: the growing arrays
   declared in the function. `within`: the function's name, for the words of an overflow. A
   backend, in this order: works out every argument; puts on the stack where the function
   returns to, the `vars` (a cell each, three for a unit or a made text) and the `arrays`' handles (four
@@ -603,7 +604,7 @@ variable another text.
 | `releaseText` | `block`, `index` | the block cell `index` of `block` names goes back to the heap, and the cell is 0 |
 | `textLoop` | `decl`, `of`, `body` | `for (const ch of s)`: the text — a copy of a variable's — walked once, `decl` a made text of one character each turn; no `sleep` inside |
 | `textLength` | `of` | a number: characters (code points), not bytes |
-| `textIndexOf` | `of`, `find`, `from?` | a number: the place in characters of the first match at or after `from`, −1 for none; an empty `find` is found at `from` |
+| `textIndexOf` | `of`, `find`, `from?` | a number: the place in characters of the first match at or after `from`, −1 for none; an empty `find` is found at `from`, or at the end when `from` is past it |
 | `textCode` | `of`, `index` | a number: the character's code point, −1 past either end |
 | `textCompare` | `op`, `left`, `right` | a condition: by the bytes, which is by code point; two ids compare as numbers under `==` and `!=` |
 | `textTest` | `test: startsWith | endsWith | includes`, `of`, `find` | a condition |
