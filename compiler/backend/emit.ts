@@ -19,7 +19,7 @@
  * falls through one trigger whose conditions failed (13.4 ns); a branch is a trigger that sets its own next pointer to
  * where it goes, put back by an action at the place it went to.
  */
-import { STACK_DEPTH, type ArrayDecl, type BoolExpr, type Call, type FuncDecl, type NumExpr, type ProgramErrors, type ReadSource, type Stmt, type TableCell, type TextPart, type VarDecl, type At } from "../ir";
+import { STACK_DEPTH, acrossWaits, borrowed, eachCall, type ArrayDecl, type BoolExpr, type Call, type FuncDecl, type NumExpr, type ProgramErrors, type ReadSource, type Stmt, type TableCell, type TextPart, type VarDecl, type At } from "../ir";
 import type { Range } from "../ranges";
 import { PlayerGroup, type ActionRecord, type ConditionRecord } from "../../vendor/triggers";
 import { actionDef } from "../../vendor/triggerDefs";
@@ -684,7 +684,11 @@ class Scope {
   call(c: Call): boolean {
     if (c.saves) {
       if (c.saves.arrays.length) return this.no(`a growing array declared in ${c.saves.within}, which calls itself`);
-      for (const id of c.saves.vars) if (!this.ok(id)) return this.no(`the variable ${this.decls.get(id)?.name ?? id} of ${c.saves.within}, which calls itself`);
+      for (const id of c.saves.vars) if (!this.ok(id)) {
+        // (Not declared any more: a text that is made, which the texts pass made numbers of.)
+        const d = this.decls.get(id), name = d?.name ?? id.replace(/#\w+$/, "");
+        return this.no(d ? `the variable ${name} of ${c.saves.within}, which calls itself` : `a text (${name.replace(/^\((.*)\)$/, "$1")}) made in ${c.saves.within}, which calls itself and keeps only numbers around the call: put what is needed of the text in a number first (its length, a character's charCodeAt)`);
+      }
       this.recursion = true;
       // (A program that keeps errors throws a RangeError where the stack runs out: the function that sets it.)
       if (this.errors) {
@@ -1300,6 +1304,8 @@ class Emitter {
   current?: string;
   /** Of the function being laid out: what is still to be read after each of its calls that may come back. */
   live = new Map<Call, Set<string>>();
+  /** What each function uses of others' variables (`borrowed`), looked at once one calls itself. */
+  lent?: Map<string, Set<string>>;
   get depth(): string { return `${this.key}.depth`; }
 
   /** The stack of the function a frame is the function's. */
@@ -2933,7 +2939,7 @@ class Emitter {
       const outer = this.depthBase;
       this.depthBase = fn.depth;
       this.current = id;
-      this.live = f.recursive ? liveAfterCalls(body) : new Map();
+      this.live = f.recursive ? liveAfterCalls(body, id, (this.lent ??= borrowed([...this.scope.functions.values()]))) : new Map();
       this.land(fn.entry);
       const result = f.result ? { id: f.result.decl.id, kind: f.result.kind } : undefined;
       this.frames.push({ ...(result ? { result } : {}), end: fn.exit });
@@ -4485,7 +4491,9 @@ class Emitter {
     if (on.size) {
       const past = (l: string): string => { while (on.has(l)) l = on.get(l)!; return l; };
       const left = triggers.filter((t) => !on.has(t.label));
-      triggers.splice(0, triggers.length, ...left);
+      // (One at a time: a call takes only so many arguments, and a program can have more triggers than that.)
+      triggers.length = 0;
+      for (const t of left) triggers.push(t);
       for (const t of triggers) {
         if (typeof t.next === "string") t.next = past(t.next);
         for (const a of t.acts) if (typeof a.value === "object" && "label" in a.value) a.value = { label: past(a.value.label) };
@@ -4522,8 +4530,8 @@ const notZero = (e: NumExpr): BoolExpr => ({ kind: "compare", op: "!=", left: e,
  * backwards over the statements — a loop until nothing more comes in, a `break` from what follows its loop, a
  * `continue` from its loop's top, a `return` from its value and where it goes (an inlined call's, on after the call).
  * A call is read from (its arguments) and writes its result, and its parameters unless it is one that may come back:
- * that one takes back after it what it keeps, the parameters it sets among them. What the function it calls does to
- * this one's variables does not count otherwise: a function's variables are its own.
+ * that one takes back after it what it keeps, the parameters it sets among them. What a function borrows of another's
+ * (`lent`) is read by each call of it, and still to be read where the borrower ends.
  */
 /**
  * A map of our own: a trigger with no conditions that the walk only ever reaches by falling from the one before it —
@@ -4576,12 +4584,16 @@ function joinRuns(triggers: Trigger[], keep: Set<string>): void {
   for (const t of triggers) move([t.conds, t.acts, t.copy?.into]);
 }
 
-export function liveAfterCalls(body: Stmt[]): Map<Call, Set<string>> {
+export function liveAfterCalls(body: Stmt[], fn = "", lent = new Map<string, Set<string>>()): Map<Call, Set<string>> {
   const out = new Map<Call, Set<string>>();
   /** What is live where a `break`, a `continue`, a `return` and an error go. */
   type Flow = { brk: Set<string>; cont: Set<string>; ret: Set<string>; thr: Set<string> };
   const union = (...xs: Set<string>[]) => new Set(xs.flatMap((x) => [...x]));
-  const reads = (e: unknown) => (e && typeof e === "object" ? readIn(e as NumExpr) : new Set<string>());
+  const reads = (e: unknown) => {
+    const out = e && typeof e === "object" ? readIn(e as NumExpr) : new Set<string>();
+    eachCall(e, (c) => lent.get(c.fn ?? "")?.forEach((id) => out.add(id)));
+    return out;
+  };
   const seq = (list: Stmt[], after: Set<string>, flow: Flow): Set<string> => {
     let live = after;
     for (let i = list.length - 1; i >= 0; i--) live = stmt(list[i], live, flow);
@@ -4620,7 +4632,7 @@ export function liveAfterCalls(body: Stmt[]): Map<Call, Set<string>> {
         // (A call that may come back sets parameters that are this function's own, and takes back after it what it
         // keeps: what was live after it is so before it too.)
         if (!c.saves) for (const p of c.params) live.delete(p.decl.id);
-        return union(live, flow.thr, ...c.params.map((p) => reads(p.init)));
+        return union(live, flow.thr, lent.get(c.fn ?? "") ?? new Set(), ...c.params.map((p) => reads(p.init)));
       }
       case "return": return union(reads(s.value), flow.ret);
       case "throw": return flow.thr;
@@ -4649,8 +4661,8 @@ export function liveAfterCalls(body: Stmt[]): Map<Call, Set<string>> {
       default: return union(after, reads(s));
     }
   };
-  const none = new Set<string>();
-  seq(body, none, { brk: none, cont: none, ret: none, thr: none });
+  const atEnd = lent.get(fn) ?? new Set<string>();
+  seq(body, atEnd, { brk: atEnd, cont: atEnd, ret: atEnd, thr: atEnd });
   return out;
 }
 
@@ -4658,7 +4670,7 @@ export function liveAfterCalls(body: Stmt[]): Map<Call, Set<string>> {
  * Every variable a statement may write: what it sets or declares, a call's result and parameters, and what the
  * functions it calls write, all the way down.
  */
-function writes(s: Stmt, functions: Map<string, FuncDecl>): Set<string> {
+function writes(s: unknown, functions: Map<string, FuncDecl>): Set<string> {
   const out = new Set<string>(), seen = new Set<string>();
   const walk = (x: unknown): void => {
     if (!x || typeof x !== "object") return;
@@ -4676,7 +4688,7 @@ function writes(s: Stmt, functions: Map<string, FuncDecl>): Set<string> {
 }
 
 /** Whether a statement may store into an array: itself, or a function it calls, all the way down. */
-function stores(s: Stmt, functions: Map<string, FuncDecl>): boolean {
+function stores(s: unknown, functions: Map<string, FuncDecl>): boolean {
   const seen = new Set<string>();
   const walk = (x: unknown): boolean => {
     if (!x || typeof x !== "object") return false;
@@ -4704,7 +4716,7 @@ function holdsKind(x: unknown, kind: string): boolean {
  * with `running` and `taskHandle` worked out against the slots: a number is a task's while one slot's number is it.
  * Or why not. The new variables' declarations go into `known`.
  */
-function planTasks(root: Stmt, key: string, known: Map<string, VarDecl>, arrays: Map<string, ArrayDecl>): { root: Stmt; slots: Map<Stmt, TaskSlot[]>; once: Set<Stmt> } | string {
+function planTasks(root: Stmt, key: string, known: Map<string, VarDecl>, arrays: Map<string, ArrayDecl>, functions: Map<string, FuncDecl>): { root: Stmt; slots: Map<Stmt, TaskSlot[]>; once: Set<Stmt> } | string {
   // Which starts run more than once, and which start each is inside.
   const seen = new Map<Stmt, number>(), many = new Set<Stmt>(), parent = new Map<Stmt, Stmt | null>();
   const visit = (x: unknown, looped: boolean, task: Stmt | null): void => {
@@ -4747,6 +4759,56 @@ function planTasks(root: Stmt, key: string, known: Map<string, VarDecl>, arrays:
   }
   const every = [...plans.values()].flatMap((p) => p.handles);
   const slots = new Map<Stmt, TaskSlot[]>(), once = new Set<Stmt>();
+  // What of a task's is declared outside it, as the program starts, and is a slot's own as its variables are: a
+  // reference a variable of its holds from one task to the next (`heldVariables`), a text's block and lengths (`texts.ts`).
+  const outside = new Map<number, Extract<Stmt, { kind: "declare" | "textBlock" }>[]>();
+  const findOutside = (x: unknown): void => {
+    if (!x || typeof x !== "object") return;
+    if (Array.isArray(x)) { x.forEach(findOutside); return; }
+    const s = x as Stmt;
+    if (s.kind === "start") return;
+    if ((s.kind === "declare" || s.kind === "textBlock") && s.decl.task !== undefined && plans.has(s.decl.task)) outside.set(s.decl.task, [...(outside.get(s.decl.task) ?? []), s]);
+    for (const v of Object.values(s)) if (v && typeof v === "object") findOutside(v);
+  };
+  findOutside(root);
+  // What the rewriters keep between the parts of one expression, read again after a part that waits: `${k} ${await f()}`.
+  const kept = new Map([...many].map((st) => {
+    const call = (st as StartStmt).call, declared = new Set(declsIn(call).map((d) => d.id));
+    return [st, [...acrossWaits(call.body)].filter((id) => (id.startsWith("@text.") ? declared.has(id) : /^@t.+\.\d+$/.test(id)))];
+  }));
+  // The functions a task calls that name its variables (one written inside it, `const hit = () => { left--; }`, called
+  // twice), themselves or through another: a slot's own too, with all they declare.
+  const reaching = new Map([...many].map((st) => {
+    const s = st as StartStmt, mine = new Set([...declsIn(s.call).filter((d) => d.task === s.task), ...(outside.get(s.task) ?? []).map((o) => o.decl)].map((d) => d.id));
+    for (const o of outside.get(s.task) ?? []) if (o.kind === "textBlock") mine.add(o.block);
+    const found = new Map<string, FuncDecl>(), names = new Map<string, Set<string>>();
+    const all = (x: unknown, into: Set<string>): void => {
+      if (typeof x === "string") into.add(x);
+      else if (x && typeof x === "object") Object.values(x).forEach((v) => all(v, into));
+    };
+    const reach = (into: Set<string>): void => { for (const id of into) if (functions.has(id) && !names.has(id)) { const own = new Set<string>(); names.set(id, own); all(functions.get(id)!.body, own); reach(own); } };
+    const top = new Set<string>();
+    if (functions.size) { all(s.call.body, top); reach(top); }
+    for (let more = true; more;) {
+      more = false;
+      for (const [id, own] of names) if (!found.has(id) && [...own].some((n) => mine.has(n) || found.has(n))) { found.set(id, functions.get(id)!); more = true; }
+    }
+    return [st, [...found.values()]];
+  }));
+  /** Slot k's own names (`id~k`): the task's variables, its texts' blocks, the functions that name them. */
+  const ownNames = (s: StartStmt, k: number, rename: Map<string, string>): Map<string, string> => {
+    const own = new Map(rename);
+    if (!k) return own;
+    for (const d of declsIn(s.call)) if (d.task === s.task) own.set(d.id, `${d.id}~${k}`);
+    for (const o of outside.get(s.task) ?? []) {
+      own.set(o.decl.id, `${o.decl.id}~${k}`);
+      if (o.kind === "textBlock") own.set(o.block, `${o.block}~${k}`);
+    }
+    for (const id of kept.get(s) ?? []) own.set(id, `${id}~${k}`);
+    for (const f of reaching.get(s) ?? []) for (const id of [f.id, ...f.params.map((p) => p.id), ...(f.result ? [f.result.decl.id] : []), ...declsIn(f.body).map((d) => d.id)]) own.set(id, `${id}~${k}`);
+    return own;
+  };
+  const starts = new Map([...parent.keys()].map((st) => [(st as StartStmt).task, st as StartStmt]));
   // (Copied where it is rewritten: the program's IR is the simulator's too, and each run's.)
   const remake = (x: unknown, handle: NumExpr, rename: Map<string, string>): unknown => {
     if (Array.isArray(x)) return x.map((y) => remake(y, handle, rename));
@@ -4761,11 +4823,10 @@ function planTasks(root: Stmt, key: string, known: Map<string, VarDecl>, arrays:
     if (o.kind === "start" && typeof o.task === "number" && o.call) {
       const s = o as unknown as StartStmt, plan = plans.get(s.task)!;
       const calls = plan.handles.map((h, k) => {
-        // (Slot k's own variables: the task's, `id~k`.)
-        const own = new Map(rename);
-        if (k) for (const d of declsIn(s.call)) if (d.task === s.task) own.set(d.id, `${d.id}~${k}`);
-        const call = remake(s.call, { kind: "var", id: h }, own) as Call;
-        for (const d of declsIn(call)) if (!known.has(d.id)) known.set(d.id, d);
+        const names = ownNames(s, k, rename), call = remake(s.call, { kind: "var", id: h }, names) as Call;
+        const own = k ? (reaching.get(s) ?? []).map((f) => remake(f, { kind: "var", id: h }, names) as FuncDecl) : [];
+        for (const f of own) functions.set(f.id, f);
+        for (const d of [...declsIn(call), ...own.flatMap((f) => [...f.params, ...(f.result ? [f.result.decl] : []), ...declsIn(f.body)])]) if (!known.has(d.id)) known.set(d.id, d);
         return call;
       });
       const made = { ...s, call: calls[0] } as StartStmt;
@@ -4773,10 +4834,25 @@ function planTasks(root: Stmt, key: string, known: Map<string, VarDecl>, arrays:
       if (!many.has(s)) once.add(made);
       return made;
     }
+    if (o.kind === "if" && typeof o.slotOf === "number") {
+      const s = o as unknown as Extract<Stmt, { kind: "if" }>, st = starts.get(s.slotOf!)!, started = (s.cond as Extract<BoolExpr, { kind: "compare" }>).left;
+      return { kind: "block", at: s.at, body: plans.get(s.slotOf!)!.handles.map((id, k): Stmt => ({
+        kind: "if", at: s.at, label: s.label, then: remake(s.then, handle, ownNames(st, k, rename)) as Stmt[],
+        cond: { kind: "and", items: [{ kind: "compare", op: ">", left: remake(started, handle, rename) as NumExpr, right: { kind: "const", value: 0 }, at: s.at, label: "" }, { kind: "compare", op: "==", left: remake(started, handle, rename) as NumExpr, right: { kind: "var", id }, at: s.at, label: "" }] },
+      })) };
+    }
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(o)) out[k] = remake(v, handle, rename);
     return out;
   };
+  for (const [task, own] of outside) for (let k = 1; k < plans.get(task)!.n; k++) {
+    const names = ownNames(starts.get(task)!, k, new Map());
+    for (const o of own) {
+      const s = remake(o, { kind: "const", value: 0 }, names) as typeof o;
+      known.set(s.decl.id, s.decl);
+      declares.push(s);
+    }
+  }
   const made = remake(root, { kind: "const", value: 0 }, new Map()) as Stmt;
   return { root: declares.length ? { kind: "block", body: [...declares, made], at: made.at } : made, slots, once };
 }
@@ -4798,12 +4874,12 @@ function throwsAtEnd(list: Stmt[]): boolean {
   return last?.kind === "throw" || (last?.kind === "block" && throwsAtEnd(last.body));
 }
 
-/** Whether a value or a test reads a cell of an array. */
+/** Whether a value or a test reads a cell of an array, or the length of one that grows. */
 function readsCell(x: unknown): boolean {
   if (!x || typeof x !== "object") return false;
   if (Array.isArray(x)) return x.some(readsCell);
   const o = x as Record<string, unknown>;
-  return o.kind === "element" || Object.values(o).some((v) => v && typeof v === "object" && readsCell(v));
+  return o.kind === "element" || o.kind === "length" || Object.values(o).some((v) => v && typeof v === "object" && readsCell(v));
 }
 
 /** Every variable a test reads. */
@@ -4814,6 +4890,20 @@ function readIn(e: BoolExpr | NumExpr, into = new Set<string>()): Set<string> {
     else if (v && typeof v === "object" && "kind" in v) readIn(v as BoolExpr, into);
   }
   return into;
+}
+
+/**
+ * Whether what `after` does may change what `e` gives: it writes a variable `e` reads, or `e` reads a cell and it may
+ * store into an array, or it waits, when other tasks run (and `e` reads anything but the emitter's own).
+ */
+export function moves(e: NumExpr | BoolExpr, after: unknown, functions: Map<string, FuncDecl>): boolean {
+  const read = [...readIn(e)], cell = readsCell(e);
+  const waits = holdsKind(after, "sleep") || holdsKind(after, "parallel");
+  if (waits && (cell || read.some((id) => !isTemp(id)))) return true;
+  if (cell && stores(after, functions)) return true;
+  if (!read.length) return false;
+  const later = writes(after, functions);
+  return read.some((id) => later.has(id));
 }
 
 /** A loop's test as what can be tested once (every part of an `and` that reads nothing the loop writes) and the rest. */
@@ -4919,10 +5009,7 @@ class Rewriter {
    */
   before<E extends NumExpr | BoolExpr>(e: E, pre: Stmt[], mark: number, where: { at: At; label: string }, test = false): E {
     if (mark === pre.length || e.kind === "const") return e;
-    const after: Stmt = { kind: "block", body: pre.slice(mark), at: where.at };
-    const later = writes(after, this.functions);
-    // (A cell it reads, when what comes after may store into an array: JavaScript reads it first.)
-    if (![...readIn(e)].some((id) => later.has(id)) && !(readsCell(e) && stores(after, this.functions))) return e;
+    if (!moves(e, pre.slice(mark), this.functions)) return e;
     const t = this.temp();
     pre.splice(mark, 0, test ? { kind: "assignBool", target: t, value: e as BoolExpr, ...where } : { kind: "assign", target: t, value: e as NumExpr, ...where });
     return { kind: "var", id: t } as E;
@@ -5869,7 +5956,8 @@ class Rewriter {
 /**
  * A statement with the calls of functions that are one `return` of a number put in their place, the parameters
  * replaced by the arguments: `cellAt(mapX, mapY)` is `CELLS[mapY * SIZE + mapX]`. Only where every argument is a sum
- * the emitter lowers (reading it twice is reading it once); the function itself stays, for its other calls.
+ * the emitter lowers (reading it twice is reading it once) and nothing the value does changes it; the function itself
+ * stays, for its other calls.
  */
 function inlined(x: unknown, functions: Map<string, FuncDecl>, depth = 0): unknown {
   if (Array.isArray(x)) return x.map((y) => inlined(y, functions, depth));
@@ -5882,7 +5970,7 @@ function inlined(x: unknown, functions: Map<string, FuncDecl>, depth = 0): unkno
     const body = (f ? f.body : c.fn ? undefined : c.body)?.filter((st) => st.kind !== "remark");
     const params = f ? f.params : c.params.map((p) => p.decl);
     const ret = body?.length === 1 && body[0].kind === "return" ? body[0].value : undefined;
-    if (ret && c.result?.kind === "number" && params.length === c.params.length && params.every((p) => p.kind === "number" && !p.bits) && c.params.every((p) => linear(p.init as NumExpr))) {
+    if (ret && c.result?.kind === "number" && params.length === c.params.length && !named(ret, new Set(params.map((p) => p.id)), functions) && params.every((p) => p.kind === "number" && !p.bits) && c.params.every((p) => linear(p.init as NumExpr) && !moves(p.init as NumExpr, ret, functions))) {
       const by = new Map(c.params.map((p) => [p.decl.id, p.init as NumExpr]));
       const put = (e: unknown): unknown => {
         if (Array.isArray(e)) return e.map(put);
@@ -5895,6 +5983,20 @@ function inlined(x: unknown, functions: Map<string, FuncDecl>, depth = 0): unkno
     }
   }
   return Object.fromEntries(Object.entries(o).map(([k, v]) => [k, inlined(v, functions, depth)]));
+}
+
+/**
+ * Whether a value does more with some variables than read them where it is: a function it calls names one (a local
+ * function called from a kept one reaches its variables through the environment that one was handed), or it writes one.
+ */
+function named(x: unknown, ids: Set<string>, functions: Map<string, FuncDecl>, seen = new Set<string>(), called = false): boolean {
+  if (!x || typeof x !== "object") return false;
+  if (Array.isArray(x)) return x.some((y) => named(y, ids, functions, seen, called));
+  const o = x as Record<string, unknown>;
+  if ((typeof o.target === "string" && ids.has(o.target)) || (called && o.kind === "var" && ids.has(o.id as string))) return true;
+  const f = o.kind === undefined && typeof o.fn === "string" && !seen.has(o.fn) ? functions.get(o.fn) : undefined;
+  if (f && named(f.body, ids, functions, seen.add(f.id), true)) return true;
+  return Object.values(o).some((v) => v && typeof v === "object" && named(v, ids, functions, seen, called));
 }
 
 /**
@@ -5965,8 +6067,9 @@ export function emitBody(body: Stmt[], decls: Map<string, VarDecl>, key: string,
   rw.bits = tops;
   const block = rw.stmt(plainFns(inlined({ kind: "block", body, at: body[0]?.at } as Stmt, functions)) as Stmt);
   // The tasks' slots, each start's planned (and the variables of a slot after the first declared).
-  const planned = planTasks(block.length === 1 ? block[0] : ({ kind: "block", body: block, at: body[0]?.at } as Stmt), key, known, arrays);
+  const planned = planTasks(block.length === 1 ? block[0] : ({ kind: "block", body: block, at: body[0]?.at } as Stmt), key, known, arrays, functions);
   if (typeof planned === "string") return planned;
+  for (const d of known.values()) if (d.bits) tops.set(d.id, 2 ** d.bits - 1);
   const s = planned.root;
   // (The map's events pass, its statements as the program's: laid out apart, before the run's `@wake`.)
   const passed = pass?.length ? rw.stmt({ kind: "block", body: pass, at: pass[0].at } as Stmt) : [];

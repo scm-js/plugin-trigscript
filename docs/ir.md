@@ -24,8 +24,8 @@ Everything TypeScript-specific is gone by the time a program reaches the IR:
 - Records (`let p = { lives: 3, alive: true }`) are a variable per field, named
   `p.lives`, `p.alive`.
 - A function used once is inlined at its call as a `call` node holding the body, with
-  parameter copies where the function assigns a parameter, and a result variable when
-  it returns something. `return` inside the body writes the result and leaves. A function
+  parameter copies where the function assigns a parameter or the caller's variable may change
+  under it, and a result variable when it returns something. `return` inside the body writes the result and leaves. A function
   used more than once is, when it can be, one of `Program.functions`, and its `call` nodes
   name it (`fn`) in place of carrying a body — see *Functions that are called*.
 - `for` loops whose start, bound and step are known, and `for…of` over a known list,
@@ -184,7 +184,7 @@ frame's `saves`, and a `slice` is never declared.
 | `push` | `array`, `value` | One more cell at the end of an array that grows. |
 | `pop` | `array` | `xs.pop();` with its value unused. |
 | `setLength` | `array`, `value` | `xs.length = n`: cut to n cells; an n above the length changes nothing. |
-| `store` | `array`, `index`, `value` | `hp[i] = value`; `hp[i] += v` arrives as a store of `hp[i] + v`. The value is evaluated, then the index; nothing is stored past either end. |
+| `store` | `array`, `index`, `value` | `hp[i] = value`; `hp[i] += v` arrives as a store of `hp[i] + v`. The index is evaluated, then the value, as JavaScript does; nothing is stored past either end. |
 | `assignBool` | `target`, `value` | `target = value` for a boolean. |
 | `assignUnit` | `target`, `value` | `target = value` for a unit variable. |
 | `unitLoop` | `decl`, `filter`, `source?`, `was?`, `event?`, `body` | `for (const u of unitsAt(…))`: the body once for every unit the filter matches, oldest first — the game's unit table from slot 0 and then from 1699 downwards, stopping once every unit in use has been met — within the frame (the compiler refuses a `sleep` inside). `decl` is the unit of the turn; `break` and `continue` are the loop's. With `source` (`on.created` / `on.died`, since version 18; `killed`, `ordered`, `morphed` since 19) the units are this frame's events pass's instead, `was` a number variable set at each turn and `event` a filter of the event's own (*Events*, below). |
@@ -280,6 +280,18 @@ was started. Tasks run on after the program has ended. A task's body may read th
 variables, but not those of a task it was started from (the front end refuses that), and a
 `sleep`, an `await` or a `parallel` in it is the task's own.
 
+What a task is handed is its own from the start on. An instance made again while tasks run is
+kept by reference, so what the task has is its number, counted as held until another task takes
+the slot. Where only the task has it, its own fields are copied, and an instance in one of them is
+handed over in turn: one made once is shared, not copied. A record nothing writes to, an instance nothing else sees, a unit, a text and what an
+async arrow reads of the loop or the function around the `start`, through the local functions it
+reaches as well, are parameters, one for each value. A variable the task shares with the code
+around it is kept as one of a closure's is (*Functions as values*), one for each time that code runs.
+The front end refuses the rest at its line, when it is made again each time the `start` runs: a
+record whose fields change, an array, a text used after the `start` too, or an instance of a class
+that cannot be kept by reference. "Change" is looked for in all of the script's files, through every
+type the object may be written through.
+
 ## Expressions
 
 Numbers (`NumExpr`):
@@ -334,9 +346,11 @@ A `Call`:
 Call { name?, at, label, params: { decl, init, label }[], result?: { decl, kind }, body: Stmt[] }
 ```
 
-`params` are the parameters bound by copy (the function assigns them), each a variable
-initialised from the argument; a parameter the function only reads is the caller's own
-variable, already substituted in the body. `result` is the variable `return` writes.
+`params` are the parameters bound by copy (the function assigns them, or something changes the
+caller's variable while they may still be read: the call itself, or what runs while it waits), each a
+variable initialised from the argument; any other parameter is the caller's own variable, already
+substituted in the body. A call that waits and is handed a reference has its parameters as `declare`
+statements at the head of its body instead. `result` is the variable `return` writes.
 
 ### Functions that are called
 
@@ -440,8 +454,11 @@ each. A function off every cycle, and the program's body, are left exactly as th
   the check. An inlined call whose body holds such a call is taken out the same way, whole.
 - **Such a call says what to keep** — `saves`. `vars`: every variable of the function it is
   in (parameters, locals, the parameters and results of what is inlined in it, other calls'
-  results, the temporaries above) but this call's own result. `arrays`: the growing arrays
-  declared in the function. `within`: the function's name, for the words of an overflow. A
+  results, the temporaries above) but this call's own result and the made texts of an inlined
+  call that holds no such call, which are done with where it ends. `arrays`: the growing arrays
+  declared in the function. A local function in `Program.functions` names the variables of the function it is
+  written in: a call of it leaves those out (they are the same run's), and a call it makes that runs the other
+  function anew lists them. `within`: the function's name, for the words of an overflow. A
   backend, in this order: works out every argument; puts on the stack where the function
   returns to, the `vars` (a cell each, three for a unit or a made text) and the `arrays`' handles (four
   cells each), and sets those handles to "no block"; sets the parameters; runs the body;
@@ -603,7 +620,7 @@ variable another text.
 | `releaseText` | `block`, `index` | the block cell `index` of `block` names goes back to the heap, and the cell is 0 |
 | `textLoop` | `decl`, `of`, `body` | `for (const ch of s)`: the text — a copy of a variable's — walked once, `decl` a made text of one character each turn; no `sleep` inside |
 | `textLength` | `of` | a number: characters (code points), not bytes |
-| `textIndexOf` | `of`, `find`, `from?` | a number: the place in characters of the first match at or after `from`, −1 for none; an empty `find` is found at `from` |
+| `textIndexOf` | `of`, `find`, `from?` | a number: the place in characters of the first match at or after `from`, −1 for none; an empty `find` is found at `from`, or at the end when `from` is past it |
 | `textCode` | `of`, `index` | a number: the character's code point, −1 past either end |
 | `textCompare` | `op`, `left`, `right` | a condition: by the bytes, which is by code point; two ids compare as numbers under `==` and `!=` |
 | `textTest` | `test: startsWith | endsWith | includes`, `of`, `find` | a condition |

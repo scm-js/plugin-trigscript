@@ -396,6 +396,9 @@ export function actsInGame(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, 
     const to = checker.getResolvedSignature(call)?.declaration;
     return to && ts.isFunctionLike(to) && (to as TS.FunctionLikeDeclaration).body && !to.getSourceFile().isDeclarationFile ? to : undefined;
   };
+  /** `print(…)`, `select(…)`: a call of the library's that gives nothing back does something in the game all the same. */
+  const shows = (call: TS.CallExpression): boolean =>
+    !!libraryCallName(ts, checker, call) && (checker.getTypeAtLocation(call).flags & ts.TypeFlags.Void) !== 0;
   /** Whether what nobody keeps — a statement's value, a forEach callback's — is an action, or a call of a function that lets one go. */
   const dropped = (e: TS.Expression): boolean => {
     e = strip(e);
@@ -407,7 +410,7 @@ export function actsInGame(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, 
     }
     if (ts.isConditionalExpression(e)) return dropped(e.whenTrue) || dropped(e.whenFalse);
     if (!ts.isCallExpression(e)) return false;
-    if (isAction(checker.getTypeAtLocation(e))) return true;
+    if (isAction(checker.getTypeAtLocation(e)) || shows(e)) return true;
     const to = own(e);
     return !!to && actsInGame(ts, checker, to, seen);
   };

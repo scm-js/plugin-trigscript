@@ -4613,10 +4613,61 @@ is laid out once, its address set at the program's start.
   from — is made before it is begun, so one text is made at a time.
 - **Calls**: a made text parameter is made into its block before the call; a `return` of a text makes it into the
   result's block (a call whose text cannot be made is refused whole — it gave an empty text once: "Time " for the
-  clock). A function that calls itself keeps no made text (refused).
+  clock). A function that calls itself keeps no made text around the call
+  (refused, in words that say what to keep instead); one made and read within a statement is not kept, so not refused
+  (2026-12-26: `if (s[k++] === "(")` in a parser).
 - **Read**: the length is its variable; a character's number is its byte when it has a byte a character, else a walk;
   `indexOf`, `includes`, `startsWith`, `endsWith` and the order of two texts by the run time's functions; a made text
   the same as a known one is a condition a dword. In a `while`'s test, the loop asks it at the top of its body.
+  *Since 2026-12-26, whatever each of the two texts is:* a made text looked for in a known one, or two of several
+  known ones, was refused ("a search in a text"), as was one with a place worked out from two values and a function of
+  one of more than sixteen texts. A known text is looked into in a block that holds it from the start (it was made at
+  each search), one of several by tables of where each is and its lengths; `"0123456789abcdef".indexOf(ch)` reads a
+  character's place from a table by its code (0.014 ms against 0.058 the long way, in the lifted game with Remastered's
+  weights). `tests/text-search.test.ts` holds every pairing to JavaScript, the simulator and the built map.
+  *In the script's order, since the same day:* what a text needs done first — a call that is handed or gives one, a
+  search at a place a call gives — was done before the whole statement, so before what stands to its left, and on a
+  side of a `?:`, `&&` or `||` that is not taken too. Now what stands to the left and may not wait is put in variables
+  first, and what a side needs is done inside that side (`list` and `sides`, `backend/texts.ts`). The front end's own
+  variables for a place in a text (`s[next()]`, `s.slice(i + 1)`) are worked out where they stand in a loop's test and
+  in a statement that does something besides (`staysPut`, `structured.ts`): `while (s[i + 1] !== "x")` read the
+  same character every turn.
+  *What takes statements to work out, since the same day:* a list's text taken off (`names.pop()`, `names.shift()`,
+  either with `?? other`), `names.at(i)`, and the pieces of a `split` read at once (`s.split(",")[i]`, `.length`) were
+  worked out ahead of the statement, so once for a whole loop when they stood in its test (`while (names.pop() !==
+  "a")`, `while (s.split(",").length > 2) s = s.slice(2)`), and on a side that is not taken. Now they are a call of
+  their own where they stand (`ownCall`, `kept`), unless they are the first thing their statement does (`leads`); a
+  `split` whose text, separator and limit nothing in the loop changes (`changes`) is still made once, before it. Any
+  other method of the pieces in a loop's test (`s.split(",").some(…)`) is refused where the text may change.
+  `s.at(-1)` with the number written out was always an empty text, and is the last character.
+  *What the third review found, since the same day:* two conditions compared (`(s[k++] === ",") !== open`) were each
+  worked out twice, so a side that does something did it once or twice; each is now worked out once, in order
+  (`sameValue`, `eachOnce`), and `x === next()` of a number or nothing runs `next()` though there is none. The same
+  fault with a call or `k++` on a side, and the key of `prices.get(key()) ?? 0`, was main's own. A text a call gives,
+  to the left of a call that calls the function again, is made from what it was handed before the variables between
+  changed (`settledText`, `recursion.ts`); where it reads them otherwise, the build refuses it in words. The place in
+  `s.split(",")[next()]` is worked out where it stands. `s[i] ?? other`, and the same of a list's text (`names[i]`,
+  `names.at(i)`, `titles[i]`) and of a piece of a `split`, gives the other text past either end, as `s.at(i) ?? other`
+  did, however many `??` follow one another (`textOr`). The random programs compare conditions and read texts so too.
+  *And the fourth:* in `a ?? names.pop() ?? other`, and on a side of a `?:` left of a `??`, the pop, the shift or the
+  split is done only where it is reached (`textOr` asks about the link's own place, not the whole chain's). A row's number
+  or nothing at a place that does something (`waves[i++].size === w`, `?? 9`, `const v = waves[next()].size`, handed to a
+  function) works that place out once, for whether there is one and for the value (`bothOf`); so does a Map's value kept,
+  `const v = m.get(next())`, which looks its key up once now. The number `xs.at(next()) ?? 0` is worked out where it
+  stands, and may be a loop's test.
+  Left open, the same in the simulator: a field or a Map read by a text (`cost[pick()]`) is worked out before what stands to its
+  left and on a side that is not taken, which shows when the key is a call that counts; a text past the end kept in a
+  variable first (`const c = s[i]; c ?? "x"`) is an empty text, not undefined.
+  *Older faults found on the way, silent and the same on main, open:*
+  - **A boolean or nothing is a boolean:** `seen?: boolean` holds no more than true or false, undefined being false, so
+    `r.seen === false` is true of one left out and `r.seen === undefined` of a false one (`kindOf` answers before
+    `maybeKind` is asked). To hold it as a number or nothing is held takes `heldMaybe` for variables and fields, and then
+    what gives one as a value: `q && x`, a function's `boolean | undefined`, a parameter `on?: boolean`.
+  - **A row taken whole at a place that does something** works the place out once a field: `const { x, y } = rows[i++]`,
+    `{ ...rows[i++] }`, `r = rows[i++]`, `f(rows[i++])`. (`const r = rows[i++]` is right.) `placed` is where
+    a record's fields would share one.
+  - **Rows written out with calls in them** are worked out a column at a time: `[{ x: next(), y: next() }, { … }]` gives
+    1 3 / 2 4; and `rows.push({ v, w: f() })` where `f` pushes to `rows` too mixes the two rows.
 - **Made**: templates, `padStart` / `padEnd`, `repeat`, `slice` (of one byte a character: from the byte; else walked),
   `for … of` over its characters; the library's `trim`, case, `replace`, `parseInt`, `join`, `clock` and `thousands`,
   which stand on these.
@@ -5680,7 +5731,7 @@ and `sweep3.md` of 2026-10-23, 119 scripts) comes to:
 | Built both ways, lines differ by timing, ours earlier | cutscene ("B: 4 got there" at frame 204 against 221), own-step5 (a transmission's wait), own-triggers (B at frame 3 against 6: eudplib runs a trigger it should not) |
 | Built both ways, lines differ because the game is random | tetris, snake (the board drawn from random pieces: played by hand, the pack) |
 | Built both ways, eudplib's lines wrong | own-fields ("C: a unit count WRONG" from eudplib, ok from ours), key-held (eudplib prints garbage where ours prints "taps 0 let go 0") |
-| Refused by the own build | leftovers (a function that calls itself and gives back a text), strings (a unit's name written from a made text), game-closures and game-references (the length of the texts' address array of records kept in an array that grows) |
+| Refused by the own build | leftovers (a function that calls itself and gives back a text), strings (a unit's name written from a made text) |
 | Not built here | bad-apple, halftone, sound-probe (their video, image and base map are not on this disk). Built after 4.0 (2026-10-25): bad-apple was **refused** — its 657,477 brush words, 18 bits wide, laid out as cell triggers past the 65,536 — and is built since a list longer than 16,384 is read where it is (`readInPlace`), all 5,216 frames equal their cover in the lifted game, game-check clean; halftone builds |
 | `game-*.ts` tests in the game on the own build, all passed | arrays-cost 7, async 3, clamps 2, cursors 4, emitter 10, errors 7, fdiv 7, fixed 6, function-values, generators 3, location-stale 2, math 4, program 3, ranges 5, short-circuit 1, small-gaps, stdlib-core 5, tasks 4 (after the fix above), thresholds 2, ui 1, unit-order 3, values 3, unit-pixels 1 |
 | `game-*.ts` tests failing in the game on the own build | events, events-2, events-input, key-held, key-tap, local, local-players, players, tests, raycaster, cutscene, lowering — the harness's events and input on a map of our own (the Open list), to be looked at one by one in step 17; text-arrays past the lifted game's 64 KB of strings |
@@ -5764,14 +5815,15 @@ are fixed above; the gate's part 2 is done.
   lifted game's 64 KB. *The hoister's narrowing:* `let b = false; if (b) { f(b || x) }` is `never` to TypeScript (the
   variable narrowed to false, then nothing), and the error says "must be known when the script is built": right, badly
   worded. *The lifted game's eudplib build* prints the same lines as ours, so `--eudplib` is kept only until step 17.
-  *Texts in records kept in an array that grows:* `probes/game-closures.ts` and `game-references.ts` are refused ("a
-  assign it does not lower": the length of the texts' address array, `(kept) addr`, `(objects) name.addr`) — a B9 shape
-  the texts pass does not make; through eudplib until taken. *The `game-*.ts` probes that fail in the lifted game on
+  *Texts in records kept in an array that grows:* `probes/game-closures.ts` and `game-references.ts` were refused ("a
+  assign it does not lower") — **fixed 2026-12-26**: a text given back read the length of an array of a fixed size, which
+  has none; both pass in the lifted game. *The `game-*.ts` probes that fail in the lifted game on
   the own build* (the table above) are to be gone through one by one at the start of step 17: most drove the players'
-  input, and the unit-properties record was the fault (2026-10-24); what is left after it is to be seen. *A text made inside a function that calls itself:* `t = \`${t}${f(d - 2)}\`` in `f` reads `t` after the inner call
-  in the simulator and in the map (the same in both), before it in JavaScript ("zzz000" against "zzz0000"); a template
-  with a call at the top of the program reads its parts in order. The generator leaves texts out of a function that
-  calls itself until this is taken. *Build-time functions* run as JavaScript: a function whose
+  input, and the unit-properties record was the fault (2026-10-24); what is left after it is to be seen. *A text made inside a function that calls itself:* `t = \`${t}${f(d - 2)}\`` in `f` read `t` after the inner call
+  in the simulator and in the map, before it in JavaScript ("zzz000" against "zzz0000"). Taken 2026-12-26
+  (`settledText`, `recursion.ts`): what a text to the left of such a call is made from is put in numbers before it, and
+  a text the call may change is made and kept — right in the simulator, refused by the build. The generator reads
+  texts, their characters and slices in such a function; it assigns none there. *Build-time functions* run as JavaScript: a function whose
   arguments and reads are all known when the script is built is called then, and its body's arithmetic does not wrap
   (`i + 2147483647` inside it is 2 147 483 648, then an error naming the result). *The lifted game's strings:* 1.16.1
   names the first 64 KB, so `--game` puts three seeds (nine programs) to a map and says so when a map is past it.
@@ -7232,6 +7284,223 @@ A contributor's work (mstephenhunt, PR #106), reworked on `idle-worker-marker` a
   surroundings for a moment.
 - *Workers are fixed types here too,* as for `autoMining()` above.
 - *scm-js:* the library guide and the language guide, with the release that has this.
+
+### What the game lets a map do: a probe of eight powers, and a held key (2026-12-26, to be played)
+
+Before the language offers them, one map asks Remastered which of these work. `probes/game-powers.tsx`, base map
+`probes/lib/game-powers-base.mts`, sheet `probes/answers/game-powers.txt`, built to
+`fixtures/eud/trigscript-game-powers.scx` (lobby name "TrigScript game powers"). N, B and R move between the stops. The
+tour takes about 8 minutes, 3 and a half of them by itself; a recording with a sentence is answer enough.
+
+- *A stop that ends the game can be passed:* nothing of the game's tables is read or written in a stop's first two
+  seconds, and leaving a stop puts back only what that stop wrote. (The first version put back every table at every
+  key, so one refused address would have ended the game at the first N.) The probe's tests turn a bit in every dword of
+  the tables and find it still turned.
+- *"works" and "NO EFFECT"* are said only where the number is the power's own: weapon effects, the damage table, the
+  timed life, the spells, the card's set at stop 5 (`0x68C14C`, looked at for as long as the stop lasts, since the card
+  may be drawn again only at a click) and the milliseconds a frame. "not clear" is said where the number shows neither.
+  Stops 6 and 7, a type's set and a button changed in place, have no verdict: reading back a number just written, or a
+  Marine that stopped, is no evidence of what the card shows.
+- *A unit's address* comes from the selection. Before a stop writes to the unit it adds a point of energy there and
+  reads it from the unit, and says "Not tried" if it did not arrive.
+
+What the lifted 1.16.1 game says, by the probe's own test:
+
+- *Weapon effects* (`0x6566F8`, a byte a weapon), a rifle's hit: effect 2 hurts the shooter's own units beside the
+  target (15 to the target, 17 to the enemy beside it, 36 to two SCVs), effect 3 spares them (15 / 17 / 0), 10
+  ensnares and 4 locks down for no damage, 11 plagues, the shooter's own units too. The radii are `0x656888`,
+  `0x6570C8` and `0x657780`.
+- *The damage table:* the game reads `0x515B88 + 4 × (5 × damage type + size)`, so from `0x515B84` a type is 20
+  bytes: its number, then independent, small, medium and large, 256 being all of the damage. Normal on large made 1024
+  turns a Marine's hit on a Dropship from 5 to 20 and leaves a Medic's at 5.
+- *Timed life* (unit `+0x110`, 16 bits): 240 written, gone after 240 frames, and no death is counted.
+- *Spells by an order written into the caster* (`+0x58` the point, `+0x5C` the unit, `+0x4C` the order with its state
+  0): all 16 work with nothing researched, and each takes its usual energy. The spells at a unit need the target's
+  address in `+0x5C`. A Dark Archon takes no order until its birth is over, about 15 frames.
+- *Buttons:* a unit's set is `+0x94`, 16 bits; the sets are at `0x5187E8`, 12 bytes each; a button is 20 bytes. A
+  button of another type whose spell is not researched shows grey, one whose requirement fails is hidden. A
+  Marine told to gather by the button's command ignores it: the order is checked against the unit, not its card.
+  A Marine and a Firebat share the same six button records, so a button changed in place changes for both.
+- *Milliseconds a frame* (`0x5124D8`, seven dwords by speed): written and put back. The lifted game has no clock.
+- *A held key* (stop 9, no power but the question `game-key-held` left open): the game's own table of keys (`0x596A18`)
+  beside `keyHeld()`, frame by frame. What `keyHeld()` adds to a hold is "still held after letting go" less "not held
+  while it was down": 3 less 2, one frame, in the lifted game, where the simulator says two. Remastered's numbers say
+  which of the two follows the other.
+
+`scripts/game-check.mts`, on a copy that goes through all the stops by itself: no access that ends the game, none
+unseen. The 12 ignored ones are `select()` writing the selection (`0x6284B8`), which it always does.
+
+**Open:**
+- *To be played in Remastered.* Most of these addresses are known only from the emulator on the dump. Only play says
+  how the command card looks and when it is drawn again, and whether the pace follows the table.
+- *Met while writing it, not fixed:* `centerLocation(l, x, y)` without a size cost 27 MB of payload in this program (73 KB
+  against 6 KB in one of its own), and with a size next to nothing; each `select()` written out costs about 9 MB in this program
+  (call one function); a text field of a table row picked by a variable is refused (`ROWS[i].name`); `deaths(p, type)` with a
+  type picked in the game can be written and not read ("What to read must be known when the script is built"). The others
+  met there are fixed (the next section).
+
+### Older faults found on the way (2026-12-26)
+
+Found by the reviews of that day's four fixes, in code that was there before; `tests/one-side.test.ts` holds them.
+
+- **A function written in a program that prints did nothing** when called with values known when the script is built
+  (`const say = (s: string) => { print(s); }; say("xyz")`), with no error, in the simulator and the map alike: it was run
+  at build time and its `print()`, which gives back nothing, was not seen as an action let go (`actsInGame`). A function
+  at the top of a file was right (`usesGame`).
+- **`c ? a : b` between texts did both sides' calls** in the map, and so did `&&` and `||` where the second part makes a
+  text or takes one, and a `?:` between numbers whose side takes one: the texts pass made every text a statement needs
+  before it (`hoist`). What a side needs is made under its test now. The simulator was right.
+- **`NAMES[i]` past the end read the list's first text** in the map: a cell past the end is 0, the pool's first text.
+  The empty text is in the pool (and first in it) when the index is not known to be inside.
+- **Refused, now taken:** `if (a && b)` of two units; `if (i % 2)`, a number worked out as a condition; a unit variable in
+  a task of `Promise.race` or `Promise.all`; `start()` of a function that waits, inside an `on.*` handler; a class's text
+  field that starts known and is given a made text by the program; a text kept by a closure in a program that sleeps in
+  a loop (above).
+- **The simulator** kept a unit's most hit points and shields as they were when `stats(t).maxHp` was written.
+- **A very large program** could overflow the compiler's stack where empty triggers are dropped (every trigger spread
+  into one call's arguments); they are put back one at a time.
+- *Open:* a script the own build refuses is only a warning in Problems, and its `test()`s, run in the simulator, still pass.
+
+### What a task is handed is its own (2026-12-26)
+
+`start(life(cs[i]))` in a loop gave every task the last turn's instance, and with the instance pushed into an array as
+well the own build refused it with "a if it does not lower".
+
+- *The wrong value:* an instance is a set of the program's variables, or a row at an index, made again in the same
+  cells at each turn. The task was handed those cells. Now the front end notes what each `start` hands over as itself,
+  and once the program is walked (`checkTasks`) an instance made again has its class kept by reference; what nothing
+  else can see change is copied into the task; a record whose fields change, an array and a variable used after the
+  `start` too are refused at their line.
+- *The refusal:* counting references gave a `start` without a handle a variable that was never declared (`closures.ts`).
+- *Found on the way:* a text made in a task was one block for all of its slots, so three tasks each printed the last
+  one's (silently, in the game only); a text could not be handed to a task by the own build at all; a reference in a
+  task's own variable was not let go of; an array of numbers in an instance kept by reference read 0. All four fixed.
+- *The test harness:* `sim.printed()` in the game showed a line printed three times in one frame as one, so the game
+  and the simulator seemed to disagree. It now counts as many as any one computer showed.
+- *Tested* in the simulator and in the lifted 1.16.1 game (`probes/game-task-arguments.ts`).
+
+**The review's findings (second round, same day).** What the review of the first round found, and how each was taken:
+- *A function in a field* of an instance handed over sent the compiler round in circles until it ran out of stack. The
+  walk over what an instance holds stops at functions and at what it has seen.
+- *What a task reads through a local function* (`const hit = () => c.hp--`, an `async function inner()` started by
+  name) was still the last turn's. The local functions a task reaches are followed now, and bound over the task's own.
+- *A variable the task shares with the code around it* (`left--` in the task, `left` read after) was refused. It is
+  kept as a closure's variable is, one for each time that code runs. A loop's counter in a started arrow is copied.
+- *An awaited number or text inside a template* kept what came before it in one place for all the slots: two tasks in
+  the same expression at once, started a frame apart, printed each other's, in the game only. What crosses a wait is
+  the slot's own now (`acrossWaits` in `ir.ts`), worked out from the finished statements.
+- *A class that cannot be kept by reference* (a grid, a Map or a Set in a field) works as before when the instance is
+  made once; made again for each start, it gets one error at the `start()` that says which field.
+- *An instance written through another type of its fields* (`p: { x: number }`) counted as unchanging.
+- *Older, found on the way:* `start(new Wave(n).run())` copied the constructor's arguments in place of the instance and
+  every task had the last one (first round's); a function of a task's, called more than once, wrote to another
+  slot's variable; a local function handed on by name from a function called twice was the first call's; a class kept by
+  reference with a list of functions called nothing. All fixed.
+- *Tested* in the simulator, on the own build's bytes with the lines each case must print written down, and in the
+  lifted 1.16.1 game (`probes/game-task-functions.ts`).
+
+**The review's findings (third round, same day).** What the review of the second round found:
+- *An instance that holds a shared one* (`new Boss(game, i)`) had the shared one copied into its row, so each task
+  added to a `game` of its own. What is made once is itself; what only the task has is taken apart, field by field;
+  a field that may be shared and changes has its class kept by reference too. `cs.push(new C(shared))`, wrong on main
+  with no task about, is right by the same rule. A *record* made elsewhere cannot go by reference: said at the `start()`.
+- *Whether a field changes* was asked of the program's own file and of writes through the same type. All of the
+  script's files are read now, destructuring and `for…of` targets among them, through any type the object may have.
+- *A variable the task shares with the code around it* could not be handed on by its bare name (`dbl(v)`). It is read.
+- *A `let` nothing assigns* is treated as a `const`.
+- *`total += await f()` read `total` after the wait* in the own build, as on main. What is read before a wait in an
+  expression is kept now: a variable, a cell, the place of a store, a text (`` `${s}${await name()}` ``, `s += …`).
+- *Older, found on the way:* the place of a store is settled before its value, in the simulator as in the game;
+  `s + name()` in the own build read `s` after the call; a text of the *program's* written in a task was one for each
+  slot (the second round's, right on main); a class kept by reference with a text in it was refused by the own build in
+  a program that waits ("a assign it does not lower"), and its texts' blocks were never given back
+  (`game-closures` and `game-references` run in the own build now); a local function called both where it was written
+  and from a kept function used one of the two's variables, or the last turn's.
+- *Tested* in the simulator, on the own build's bytes, with 520 random programs of tasks against JavaScript, and in the
+  lifted 1.16.1 game (`probes/game-task-shared.ts`).
+
+**Fourth round: the place of a store, and a parameter by value.**
+- *The place of a store* was still worked out after the value in the own build for a list that grows, a row's field, a
+  list in a row and bytes, when the value calls or waits and the index is a bare variable (`xs[i] = f()`). It is settled
+  first everywhere now, as in the simulator (`moves` in `emit.ts`, used by `heap.ts`).
+- *A place that does something* (`names[i++] = …`, `cs[i++].v += 6`, `xs[i++]++`) was worked out twice for texts,
+  numbers or nothing, and classes kept by reference; and `xs[f()] += 1` used as a value could read one cell and give
+  another. Once now (`placeIndex`, `placed`).
+- *A local function calling another one twice*, called from a kept one, failed in the build ("read before the body
+  writes it"): the emitter put a function that is one `return` in its call's place although a function inside it reads
+  the parameter by name. The same step gave `k` for `return ++k`, and the changed `q` for `g(q)` with `return f() + k`
+  where `f` changes `q`. It asks for all three now (`named`, `moves`).
+- *A parameter is the value handed over.* The front end gives each one a variable of its own, and `params.ts` takes it
+  away again, once the whole program is walked, where nothing changes the caller's variable while the parameter may be
+  read: what the call runs, and, if it waits, the tasks, branches and program beside it. An ordinary call is built as
+  before.
+- *An instance handed to a function that waits* (`await run(units[0])`, `await units[0].go()`) was not held while it
+  did: given up meanwhile, its row went to the next instance made. It is held for as long as the call lasts.
+- *Tested* against JavaScript in the simulator and on the own build's bytes (the forms of a store times what the value
+  does, and random programs of calls and waits), and in the lifted 1.16.1 game (`probes/game-by-value.ts`).
+
+**Fifth round: a function that runs again inside itself** (a review of the fourth, then random recursive programs against
+JavaScript; all but the first two silently wrong on main too, in the build, the simulator or both).
+- *The cell an update used as a value goes to* (`const left = (hp[i] -= dmg())`, `return memo[k] = …`) was kept for the
+  walk of the whole program, so the same function walked inside its own right side took the outer one's. Kept for one
+  walk of a body now (`enterBody`).
+- *Functions that call each other* lost their parameters in the build: `savesOnly` (`texts.ts`) left them off the stack.
+- *A parameter handed `q`* where the function it stands in changes `q` when it runs again (`q++; show(q)`) read the
+  changed one: `params.ts` leaves out only that function's own variables now, not what else it writes.
+- *A local function called twice in a function that calls itself* uses that one's variables, but a call of it put them
+  back after (what it wrote was lost), and its own call of the outer function did not keep them. Who borrows what is
+  worked out once (`borrowed`, `ir.ts`): a call of the local function leaves them as they are, and one that runs the
+  outer one again keeps them. The same knowledge decides what stands to the left of such a call: `x + up()` reads `x` first.
+- *An argument read from an array of the function's own* (`f(d - 1, xs[0])`) was read after the array had been put
+  aside for the call, and was 0 (`aroundCall`, `heap.ts`).
+- *The rest of a call's arguments* (`...a: number[]`) was filled before the whole statement: `up() * 10 + f(q)` read
+  `q` too early, `while (f(q) > 0)` once. It is filled at the head of the call's body now.
+- *Tested* with 2,200 random recursive programs, and in the lifted game (`probes/game-by-value.ts`).
+
+**With all of the day's branches together,** two more of the same kind, wrong on main too:
+- *A store whose value calls the function it stands in* (`kid[cnt] = build(d - 1)`) worked its place out after the
+  call, in the simulator and the build (`recursion.ts`: the place first now).
+- *A list that grows, written out with calls among its values* (`[id, next(), id]`) read a variable or a cell after the
+  calls to its right, in the build only (`inTurn`, `heap.ts`).
+- *Tested* with 497 more random recursive programs and 65 of texts, none wrong.
+
+**Open:**
+- *Scripts that were accepted can be refused now,* each right before only when every task ended before the next start:
+  a record whose fields change (in any of the script's files, and one given whole again under the task), an array or a
+  text used after the `start` too, or an instance with a grid, a Map, a Set or a changing record made elsewhere, made
+  again for each start. (A kept function that reaches an array or a record of the block around it through a local
+  function called there too is refused when that block runs more than once; it was wrong before.)
+- *A text around a call that comes back* is still refused by the own build, a local function's use of the outer one's
+  text included (`s += "x"; f(d - 1);` in one called twice): it keeps only numbers on the stack.
+- *A made text is a block for each slot,* so a task with texts and the default `max` is a large one: `{ max: 4 }` helps.
+- *The own build still refuses* a `start` inside a task of several slots, and an array declared in one.
+- *A record made for one instance alone* and given to it through a `const` (`const at = { x, y }; bs.push(new Boss(i, at))`)
+  is refused at the `start()`, though nothing else sees it; the message says it is made elsewhere. Was right on main.
+- *`this` handed on in a constructor* (`this.s = new S(this)`) gives S a copy: what is written through it is lost,
+  silently, on main too. `w.s.w = w` after the `new` is right.
+- *A row's array or record is a copy* (`us.push(new U(xs))`, `rows.push({ at: home })`): a later change of the one it was
+  made from is not seen, silently, on main too.
+- *Order, silent and older:* the values of a spread list written out come before the arguments to its left (`f(q, ...[q, nx()])`);
+  an instance made inside a larger expression is made before the whole statement (`mk(3).up().v`).
+- *`??` after a function that gives `string | undefined`,* or after `s[i]?.toUpperCase()`, gives an empty text, not the
+  other one; `const x = c() ? xs.find(…) : …` searches before `c()` is asked; `unshift` and `splice` of a row whose field is
+  `m.get(k)` are refused in words that say nothing.
+- *Not played in Remastered.*
+
+### Two fixes tried and left out (2026-12-26)
+
+Their last reviews still found new silent wrong answers, so neither is here.
+
+- **`CurrentPlayer` as a value, and questions about a name.** `CurrentPlayer` used as a number in a program is still 13
+  (`CurrentPlayer + 1` is 14), whichever player the program runs for, and a question about `name(p)` or `color(p)` worked
+  out when the script is built (`.length`, `=== "x"` in a function) is still answered of the mark that stands for it. Two
+  ways were tried. Running the script's files again for each player gave functions that keep something the wrong turn.
+  Working every build-time call out once and asking the game, or refusing, is the right shape; what was wrong with it
+  was at its edges: a spread of an `any` list in `Math.max`, a `toString()` that keeps something, a name's iterator, and
+  refusals of an innocent call beside a question about a name. Next time: refuse more, and look into less.
+- **Telling a shared record from one made for an instance,** by following where each is made. It took a write through a
+  type with one field more for no change, refused tables that hold a list nobody writes, and took 20 s to compile 40
+  classes. The two items above it was for stay open.
 
 ## Work outside this repository
 
