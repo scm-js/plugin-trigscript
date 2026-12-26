@@ -70,6 +70,7 @@ import { hasTextMark, isAction, isBuilder, isChat, isCondition, isDuration, isGa
 import { cellMax } from "./tables";
 import { markViewWrites, type View } from "./views";
 import { DEFAULT_COLOR, EMPTY_CELL, EMPTY_COLOR, FILLED_CELL, JSX_ELEMENTS, TEXT_COLORS, colorCode } from "./jsx";
+import { settleCopies } from "./params";
 import { CLOSURE_CAP, countReferences, FN_BASE, makePool, type ClosurePool, type PoolMaker } from "./closures";
 import { HANDLE_PARTS, Scope, TEXT_PARTS, THIS, UNIT_PARTS, type Binding, type FnValue, type Place, type RowField, type RowShape, type TypeArgs } from "./scope";
 import { ACTIONS_WITH_MODIFIER, LowerError } from "./lower";
@@ -419,6 +420,8 @@ export class Structured {
   private taskCount = 0;
   /** The views of `ui.lines` in the program: their flags, and what puts each text together. */
   private readonly views: View[] = [];
+  /** The variables of parameters that are handed a variable and never assigned: copies, which `settleCopies` takes away where nothing shows. */
+  private readonly copiedArgs = new Set<string>();
   /** The inline depth at which the next call is a task's (`start(wave(n))`): its parameters are copies of the arguments, never the caller's variables. */
   private copyArgsAt = -1;
   /** That call: one made on the way to it — `start(new Wave(n).run())`, a getter's — is not the task. */
@@ -627,6 +630,9 @@ export class Structured {
       this.c.error(statements[statements.length - 1] ?? this.body.plan.body, err.message);
     }
     this.fillDispatchers(program);
+    // (A parameter that may as well be the caller's variable is: what names it by its id names that one from here on.)
+    const same = settleCopies(program, this.functions, this.copiedArgs, this.views);
+    for (const { ids } of [...this.reached, ...[...this.handedTo.values()].flat()]) for (const [copy, id] of same) if (ids.has(copy)) ids.add(id);
     if (this.pool) {
       for (const p of countReferences(program, this.functions, this.pool, this.poolMaker(), this.freshStores)) this.c.error(this.body.plan.body, p.message);
     }
@@ -2881,10 +2887,11 @@ export class Structured {
     if (of?.kind !== "records" || !ts.isElementAccessExpression(left)) { this.c.error(e.left, "An array of records is assigned record by record: waves[i] = { … }."); return; }
     if (op !== ts.SyntaxKind.EqualsToken || !(ts.isObjectLiteralExpression(literal) || ts.isNewExpression(literal))) { this.c.error(e, `A record of ${of.name} is given whole, ${of.name}[i] = ${of.cls ? `new ${this.className(of.cls)}(…)` : "{ … }"}, or field by field, ${of.name}[i].${[...this.rowShape(of).keys()][0]} = 1.`); return; }
     const shape = this.rowShape(of);
+    const place = this.rowIndex(of, left.argumentExpression);
+    const index = place && this.placeIndex(place, e, literal, true);
     const row = ts.isNewExpression(literal) ? this.newRow(of, literal, shape, of) : this.rowValues(of.name, literal, shape);
-    const index = this.rowIndex(of, left.argumentExpression);
     if (!row || !index) return;
-    const i = this.temp(index, e, row.fill.length > 0 || this.owns(of));
+    const i = this.temp(index, e, (row.fill.length > 0 || this.owns(of)) && !(index.kind === "var" && this.isTemp(index.id)));
     this.releaseRow(of, i, e);
     for (const [key, a] of of.fields) this.emit({ kind: "store", array: a.id, index: i, value: row.cells.get(key)!, at: this.at(e), label: this.label(e) }, e);
     for (const fill of row.fill) if (!fill(of, i)) return;
@@ -4913,16 +4920,38 @@ export class Structured {
     return true;
   }
 
-  /** `hp[i] = v`, `hp[i] += v`: a store into a cell. An index that holds a call is evaluated once for the read and once for the store, as two reads of `i` would be. */
+  /**
+   * The index of a place something goes to, as JavaScript has it: worked out once (`xs[i++] += 2` reads and stores one
+   * cell), and before the value is (`right`), which may change what the index reads. A bare variable is left to the
+   * `store` itself, which settles its own index first; `several`: more than one store goes there, so it is copied.
+   */
+  private placeIndex(index: NumExpr, at: TS.Node, right?: TS.Node, several = false): NumExpr {
+    const calls = (x: unknown): boolean => !!x && typeof x === "object" && (Array.isArray(x) ? x.some(calls) : (x as { kind?: string }).kind === "call" || (x as { kind?: string }).kind === "pop" || Object.values(x).some(calls));
+    const own = index.kind === "const" || (index.kind === "var" && this.isTemp(index.id));
+    return !own && (calls(index) || (right && this.does(right))) ? this.temp(index, at, several) : index;
+  }
+
+  /** `placeIndex`, of what a name is bound to: a field of a row, which may be several cells. */
+  private placed<T extends Binding | undefined>(b: T, at: TS.Node, right?: TS.Node): T {
+    const once = new Map<NumExpr, NumExpr>();
+    const settle = <P extends object>(p: P, several: boolean): P => {
+      if (!("index" in p)) return p;
+      const index = p.index as NumExpr;
+      if (!once.has(index)) once.set(index, this.placeIndex(index, at, right, several));
+      return { ...p, index: once.get(index)! };
+    };
+    if (b?.kind === "textAt") return settle(b, false);
+    if (b?.kind === "unitAt") return { ...b, ptr: settle(b.ptr, true), epd: settle(b.epd, true), uid: settle(b.uid, true) };
+    if (b?.kind === "maybe") return { ...b, value: settle(b.value, true), there: settle(b.there, true) };
+    return b;
+  }
+
+  /** `hp[i] = v`, `hp[i] += v`: a store into a cell. */
   private storeElement(e: TS.BinaryExpression, el: { a: ArrayDecl; index: NumExpr }, op: TS.SyntaxKind) {
     const { ts } = this;
     const { a } = el;
     if (a.values) { this.c.error(e.left, `${a.name} was computed when the script was built and is only read in a program; declare it with let inside the program to write to it.`); return; }
-    // (`xs[n++] = n * 10`: the index before the value, as JavaScript has it — an index with a call or a pop in it is worked out first.)
-    const calls = (x: unknown): boolean => !!x && typeof x === "object" && (Array.isArray(x) ? x.some(calls) : (x as { kind?: string }).kind === "call" || (x as { kind?: string }).kind === "pop" || Object.values(x).some(calls));
-    // (And one read by the index when the value calls: the call may change what the index reads.)
-    const callsIn = (n: TS.Node): boolean => ts.isCallExpression(n) || ts.isNewExpression(n) || !!ts.forEachChild(n, (c) => callsIn(c) || undefined);
-    const index = calls(el.index) || (el.index.kind !== "const" && callsIn(e.right)) ? this.temp(el.index, e.left) : el.index;
+    const index = this.placeIndex(el.index, e.left, e.right);
     const emit = (value: NumExpr | BoolExpr) => this.emit({ kind: "store", array: a.id, index, value, at: this.at(e), label: this.label(e) }, e);
     if (a.kind === "boolean") {
       if (op !== ts.SyntaxKind.EqualsToken) { this.c.error(e, "Booleans take = only."); return; }
@@ -5078,6 +5107,8 @@ export class Structured {
    * Undefined when the expression is neither; null, with a diagnostic, when it is one and cannot compile.
    */
   private elementOf(e: TS.ElementAccessExpression): { a: ArrayDecl; index: NumExpr } | null | undefined {
+    const pin = this.pinned.get(e);
+    if (pin?.kind === "cell") return pin;
     // `grid[y][x]`: straight to the cell of the flat array.
     const row = this.bindingOf(e.expression);
     if (row?.kind === "row") return this.rowCell(row, e.argumentExpression, e);
@@ -6770,11 +6801,12 @@ export class Structured {
     return b.kind === "value" || b.kind === "var" || b.kind === "cell" || b.kind === "unitAt" || b.kind === "textAt" || b.kind === "fn";
   }
 
-  /** What a task keeps of something handed to it, as it is at the start: each value a parameter of its own, set as the task starts. */
-  private asParams(b: Binding, name: string, at: TS.Node, params: Call["params"]): Binding {
+  /** What a task keeps of something handed to it, as it is at the start: each value a parameter of its own, set as the task starts. `read`: a function's parameter it only reads (`settleCopies`). */
+  private asParams(b: Binding, name: string, at: TS.Node, params: Call["params"], read = false): Binding {
     const label = this.label(at);
-    const param = (kind: VarDecl["kind"], init: NumExpr | BoolExpr | UnitExpr | TextExpr, like?: { bits?: 8 | 16; unsigned?: boolean }): Binding => {
-      const decl = this.newVar(name, kind, this.sourceOf(at), { ...(like?.bits ? { bits: like.bits } : {}), ...(like?.unsigned ? { unsigned: true } : {}), ...(kind === "text" ? { text: "made" as const } : {}) });
+    const param = (kind: VarDecl["kind"], init: NumExpr | BoolExpr | UnitExpr | TextExpr, like?: { bits?: 8 | 16; unsigned?: boolean; fixed?: boolean }): Binding => {
+      const decl = this.newVar(name, kind, this.sourceOf(at), { ...(like?.bits ? { bits: like.bits } : {}), ...(like?.unsigned ? { unsigned: true } : {}), ...(like?.fixed ? { fixed: true } : {}), ...(kind === "text" ? { text: "made" as const } : {}) });
+      if (read) this.copiedArgs.add(decl.id);
       params.push({ decl, init, label });
       return { kind: "var", v: decl };
     };
@@ -6783,7 +6815,7 @@ export class Structured {
         const { truth, ...rest } = b;
         return { ...rest, fields: new Map([...b.fields].map(([key, f]) => [key, this.asParams(f, `${name}.${key}`, at, params)])), ...(truth ? { truth: (param("boolean", boolRef(truth)) as { v: VarDecl }).v } : {}) };
       }
-      case "maybe": return { kind: "maybe", value: this.asParams(b.value, name, at, params), there: this.asParams(b.there, `${name} (there)`, at, params) };
+      case "maybe": return { kind: "maybe", value: this.asParams(b.value, name, at, params, read), there: this.asParams(b.there, `${name} (there)`, at, params, read) };
       case "var": return param(b.v.kind, refOf(b.v), b.v);
       case "cell": return param(b.a.kind, { kind: "element", array: b.a.id, index: b.index, at: this.at(at) }, b.a);
       case "unitAt": return param("unit", this.unitAtPlaces(b, at));
@@ -7458,23 +7490,24 @@ export class Structured {
           const squad = this.arrayOf(left.expression);
           if (squad?.kind === "units") {
             if (op !== ts.SyntaxKind.EqualsToken) { this.c.error(e, "A unit takes = only."); return; }
-            const found = this.unitExpr(e.right);
             const at = this.evaluate(left.argumentExpression);
             const index = at ? (() => { const i = this.asInteger(at, left.argumentExpression); return i === null ? null : num(i); })() : this.num(left.argumentExpression);
-            if (!found || !index) return;
+            const i = index && this.temp(this.placeIndex(index, e, e.right, true), e);
+            const found = this.unitExpr(e.right);
+            if (!found || !i) return;
             const unit = this.unitTemp(found, e.right);
-            const i = this.temp(index, e);
             for (const [a, part] of this.unitArrays(squad)) this.emit({ kind: "store", array: a.id, index: i, value: { kind: "unitPart", unit, part, at: this.at(e) }, at: this.at(e), label: this.label(e) }, e);
             return;
           }
         }
         if (this.setterCall(e, op)) return;
-        const field = this.bindingOf(e.left);
+        const field = this.placed(this.bindingOf(e.left), e.left, e.right);
         if (field?.kind === "textAt") {
           // `waves[i].name = …`, `+= …`: the text worked out — from what the cells hold, for `+=` — and stored, the cells' old block going back.
           if (op !== ts.SyntaxKind.EqualsToken && op !== ts.SyntaxKind.PlusEqualsToken) { this.c.error(e, "A text takes = and +=."); return; }
-          const given = op === ts.SyntaxKind.EqualsToken ? this.text(e.right) : (() => { const more = this.textOf(e.right); return more ? this.textFrom([{ kind: "value", text: this.textAtCells(field, e.left) }, ...more], e) : null; })();
-          if (given) this.storeTextAt({ ...field, index: this.temp(field.index, e) }, given, e);
+          const to = { ...field, index: this.temp(field.index, e) };
+          const given = op === ts.SyntaxKind.EqualsToken ? this.text(e.right) : (() => { const more = this.textOf(e.right); return more ? this.textFrom([{ kind: "value", text: this.textAtCells(to, e.left) }, ...more], e) : null; })();
+          if (given) this.storeTextAt(to, given, e);
           return;
         }
         if (field?.kind === "unitAt") {
@@ -7496,7 +7529,7 @@ export class Structured {
           if (from) this.emit({ kind: "assign", target: rowVar.place.id, value: from, at: this.at(e), label: this.label(e) }, e);
           return;
         }
-        if (!target && (() => { const b = this.bindingOf(e.left); return b?.kind === "maybe"; })()) { this.assignMaybe(e, this.bindingOf(e.left) as Extract<Binding, { kind: "maybe" }>, op); return; }
+        if (!target && field?.kind === "maybe") { this.assignMaybe(e, field, op); return; }
         if (!target) {
           const b = this.bindingOf(e.left);
           if (b?.kind === "array") { this.c.error(e.left, `An array is assigned cell by cell: ${b.a.name}[i] = 3.`); return; }
@@ -7559,12 +7592,13 @@ export class Structured {
       if (el) {
         if (el.a.kind !== "number") { this.c.error(e, "++ / -- apply to numbers."); return; }
         if (el.a.values) { this.c.error(e, `${el.a.name} was computed when the script was built and is only read in a program; declare it with let inside the program to write to it.`); return; }
-        const now: NumExpr = { kind: "element", array: el.a.id, index: el.index, at: this.at(e) };
-        this.emit({ kind: "store", array: el.a.id, index: el.index, value: this.mark<NumExpr>({ kind: "binary", op, left: now, right: num(1), at: this.at(e), label: this.label(e) }, e), at: this.at(e), label: this.label(e) }, e);
+        const index = this.placeIndex(el.index, e.operand);
+        const now: NumExpr = { kind: "element", array: el.a.id, index, at: this.at(e) };
+        this.emit({ kind: "store", array: el.a.id, index, value: this.mark<NumExpr>({ kind: "binary", op, left: now, right: num(1), at: this.at(e), label: this.label(e) }, e), at: this.at(e), label: this.label(e) }, e);
         return;
       }
       // `count!++` of a number or nothing (B9): the value moves; whether there is one stays.
-      const maybe = this.bindingOf(e.operand);
+      const maybe = this.placed(this.bindingOf(e.operand), e.operand);
       if (maybe?.kind === "maybe" && (maybe.value.kind === "var" || maybe.value.kind === "cell")) {
         const now = this.valueOf(maybe.value, "number", e) as NumExpr | null;
         if (!now) return;
@@ -10009,7 +10043,9 @@ export class Structured {
     // `v.add(w).scale(2)`: what the call before gives is what this one is called on.
     const before: Stmt[] = [];
     // Through a reference (B9): the row, worked out once.
-    const byRef = !!this.refClasses(this.c.checker.getTypeAtLocation(e.expression));
+    const byRef = this.refClasses(this.c.checker.getTypeAtLocation(e.expression));
+    // (Only asked whether it is one, and no class it may be has such a member: a field, whose object is worked out where it is read or stored — `cs[i++].hp`.)
+    if (byRef && quiet && obj.kind !== ts.SyntaxKind.ThisKeyword && !this.memberGroups(byRef, (m) => pick(m, name)).size) return undefined;
     const self = byRef ? this.objectOf(e.expression) : ts.isCallExpression(obj) ? this.instanceCall(obj, "(made)", before) ?? undefined : this.bindingOf(obj);
     if (self?.kind === "record" && self.ref && self.ref.classes.length > 1) {
       // Which class the row is is the game's: each class's own member, or one for all when they share it.
@@ -11563,10 +11599,18 @@ export class Structured {
       }
       const h = this.evaluate(arg);
       if (this.isTextType(this.c.checker.getTypeAtLocation(p.name)) && !(h && !isGameValue(h.value) && !this.assigns(body, p))) {
-        // A text of the program: the caller's own variable when the function only reads it, else a variable of the parameter's own that starts as a copy.
+        // A text of the program: a variable of the parameter's own that starts as a copy — the caller's own again (`settleCopies`) when the function only reads it and nothing changes that one meanwhile.
         // A function that is called has the parameter for a variable either way, set to a copy at each call.
         const given = this.bindingOf(arg);
-        if (given?.kind === "var" && given.v.kind === "text" && !this.assigns(body, p) && !copies) { scope.bind(p, given); asCalled({ init: { kind: "textVar", id: given.v.id }, label }); return; }
+        if (given?.kind === "var" && given.v.kind === "text" && !this.assigns(body, p) && !copies) {
+          const init: TextExpr = { kind: "textVar", id: given.v.id };
+          const copy = this.newVar(p.name.text, "text", this.sourceOfIn(target, p.name), { text: given.v.text ?? "made" });
+          this.copiedArgs.add(copy.id);
+          out.params.push({ decl: copy, init, label });
+          scope.bind(p, { kind: "var", v: copy });
+          asCalled({ init, label });
+          return;
+        }
         const value = this.text(arg);
         if (!value) { ok = false; return; }
         asCalled({ init: value, label });
@@ -11616,7 +11660,7 @@ export class Structured {
         asCalled({ binding });
         return;
       }
-      // A number or nothing (B9): the caller's own, when the function only reads it; else a copy of both.
+      // A number or nothing (B9): a copy of both.
       const maybeArg = ts.isIdentifier(fresh) || ts.isPropertyAccessExpression(fresh) || ts.isElementAccessExpression(fresh) ? this.bindingOf(fresh) : undefined;
       if (maybeArg?.kind === "maybe") {
         const binding = maybeArg;
@@ -11626,7 +11670,7 @@ export class Structured {
           const copy = this.declareMaybe(p.name.text, kindM, this.c.checker.getTypeAtLocation(p.name), arg, p);
           if (!copy) { ok = false; return; }
           scope.bind(p, copy);
-        } else scope.bind(p, binding);
+        } else scope.bind(p, this.asParams(binding, p.name.text, arg, out.params, true));
         asCalled(`${p.name.text} may be undefined, a value and whether there is one`);
         return;
       }
@@ -11642,9 +11686,9 @@ export class Structured {
       if (variable) {
         const init = variable.kind === "number" ? varRef(variable) : variable.kind === "unit" ? unitRef(variable) : boolRef(variable);
         asCalled({ init, label });
-        // By value, as in TypeScript. A parameter the function never assigns can read the caller's variable directly; one it assigns gets a copy.
-        if (!this.assigns(body, p) && !copies) { scope.bind(p, { kind: "var", v: variable }); return; }
-        const copy = this.newVar(p.name.text, variable.kind, this.sourceOfIn(target, p.name), { ...(variable.bits ? { bits: variable.bits } : {}), ...(variable.unsigned ? { unsigned: true } : {}) });
+        // By value, as in TypeScript: a copy. One the function never assigns is the caller's variable again where nothing changes that one meanwhile (`settleCopies`).
+        const copy = this.newVar(p.name.text, variable.kind, this.sourceOfIn(target, p.name), { ...(variable.bits ? { bits: variable.bits } : {}), ...(variable.unsigned ? { unsigned: true } : {}), ...(variable.fixed ? { fixed: true } : {}) });
+        if (!this.assigns(body, p) && !copies) this.copiedArgs.add(copy.id);
         out.params.push({ decl: copy, init, label });
         scope.bind(p, { kind: "var", v: copy });
         return;
@@ -11764,7 +11808,9 @@ export class Structured {
     const { ts } = this;
     const saved = this.enterBody(target);
     const outerScope = this.scope;
+    const made = this.madeHere;
     this.scope = scope;
+    this.madeHere = new Map();
     this.inlineDepth++;
     const fn: Ctx["fn"] = { kind, ...(instance ? { instance } : {}) };
     try {
@@ -11797,6 +11843,7 @@ export class Structured {
       });
     } finally {
       this.inlineDepth--;
+      this.madeHere = made;
       this.scope = outerScope;
       this.leaveBody(saved);
     }
@@ -12108,7 +12155,16 @@ export class Structured {
     const label = this.label(e);
     const result = this.newVar("(value)", "number", at, { temp: true, ...this.widthOf(this.c.checker.getTypeAtLocation(target)) });
     let ok = true;
+    const right = assigns ? (e as TS.BinaryExpression).right : undefined;
+    const place = this.unwrap(target);
+    let pinned = false;
     const body = this.collect(() => {
+      // (`ids[next++]++`, `hp[i] -= hit()`: the cell it is, once, for what is read, stored and given.)
+      if ((this.does(target) || (right && this.does(right))) && !this.pinned.has(place)) {
+        const b = this.bindingOf(place);
+        const cell = b?.kind === "cell" ? b : !b && ts.isElementAccessExpression(place) ? this.elementOf(place) : undefined;
+        if (cell) { this.pinned.set(place, { kind: "cell", a: cell.a, index: this.placeIndex(cell.index, place, right, true) }); pinned = true; }
+      }
       let before: VarDecl | null = null;
       if (ts.isPostfixUnaryExpression(e)) {
         const old = this.num(target);
@@ -12121,6 +12177,7 @@ export class Structured {
       if (!value) { ok = false; return; }
       this.emit({ kind: "return", value, at, label }, e);
     });
+    if (pinned) this.pinned.delete(place);
     if (!ok) return null;
     return this.mark<NumExpr>({ kind: "call", call: { name: "(update)", at, label, params: [], result: { decl: result, kind: "number" }, body } }, e);
   }

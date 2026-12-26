@@ -17,6 +17,7 @@
  * keeps — it leaves as it was, for the emitter to refuse.
  */
 import { HEAP_CELLS, HEAP_SMALLEST, heapCells, type ArrayDecl, type At, type BoolExpr, type Call, type CompareOp, type FuncDecl, type NumExpr, type Program, type Stmt, type VarDecl } from "../ir";
+import { moves } from "./emit";
 
 /**
  * The numbers a growing array is kept as: where its block is, its length, its room, its block's class — and where its
@@ -297,10 +298,16 @@ export function growingArrays(program: Program, cells = HEAP_CELLS): Program {
     return { params: [v], body: pushed(h, V(v.id)) };
   });
   const setter = (h: Handle): FuncDecl => ownFn(h, "set", () => {
-    // (The value first, then the index: as the simulator works them out, and a call its arguments.)
-    const v = num(`${h.decl.id}@sv`), i = num(`${h.decl.id}@si`);
-    return { params: [v, i], body: stored(h, V(i.id), V(v.id)) };
+    // (The index first, then the value: as JavaScript works them out, and a call its arguments.)
+    const i = num(`${h.decl.id}@si`), v = num(`${h.decl.id}@sv`);
+    return { params: [i, v], body: stored(h, V(i.id), V(v.id)) };
   });
+  /**
+   * Whether working out what is stored may change where it goes (`xs[i] = f()`, where `f` moves `i`, or waits while
+   * another task does). Such a store is a call of the array's `setter`, whose arguments are each kept in turn.
+   */
+  const written = new Map((program.functions ?? []).map((f) => [f.id, f]));
+  const moving = (s: Extract<Stmt, { kind: "store" }>): boolean => moves(s.index, s.value, written);
   /** `xs.pop()` as a value: the last cell, the array a cell shorter; 0 when it is empty. */
   const poppers = new Map<string, FuncDecl>();
   const popper = (h: Handle): FuncDecl => {
@@ -385,6 +392,10 @@ export function growingArrays(program: Program, cells = HEAP_CELLS): Program {
       { kind: "return", value: V(out), at: here, label: "" } as Stmt,
     ] };
   });
+  const rowSetter = (h: Handle): FuncDecl => ownFn(h, "rowSet", () => {
+    const i = num(`${h.decl.id}@si`), v = num(`${h.decl.id}@sv`);
+    return { params: [i, v], body: [...load(h), ...stored({ ...h, through: undefined }, V(i.id), V(v.id)), ...putBack(h, true)] };
+  });
   /**
    * A statement on a row: what it is worked out from first (it may change the row itself), then the row's numbers taken,
    * the statement done as to an array that grows alone, and the numbers put back.
@@ -407,6 +418,7 @@ export function growingArrays(program: Program, cells = HEAP_CELLS): Program {
           return [...pre, ...load(h), when(cmp("<", n, V(h.n)), [set(h.n, n), ...putBack(h, false)])];
         }
         case "store": {
+          if (moving(s)) return [callStmt(rowSetter(h), [rewriteNum(s.index), kept(h, s.value)])];
           const v = hold(s.value)!;
           const i = once(rewriteNum(s.index), pre);
           const j = i.kind === "const" || i.kind === "var" ? i : V(fresh("i"));
@@ -508,15 +520,14 @@ export function growingArrays(program: Program, cells = HEAP_CELLS): Program {
           return [...pre, when(cmp("<", n, V(h.n)), [set(h.n, n), set(h.e, bin("+", V(h.p), n))])];
         }
         case "store": {
-          // The value, then the index, as the simulator works them out; at the length it is a push. (At a loop's index,
-          // inside the array or tested on the way in: `loops`.)
+          // At the length it is a push. (At a loop's index, inside the array or tested on the way in: `loops`.)
           const sure = s.index.kind === "var" ? inside(h, s.index.id) : undefined;
           if (sure === "inside") return [store(cellAt(h, (s.index as { id: string }).id), kept(h, s.value))];
           if (sure) {
             const v = once(kept(h, s.value), pre);
             return [...pre, when({ kind: "var", id: sure } as BoolExpr, [store(cellAt(h, (s.index as { id: string }).id), again(v))], stored(h, s.index, v))];
           }
-          if (!hot || cold) return [callStmt(setter(h), [kept(h, s.value), rewriteNum(s.index)])];
+          if (!hot || cold || moving(s)) return [callStmt(setter(h), [rewriteNum(s.index), kept(h, s.value)])];
           const v = once(kept(h, s.value), pre);
           const i = rewriteNum(s.index);
           const j = i.kind === "const" || i.kind === "var" ? i : V(fresh("i"));

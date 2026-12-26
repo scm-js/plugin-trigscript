@@ -24,8 +24,8 @@ Everything TypeScript-specific is gone by the time a program reaches the IR:
 - Records (`let p = { lives: 3, alive: true }`) are a variable per field, named
   `p.lives`, `p.alive`.
 - A function used once is inlined at its call as a `call` node holding the body, with
-  parameter copies where the function assigns a parameter, and a result variable when
-  it returns something. `return` inside the body writes the result and leaves. A function
+  parameter copies where the function assigns a parameter or the caller's variable may change
+  under it, and a result variable when it returns something. `return` inside the body writes the result and leaves. A function
   used more than once is, when it can be, one of `Program.functions`, and its `call` nodes
   name it (`fn`) in place of carrying a body — see *Functions that are called*.
 - `for` loops whose start, bound and step are known, and `for…of` over a known list,
@@ -346,9 +346,11 @@ A `Call`:
 Call { name?, at, label, params: { decl, init, label }[], result?: { decl, kind }, body: Stmt[] }
 ```
 
-`params` are the parameters bound by copy (the function assigns them), each a variable
-initialised from the argument; a parameter the function only reads is the caller's own
-variable, already substituted in the body. `result` is the variable `return` writes.
+`params` are the parameters bound by copy (the function assigns them, or something changes the
+caller's variable while they may still be read: the call itself, or what runs while it waits), each a
+variable initialised from the argument; any other parameter is the caller's own variable, already
+substituted in the body. A call that waits and is handed a reference has its parameters as `declare`
+statements at the head of its body instead. `result` is the variable `return` writes.
 
 ### Functions that are called
 
