@@ -13,13 +13,15 @@
  * - **Such a call says what to keep** (`Call.saves`): every variable of the function it is in but the call's own
  *   result and the made texts of an inlined call that no such call is in (they are done with where that call ends),
  *   and the handle of every array declared in it. A backend puts those on the stack before the call and takes
- *   them back after, with where the function returns to.
+ *   them back after, with where the function returns to. A local function that is called uses the variables of the
+ *   function it is written in as they are (`borrowed`): a call of it leaves those alone, and a call it makes that
+ *   starts that function again keeps them.
  * - **An array declared in a recursive function is one that grows**, whatever it was: its cells are a block of the heap
  *   reached through a handle, so a run of the function has its own by keeping four cells, not the whole array.
  *
  * A function off every cycle is left exactly as it was, and so is the program's body: only what recurses pays.
  */
-import { STACK_DEPTH, UNIT_FLAGS, declarations, eachCall, isTextExpr, mapText, mapTextOperands, mapTextParts, textHasId, type TextExpr, type TextMap, type At, type BoolExpr, type Call, type FuncDecl, type NumExpr, type Program, type Stmt, type UnitExpr, type VarDecl } from "./ir";
+import { STACK_DEPTH, UNIT_FLAGS, declarations, eachCall, borrowed, isTextExpr, mapText, mapTextOperands, mapTextParts, textHasId, type TextExpr, type TextMap, type At, type BoolExpr, type Call, type FuncDecl, type NumExpr, type Program, type Stmt, type UnitExpr, type VarDecl } from "./ir";
 import type { ProgramDiagnostic } from "./check";
 
 type Kind = "number" | "boolean" | "unit";
@@ -47,11 +49,13 @@ const ACTS: ReadonlySet<string> = new Set(["action", "unitWrite", "unitDo", "tab
 const LOOKS: ReadonlySet<string> = new Set(["read", "tableRead", "cond", "edge", "unitField", "unitAlive", "unitFlag", "unitDistance", "unitOrderTarget", "unitMoveTarget", "pick", "running", "built"]);
 const ARRAY_WRITES: ReadonlySet<string> = new Set(["store", "push", "pop", "setLength", "declareArray"]);
 const THE_GAME = "(the game)";
-const NONE: Map<string, FuncDecl> = new Map();
 
-/** What a piece of IR reads and writes, by id, the functions it calls followed: their own variables aside, which each run has anew. */
-function touches(root: unknown, functions: Map<string, FuncDecl>): { reads: Set<string>; writes: Set<string> } {
-  const reads = new Set<string>(), writes = new Set<string>(), followed = new Set<string>();
+/** What a piece of IR reads and writes, by id. */
+interface Touches { reads: Set<string>; writes: Set<string> }
+
+/** What a piece of IR reads and writes, what the functions it calls do (`effects`) with it. */
+function touches(root: unknown, effects: Map<string, Touches>): Touches {
+  const reads = new Set<string>(), writes = new Set<string>();
   const walk = (n: unknown): void => {
     if (Array.isArray(n)) { n.forEach(walk); return; }
     if (!n || typeof n !== "object") return;
@@ -63,16 +67,27 @@ function touches(root: unknown, functions: Map<string, FuncDecl>): { reads: Set<
     if (kind === "storeText") writes.add(o.addr as string);
     if (ACTS.has(kind)) writes.add(THE_GAME);
     if (LOOKS.has(kind)) reads.add(THE_GAME);
-    const f = (kind === "call" || kind === "textCall") && o.call ? functions.get((o.call as Call).fn ?? "") : undefined;
-    if (f && !followed.has(f.id)) { followed.add(f.id); walk(f.body); }
+    const f = (kind === "call" || kind === "textCall") && o.call ? effects.get((o.call as Call).fn ?? "") : undefined;
+    f?.reads.forEach((id) => reads.add(id));
+    f?.writes.forEach((id) => writes.add(id));
     for (const v of Object.values(o)) if (v && typeof v === "object") walk(v);
   };
   walk(root);
-  for (const id of followed) {
-    const f = functions.get(id)!;
-    for (const d of [...f.params, ...(f.result ? [f.result.decl] : []), ...declarations(f.body)]) { reads.delete(d.id); writes.delete(d.id); }
-  }
   return { reads, writes };
+}
+
+/** What a call of each function reads and writes: its own variables aside, which each run has anew. */
+function effectsOf(functions: FuncDecl[]): Map<string, Touches> {
+  const out = new Map<string, Touches>(functions.map((f) => [f.id, { reads: new Set(), writes: new Set() }]));
+  for (let more = true; more;) {
+    more = false;
+    for (const f of functions) {
+      const t = touches(f.body, out), was = out.get(f.id)!;
+      for (const d of [...f.params, ...(f.result ? [f.result.decl] : []), ...declarations(f.body)]) { t.reads.delete(d.id); t.writes.delete(d.id); }
+      if (t.reads.size !== was.reads.size || t.writes.size !== was.writes.size) { out.set(f.id, t); more = true; }
+    }
+  }
+  return out;
 }
 
 /** The cells of one frame: what the call keeps, and where its function returns to. */
@@ -165,10 +180,24 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
   if (!component.size) return [];
   const errors: ProgramDiagnostic[] = [];
   const arrays = new Map(program.arrays.map((a) => [a.id, a]));
-  const byId = new Map(functions.map((f) => [f.id, f]));
   const kinds = new Map([program.body, ...functions.map((f) => f.body)].flatMap(declarations).concat(functions.flatMap((f) => f.params)).map((d) => [d.id, d.text]));
   const keptAs = (id: string) => kinds.get(id);
+  const lent = borrowed(functions, program.arrays), effects = effectsOf(functions);
   let nextId = 0;
+
+  // An array declared in a function that calls itself is each run's own: a block of the heap, so that a frame keeps its handle.
+  const local = new Map<string, Set<string>>(functions.map((f) => [f.id, new Set()]));
+  const handles = (root: unknown, into: Set<string>): void => {
+    if (Array.isArray(root)) { root.forEach((x) => handles(x, into)); return; }
+    if (!root || typeof root !== "object") return;
+    const o = root as Record<string, unknown>;
+    const a = o.kind === "declareArray" ? arrays.get(o.array as string) : undefined;
+    // A window or an array reached through another's cells has no handle of its own for a frame to keep.
+    if (a && !a.values && !a.slice && !a.through) { a.dynamic = true; into.add(a.id); }
+    for (const v of Object.values(o)) if (v && typeof v === "object") handles(v, into);
+  };
+  for (const f of functions) if (component.has(f.id)) handles(f.body, local.get(f.id)!);
+  const isLocal = new Set([...local.values()].flatMap((x) => [...x]));
 
   for (const f of functions) {
     const mine = component.get(f.id);
@@ -191,7 +220,7 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
     interface Where { at: At; label: string }
 
     /** Whether an operand, already rewritten, reads the same after a call as before it, `later` what else is worked out in between: `n++` beside the call moves a variable of the function's own. */
-    const steady = (e: Expr, later: unknown): boolean => e.kind === "const" || e.kind === "unitNull" || ((e.kind === "var" || e.kind === "unitVar") && own.has(e.id) && !touches(later, NONE).writes.has(e.id));
+    const steady = (e: Expr, later: unknown): boolean => e.kind === "const" || e.kind === "unitNull" || ((e.kind === "var" || e.kind === "unitVar") && own.has(e.id) && !touches(later, effects).writes.has(e.id));
 
     /** Operands in the order JavaScript evaluates them: each rewritten, and kept in a variable when a later one holds a call that may come back. */
     const operands = <E extends Expr | TextExpr = Expr>(items: { e: E; kind: Kind | "text" }[], pre: Stmt[], w: Where): E[] => {
@@ -239,11 +268,11 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
       };
       switch (t.kind) {
         case "text": case "built": return t;
-        case "textVar": return touches(later, own.has(t.id) ? NONE : byId).writes.has(t.id) ? made() : t;
-        case "textAt": if (touches(later, byId).writes.has(t.addr)) return made(); break;
+        case "textVar": return touches(later, effects).writes.has(t.id) ? made() : t;
+        case "textAt": if (touches(later, effects).writes.has(t.addr)) return made(); break;
         case "textTernary": return sidesOf(t, (x, into) => settledText(x, later, into, w), pre, w);
         case "textCall": {
-          const mine = touches(t, byId), theirs = touches(later, byId), inside = new Set([...t.call.params.map((p) => p.decl), ...(t.call.result ? [t.call.result.decl] : []), ...declarations(t.call.body)].map((d) => d.id));
+          const mine = touches(t, effects), theirs = touches(later, effects), inside = new Set([...t.call.params.map((p) => p.decl), ...(t.call.result ? [t.call.result.decl] : []), ...declarations(t.call.body)].map((d) => d.id));
           const clash = (a: Set<string>, b: Set<string>) => [...a].some((id) => b.has(id) && !inside.has(id) && !own.has(id));
           return clash(mine.writes, theirs.writes) || clash(mine.writes, theirs.reads) || clash(mine.reads, theirs.writes) ? made() : t;
         }
@@ -510,24 +539,9 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
     };
     if (never(f.body)) errors.push({ at: f.at, message: `${f.name} calls itself on every path through it, so no call of it ever returns: the stack would run out the first time it is called. Give it a way out — an if that returns (or throws) before the call.` });
 
-    // An array declared in the function is each run's own: a block of the heap, so that a frame keeps its handle.
-    const local: string[] = [];
-    const seen = new Set<string>();
-    const find = (root: unknown) => {
-      if (Array.isArray(root)) { root.forEach(find); return; }
-      if (!root || typeof root !== "object") return;
-      const o = root as Record<string, unknown>;
-      if (o.kind === "declareArray" && typeof o.array === "string" && !seen.has(o.array)) {
-        seen.add(o.array);
-        const a = arrays.get(o.array);
-        // A window or an array reached through another's cells has no handle of its own for a frame to keep.
-        if (a && !a.values && !a.slice && !a.through) { a.dynamic = true; local.push(a.id); }
-      }
-      for (const v of Object.values(o)) if (v && typeof v === "object") find(v);
-    };
-    find(f.body);
-
-    // What each call that may come back keeps: everything of the function's but what the call itself is about to write.
+    // What each call that may come back keeps: everything of the function's but what the call itself is about to write
+    // — and what the function borrows of the one it is written in, for a call that runs that one again; but nothing the
+    // called function borrows itself, which is this very run's.
     // A made text an inlined call keeps to itself is done with where that call ends: no other call finds it in use.
     const times = (root: unknown, count = new Map<string, number>()): Map<string, number> => {
       if (typeof root === "string") count.set(root, (count.get(root) ?? 0) + 1);
@@ -543,11 +557,13 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
       const within = texts.length ? times(c) : undefined;
       for (const d of texts) if (within!.get(d.id) === everywhere.get(d.id)) passing.add(d.id);
     });
-    const all = [...f.params, ...declarations(f.body)].filter((d) => !passing.has(d.id));
+    const takes = [...lent.get(f.id)!];
+    const all = [...[...f.params, ...declarations(f.body)].filter((d) => !passing.has(d.id)).map((d) => d.id), ...takes.filter((id) => !arrays.has(id))];
+    const held = [...local.get(f.id)!, ...takes.filter((id) => isLocal.has(id))];
     eachCall(f.body, (c) => {
       if (!c.fn || component.get(c.fn) !== mine) return;
-      const result = c.result?.decl.id;
-      c.saves = { vars: all.filter((d) => d.id !== result).map((d) => d.id), arrays: local, within: f.name };
+      const result = c.result?.decl.id, theirs = lent.get(c.fn)!;
+      c.saves = { vars: all.filter((id) => id !== result && !theirs.has(id)), arrays: held.filter((id) => !theirs.has(id)), within: f.name };
     });
   }
 

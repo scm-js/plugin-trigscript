@@ -7410,6 +7410,24 @@ well the own build refused it with "a if it does not lower".
 - *Tested* against JavaScript in the simulator and on the own build's bytes (the forms of a store times what the value
   does, and random programs of calls and waits), and in the lifted 1.16.1 game (`probes/game-by-value.ts`).
 
+**Fifth round: a function that runs again inside itself** (a review of the fourth, then random recursive programs against
+JavaScript; all but the first two silently wrong on main too, in the build, the simulator or both).
+- *The cell an update used as a value goes to* (`const left = (hp[i] -= dmg())`, `return memo[k] = …`) was kept for the
+  walk of the whole program, so the same function walked inside its own right side took the outer one's. Kept for one
+  walk of a body now (`enterBody`).
+- *Functions that call each other* lost their parameters in the build: `savesOnly` (`texts.ts`) left them off the stack.
+- *A parameter handed `q`* where the function it stands in changes `q` when it runs again (`q++; show(q)`) read the
+  changed one: `params.ts` leaves out only that function's own variables now, not what else it writes.
+- *A local function called twice in a function that calls itself* uses that one's variables, but a call of it put them
+  back after (what it wrote was lost), and its own call of the outer function did not keep them. Who borrows what is
+  worked out once (`borrowed`, `ir.ts`): a call of the local function leaves them as they are, and one that runs the
+  outer one again keeps them. The same knowledge decides what stands to the left of such a call: `x + up()` reads `x` first.
+- *An argument read from an array of the function's own* (`f(d - 1, xs[0])`) was read after the array had been put
+  aside for the call, and was 0 (`aroundCall`, `heap.ts`).
+- *The rest of a call's arguments* (`...a: number[]`) was filled before the whole statement: `up() * 10 + f(q)` read
+  `q` too early, `while (f(q) > 0)` once. It is filled at the head of the call's body now.
+- *Tested* with 2,200 random recursive programs, and in the lifted game (`probes/game-by-value.ts`).
+
 **Open:**
 - *A choice between two texts runs the calls on both of its sides:* with `` const s = k === 0 ? await mk(k) : `zz${k}` ``
   the own build runs `mk`, and waits for it, whatever `k` is; the simulator runs only the side chosen. The text that
@@ -7420,6 +7438,8 @@ well the own build refused it with "a if it does not lower".
   text used after the `start` too, or an instance with a grid, a Map, a Set or a changing record made elsewhere, made
   again for each start. (A kept function that reaches an array or a record of the block around it through a local
   function called there too is refused when that block runs more than once; it was wrong before.)
+- *A text around a call that comes back* is still refused by the own build, a local function's use of the outer one's
+  text included (`s += "x"; f(d - 1);` in one called twice): it keeps only numbers on the stack.
 - *A made text is a block for each slot,* so a task with texts and the default `max` is a large one: `{ max: 4 }` helps.
 - *The own build still refuses* a `start` inside a task of several slots, and an array declared in one.
 - *Not played in Remastered.*

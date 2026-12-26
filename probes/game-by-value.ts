@@ -1,7 +1,7 @@
 // The order things happen in, and what a parameter is, as JavaScript has them (docs/v4-plan.md, "What a task is handed
 // is its own", fourth round): which cell a value goes to before the value is worked out, whatever the value does; a
-// place worked out once; a parameter the value that was handed over, whatever becomes of the variable meanwhile. Run in
-// the lifted game as well as in the simulator; the two have to agree frame for frame.
+// place worked out once; a parameter the value that was handed over, whatever becomes of the variable meanwhile; and what
+// each run of a function that calls itself has of its own. Run in the lifted game as well as in the simulator; the two have to agree frame for frame.
 //   npx tsx scripts/test-game.mts probes/game-by-value.ts <base map>
 // (The programs begin one after another: the game shows eleven lines at once, and of a frame that prints more the first are lost.)
 import { test, expect, program, print, sleep, start, frames, nextFrame, type Sim } from "trigscript";
@@ -72,6 +72,58 @@ program(async () => {
   async function swap(from: number) { await nextFrame(); cs.length = 0; await nextFrame(); fill(from); } fill(5);
   start(swap(20)); await f(cs[0]); start(swap(30)); await cs[1].run(); print(`9:${cs[0].v}`);
 });
+// A place kept for an update used as a value, the function walked again inside it.
+program(async () => {
+  await sleep(frames(110));
+  const hp = [100, 80, 60]; let n = 1; function hit(i: number, dmg: () => number): number { const left = (hp[i] -= dmg()); print(`10:hp${i} ${left}`); return left; }
+  hit(0, () => { const l = hit(n, () => 10); return l > 50 ? 7 : 1; }); print(`10:${hp.join()}`);
+  class N { v = 1; sum = 0; l: N | null = null; constructor(v: number) { this.v = v; } total(): number { return (this.sum = this.v + (this.l ? this.l.total() : 0)); } }
+  let m = 4; let h: N | null = null; for (let i = 0; i < m; i++) { const x = new N(i + 1); x.l = h; h = x; }
+  print(`10:${h!.total()} ${h!.sum} ${h!.l!.sum}`);
+});
+// An update used as a value in a function that calls itself.
+program(async () => {
+  await sleep(frames(122));
+  const memo = [0, 1, 0, 0, 0, 0, 0, 0, 0, 0]; let n = 9; function fib(k: number): number { if (k < 2) return k; if (memo[k] > 0) return memo[k]; return memo[k] = fib(k - 1) + fib(k - 2); }
+  print(`11:${fib(n)} ${memo.join()}`);
+});
+// A parameter handed a variable that the function it stands in changes when it runs again.
+program(async () => {
+  await sleep(frames(134));
+  let q = 5; let n = 2; let m: number | null = 3; function walk(d: number) { q++; const show = (k: number) => { if (d > 0) walk(d - 1); print(`12:k${k} q${q}`); }; show(q); }
+  walk(n); function w(d: number) { m = d === 1 ? null : d; const sh = (k: number | null) => { if (d > 0) w(d - 1); print(`12:${k ?? -1} ${m ?? -1}`); }; sh(m); }
+  w(n);
+});
+// Functions that call each other keep their parameters.
+program(async () => {
+  await sleep(frames(146));
+  let n = 2; let t = 0; function step(d: number) { if (d > 0) f(d - 1); } function f(d: number) { step(d); step(d); print(`13:${d}`); }
+  f(n); function a(d: number, w: number) { if (d <= 0) return; b(d - 1, w + 1); b(d - 2, w + 2); t += d * w; }
+  function b(d: number, w: number) { if (d <= 0) return; a(d - 1, w * 2); a(d - 2, w); t += d + w; }
+  a(n + 2, 1); print(`13:${t}`);
+});
+// A local function called twice in a function that calls itself, over that one's variables.
+program(async () => {
+  await sleep(frames(158));
+  let n = 2; function f(d: number) { let x = d; const step = () => { x += 10; if (d > 0) f(d - 1); }; step(); step(); print(`14:${d} ${x}`); }
+  f(n); function g(d: number): number { let x = d * 10; const up = () => { x += 1; if (d > 0) g(d - 1); return x; }; return x + up() + x * 10 + up() * 100; }
+  print(`14:${g(n)}`); function l(d: number): number { const xs: number[] = []; const add = (k: number) => { xs.push(k); if (d > 0) xs.push(l(d - 1)); xs.push(k + 1); }; add(d); add(d * 2); let t = 0; for (const x of xs) t = t * 2 + x; return t % 100; }
+  print(`14:${l(n)}`);
+});
+// An argument read from a list of the function's own, which it hands to itself.
+program(async () => {
+  await sleep(frames(170));
+  let n = 3; function f(d: number, a: number): number { const xs: number[] = [a, a + 1, a + 2]; if (d === 0) return a; return f(d - 1, xs.pop()!) + f(d - 1, xs[0]) + xs.length; }
+  print(`15:${f(n, 1)}`); function g(d: number, a: number): number { const r: number[][] = [[a, 2], [d]]; if (d === 0) return a; return g(d - 1, r[0][1]) + r[0][0]; }
+  print(`15:${g(n, 1)}`);
+});
+// The rest of a call's arguments, worked out where the call is.
+program(async () => {
+  await sleep(frames(182));
+  let q = 4; const up = () => { q++; return 1; }; function f(...a: number[]) { q++; return a[0]; }
+  print(`16:${up() * 10 + f(q)} ${f(q) * 10 + f(q)}`); q = 3; let t = 0; const left = (...a: number[]) => a[0] + a[1];
+  while (left(q, -1) > 0) { q--; t++; } print(`16:${t} ${q}`);
+});
 
 test("the index of a store before a call that moves it: a list that grows, a row's field, a list in a row, bytes", (sim) => {
   sim.frames(22);
@@ -108,4 +160,32 @@ test("a parameter of a task's function, the program changing what it was handed"
 test("an instance handed over, or whose method runs, given up meanwhile", (sim) => {
   sim.frames(118);
   expect(said(sim, "9")).toBe("5|21|30");
+});
+test("a place kept for an update used as a value, the function walked again inside it", (sim) => {
+  sim.frames(130);
+  expect(said(sim, "10")).toBe("hp1 70|hp0 93|93,70,60|10 10 6");
+});
+test("an update used as a value in a function that calls itself", (sim) => {
+  sim.frames(142);
+  expect(said(sim, "11")).toBe("34 0,1,1,2,3,5,8,13,21,34");
+});
+test("a parameter handed a variable that the function it stands in changes when it runs again", (sim) => {
+  sim.frames(154);
+  expect(said(sim, "12")).toBe("k8 q8|k7 q8|k6 q8|0 0|-1 0|2 0");
+});
+test("functions that call each other keep their parameters", (sim) => {
+  sim.frames(166);
+  expect(said(sim, "13")).toBe("0|0|1|0|0|1|2|36");
+});
+test("a local function called twice in a function that calls itself, over that one's variables", (sim) => {
+  sim.frames(178);
+  expect(said(sim, "14")).toBe("0 20|0 20|1 21|0 20|0 20|1 21|2 22|2451|91");
+});
+test("an argument read from a list of the function's own, which it hands to itself", (sim) => {
+  sim.frames(190);
+  expect(said(sim, "15")).toBe("46|7");
+});
+test("the rest of a call's arguments, worked out where the call is", (sim) => {
+  sim.frames(202);
+  expect(said(sim, "16")).toBe("15 67|2 1");
 });

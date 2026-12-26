@@ -99,6 +99,9 @@ export interface Body {
   name?: string;
 }
 
+/** The body being walked and what its expressions were bound to so far: what `enterBody` puts aside for `leaveBody`. */
+interface Walked { body: Body; pinned: Map<TS.Node, Binding>; madeHere: Map<TS.Node, Binding | null> }
+
 export function newBody(plan: ProgramPlan, sf: TS.SourceFile, values: HoistedThunks, name?: string): Body {
   return { plan, sf, values, memo: new Map(), constMemo: new Map(), ...(name ? { name } : {}) };
 }
@@ -11512,7 +11515,9 @@ export class Structured {
         }
         const rest = this.newArray(p.name.text, k, values.length, this.sourceOfIn(target, p.name), k === "number" && element ? this.widthOf(element) : {});
         if (values.length === 0) rest.dynamic = true;
-        this.emit({ kind: "declareArray", array: rest.id, init: values, at: this.at(call), label: this.label(call) }, call);
+        // Filled where the call is, as its other arguments are worked out: what stands to its left in the same expression goes first. A task's, as it starts.
+        const fill = () => this.emit({ kind: "declareArray", array: rest.id, init: values, at: out.at, label: out.label }, call);
+        if (copies) fill(); else patterns.push(fill);
         if (copies) handing.push({ ids: new Set([rest.id]), name: `...${p.name.text}`, what: "array", node: call });
         scope.bind(p, { kind: "array", a: rest });
         asCalled(`${p.name.text} is the rest of a call's arguments, as many as that call has`);
@@ -11808,9 +11813,7 @@ export class Structured {
     const { ts } = this;
     const saved = this.enterBody(target);
     const outerScope = this.scope;
-    const made = this.madeHere;
     this.scope = scope;
-    this.madeHere = new Map();
     this.inlineDepth++;
     const fn: Ctx["fn"] = { kind, ...(instance ? { instance } : {}) };
     try {
@@ -11843,7 +11846,6 @@ export class Structured {
       });
     } finally {
       this.inlineDepth--;
-      this.madeHere = made;
       this.scope = outerScope;
       this.leaveBody(saved);
     }
@@ -12055,15 +12057,21 @@ export class Structured {
     for (let i = this.arrays.length - 1; i >= 0; i--) if (!used.has(this.arrays[i].id)) this.arrays.splice(i, 1);
   }
 
-  /** Walk another body (a game function's) until `leaveBody`: its plan, file and thunks. */
-  private enterBody(target: Body): Body {
-    const saved = this.body;
+  /**
+   * Walk another body (a game function's) until `leaveBody`: its plan, file and thunks. What its expressions were bound
+   * to is the walk's own: the same body may be walked again inside itself (`hp[i] -= dmg()`, `dmg` calling the function
+   * this is in), each time with cells and instances of its own.
+   */
+  private enterBody(target: Body): Walked {
+    const saved = { body: this.body, pinned: this.pinned, madeHere: this.madeHere };
     this.body = target;
+    this.pinned = new Map();
+    this.madeHere = new Map();
     return saved;
   }
 
-  private leaveBody(saved: Body) {
-    this.body = saved;
+  private leaveBody(saved: Walked) {
+    ({ body: this.body, pinned: this.pinned, madeHere: this.madeHere } = saved);
   }
 
   private sourceOfIn(target: Body, node: TS.Node): { file: string; line: number; column: number } {

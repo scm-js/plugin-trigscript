@@ -792,6 +792,51 @@ export function eachCall(root: unknown, visit: (c: Call) => void): void {
   for (const v of Object.values(o)) if (v && typeof v === "object") eachCall(v, visit);
 }
 
+/**
+ * What each function uses of others' variables (their arrays too), itself or in what it calls: a local function called
+ * from more than one place is one of `functions`, and reaches by name the variables of the function it is written in —
+ * those of the run that called it. So a call that hands such a run on leaves them as they are, and one that starts that
+ * other function anew keeps them (`Call.saves`).
+ */
+export function borrowed(functions: readonly FuncDecl[], arrays: readonly ArrayDecl[] = []): Map<string, Set<string>> {
+  const owner = new Map<string, string>(), under = new Map(arrays.map((a) => [a.id, [a.slice?.of, a.through?.ptr, a.through?.len, a.through?.room, a.through?.k].filter((x) => x !== undefined)]));
+  const eachArray = (x: unknown, found: (id: string) => void): void => {
+    if (!x || typeof x !== "object") return;
+    const o = x as { kind?: string; array?: string };
+    if (o.kind === "declareArray") found(o.array!);
+    for (const v of Object.values(x)) eachArray(v, found);
+  };
+  for (const f of functions) {
+    for (const d of [...f.params, ...(f.result ? [f.result.decl] : []), ...declarations(f.body)]) owner.set(d.id, f.id);
+    eachArray(f.body, (id) => owner.set(id, f.id));
+  }
+  const out = new Map<string, Set<string>>(), calls = new Map<string, Set<string>>();
+  for (const f of functions) {
+    const uses = new Set<string>(), to = new Set<string>();
+    const name = (id: string): void => { const of = owner.get(id); if (of !== undefined && of !== f.id) uses.add(id); under.get(id)?.forEach(name); };
+    // (The parameters a call sets and what another call keeps are named there too, and are not used.)
+    const walk = (x: unknown): void => {
+      if (typeof x === "string") name(x);
+      else if (Array.isArray(x)) x.forEach(walk);
+      else if (x && typeof x === "object") {
+        const c = x as Partial<Call>;
+        if (typeof c.fn === "string" && Array.isArray(c.params)) { to.add(c.fn); walk(c.params.map((p) => p.init)); if (c.result) walk(c.result.decl.id); }
+        else Object.values(x).forEach(walk);
+      }
+    };
+    walk(f.body);
+    out.set(f.id, uses);
+    calls.set(f.id, to);
+  }
+  for (let more = true; more;) {
+    more = false;
+    for (const f of functions) for (const to of calls.get(f.id)!) for (const id of out.get(to) ?? []) {
+      if (owner.get(id) !== f.id && !out.get(f.id)!.has(id)) { out.get(f.id)!.add(id); more = true; }
+    }
+  }
+  return out;
+}
+
 /** Every `start` of a piece of IR, in the order of their numbers: outer ones before the ones in their bodies. */
 export function eachStart(root: unknown, visit: (s: Extract<Stmt, { kind: "start" }>) => void): void {
   if (Array.isArray(root)) { for (const x of root) eachStart(x, visit); return; }

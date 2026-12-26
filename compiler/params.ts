@@ -5,7 +5,7 @@
  * parameter may be read: nothing the call runs writes it (its body, the arguments after it, the functions it calls),
  * and, when the call waits, nothing that runs meanwhile does (a task, the program beside a task, another branch).
  */
-import type { ArrayDecl, Call, FuncDecl, Program, Stmt, VarDecl } from "./ir";
+import { declarations, type ArrayDecl, type Call, type FuncDecl, type Program, type Stmt, type VarDecl } from "./ir";
 
 /** What runs on its own beside the rest: the program, a task, a branch of a `parallel`. */
 interface Strand { parent: Strand | null; task: boolean; own: Set<string> }
@@ -70,15 +70,17 @@ export function settleCopies(program: Program, functions: FuncDecl[], copies: Re
     if (!ofFunction.has(id) && byId.has(id)) ofFunction.set(id, does(byId.get(id)!.body));
     return ofFunction.get(id);
   };
-  /** Everything a piece writes, the functions it calls included, all the way down — but not `inside`, the function it is in, whose variables a call of it again keeps. */
+  const own = (id: string): Set<string> => new Set([...byId.get(id)!.params, ...declarations(byId.get(id)!.body)].map((d) => d.id));
+  /** Everything a piece writes, the functions it calls included, all the way down — but not the variables of `inside`, the function it is in, which a call of it again keeps (`Call.saves`): what else it writes, the program's variables and fields, counts. */
   const reaches = (d: Does, inside?: string): Set<string> => {
-    const out = new Set(d.writes), seen = new Set(inside ? [inside] : []), left = [...d.calls];
+    const out = new Set(d.writes), seen = new Set<string>(), left = [...d.calls];
     while (left.length) {
       const id = left.pop()!;
       if (seen.has(id)) continue;
       seen.add(id);
       const f = inFunction(id);
-      f?.writes.forEach((w) => out.add(w));
+      const kept = id === inside ? own(id) : undefined;
+      f?.writes.forEach((w) => { if (!kept?.has(w)) out.add(w); });
       f?.calls.forEach((c) => left.push(c));
     }
     return out;

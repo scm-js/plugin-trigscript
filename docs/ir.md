@@ -456,7 +456,9 @@ each. A function off every cycle, and the program's body, are left exactly as th
   in (parameters, locals, the parameters and results of what is inlined in it, other calls'
   results, the temporaries above) but this call's own result and the made texts of an inlined
   call that holds no such call, which are done with where it ends. `arrays`: the growing arrays
-  declared in the function. `within`: the function's name, for the words of an overflow. A
+  declared in the function. A local function in `Program.functions` names the variables of the function it is
+  written in: a call of it leaves those out (they are the same run's), and a call it makes that runs the other
+  function anew lists them. `within`: the function's name, for the words of an overflow. A
   backend, in this order: works out every argument; puts on the stack where the function
   returns to, the `vars` (a cell each, three for a unit or a made text) and the `arrays`' handles (four
   cells each), and sets those handles to "no block"; sets the parameters; runs the body;

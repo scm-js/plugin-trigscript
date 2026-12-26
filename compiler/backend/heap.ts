@@ -16,7 +16,7 @@
  * What it does not take — an array that grows inside another, one of texts, a task's, one a function that calls itself
  * keeps — it leaves as it was, for the emitter to refuse.
  */
-import { HEAP_CELLS, HEAP_SMALLEST, heapCells, type ArrayDecl, type At, type BoolExpr, type Call, type CompareOp, type FuncDecl, type NumExpr, type Program, type Stmt, type VarDecl } from "../ir";
+import { eachCall, HEAP_CELLS, HEAP_SMALLEST, heapCells, type ArrayDecl, type At, type BoolExpr, type Call, type CompareOp, type FuncDecl, type NumExpr, type Program, type Stmt, type VarDecl } from "../ir";
 import { moves } from "./emit";
 
 /**
@@ -57,6 +57,9 @@ function renamed(x: unknown, from: string, to: string): unknown {
   if ((o.kind === "assign" || o.kind === "assignBool") && o.target === from) out.target = to;
   return out;
 }
+/** Whether a value names one of these arrays. */
+const names = (x: unknown, arrays: ReadonlySet<string>): boolean => !!x && typeof x === "object" && (arrays.has((x as { array: string }).array) || Object.values(x).some((v) => names(v, arrays)));
+const holdsCall = (x: unknown): boolean => { let found = false; eachCall(x, () => { found = true; }); return found; };
 /** The heap's functions that only read a cell. */
 const PURE = /^@heap\.(get|read|rowRead)\./;
 
@@ -333,7 +336,8 @@ export function growingArrays(program: Program, cells = HEAP_CELLS): Program {
   /**
    * A call that may come back into the function it is in, which has arrays that grow of its own (`Call.saves.arrays`):
    * each one's numbers into variables the call keeps on the stack with the function's others, the array empty for the
-   * call; after it, the block the inner run left given back, and the numbers taken back.
+   * call; after it, the block the inner run left given back, and the numbers taken back. An argument that reads one of
+   * them (`f(d - 1, xs[0])`), or calls what may, is worked out while it still has its cells, and those to its left before it.
    */
   const aroundCall = (s: Extract<Stmt, { kind: "call" }>): Stmt[] => {
     const was = here;
@@ -342,7 +346,7 @@ export function growingArrays(program: Program, cells = HEAP_CELLS): Program {
       const saves = s.call.saves!;
       const mine = saves.arrays.map((id) => handles.get(id)).filter((h): h is Handle => !!h && !h.through);
       const outer = (h: Handle) => ({ p: `${h.p}@outer`, n: `${h.n}@outer`, r: `${h.r}@outer`, k: `${h.k}@outer`, e: `${h.e}@outer` });
-      const before: Stmt[] = [], after: Stmt[] = [];
+      const given: Stmt[] = [], before: Stmt[] = [], after: Stmt[] = [];
       for (const h of mine) {
         const o = outer(h);
         for (const [id, top] of [[o.p, H - 1], [o.n, H], [o.r, H], [o.k, classes - 1], [o.e, H]] as const) extra.set(id, top);
@@ -350,9 +354,18 @@ export function growingArrays(program: Program, cells = HEAP_CELLS): Program {
         after.push(...give(h), set(h.p, V(o.p)), set(h.n, V(o.n)), set(h.r, V(o.r)), set(h.k, V(o.k)), set(h.e, V(o.e)));
       }
       const vars = [...saves.vars, ...mine.flatMap((h) => Object.values(outer(h)))];
-      const inner = walk(s.call) as Call;
-      const call: Stmt = { ...s, call: { ...inner, saves: { ...saves, vars, arrays: saves.arrays.filter((id) => !mine.some((h) => h.decl.id === id)) } } };
-      return [...before, call, ...after];
+      const inner = walk(s.call) as Call, ids = new Set(mine.map((h) => h.decl.id));
+      // (A row of one is read through it.)
+      for (const [id, h] of handles) if (h.through && ids.has(h.through.ptr)) ids.add(id);
+      const last = s.call.params.reduce((m, p, i) => (names(p.init, ids) || holdsCall(p.init) ? i : m), -1);
+      const params = inner.params.map((p, i) => {
+        if (i > last || p.init.kind === "const") return p;
+        const decl: VarDecl = { id: fresh("a"), name: p.decl.name, kind: p.decl.kind, ...(p.decl.text ? { text: p.decl.text } : {}), shared: false, at: here, temp: true };
+        given.push({ kind: "declare", decl, init: p.init, at: here, label: "" });
+        return { ...p, init: { kind: decl.kind === "text" ? "textVar" : decl.kind === "unit" ? "unitVar" : "var", id: decl.id } as typeof p.init };
+      });
+      const call: Stmt = { ...s, call: { ...inner, params, saves: { ...saves, vars, arrays: saves.arrays.filter((id) => !mine.some((h) => h.decl.id === id)) } } };
+      return [...given, ...before, call, ...after];
     } finally {
       here = was;
     }

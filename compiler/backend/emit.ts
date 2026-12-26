@@ -19,7 +19,7 @@
  * falls through one trigger whose conditions failed (13.4 ns); a branch is a trigger that sets its own next pointer to
  * where it goes, put back by an action at the place it went to.
  */
-import { STACK_DEPTH, acrossWaits, type ArrayDecl, type BoolExpr, type Call, type FuncDecl, type NumExpr, type ProgramErrors, type ReadSource, type Stmt, type TableCell, type TextPart, type VarDecl, type At } from "../ir";
+import { STACK_DEPTH, acrossWaits, borrowed, eachCall, type ArrayDecl, type BoolExpr, type Call, type FuncDecl, type NumExpr, type ProgramErrors, type ReadSource, type Stmt, type TableCell, type TextPart, type VarDecl, type At } from "../ir";
 import type { Range } from "../ranges";
 import { PlayerGroup, type ActionRecord, type ConditionRecord } from "../../vendor/triggers";
 import { actionDef } from "../../vendor/triggerDefs";
@@ -1304,6 +1304,8 @@ class Emitter {
   current?: string;
   /** Of the function being laid out: what is still to be read after each of its calls that may come back. */
   live = new Map<Call, Set<string>>();
+  /** What each function uses of others' variables (`borrowed`), looked at once one calls itself. */
+  lent?: Map<string, Set<string>>;
   get depth(): string { return `${this.key}.depth`; }
 
   /** The stack of the function a frame is the function's. */
@@ -2937,7 +2939,7 @@ class Emitter {
       const outer = this.depthBase;
       this.depthBase = fn.depth;
       this.current = id;
-      this.live = f.recursive ? liveAfterCalls(body) : new Map();
+      this.live = f.recursive ? liveAfterCalls(body, id, (this.lent ??= borrowed([...this.scope.functions.values()]))) : new Map();
       this.land(fn.entry);
       const result = f.result ? { id: f.result.decl.id, kind: f.result.kind } : undefined;
       this.frames.push({ ...(result ? { result } : {}), end: fn.exit });
@@ -4528,8 +4530,8 @@ const notZero = (e: NumExpr): BoolExpr => ({ kind: "compare", op: "!=", left: e,
  * backwards over the statements — a loop until nothing more comes in, a `break` from what follows its loop, a
  * `continue` from its loop's top, a `return` from its value and where it goes (an inlined call's, on after the call).
  * A call is read from (its arguments) and writes its result, and its parameters unless it is one that may come back:
- * that one takes back after it what it keeps, the parameters it sets among them. What the function it calls does to
- * this one's variables does not count otherwise: a function's variables are its own.
+ * that one takes back after it what it keeps, the parameters it sets among them. What a function borrows of another's
+ * (`lent`) is read by each call of it, and still to be read where the borrower ends.
  */
 /**
  * A map of our own: a trigger with no conditions that the walk only ever reaches by falling from the one before it —
@@ -4582,12 +4584,16 @@ function joinRuns(triggers: Trigger[], keep: Set<string>): void {
   for (const t of triggers) move([t.conds, t.acts, t.copy?.into]);
 }
 
-export function liveAfterCalls(body: Stmt[]): Map<Call, Set<string>> {
+export function liveAfterCalls(body: Stmt[], fn = "", lent = new Map<string, Set<string>>()): Map<Call, Set<string>> {
   const out = new Map<Call, Set<string>>();
   /** What is live where a `break`, a `continue`, a `return` and an error go. */
   type Flow = { brk: Set<string>; cont: Set<string>; ret: Set<string>; thr: Set<string> };
   const union = (...xs: Set<string>[]) => new Set(xs.flatMap((x) => [...x]));
-  const reads = (e: unknown) => (e && typeof e === "object" ? readIn(e as NumExpr) : new Set<string>());
+  const reads = (e: unknown) => {
+    const out = e && typeof e === "object" ? readIn(e as NumExpr) : new Set<string>();
+    eachCall(e, (c) => lent.get(c.fn ?? "")?.forEach((id) => out.add(id)));
+    return out;
+  };
   const seq = (list: Stmt[], after: Set<string>, flow: Flow): Set<string> => {
     let live = after;
     for (let i = list.length - 1; i >= 0; i--) live = stmt(list[i], live, flow);
@@ -4626,7 +4632,7 @@ export function liveAfterCalls(body: Stmt[]): Map<Call, Set<string>> {
         // (A call that may come back sets parameters that are this function's own, and takes back after it what it
         // keeps: what was live after it is so before it too.)
         if (!c.saves) for (const p of c.params) live.delete(p.decl.id);
-        return union(live, flow.thr, ...c.params.map((p) => reads(p.init)));
+        return union(live, flow.thr, lent.get(c.fn ?? "") ?? new Set(), ...c.params.map((p) => reads(p.init)));
       }
       case "return": return union(reads(s.value), flow.ret);
       case "throw": return flow.thr;
@@ -4655,8 +4661,8 @@ export function liveAfterCalls(body: Stmt[]): Map<Call, Set<string>> {
       default: return union(after, reads(s));
     }
   };
-  const none = new Set<string>();
-  seq(body, none, { brk: none, cont: none, ret: none, thr: none });
+  const atEnd = lent.get(fn) ?? new Set<string>();
+  seq(body, atEnd, { brk: atEnd, cont: atEnd, ret: atEnd, thr: atEnd });
   return out;
 }
 
