@@ -1,5 +1,5 @@
 // Powers of the game a map might use, a probe to play in Remastered (docs/v4-plan.md, "What the game lets a map do").
-// Eight stops, after a page that waits: N goes to the next, B back, R runs the stop again. A stop touches nothing in its
+// Nine stops, after a page that waits: N goes to the next, B back, R runs the stop again. A stop touches nothing in its
 // first two seconds, and leaving one puts back what it wrote, and only that, and removes its units: a stop that ends the
 // game can be passed. A stop says "works" or "NO EFFECT" only where its number shows the power itself, and "not clear"
 // where the number shows neither; what only a person can see is asked in probes/answers/game-powers.txt.
@@ -10,11 +10,11 @@
 //
 // Its tests (every stop run through, in the lifted game beside the simulator, which has none of these powers):
 //   NO_BASES=1 npx tsx scripts/test-game.mts probes/game-powers.tsx fixtures/eud/game-powers-base.scx
-import { program, on, sleep, nextFrame, frames, centerLocation, centerView, reserveLocation, createUnit, countUnits, unitsOf, allUnits, first, select, local, deaths, setDeaths, ui, units, orders, P1, P2, test, expect, type Player, type Unit, type UnitType } from "trigscript";
+import { program, on, sleep, nextFrame, frames, centerLocation, centerView, reserveLocation, createUnit, countUnits, unitsOf, allUnits, first, select, local, deaths, setDeaths, keyHeld, ui, units, orders, P1, P2, test, expect, type Player, type Unit, type UnitType } from "trigscript";
 
 const VIEW = reserveLocation("the view");
 const SPOT = reserveLocation("where a unit is made or sent");
-const STOPS = 8;
+const STOPS = 9;
 
 // A dword of the game's memory is a player's deaths of unit 0, counted from the deaths table on.
 const NO_TYPE = 0 as UnitType;
@@ -35,6 +35,10 @@ const FIREBAT_SET = BUTTON_SETS + 12 * units.TerranFirebat, VESSEL_SET = BUTTON_
 const FRAME_TIMES = [0, 1, 2, 3, 4, 5, 6].map((speed) => 0x5124d8 + 4 * speed);
 const MS_A_FRAME = [167, 111, 83, 67, 56, 48, 42];
 const CLOCK = 0x51ce8c;
+// The keys down on this computer, a byte a key: the four from D (0x44) on, D's the lowest.
+const KEYS_FROM_D = 0x596a18 + 0x44;
+/** Frames without the key after which it was let go: fewer is a gap inside a hold. */
+const LET_GO = 16;
 /** How long a stop waits before it reads or writes anything: the time to press N again, past a stop that ends the game. */
 const BEFORE_A_STOP = 48;
 /** The dwords of the game's own tables a stop writes. */
@@ -101,7 +105,7 @@ function reaches(place: number, u: Unit): boolean {
 const TITLES = [
   "a rifle with other effects", "the damage table", "a unit that lives 240 frames", "16 spells, nothing researched",
   "one Marine with a Probe's buttons", "every Firebat with a Science Vessel's buttons", "the Stop button changed",
-  "how long a frame lasts",
+  "how long a frame lasts", "a key held down",
 ];
 /** What a hit of the rifle does, stop 1: weapons.dat's numbers for it. */
 const EFFECTS = [1, 2, 3, 10, 4, 11];
@@ -197,6 +201,10 @@ program(async () => {
   let card = 0, cardFrames = 0, cardTaken = -1;
   let buttons = 0, order = 0, orderBefore = 0, stopped = 0;
   const partFrames = [0, 0, 0, 0], partMs = [0, 0, 0, 0];
+  /** Stop 9, of each hold: the frames keyHeld() stayed true after the key was up, and those it was false on while the key was down. */
+  const after = [0, 0, 0, 0, 0], late = [0, 0, 0, 0, 0];
+  /** Gaps in the game's own table inside a hold, and the longest, in frames. */
+  let gaps = 0, longest = 0;
 
   const verdict = (shows: number) => shows == 1 ? "\x07works" : shows == 2 ? "\x06NO EFFECT" : "\x03not clear";
   const asBefore = (now: number, first: number, not: string) => now == 0 || first == 0 ? "\x03not clear" : now == first ? "\x07as it was" : not;
@@ -204,12 +212,12 @@ program(async () => {
   // Nine lines at the most: the stop's title, seven of its own, and the keys.
   ui.lines(P1, () => (
     <>
-      <line color="yellow">{at == 0 ? "TrigScript game powers: 8 stops" : `STOP ${at} of 8: ${TITLES[at - 1]}`}</line>
+      <line color="yellow">{at == 0 ? "TrigScript game powers: 9 stops" : `STOP ${at} of 9: ${TITLES[at - 1]}`}</line>
       {at == 0 && <>
         <line>Start the recording, then press N. Each stop runs by itself.</line>
         <line>The sheet says what to look at. Leave the mouse alone</line>
         <line>until stop 5 asks for a click.</line>
-        <line>B from here goes to stop 8.</line>
+        <line>B from here goes to stop 9.</line>
       </>}
       {at > 0 && !begun && <line>Begins in two seconds. N now goes past it, with nothing changed.</line>}
       {begun && at == 1 && <>
@@ -250,7 +258,7 @@ program(async () => {
         <line>The first 3 seconds: a Marine's own buttons.</line>
         {done > 0 && <line>{isMissed ? "\x06Not tried: the script did not find the Marine in memory."
           : cardTaken >= 0 ? `The card took the Probe's set, ${cardTaken} frames after the change  \x07works`
-          : card == units.None ? "The card's set cannot be read here: your eyes have to say."
+          : card == units.None ? "No unit's card is shown: click the Marine. If this stays, your eyes have to say."
           : `Not yet, the card shows set ${card}: click the Marine again.`}</line>}
         {done > 0 && <line>Is there a Gather button (G)? Click it, then a mineral field.</line>}
         {done > 0 && <line>What does the game answer?</line>}
@@ -280,6 +288,13 @@ program(async () => {
         {done > 1 && <line>Double speed: {partFrames[2]} frames{done > 2 && partMs[0] > 0 ? `, ${partMs[2]} ms each  ${verdict(shown[2])}` : ""}</line>}
         {done > 2 && <line>Put back: {partFrames[3]} frames{done > 3 && partMs[0] > 0 ? `, ${partMs[3]} ms each` : ""}</line>}
         {done > 0 && partMs[0] <= 0 && <line>The clock cannot be read here: the recording has to say.</line>}
+      </>}
+      {begun && at == 9 && <>
+        <line>Hold D for about two seconds, let go, wait a second. Five times.</line>
+        {done > 0 && <line>Holds so far: {done}{done > 4 ? "  \x07enough, N goes on" : ""}</line>}
+        {done > 0 && <line>Still held after letting go, frames: {after[0]}{done > 1 ? `, ${after[1]}` : ""}{done > 2 ? `, ${after[2]}` : ""}{done > 3 ? `, ${after[3]}` : ""}{done > 4 ? `, ${after[4]}` : ""}</line>}
+        {done > 0 && <line>Not held while it was down, frames: {late[0]}{done > 1 ? `, ${late[1]}` : ""}{done > 2 ? `, ${late[2]}` : ""}{done > 3 ? `, ${late[3]}` : ""}{done > 4 ? `, ${late[4]}` : ""}</line>}
+        {done > 0 && <line>Gaps in the game's own table: {gaps}, the longest {longest} frames</line>}
       </>}
       <line color="yellow">N next stop   B back   R again{lastPlace > 0 ? `   (unit ${lastPlace})` : ""}</line>
     </>
@@ -625,6 +640,37 @@ program(async () => {
     }
   }
 
+  /* ── 9: a key held down ── */
+
+  /** The game's own table of keys beside keyHeld(), frame by frame. */
+  async function heldKey() {
+    let up = 0, isHold = false, tail = 0, missed = 0;
+    while (done < 5) {
+      const isDown = (deaths(cell(KEYS_FROM_D), NO_TYPE) & 0xff) != 0, isHeld = keyHeld(P1, "D");
+      if (isDown) {
+        if (isHold && up > 0) {
+          gaps++;
+          if (up > longest) longest = up;
+        }
+        isHold = true;
+        up = 0;
+        tail = 0;
+        if (!isHeld) missed++;
+      } else if (isHold) {
+        up++;
+        if (isHeld) tail = up;
+        if (up == LET_GO) {
+          after[done] = tail;
+          late[done] = missed;
+          done++;
+          isHold = false;
+          missed = 0;
+        }
+      }
+      await wait(1);
+    }
+  }
+
   async function runStop() {
     if (at > 0) {
       await wait(BEFORE_A_STOP);
@@ -638,6 +684,7 @@ program(async () => {
     else if (at == 6) await aTypesButtons();
     else if (at == 7) await oneButton();
     else if (at == 8) await frameTimeTable();
+    else if (at == 9) await heldKey();
     // What it found stays on the screen until a key is pressed.
     while (true) await wait(1);
   }
@@ -660,6 +707,8 @@ program(async () => {
       works = 0;
       failures = 0;
       orderBefore = 0;
+      gaps = 0;
+      longest = 0;
       for (let i = 0; i < 4; i++) { partFrames[i] = 0; partMs[i] = 0; }
       lastPlace = 0;
       if (at == 0) at = by == STOPS - 1 ? STOPS : 1;
@@ -678,10 +727,10 @@ const STOP_FRAMES = [760, 700, 330, 16 * 130, 160, 160, 160, 1160];
 const withOrder = (m: Memory, order: number) => Array.from({ length: 64 }, (_, i) => UNIT_TABLE + UNIT_BYTES * (1636 + i)).filter((unit) => m.getUint8(unit + 0x4d) == order);
 
 test("N, B and R move the tour, round both ends", (sim) => {
-  const isAt = (stop: number) => expect(sim.printed().filter((line) => line.includes("STOP ")).pop() ?? "").toContain(`STOP ${stop} of 8`);
+  const isAt = (stop: number) => expect(sim.printed().filter((line) => line.includes("STOP ")).pop() ?? "").toContain(`STOP ${stop} of 9`);
   sim.frames(20);
   sim.press("N").frames(20); isAt(1);
-  sim.press("B").frames(20); isAt(8);
+  sim.press("B").frames(20); isAt(9);
   sim.press("N").frames(20); isAt(1);
   sim.press("N").frames(20); isAt(2);
   sim.press("R").frames(20); isAt(2);
@@ -771,4 +820,17 @@ test("stops 6 and 7 leave it to the eyes, and only a stop counts at 7", (sim) =>
   const lines = sim.printed();
   expect(lines.some((line) => line.includes("Stopped 1 time, by the button or its key."))).toBe(true);
   expect(lines.filter((line) => /works|NO EFFECT/.test(line)).join()).toBe("");
+});
+test("a key held five times: what keyHeld() adds after it", (sim) => {
+  if (!memoryOf(sim)) return;
+  sim.frames(20);
+  sim.press("B").frames(80);
+  for (let hold = 0; hold < 5; hold++) {
+    for (let i = 0; i < 20; i++) sim.press("D").frames(1);
+    sim.frames(30);
+  }
+  // (keyHeld() is two frames behind the table, so what it adds to a hold is the first number less the second: one frame
+  // here, two in the simulator. What Remastered says is what the stop is for.)
+  const lines = sim.printed();
+  for (const line of ["Holds so far: 5  enough", "Still held after letting go, frames: 3, 3, 3, 3, 3", "Not held while it was down, frames: 2, 2, 2, 2, 2", "Gaps in the game's own table: 0"]) expect(lines.some((l) => l.includes(line))).toBe(true);
 });

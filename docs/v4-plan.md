@@ -7260,12 +7260,12 @@ A contributor's work (mstephenhunt, PR #106), reworked on `idle-worker-marker` a
 - *Workers are fixed types here too,* as for `autoMining()` above.
 - *scm-js:* the library guide and the language guide, with the release that has this.
 
-### What the game lets a map do: a probe of eight powers (2026-12-26, to be played)
+### What the game lets a map do: a probe of eight powers, and a held key (2026-12-26, to be played)
 
 Before the language offers them, one map asks Remastered which of these work. `probes/game-powers.tsx`, base map
 `probes/lib/game-powers-base.mts`, sheet `probes/answers/game-powers.txt`, built to
 `fixtures/eud/trigscript-game-powers.scx` (lobby name "TrigScript game powers"). N, B and R move between the stops. The
-tour takes about 7 minutes, 3 and a half of them by itself; a recording with a sentence is answer enough.
+tour takes about 8 minutes, 3 and a half of them by itself; a recording with a sentence is answer enough.
 
 - *A stop that ends the game can be passed:* nothing of the game's tables is read or written in a stop's first two
   seconds, and leaving a stop puts back only what that stop wrote. (The first version put back every table at every
@@ -7297,6 +7297,10 @@ What the lifted 1.16.1 game says, by the probe's own test:
   Marine told to gather by the button's command ignores it: the order is checked against the unit, not its card.
   A Marine and a Firebat share the same six button records, so a button changed in place changes for both.
 - *Milliseconds a frame* (`0x5124D8`, seven dwords by speed): written and put back. The lifted game has no clock.
+- *A held key* (stop 9, no power but the question `game-key-held` left open): the game's own table of keys (`0x596A18`)
+  beside `keyHeld()`, frame by frame. What `keyHeld()` adds to a hold is "still held after letting go" less "not held
+  while it was down": 3 less 2, one frame, in the lifted game, where the simulator says two. Remastered's numbers say
+  which of the two follows the other.
 
 `scripts/game-check.mts`, on a copy that goes through all the stops by itself: no access that ends the game, none
 unseen. The 12 ignored ones are `select()` writing the selection (`0x6284B8`), which it always does.

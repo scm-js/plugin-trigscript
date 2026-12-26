@@ -1,11 +1,11 @@
-TrigScript game powers: eight stops in one map
-==============================================
+TrigScript game powers: nine stops in one map
+=============================================
 
 The map: fixtures/eud/trigscript-game-powers.scx ("TrigScript game powers" in the lobby). Play it alone, game type
 Use Map Settings: you are Player 1, leave the computer as Player 2. Speed Fastest, sound on for stops 3, 4 and 8.
 
-How long: about 7 minutes for the whole tour. The stops run by themselves for 3 and a half minutes together; stops 5, 6
-and 7 wait for you to look and click, a minute each. Stop 4 is the longest (a minute and a half).
+How long: about 8 minutes for the whole tour. The stops run by themselves for 3 and a half minutes together; stops 5, 6
+and 7 wait for you to look and click, a minute each, and stop 9 for you to hold a key. Stop 4 is the longest (a minute and a half).
 
 What to send: a recording of the whole screen, and a sentence on what it cannot show ("G stopped the Marine", "stop 6
 ended the game with this code"). That is enough. The questions below say what to look at and to try; answer here only
@@ -18,14 +18,14 @@ What the screen says:
   works       green. The number beside it could only come from the power.
   NO EFFECT   red. The game went on as if nothing had been written.
   not clear   yellow. Neither: press R once, and tell me if it says so again.
-Where the script cannot know (stops 6 and 7, and stop 5 if it says "cannot be read") there is no such word: only you
+Where the script cannot know (stops 6 and 7, and stop 5 if "No unit's card is shown" stays) there is no such word: only you
 and the recording can say.
 
 If "EUD ERROR" (or any message that ends the game) shows: write down its code, all of it, it names the address:
   -> stop ......  code ....................
 Then start the map again, press N, and keep pressing N, about once a second, until you are past that stop: a stop
 touches nothing in its first two seconds ("Begins in two seconds"), and leaving it then writes nothing. From the first
-page B goes straight to stop 8.
+page B goes straight to stop 9.
 
 The line with the keys shows "(unit 1690)" or so at stops 3, 4 and 5. If a stop says "Not tried", or a spell says "not
 clear", tell me that number too:
@@ -61,7 +61,7 @@ The view jumps from spell to spell by itself. In the 1.16.1 game all 16 work.
 
 STOP 5: one Marine with a Probe's buttons (about a minute)
 The upper Marine is selected for you. After 3 seconds its buttons should change. Do not click for the next 3 seconds:
-if the screen says "Not yet", click the Marine again. It turns to "works" once the card has the Probe's buttons, and
+if the screen says "Not yet" or "No unit's card is shown", click the Marine again. It turns to "works" once the card has the Probe's buttons, and
 says after how many frames (24 are a second).
 5a. Which buttons are there after the change? Did they change by themselves, or only after you clicked the Marine again?
   ->
@@ -94,7 +94,7 @@ button or the S key does too. After each stop, or another order, the Marine walk
 7d. Wait until it walks again. Press G: does it stop, and does the count go up? Then the same with S:
   ->
 
-STOP 8: how long a frame lasts (43 s, last because it changes the game's clock)
+STOP 8: how long a frame lasts (43 s, late because it changes the game's clock)
 A Dropship flies to and fro: 240 frames as the game is, 120 at half speed, 480 at double speed, 240 put back.
 Leave the mouse and keyboard alone. Each part should last about 10 seconds.
 8a. Does the Dropship slow to half, then go at double, then as before?
@@ -103,6 +103,12 @@ Leave the mouse and keyboard alone. Each part should last about 10 seconds.
 8b. The milliseconds the screen gives (about 42, 84, 21, 42 at Fastest), or "the clock cannot be read here":
   ->
 8c. Did the game stutter, freeze or drop its sound?
+  ->
+
+STOP 9: a key held down (about 20 seconds)
+Hold D for about two seconds, let go, wait a second. Five times, until the screen says "enough". Do not open the chat.
+The script compares the game's own table of keys with keyHeld(), and counts by itself.
+9. The three lines of numbers (still held after letting go / not held while it was down / gaps, the longest):
   ->
 
 Anything else that looked wrong, anywhere:
