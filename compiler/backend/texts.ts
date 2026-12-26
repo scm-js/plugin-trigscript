@@ -10,7 +10,7 @@
  *
  * `knownTexts` rewrites a program's IR so; what it does not take it leaves as it was, for the emitter to refuse.
  */
-import { HEAP_CELLS, isTextExpr, isUnitExpr, programDeclarations, type ArrayDecl, type Call, type FuncDecl, type At, type BoolExpr, type CompareOp, type NumExpr, type Program, type Stmt, type TextExpr, type TextPart, type UnitExpr, type VarDecl } from "../ir";
+import { HEAP_CELLS, acrossWaits, declarations, eachStart, isTextExpr, isUnitExpr, programDeclarations, type ArrayDecl, type Call, type FuncDecl, type At, type BoolExpr, type CompareOp, type NumExpr, type Program, type Stmt, type TextExpr, type TextPart, type UnitExpr, type VarDecl } from "../ir";
 import { refusedAt } from "./emit";
 
 /** The most texts one choice may be: past it, part 2's way. */
@@ -483,6 +483,11 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
   interface Made { e: string; n: string; c: string; block: string }
   const madeVars = new Map<string, Made>();
   for (const d of decls.values()) if (d.kind === "text" && d.text === "made") madeVars.set(d.id, { e: `${d.id}@e`, n: `${d.id}@n`, c: `${d.id}@c`, block: `${d.id}@block` });
+  // (A task's texts are each slot's own, as its variables are: their blocks and lengths marked as the task's, for
+  // `planTasks`. A temporary is read in the frame it is made, and one block does for every slot — unless something in
+  // the expression it is for waits, `${await name(1)} ${await name(2)}`: those are found once the program is lowered.)
+  const taskOf = new Map<string, number>();
+  for (const [id, m] of madeVars) { const d = decls.get(id)!; if (d.task !== undefined && !d.temp) taskOf.set(m.block, d.task); }
   const SCRATCH: Made = { e: "@text.scratch@e", n: "@text.scratch@n", c: "@text.scratch@c", block: "@text.scratch" };
   // (A buffer JSX is put together in — `buildText`, read as `built` — is a made text of its own.)
   const buffers = new Map<string, Made>();
@@ -1261,10 +1266,10 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
   // is on a side is worked out inside that side (`sides`). It matters when one changes what the other reads.
 
   /** What a piece of the script reads and writes, as far as that says whether two may change places. */
-  interface Effects { reads: Set<string>; writes: Set<string>; stops: boolean }
+  interface Effects { reads: Set<string>; writes: Set<string>; stops: boolean; /** It lets the frame go, and other tasks run meanwhile: whatever is read may change. */ waits: boolean }
   const ofFunction = new Map<string, Effects>();
   const effects = (x: unknown, inside?: Set<string>): Effects => {
-    const out: Effects = { reads: new Set(), writes: new Set(), stops: false }, own = new Set<string>();
+    const out: Effects = { reads: new Set(), writes: new Set(), stops: false, waits: false }, own = new Set<string>();
     const look = (y: unknown): void => {
       if (Array.isArray(y)) { y.forEach(look); return; }
       if (!y || typeof y !== "object") return;
@@ -1286,6 +1291,7 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
       if (kind === "print" || kind === "showText") out.writes.add("#said");
       else if (kind === "edge" || GAME_WRITES.has(kind)) out.writes.add("#game");
       if (kind === "throw" || kind === "sleep" || kind === "parallel") out.stops = true;
+      if (kind === "sleep" || kind === "parallel") out.waits = true;
       const call = o.call as Call | undefined;
       if (call?.saves) out.stops = true;
       // (What a called function does, once for each: what it calls in turn is looked at with it.)
@@ -1298,6 +1304,7 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
           e.reads.forEach((r) => out.reads.add(r));
           e.writes.forEach((w) => out.writes.add(w));
           out.stops ||= e.stops;
+          out.waits ||= e.waits;
         }
       }
       for (const [key, v] of Object.entries(o)) if (v && typeof v === "object" && key !== "at" && key !== "record" && key !== "decl" && key !== "was") look(v);
@@ -1310,7 +1317,7 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
   /** Whether two pieces of the script may not change places: one writes what the other reads or writes, or never comes back from. */
   const clash = (a: Effects, b: Effects): boolean => {
     const meets = (x: Set<string>, y: Set<string>) => [...x].some((id) => y.has(id));
-    return meets(a.writes, b.reads) || meets(a.writes, b.writes) || meets(a.reads, b.writes) || (a.stops && (b.stops || b.writes.size > 0)) || (b.stops && a.writes.size > 0);
+    return meets(a.writes, b.reads) || meets(a.writes, b.writes) || meets(a.reads, b.writes) || (a.stops && (b.stops || b.writes.size > 0)) || (b.stops && a.writes.size > 0) || (a.waits && b.reads.size > 0) || (b.waits && a.reads.size > 0);
   };
 
   /** Why the program is not rewritten: something that would be worked out in the wrong order. */
@@ -1618,6 +1625,33 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
         const r = call(s.call);
         return r ? r.pre : [walk(s) as Stmt];
       }
+      case "start": {
+        // A text handed to a task: made as it is now into a block of the start's, and copied into the slot the task took.
+        if (!s.call.params.some((p) => p.decl.kind === "text")) break;
+        const pre: Stmt[] = [], into: Stmt[] = [], params: Call["params"] = [];
+        for (const p of s.call.params) {
+          if (p.decl.kind !== "text") { params.push({ ...p, init: walk(p.init) as NumExpr }); continue; }
+          const m = madeVars.get(p.decl.id);
+          if (!m) {
+            const ch = idVars.has(p.decl.id) ? choice(p.init as TextExpr) : null;
+            if (!ch) return [walk(s) as Stmt];
+            params.push({ decl: { ...p.decl, kind: "number", text: undefined }, init: ch.expr, label: p.label });
+            continue;
+          }
+          const given: Made = { e: `${m.e}@given`, n: `${m.n}@given`, c: `${m.c}@given`, block: `${m.block}@given` };
+          const body = make(p.init as TextExpr, given);
+          if (!body) return [walk(s) as Stmt];
+          pre.push(...blockOf(given), ...body);
+          into.push(...blockOf(m), ...copyBlock(given, m));
+        }
+        const handle = s.handle ?? `@started${s.task}`;
+        results.push({ failed: false });
+        const body = stmts(s.call.body);
+        results.pop();
+        const started = { ...s, handle, call: { ...s.call, params, body } } as Stmt;
+        if (!into.length) return [started];
+        return [...pre, ...(s.handle ? [] : [dec(handle, k(0))]), started, { ...when(cmp(">", V(handle), k(0)), into), slotOf: s.task } as Stmt];
+      }
       case "textLoop": {
         // Each character made into the loop's variable — the byte that starts it and those after it — then the body.
         // (The walk's own reader: the body may read texts with the run time's.)
@@ -1788,6 +1822,14 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
   // (The pool of blocks the cells of arrays of texts that grow take, when there are any: laid out once, and its list.)
   const P = pooled as { e: string; empty: string; free: string } | null;
   if (P) arrays.push({ id: P.free, name: "(text blocks given back)", kind: "number", length: POOL_BLOCKS, shared: true, at: here });
+  // (Not the block of a variable of the program's, of a cell of an array or of a function that is called: one for every task.)
+  const one = new Set([...textArrays.values()].flatMap((a) => a.cells.map((c) => c.block)));
+  const called = new Set((program.functions ?? []).flatMap((f) => [...f.params, ...(f.result ? [f.result.decl] : []), ...declarations(f.body)].map((d) => d.id)));
+  for (const [id, m] of madeVars) { const d = decls.get(id); if (d && (called.has(id) || (d.task === undefined && !d.temp))) one.add(m.block); }
+  eachStart(body, (st) => {
+    const across = acrossWaits(st.call.body);
+    for (const m of blocks.values()) if (!one.has(m.block) && [m.e, m.n, m.c, m.block].some((id) => across.has(id)) && !taskOf.has(m.block)) taskOf.set(m.block, st.task);
+  });
   const start: Stmt[] = [
     // (The program's own player, as the game has it now: the one a known text's writing gives it back to.)
     ...[...globals].filter((id) => read.has(id)).map((id) => dec(id, id === ME ? peek(k(CURRENT)) : k(0), ROUTED.has(id))),
@@ -1796,11 +1838,15 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
       { kind: "textBlock", decl: { id: P.empty, name: "(text)", kind: "number", shared: false, at: here, routed: true }, block: "@text.empty", bytes: 4, at: here } as Stmt,
     ] : []),
     ...[...known].map(([text, id]) => ({ kind: "textBlock", decl: { id: `${id}@e`, name: "(text)", kind: "number", shared: false, at: here, routed: true }, block: id, bytes: enc.encode(text).length + 1, text, at: here }) as Stmt),
-    ...[...blocks.values()].flatMap((m) => [
-      { kind: "textBlock", decl: { id: m.e, name: "(text)", kind: "number", shared: false, at: here, routed: true }, block: m.block, bytes: BLOCK, at: here } as Stmt,
-      dec(m.n, k(0)),
-      dec(m.c, k(0)),
-    ]),
+    ...[...blocks.values()].flatMap((m) => {
+      const task = taskOf.has(m.block) ? { task: taskOf.get(m.block)! } : {};
+      const length = (id: string): Stmt => { const s = dec(id, k(0)) as Extract<Stmt, { kind: "declare" }>; return { ...s, decl: { ...s.decl, ...task } }; };
+      return [
+        { kind: "textBlock", decl: { id: m.e, name: "(text)", kind: "number", shared: false, at: here, routed: true, ...task }, block: m.block, bytes: BLOCK, at: here } as Stmt,
+        length(m.n),
+        length(m.c),
+      ];
+    }),
   ];
   return { ...program, body: [...start, ...body], ...(functions || fns.length ? { functions: [...(functions ?? []), ...fns] } : {}), arrays };
 }

@@ -845,7 +845,8 @@ const STMT_KINDS = new Set(["action", "assign", "assignBool", "assignText", "ass
 /**
  * The variables the closures count (`VarDecl.held`: a reference to an environment, a row of the front end's arrays — the
  * pool of 1,024): each is read by its own declare, which lets go of what it held, and so is 0 before it is ever declared.
- * In a map of our own it is declared once, 0, as the program starts, and each of its declares is an assignment.
+ * In a map of our own it is declared once, 0, as the program starts, and each of its declares is an assignment. (A
+ * task's too: one for each of its slots, `planTasks`, which keeps what it holds from one task to the next.)
  */
 export function heldVariables(program: Program): Program {
   const held = new Map<string, VarDecl>();
@@ -853,7 +854,7 @@ export function heldVariables(program: Program): Program {
     if (Array.isArray(x)) { x.forEach(find); return; }
     if (!x || typeof x !== "object") return;
     const o = x as { kind?: string; decl?: VarDecl };
-    if (o.kind === "declare" && o.decl?.held && o.decl.kind === "number" && o.decl.task === undefined) held.set(o.decl.id, o.decl);
+    if (o.kind === "declare" && o.decl?.held && o.decl.kind === "number") held.set(o.decl.id, o.decl);
     for (const v of Object.values(o)) if (v && typeof v === "object") find(v);
   };
   find([program.body, program.functions ?? []]);

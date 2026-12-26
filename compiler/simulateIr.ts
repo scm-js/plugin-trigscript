@@ -1009,8 +1009,8 @@ class ProgramRun {
       case "assignUnit": this.unitVars.set(s.target, yield* this.unit(s.value)); return "next";
       case "assignText": yield* this.putText(s.target, s.value, s.at); return "next";
       case "storeText": {
-        const v = this.owned(yield* this.text(s.value), s.at);
         const i = yield* this.num(s.index);
+        const v = this.owned(yield* this.text(s.value), s.at);
         const cells = [s.addr, s.block, s.chars].map((id) => this.arrays.get(id));
         if (cells.some((a) => !a || i < 0 || i >= a.cells.length)) {
           this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at: s.at, message: `${cells[0]?.decl.name ?? s.addr}[${i}] is past the end of the array (its length is ${cells[0]?.cells.length ?? 0}): nothing is stored.` });
@@ -1130,16 +1130,17 @@ class ProgramRun {
       }
       case "store": {
         const a = this.arrays.get(s.array);
+        // (Which cell first, then the value, as JavaScript has it: a call in the value may change the index.)
+        const i = yield* this.num(s.index);
         const v = a?.decl.kind === "boolean" ? yield* this.bool(s.value as BoolExpr) : yield* this.num(s.value as NumExpr);
         // xs[xs.length] = v is a push, as it is in JavaScript; farther out than that is past the end.
         if (a?.decl.dynamic) {
-          const i = yield* this.num(s.index);
           if (i === a.cells.length) { if (this.grow(a, i + 1, s.at)) a.cells.push(this.kept(v, a.decl)); return "next"; }
           if (i >= 0 && i < a.cells.length) a.cells[i] = this.kept(v, a.decl);
           else this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at: s.at, message: `${a.decl.name}[${i}] is past the end of the array (its length is ${a.cells.length}): nothing is stored.` });
           return "next";
         }
-        const c = yield* this.cell(s.array, s.index, s.at, "nothing is stored");
+        const c = yield* this.cell(s.array, { kind: "const", value: i }, s.at, "nothing is stored");
         if (c) c.cells[c.i] = this.kept(v, c.decl);
         return "next";
       }
