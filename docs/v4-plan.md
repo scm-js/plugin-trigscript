@@ -4664,11 +4664,10 @@ is laid out once, its address set at the program's start.
     `maybeKind` is asked). To hold it as a number or nothing is held takes `heldMaybe` for variables and fields, and then
     what gives one as a value: `q && x`, a function's `boolean | undefined`, a parameter `on?: boolean`.
   - **A row taken whole at a place that does something** works the place out once a field: `const { x, y } = rows[i++]`,
-    `{ ...rows[i++] }`, `r = rows[i++]`, `f(rows[i++])`. (`const r = rows[i++]` is right.) `placed`, of the branch
-    `fix-tasks`, is where a record's fields would share one.
+    `{ ...rows[i++] }`, `r = rows[i++]`, `f(rows[i++])`. (`const r = rows[i++]` is right.) `placed` is where
+    a record's fields would share one.
   - **Rows written out with calls in them** are worked out a column at a time: `[{ x: next(), y: next() }, { … }]` gives
     1 3 / 2 4; and `rows.push({ v, w: f() })` where `f` pushes to `rows` too mixes the two rows.
-  - Stores at a place that does something (`xs[i++] += 2`, `rows[i++].v!++`) are mended on `fix-tasks`.
 - **Made**: templates, `padStart` / `padEnd`, `repeat`, `slice` (of one byte a character: from the byte; else walked),
   `for … of` over its characters; the library's `trim`, case, `replace`, `parseInt`, `join`, `clock` and `thousands`,
   which stand on these.
@@ -7362,7 +7361,7 @@ Found by the reviews of that day's four fixes, in code that was there before; `t
   into one call's arguments); they are put back one at a time.
 - *Open:* a script the own build refuses is only a warning in Problems, and its `test()`s, run in the simulator, still pass.
 
-### What a task is handed is its own (2026-12-26, branch `fix-tasks`)
+### What a task is handed is its own (2026-12-26)
 
 `start(life(cs[i]))` in a loop gave every task the last turn's instance, and with the instance pushed into an array as
 well the own build refused it with "a if it does not lower".
@@ -7458,11 +7457,14 @@ JavaScript; all but the first two silently wrong on main too, in the build, the 
   `q` too early, `while (f(q) > 0)` once. It is filled at the head of the call's body now.
 - *Tested* with 2,200 random recursive programs, and in the lifted game (`probes/game-by-value.ts`).
 
+**With all of the day's branches together,** two more of the same kind, wrong on main too:
+- *A store whose value calls the function it stands in* (`kid[cnt] = build(d - 1)`) worked its place out after the
+  call, in the simulator and the build (`recursion.ts`: the place first now).
+- *A list that grows, written out with calls among its values* (`[id, next(), id]`) read a variable or a cell after the
+  calls to its right, in the build only (`inTurn`, `heap.ts`).
+- *Tested* with 497 more random recursive programs and 65 of texts, none wrong.
+
 **Open:**
-- *A choice between two texts runs the calls on both of its sides:* with `` const s = k === 0 ? await mk(k) : `zz${k}` ``
-  the own build runs `mk`, and waits for it, whatever `k` is; the simulator runs only the side chosen. The text that
-  comes out is the right one, but what `mk` does besides, and the time it takes, are not. The same without `await`,
-  in a task or not; a choice between numbers is right. Older than this branch. Until it is fixed: `if` / `else`.
 - *Scripts that were accepted can be refused now,* each right before only when every task ended before the next start:
   a record whose fields change (in any of the script's files, and one given whole again under the task), an array or a
   text used after the `start` too, or an instance with a grid, a Map, a Set or a changing record made elsewhere, made
@@ -7472,7 +7474,33 @@ JavaScript; all but the first two silently wrong on main too, in the build, the 
   text included (`s += "x"; f(d - 1);` in one called twice): it keeps only numbers on the stack.
 - *A made text is a block for each slot,* so a task with texts and the default `max` is a large one: `{ max: 4 }` helps.
 - *The own build still refuses* a `start` inside a task of several slots, and an array declared in one.
+- *A record made for one instance alone* and given to it through a `const` (`const at = { x, y }; bs.push(new Boss(i, at))`)
+  is refused at the `start()`, though nothing else sees it; the message says it is made elsewhere. Was right on main.
+- *`this` handed on in a constructor* (`this.s = new S(this)`) gives S a copy: what is written through it is lost,
+  silently, on main too. `w.s.w = w` after the `new` is right.
+- *A row's array or record is a copy* (`us.push(new U(xs))`, `rows.push({ at: home })`): a later change of the one it was
+  made from is not seen, silently, on main too.
+- *Order, silent and older:* the values of a spread list written out come before the arguments to its left (`f(q, ...[q, nx()])`);
+  an instance made inside a larger expression is made before the whole statement (`mk(3).up().v`).
+- *`??` after a function that gives `string | undefined`,* or after `s[i]?.toUpperCase()`, gives an empty text, not the
+  other one; `const x = c() ? xs.find(…) : …` searches before `c()` is asked; `unshift` and `splice` of a row whose field is
+  `m.get(k)` are refused in words that say nothing.
 - *Not played in Remastered.*
+
+### Two fixes tried and left out (2026-12-26)
+
+Their last reviews still found new silent wrong answers, so neither is here.
+
+- **`CurrentPlayer` as a value, and questions about a name.** `CurrentPlayer` used as a number in a program is still 13
+  (`CurrentPlayer + 1` is 14), whichever player the program runs for, and a question about `name(p)` or `color(p)` worked
+  out when the script is built (`.length`, `=== "x"` in a function) is still answered of the mark that stands for it. Two
+  ways were tried. Running the script's files again for each player gave functions that keep something the wrong turn.
+  Working every build-time call out once and asking the game, or refusing, is the right shape; what was wrong with it
+  was at its edges: a spread of an `any` list in `Math.max`, a `toString()` that keeps something, a name's iterator, and
+  refusals of an innocent call beside a question about a name. Next time: refuse more, and look into less.
+- **Telling a shared record from one made for an instance,** by following where each is made. It took a write through a
+  type with one field more for no change, refused tables that hold a list nobody writes, and took 20 s to compile 40
+  classes. The two items above it was for stay open.
 
 ## Work outside this repository
 
