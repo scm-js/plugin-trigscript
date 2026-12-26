@@ -1,0 +1,89 @@
+TrigScript game powers: eight stops in one map
+==============================================
+
+The map: fixtures/eud/trigscript-game-powers.scx ("TrigScript game powers" in the lobby). Play it alone: you are
+Player 1, leave the computer as Player 2. Set the speed to Fastest and record the whole screen, sound not needed.
+About 7 minutes. Reading the numbers back from the recording is enough; write here what a picture cannot say.
+
+Keys: N next stop, B the stop before, R this stop again. The map waits on its first page until you press N.
+Every stop says "works" (green) or NO EFFECT (red) by itself. Wait until the last line of a stop is in before N.
+Leaving a stop puts the game's numbers back and removes its units.
+
+If "EUD ERROR" (or any message that ends the game) shows: write down its code, all of it, it names the address:
+  -> stop ......  code ....................
+Then start the map again, press N, and keep pressing N, about once a second, until you are past that stop: a stop
+changes nothing in its first second. From the first page B goes straight to stop 8.
+
+The line with the keys shows "(unit 1690)" or so at stops 3, 4 and 5. If the number is below 1636, note it:
+  ->
+
+STOP 1: a rifle with other effects (about 30 s)
+The numbers: hit points lost by the target / by the enemy beside it / by your own two SCVs. In the 1.16.1 game:
+normal 15/0/0, 2: 15/17/36, 3: 15/17/0, Ensnare and Lockdown a timer only, Plague about 30/30/60.
+1a. Any line NO EFFECT, or numbers far from these?
+  ->
+1b. With 2 your SCVs are hurt, with 3 they are not. Is it so?
+  ->
+1c. What do you see on the Dropship for Ensnare, Lockdown and Plague (green slime, the net, red blotches)?
+  ->
+
+STOP 2: the damage table (about 25 s)
+In the 1.16.1 game: Dropship 5, Medic 5, Dropship 20, Medic 5, Dropship 5.
+2. The five numbers, if they differ:
+  ->
+
+STOP 3: a unit that lives 240 frames (about 11 s)
+3a. How does the Firebat go: does it die with its animation and its sound, or just vanish?
+  ->
+3b. Does the screen say "Gone after 240 frames", and is the Ghost still there?
+  ->
+
+STOP 4: 16 spells, nothing researched (about 90 s)
+The view jumps from spell to spell by itself. In the 1.16.1 game all 16 work.
+4a. The last count ("So far .. of 16 work"), and the names in red:
+  ->
+4b. Any spell that works by its number but looks wrong (no picture, no sound, in the wrong place)?
+  ->
+
+STOP 5: one Marine with a Probe's buttons
+The upper Marine is selected for you. After 3 seconds its buttons should change.
+5a. Which buttons are there after the change? Did they change by themselves, or only after you clicked the Marine again?
+  ->
+5b. Click the Gather button (or press G), then a mineral field on the right. What happens: does the Marine go, does
+    the game write or say something, or nothing? (1.16.1 ignores it: a Marine may not gather.)
+  ->
+5c. Click the Marine below. Are its buttons a Marine's own?
+  ->
+5d. Select the upper Marine again. Any Build button (a Probe's)? If so, say so, do not press B here, and go on with N:
+  ->
+
+STOP 6: every Firebat with a Science Vessel's buttons
+6a. Which buttons are there after 3 seconds? EMP and Irradiate should be there in grey.
+  ->
+6b. By themselves, or only after clicking the other Firebat and back?
+  ->
+6c. Click Attack, then the ground: does the Firebat go?
+  ->
+
+STOP 7: the Stop button changed
+7a. Has the second button the picture of Psionic Storm? By itself, or only after clicking the other Marine and back?
+  ->
+7b. Point at it: what does the text say, and which key does it name?
+  ->
+7c. The Marine walks to and fro. Click the button: does it stop? The screen then says "works".
+  ->
+7d. Press R and wait for the new button. Does G stop the Marine, or still S?
+  ->
+
+STOP 8: how long a frame lasts (about 45 s, last because it changes the game's clock)
+A Dropship flies to and fro: 240 frames as the game is, 120 at half speed, 480 at double speed, 240 put back.
+Leave the mouse and keyboard alone. Each part should last about 10 seconds.
+8a. Does the Dropship slow to half, then go at double, then as before?
+  ->
+8b. The milliseconds the screen gives (about 42, 84, 21, 42 at Fastest), or "the clock cannot be read here":
+  ->
+8c. Did the game stutter, freeze or drop its sound?
+  ->
+
+Anything else that looked wrong, anywhere:
+  ->

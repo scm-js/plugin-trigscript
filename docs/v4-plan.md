@@ -7233,6 +7233,44 @@ A contributor's work (mstephenhunt, PR #106), reworked on `idle-worker-marker` a
 - *Workers are fixed types here too,* as for `autoMining()` above.
 - *scm-js:* the library guide and the language guide, with the release that has this.
 
+### What the game lets a map do: a probe of eight powers (2026-12-26, to be played)
+
+Before the language offers them, one map asks Remastered which of these work. `probes/game-powers.tsx`, base map
+`probes/lib/game-powers-base.mts`, sheet `probes/answers/game-powers.txt`, built to
+`fixtures/eud/trigscript-game-powers.scx` (lobby name "TrigScript game powers"). N, B and R move between the stops,
+each stop measures itself, and leaving one puts back what it wrote.
+
+What the lifted 1.16.1 game says, by the probe's own test:
+
+- *Weapon effects* (`0x6566F8`, a byte a weapon), a rifle's hit: effect 2 hurts the shooter's own units beside the
+  target (15 to the target, 17 to the enemy beside it, 36 to two SCVs), effect 3 spares them (15 / 17 / 0), 10
+  ensnares and 4 locks down for no damage, 11 plagues, the shooter's own units too. The radii are `0x656888`,
+  `0x6570C8` and `0x657780`.
+- *The damage table:* the game reads `0x515B88 + 4 × (5 × damage type + size)`, so from `0x515B84` a type is 20
+  bytes: its number, then independent, small, medium and large, 256 being all of the damage. Normal on large made 1024
+  turns a Marine's hit on a Dropship from 5 to 20 and leaves a Medic's at 5.
+- *Timed life* (unit `+0x110`, 16 bits): 240 written, gone after 240 frames, and no death is counted.
+- *Spells by an order written into the caster* (`+0x58` the point, `+0x5C` the unit, `+0x4C` the order with its state
+  0): all 16 work with nothing researched, and each takes its usual energy. The spells at a unit need the target's
+  address in `+0x5C`. A Dark Archon takes no order until its birth is over, about 15 frames.
+- *Buttons:* a unit's set is `+0x94`, 16 bits; the sets are at `0x5187E8`, 12 bytes each; a button is 20 bytes. A
+  button of another type whose spell is not researched shows grey, one whose requirement fails is hidden. A
+  Marine told to gather by the button's command ignores it: the order is checked against the unit, not its card.
+  A Marine and a Firebat share the same six button records, so a button changed in place changes for both.
+- *Milliseconds a frame* (`0x5124D8`, seven dwords by speed): written and put back. The lifted game has no clock.
+
+`scripts/game-check.mts`, on a copy that goes through all the stops by itself: no access that ends the game, none
+unseen. The 12 ignored ones are `select()` writing the selection (`0x6284B8`), which it always does.
+
+**Open:**
+- *To be played in Remastered.* Most of these addresses are known only from the emulator on the dump. Only play says
+  how the command card looks and when it is drawn again, and whether the pace follows the table.
+- *Met while writing it, not fixed:* `centerLocation(l, x, y)` without a size cost 27 MB of payload in this program (73 KB
+  against 6 KB in one of its own), and with a size next to nothing; each `select()` written out costs about 9 MB in this program
+  (call one function); a program of some 95,000 triggers fails in `emit.ts` with "Maximum call stack size exceeded"
+  (`splice(0, n, ...left)`); two `Unit | null` variables in one `&&` are refused ("Expected a unit of the game"), and
+  so is a text field of a table row picked by a variable (`ROWS[i].name`).
+
 ## Work outside this repository
 
 - **scm-sim:** the EUD-permitting module build (A0); the trigger hooks (A1); `run(…)` with
