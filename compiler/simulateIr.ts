@@ -670,9 +670,8 @@ class ProgramRun {
         const find = yield* this.text(e.find);
         const from = e.from ? Math.max(0, yield* this.num(e.from)) : 0;
         this.used(t, find);
-        const chars = [...t.s];
-        const at = t.s.indexOf(find.s, chars.slice(0, from).join("").length);
-        return at < 0 || from > chars.length ? (find.s === "" && from <= chars.length ? from : -1) : [...t.s.slice(0, at)].length;
+        const at = t.s.indexOf(find.s, [...t.s].slice(0, from).join("").length);
+        return at < 0 ? -1 : [...t.s.slice(0, at)].length;
       }
       case "textCode": { const t = yield* this.text(e.of); const i = yield* this.num(e.index); this.used(t); return [...t.s][i]?.codePointAt(0) ?? -1; }
     }

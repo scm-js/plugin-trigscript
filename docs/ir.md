@@ -603,7 +603,7 @@ variable another text.
 | `releaseText` | `block`, `index` | the block cell `index` of `block` names goes back to the heap, and the cell is 0 |
 | `textLoop` | `decl`, `of`, `body` | `for (const ch of s)`: the text — a copy of a variable's — walked once, `decl` a made text of one character each turn; no `sleep` inside |
 | `textLength` | `of` | a number: characters (code points), not bytes |
-| `textIndexOf` | `of`, `find`, `from?` | a number: the place in characters of the first match at or after `from`, −1 for none; an empty `find` is found at `from` |
+| `textIndexOf` | `of`, `find`, `from?` | a number: the place in characters of the first match at or after `from`, −1 for none; an empty `find` is found at `from`, or at the end when `from` is past it |
 | `textCode` | `of`, `index` | a number: the character's code point, −1 past either end |
 | `textCompare` | `op`, `left`, `right` | a condition: by the bytes, which is by code point; two ids compare as numbers under `==` and `!=` |
 | `textTest` | `test: startsWith | endsWith | includes`, `of`, `find` | a condition |

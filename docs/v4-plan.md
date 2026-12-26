@@ -4617,6 +4617,15 @@ is laid out once, its address set at the program's start.
 - **Read**: the length is its variable; a character's number is its byte when it has a byte a character, else a walk;
   `indexOf`, `includes`, `startsWith`, `endsWith` and the order of two texts by the run time's functions; a made text
   the same as a known one is a condition a dword. In a `while`'s test, the loop asks it at the top of its body.
+  *Since 2026-12-26, whatever each of the two texts is:* a made text looked for in a known one, or two of several
+  known ones, was refused ("a search in a text"), as was one with a place worked out from two values and a function of
+  one of more than sixteen texts. A known text is looked into in a block that holds it from the start (it was made at
+  each search), one of several by tables of where each is and its lengths; `"0123456789abcdef".indexOf(ch)` reads a
+  character's place from a table by its code (0.014 ms against 0.058 the long way, in the lifted game with Remastered's
+  weights). `tests/text-search.test.ts` holds every pairing to JavaScript, the simulator and the built map.
+  Left open: a call that is handed or gives a text runs whether or not the side of a `?:` or `&&` it is on is taken
+  (`n > 20 && f("a").indexOf("a") >= 0` calls `f`), as `hoist` makes texts before the statement; the simulator and
+  JavaScript do not call it.
 - **Made**: templates, `padStart` / `padEnd`, `repeat`, `slice` (of one byte a character: from the byte; else walked),
   `for … of` over its characters; the library's `trim`, case, `replace`, `parseInt`, `join`, `clock` and `thousands`,
   which stand on these.

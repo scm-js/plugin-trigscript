@@ -16,6 +16,8 @@ import { HEAP_CELLS, isTextExpr, programDeclarations, type ArrayDecl, type Call,
 const MOST_CHOICES = 16;
 /** The most times a printed text is printed, once for each text it can be; past it, its choices are written byte by byte. */
 const MOST_PRINTS = 4;
+/** The most texts of a list read at a value that one looked into is told among by a test of each; past it, by tables. */
+const FEW_READ = 4;
 /** The most cells a table of what a function of a text gives at each value of a number may have. */
 const MOST_CELLS = 512;
 
@@ -52,6 +54,12 @@ export class TextPool {
     this.tables.push({ values, texts });
   }
 
+  /** The pool as it is now, to be put back to by what this gives: for what is only tried. */
+  mark(): () => void {
+    const refs = this.refs.length, tables = this.tables.length;
+    return () => { this.refs.length = refs; this.tables.length = tables; };
+  }
+
   get size(): number {
     return new Set([...this.refs.map((r) => r.text), ...this.tables.flatMap((t) => t.texts.filter((x): x is string => x !== null))]).size;
   }
@@ -69,9 +77,10 @@ export class TextPool {
 
 /**
  * A text that is one of `texts` in the game: `expr` is its number in the pool. `over`: it is the `index`-th of
- * `results`, a table's, read at a value (what a function of a text known when built gives at a variable).
+ * `results`, a table's, read at a value (what a function of a text known when built gives at a variable). `list`: the
+ * same of a list the script has, read at a value.
  */
-interface Choice { expr: NumExpr; texts: string[]; over?: { index: NumExpr; results: string[] } }
+interface Choice { expr: NumExpr; texts: string[]; over?: { index: NumExpr; results: string[] }; list?: { index: NumExpr; results: string[] } }
 
 const k = (value: number): NumExpr => ({ kind: "const", value });
 const chars = (s: string) => [...s];
@@ -279,7 +288,8 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
           arrays.push(decl);
           arrayById.set(id, decl);
         }
-        return { expr: { kind: "element", array: id, index: num(t.index), at: t.at }, texts: [...new Set(a.texts)] };
+        const index = num(t.index);
+        return { expr: { kind: "element", array: id, index, at: t.at }, texts: [...new Set(a.texts)], list: { index, results: a.values.map((v) => a.texts![v] ?? "") } };
       }
       case "textSlice": {
         const of = choice(t.of);
@@ -296,8 +306,9 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
 
   /**
    * What `f` gives — a number, or a text — of the texts `of` and the numbers `nums` (absent: undefined), worked out
-   * when built: for each text the one choice can be, the numbers known; or, the texts one each, for each value of
-   * the one variable the numbers read. Null when there is more to it than that.
+   * when built: for each text a choice can be (two choices, for each two of theirs, when they are few), the numbers
+   * known; or, the texts one each, for each value of the one variable the numbers read. Null when there is more to it
+   * than that.
    */
   const table = <R extends number | string>(of: Choice[], nums: (NumExpr | undefined)[], f: (texts: string[], nums: (number | undefined)[]) => R, at: At): { expr: NumExpr; results: R[]; index?: NumExpr } | null => {
     const many = of.filter((c) => c.texts.length > 1);
@@ -308,18 +319,22 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
       const r = f(of.map((c) => c.texts[0]), known);
       return { expr: value(r), results: [r] };
     }
+    // (A choice whose test calls a function is asked once: not in each of the tests below.)
+    if (many.some((c) => c.texts.length > 2 && holdsCall(c.expr))) return null;
     if (many.length === 1 && fixed) {
-      // One choice: a test of which text it is, for each but the last.
-      const c = many[0];
+      // One choice: a test of which text it is, for each but the last. Of more texts than that, but read at a value:
+      // a table of what f gives of each, read there.
+      const c = many[0], read = c.list ?? c.over;
+      if (c.texts.length > MOST_CHOICES && read && read.results.length <= MOST_CELLS) return cells(read.results.map((s) => f(of.map((x) => (x === c ? s : x.texts[0])), known)), read.index, at);
       if (c.texts.length > MOST_CHOICES) return null;
       const results = c.texts.map((s) => f(of.map((x) => (x === c ? s : x.texts[0])), known));
       let expr = value(results[results.length - 1]);
       for (let i = results.length - 2; i >= 0; i--) expr = { kind: "ternary", cond: { kind: "compare", op: "==", left: c.expr, right: pool.id(c.texts[i]), at, label: "" }, whenTrue: value(results[i]), whenFalse: expr, at, label: "" };
       return { expr, results };
     }
-    if (many.length === 1 && many[0].texts.length <= MOST_CHOICES) {
+    if (many.length && many.reduce((m, c) => m * c.texts.length, 1) <= MOST_CHOICES) {
       // One choice, and numbers that read a variable: for each text it can be, a table of the variable (below), the one
-      // its text is picked by a test of which it is.
+      // its text is picked by a test of which it is. Two choices: for each text of the one, the other's.
       const c = many[0];
       const each = c.texts.map((s) => table(of.map((x) => (x === c ? { expr: pool.id(s), texts: [s] } : x)), nums, f, at));
       if (each.some((t) => !t)) return null;
@@ -352,13 +367,16 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
     if (hi - lo + 1 > MOST_CELLS) return null;
     const results: R[] = [];
     for (let i = lo; i <= hi; i++) results.push(at_(i));
+    // (The variable held between lo and hi, as a value of the table's place: lo from it.)
+    const held: NumExpr = { kind: "intrinsic", name: "max", args: [k(lo), { kind: "intrinsic", name: "min", args: [{ kind: "var", id: v }, k(hi)], at, label: "" }], at, label: "" };
+    return cells(results, { kind: "binary", op: "-", left: held, right: k(lo), at, label: "" }, at);
+  };
+  /** A table of numbers, or of texts' numbers, read at an index. */
+  const cells = <R extends number | string>(results: R[], index: NumExpr, at: At): { expr: NumExpr; results: R[]; index: NumExpr } => {
     const id = fresh("table");
     const values = results.map((r) => (typeof r === "number" ? r : 0));
     if (results.some((r) => typeof r === "string")) pool.table(values, results.map((r) => (typeof r === "string" ? r : null)));
     arrays.push({ id, name: id, kind: "number", length: values.length, shared: true, values, at });
-    // (The variable held between lo and hi, as a value of the table's place: lo from it.)
-    const held: NumExpr = { kind: "intrinsic", name: "max", args: [k(lo), { kind: "intrinsic", name: "min", args: [{ kind: "var", id: v }, k(hi)], at, label: "" }], at, label: "" };
-    const index: NumExpr = { kind: "binary", op: "-", left: held, right: k(lo), at, label: "" };
     return { expr: { kind: "element", array: id, index, at }, results, index };
   };
   const made = (of: Choice, nums: (NumExpr | undefined)[], f: (texts: string[], nums: (number | undefined)[]) => string, at: At): Choice | null => {
@@ -379,9 +397,8 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
         const of = choice(e.of), find = choice(e.find);
         if (!of || !find) return e;
         const t = table([of, find], [e.from ? num(e.from) : undefined], ([s, f], [from]) => {
-          const c = chars(s), start = Math.max(0, from ?? 0);
-          const i = s.indexOf(f, c.slice(0, start).join("").length);
-          return i < 0 || start > c.length ? (f === "" && start <= c.length ? start : -1) : chars(s.slice(0, i)).length;
+          const i = s.indexOf(f, chars(s).slice(0, Math.max(0, from ?? 0)).join("").length);
+          return i < 0 ? -1 : chars(s.slice(0, i)).length;
         }, e.at);
         return t ? t.expr : e;
       }
@@ -527,7 +544,7 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
    * its own (one a text, called wherever it is written), in one trigger for each byte of a dword the cursor may be at —
    * the current player pointed at the cursor and moved on a dword at each write, as eudplib writes a known text, then
    * back to the program's own player (`ME`, read at the program's start). Nothing written once the text is at its most.
-   * A longer one: copied from a block of the program's that holds it, as a made text's are.
+   * A longer one: copied from a block of the program's that holds it, as a made text's are (`keptText`).
    */
   const known = new Map<string, string>();
   const ME = G("me");
@@ -568,9 +585,14 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
     const b = enc.encode(text).length;
     if (!b) return [];
     if (b <= SLACK) return [writeKnown(text)];
+    return [...operands(keptText(text)), copyText()];
+  };
+  /** A text to look into: the EPD of its first dword, its length in bytes and in characters. */
+  interface Looked { e: NumExpr; n: NumExpr; c: NumExpr }
+  /** A known text in a block of the program's that holds it from the start. */
+  const keptText = (text: string): Looked => {
     if (!known.has(text)) known.set(text, `@text.known${known.size}`);
-    const id = known.get(text)!;
-    return [set(SE, V(`${id}@e`)), set(SN, k(b)), set(SC, k(chars(text).length)), copyText()];
+    return { e: V(`${known.get(text)!}@e`), n: k(enc.encode(text).length), c: k(chars(text).length) };
   };
   /**
    * A dword where the current player points: a value, or its bytes of the mask. (The cursor is read through the
@@ -1031,15 +1053,15 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
     const pre: Stmt[] = [];
     const params: Call["params"] = [];
     for (const p of c.params) {
-      if (p.decl.kind !== "text") { params.push({ ...p, init: walk(p.init) as NumExpr }); continue; }
+      if (p.decl.kind !== "text") { params.push({ ...p, init: walk(hoist(p.init, pre)) as NumExpr }); continue; }
       const m = madeVars.get(p.decl.id);
       if (m) {
-        const body = make(p.init as TextExpr, m);
+        const body = make(ready(p.init as TextExpr, pre), m);
         if (!body) return null;
         pre.push(...blockOf(m), ...body);
         continue;
       }
-      const ch = idVars.has(p.decl.id) ? choice(p.init as TextExpr) : null;
+      const ch = idVars.has(p.decl.id) ? choice(ready(p.init as TextExpr, pre)) : null;
       if (!ch) return null;
       pre.push({ kind: "declare", decl: { ...p.decl, kind: "number", text: undefined }, init: ch.expr, at: here, label: p.label });
     }
@@ -1103,13 +1125,14 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
   ]);
   /**
    * The place in characters of the first match of the made text at `FE` in the one at `SE`, at or after character
-   * `FROM`, or −1: at each byte that starts a character from there, `prefix` asked.
+   * `FROM`, or −1: at each byte that starts a character from there, `prefix` asked. (Nothing is found where it is
+   * looked for from, or at the end when that is past it, as JavaScript's indexOf.)
    */
   const find = (): Stmt => fn("find", () => {
     const ci = G("ci4"), at = G("at4"), found = G("found");
     return [
       set(FROM, { kind: "intrinsic", name: "max", args: [V(FROM), k(0)], at: here, label: "" } as NumExpr), set(found, k(-1)),
-      when(cmp("==", V(FN), k(0)), [when(cmp("<=", V(FROM), V(SC)), [set(found, V(FROM))])], [
+      when(cmp("==", V(FN), k(0)), [set(found, { kind: "intrinsic", name: "min", args: [V(FROM), V(SC)], at: here, label: "" } as NumExpr)], [
         ...reader(R, { e: V(SE) }), set(ci, k(0)),
         loop(all(cmp("<", V(R.i), V(SN), true), cmp("<", V(found), k(0))), [
           set(at, V(R.i)),
@@ -1130,52 +1153,146 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
       when(cmp("!=", V(R.b), V(F.b)), [set(RV, bin("-", V(R.b), V(F.b)))], [when(cmp("==", V(R.b), k(0)), [{ kind: "break", at: here, label: "" } as Stmt])]),
     ]),
   ]);
-  const operands = (m: Made): Stmt[] => [set(SE, V(m.e)), set(SN, V(m.n)), set(SC, V(m.c))];
-  const needle = (m: Made): Stmt[] => [set(FE, V(m.e)), set(FN, V(m.n))];
+  const operands = (t: Looked): Stmt[] => [set(SE, t.e), set(SN, t.n), set(SC, t.c)];
+  const needle = (t: Looked): Stmt[] => [set(FE, t.e), set(FN, t.n)];
   /**
-   * A number or a test of texts that are not all known when built, worked out by statements before the statement it is
-   * in: its value then a variable. Null when it is not one of those, or one of its texts is not made by this.
+   * `find` from `from` of the made text at `FE` in a known one with characters of one byte in it: a function of its
+   * own, which reads the place of a text of one byte (a character, `"0123456789".indexOf(ch)`) from a table by its
+   * code, from the lowest of the known text's to the highest. Any other goes the long way. Null: no such character.
    */
-  const measured = (o: { kind?: string }, pre: Stmt[]): NumExpr | BoolExpr | null => {
+  const findIn = (text: string, from: number): Stmt | null => {
+    const places = new Map<number, number>();
+    for (const [i, c] of chars(text).entries()) if (i >= from && c.codePointAt(0)! < 0x80 && !places.has(c.codePointAt(0)!)) places.set(c.codePointAt(0)!, i);
+    if (!places.size) return null;
+    const lo = Math.min(...places.keys()), hi = Math.max(...places.keys()), key = `${from} ${text}`;
+    if (!alphabets.has(key)) alphabets.set(key, alphabets.size);
+    return fn(`findIn${alphabets.get(key)}`, () => {
+      const table = cells(Array.from({ length: hi - lo + 1 }, (_, i) => places.get(lo + i) ?? -1), ranged(bin("-", V(R.b), k(lo)), 0, hi - lo), here).expr;
+      return [when(cmp("==", V(FN), k(1)), [
+        set(RV, k(-1)), pointAt(V(FE)), set(R.b, peek(AT_CURRENT, 0xff)), pointAt(V(ME)),
+        when(all(cmp(">=", V(R.b), k(lo)), cmp("<=", V(R.b), k(hi))), [set(RV, table)]),
+      ], [...operands(keptText(text)), set(FROM, k(from)), find()])];
+    });
+  };
+  const alphabets = new Map<string, number>();
+  /**
+   * A text to look into, whatever it is: a known one in a block that holds it from the start; one of several known
+   * ones where the one it is is, by a test of which it is, or, read at a value, by tables of where each is in one
+   * block of them all and of its lengths; a made variable as it is; anything else made into a block of its own first
+   * (`pre`).
+   */
+  const looked = (t: TextExpr, pre: Stmt[]): Looked | null => {
+    const c = choice(t);
+    if (c?.texts.length === 1) {
+      if (holdsCall(c.expr)) pre.push(dec(fresh("pick"), c.expr));
+      return keptText(c.texts[0]);
+    }
+    const read = c?.list ?? c?.over;
+    if (c && read && read.results.length > FEW_READ && read.results.length <= MOST_CELLS) {
+      // (Each text once, from a dword's start.)
+      const i = fresh("at"), starts = new Map<string, number>();
+      let all = "";
+      for (const text of read.results) if (!starts.has(text)) { starts.set(text, enc.encode(all).length / 4); all += text + "\0".repeat(4 - (enc.encode(text).length & 3)); }
+      const of = (f: (text: string) => number) => cells(read.results.map(f), V(i), here).expr;
+      const e = fresh("e"), n = fresh("n"), c = fresh("c");
+      pre.push(dec(i, read.index), dec(e, bin("+", keptText(all).e, of((text) => starts.get(text)!))), dec(n, of((text) => enc.encode(text).length)), dec(c, of((text) => chars(text).length)));
+      return { e: V(e), n: V(n), c: V(c) };
+    }
+    if (c) {
+      const pick = fresh("pick"), m: Made = { e: fresh("e"), n: fresh("n"), c: fresh("c"), block: "" };
+      const each = c.texts.map((text) => { const x = keptText(text); return [set(m.e, x.e), set(m.n, x.n), set(m.c, x.c)]; });
+      let rest = each[each.length - 1];
+      for (let j = each.length - 2; j >= 0; j--) rest = [when(cmp("==", V(pick), pool.id(c.texts[j])), each[j], rest)];
+      pre.push(dec(pick, c.expr), dec(m.e, k(0)), dec(m.n, k(0)), dec(m.c, k(0)), ...rest);
+      return { e: V(m.e), n: V(m.n), c: V(m.c) };
+    }
+    const src = source(t);
+    if (src) pre.push(...src.pre);
+    return src && { e: V(src.m.e), n: V(src.m.n), c: V(src.m.c) };
+  };
+  /** Whether an expression has in it a number or a test of texts, or a call that is handed one: what `hoist` works out first. */
+  const looksIn = (x: unknown): boolean => {
+    if (Array.isArray(x)) return x.some(looksIn);
+    if (!x || typeof x !== "object") return false;
+    const o = x as { kind?: string; call?: Call };
+    if (NUMS.has(o.kind!) || BOOLS.has(o.kind!) || (o.kind === "call" && o.call?.params.some((p) => p.decl.kind === "text"))) return true;
+    return Object.entries(o).some(([key, v]) => v && typeof v === "object" && key !== "body" && key !== "then" && key !== "else" && looksIn(v));
+  };
+  /** Whether a text is one of two by a test, one of them a call's: only the side taken is to be made (`write`). */
+  const sided = (x: unknown): boolean => {
+    if (Array.isArray(x)) return x.some(sided);
+    if (!x || typeof x !== "object") return false;
+    const o = x as { kind?: string; whenTrue?: unknown; whenFalse?: unknown };
+    return ((o.kind === "textTernary" || o.kind === "ternary") && holdsCall([o.whenTrue, o.whenFalse])) || Object.values(o).some((v) => v && typeof v === "object" && sided(v));
+  };
+  /** A text with what is looked for in others inside it (`s.slice(s.indexOf(","))`) worked out first. */
+  const ready = (t: TextExpr, pre: Stmt[]): TextExpr => (looksIn(t) && (choice(t) || !sided(t)) ? (hoist(t, pre) as TextExpr) : t);
+  /**
+   * Whether a number or a test of texts known when built is one worked out when built (`num`, `bool`): asked of them,
+   * and what they made for the answer — tables, texts' numbers in the pool — taken out again.
+   */
+  const worked = (o: { kind?: string }): boolean => {
+    const back = pool.mark(), count = arrays.length, was = n;
+    const can = (NUMS.has(o.kind!) ? num(o as NumExpr) : bool(o as BoolExpr)) !== o;
+    back();
+    for (const a of arrays.splice(count)) arrayById.delete(a.id);
+    n = was;
+    return can;
+  };
+  /**
+   * A number or a test of texts that are not all known when built, or not worked out when built, worked out by
+   * statements before the statement it is in: its value then a variable. Null when it is not one of those, or one of
+   * its texts is not made by this.
+   */
+  const measured = (given: { kind?: string }, pre: Stmt[]): NumExpr | BoolExpr | null => {
+    const o = { ...given } as Record<string, unknown>;
+    const texts = ["of", "find", "left", "right"].filter((f) => o[f]);
+    for (const f of texts) o[f] = ready(o[f] as TextExpr, pre);
+    const place = o.kind === "textCode" ? "index" : "from";
+    const placed = () => { if (o[place]) o[place] = hoist(o[place], pre); };
+    if (texts.every((f) => choice(o[f] as TextExpr))) {
+      placed();
+      if (worked(o)) return o as unknown as NumExpr;
+    }
     const out = fresh("v");
-    const take = (t: TextExpr) => {
-      if (choice(t)) return null;
-      const src = source(t);
-      if (src) pre.push(...src.pre);
-      return src?.m ?? null;
-    };
-    /** A text read from that may be known: made into a block when it is not a made variable. */
-    const any = (t: TextExpr) => { const src = source(t); if (src) pre.push(...src.pre); return src?.m ?? null; };
     const answer = (stmts: Stmt[]): NumExpr => { pre.push(...stmts, dec(out, V(RV))); return V(out); };
     switch (o.kind) {
-      case "textLength": { const m = take((o as Extract<NumExpr, { kind: "textLength" }>).of); return m ? V(m.c) : null; }
+      case "textLength": return looked(o.of as TextExpr, pre)?.c ?? null;
       case "textCode": {
-        const e = o as Extract<NumExpr, { kind: "textCode" }>, m = take(e.of);
-        return m ? answer([...operands(m), set(IDX, num(e.index)), code()]) : null;
+        const m = looked(o.of as TextExpr, pre);
+        if (!m) return null;
+        placed();
+        return answer([...operands(m), set(IDX, num(o.index as NumExpr)), code()]);
       }
-      case "textIndexOf": {
-        const e = o as Extract<NumExpr, { kind: "textIndexOf" }>, m = take(e.of), f = m ? any(e.find) : null;
-        return m && f ? answer([...operands(m), ...needle(f), set(FROM, e.from ? num(e.from) : k(0)), find()]) : null;
-      }
-      case "textTest": {
-        const e = o as Extract<BoolExpr, { kind: "textTest" }>, m = take(e.of), f = m ? any(e.find) : null;
+      case "textIndexOf": case "textTest": {
+        const known = choice(o.of as TextExpr), test = o.test as Extract<BoolExpr, { kind: "textTest" }>["test"] | undefined;
+        const from = o.from ? evaluate(o.from as NumExpr, new Map()) : 0;
+        if (known?.texts.length === 1 && !holdsCall(known.expr) && from !== undefined && !choice(o.find as TextExpr) && (!test || test === "includes")) {
+          // (A made text in a known one: a character's place from a table.)
+          const f = looked(o.find as TextExpr, pre), quick = f && findIn(known.texts[0], Math.max(0, from));
+          if (!f) return null;
+          const at = answer(quick ? [...needle(f), quick] : [...operands(keptText(known.texts[0])), ...needle(f), set(FROM, k(from)), find()]);
+          return test ? cmp(">=", at, k(0)) : at;
+        }
+        const m = looked(o.of as TextExpr, pre), f = m && looked(o.find as TextExpr, pre);
         if (!m || !f) return null;
-        if (e.test === "includes") return cmp(">=", answer([...operands(m), ...needle(f), set(FROM, k(0)), find()]), k(0));
+        placed();
+        if (!test) return answer([...operands(m), ...needle(f), set(FROM, o.from ? num(o.from as NumExpr) : k(0)), find()]);
+        if (test === "includes") return cmp(">=", answer([...operands(m), ...needle(f), set(FROM, k(0)), find()]), k(0));
         // (Where it would start: 0, or the text's length less the other's, in bytes; nothing when it is longer.)
-        const off = e.test === "startsWith" ? k(0) : bin("-", V(m.n), V(f.n));
-        pre.push(dec(out, k(0)), when(cmp(">=", V(m.n), V(f.n), true), [...operands(m), ...needle(f), set(OFF, off), prefix(), set(out, V(RV))]));
+        const off = test === "startsWith" ? k(0) : bin("-", m.n, f.n);
+        pre.push(dec(out, k(0)), when(cmp(">=", m.n, f.n, true), [...operands(m), ...needle(f), set(OFF, off), prefix(), set(out, V(RV))]));
         return cmp("==", V(out), k(1));
       }
       case "textCompare": {
-        const e = o as Extract<BoolExpr, { kind: "textCompare" }>;
-        if (choice(e.left) && choice(e.right)) return null;
+        const e = o as unknown as Extract<BoolExpr, { kind: "textCompare" }>;
         // (A made variable the same as a known text, or not: one condition a dword, `equalsKnown`.)
         const known = (t: TextExpr) => { const c = choice(t); return c?.texts.length === 1 ? c.texts[0] : undefined; };
         const mv = (t: TextExpr) => !!madeOf(t);
-        if ((e.op === "==" || e.op === "!=") && ((mv(e.left) && known(e.right) !== undefined) || (mv(e.right) && known(e.left) !== undefined))) return null;
-        const a = any(e.left), b = a ? any(e.right) : null;
+        if ((e.op === "==" || e.op === "!=") && ((mv(e.left) && known(e.right) !== undefined) || (mv(e.right) && known(e.left) !== undefined))) return e;
+        const a = looked(e.left, pre), b = a && looked(e.right, pre);
         if (!a || !b) return null;
-        return cmp(e.op, answer([set(SE, V(a.e)), set(FE, V(b.e)), order()]), k(0));
+        return cmp(e.op, answer([set(SE, a.e), set(FE, b.e), order()]), k(0));
       }
       default: return null;
     }
