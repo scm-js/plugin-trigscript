@@ -440,7 +440,8 @@ each. A function off every cycle, and the program's body, are left exactly as th
   the check. An inlined call whose body holds such a call is taken out the same way, whole.
 - **Such a call says what to keep** — `saves`. `vars`: every variable of the function it is
   in (parameters, locals, the parameters and results of what is inlined in it, other calls'
-  results, the temporaries above) but this call's own result. `arrays`: the growing arrays
+  results, the temporaries above) but this call's own result and the made texts of an inlined
+  call that holds no such call, which are done with where it ends. `arrays`: the growing arrays
   declared in the function. `within`: the function's name, for the words of an overflow. A
   backend, in this order: works out every argument; puts on the stack where the function
   returns to, the `vars` (a cell each, three for a unit or a made text) and the `arrays`' handles (four
