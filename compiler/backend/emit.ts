@@ -4986,7 +4986,9 @@ class Rewriter {
     const after: Stmt = { kind: "block", body: pre.slice(mark), at: where.at };
     const later = writes(after, this.functions);
     // (A cell it reads, when what comes after may store into an array: JavaScript reads it first.)
-    if (![...readIn(e)].some((id) => later.has(id)) && !(readsCell(e) && stores(after, this.functions))) return e;
+    // (And where what comes after waits, whatever is not the emitter's own: other tasks run meanwhile.)
+    const read = [...readIn(e)], cell = readsCell(e), waits = holdsKind(after, "sleep") || holdsKind(after, "parallel");
+    if (!read.some((id) => later.has(id) || (waits && !isTemp(id))) && !(cell && (waits || stores(after, this.functions)))) return e;
     const t = this.temp();
     pre.splice(mark, 0, test ? { kind: "assignBool", target: t, value: e as BoolExpr, ...where } : { kind: "assign", target: t, value: e as NumExpr, ...where });
     return { kind: "var", id: t } as E;

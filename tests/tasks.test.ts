@@ -219,6 +219,67 @@ describe("what a task is handed is its own", () => {
     expect(messages("class C { g = [[0, 0], [0, 0]]; constructor(public id: number) { this.g[1][0] = id; } async run() { await nextFrame(); print(`${this.g[1][0]}`); } } let n = 2; for (let i = 0; i < n; i++) { const c = new C(i); start(c.run()); }")).toEqual(cannot("g is an array of something other than numbers, booleans or units"));
   });
 
+  const GAME = "class Game { score = 0; } class Boss { hp = 2; constructor(public game: Game, public id: number) {} async run() { while (this.hp > 0) { this.hp--; await nextFrame(); } this.game.score += 10; } } let n = 2; const game = new Game();";
+  const SHARED: [string, string, string[]][] = [
+    ["one at a time", `${GAME} for (let i = 0; i < n; i++) { const b = new Boss(game, i); start(b.run()); await sleep(frames(5)); } print(\`${"${game.score}"}\`);`, ["20"]],
+    ["all at once, and used after", `${GAME} for (let i = 0; i < n; i++) { const b = new Boss(game, i); start(b.run()); b.hp += i; } await sleep(frames(9)); print(\`${"${game.score}"}\`);`, ["20"]],
+    ["pushed", `${GAME} const bs: Boss[] = []; for (let i = 0; i < n; i++) bs.push(new Boss(game, i)); for (const b of bs) start(b.run()); await sleep(frames(5)); print(\`${"${game.score} ${bs[1].game.score}"}\`);`, ["20 20"]],
+    ["pushed, with no task", "class In { v = 1; } class C { constructor(public i: In) {} } let n = 2; const sh = new In(); const cs: C[] = []; for (let i = 0; i < n; i++) cs.push(new C(sh)); for (const c of cs) c.i.v++; print(`${sh.v}`);", ["3"]],
+    ["in a function called once", "class G { s = 0; } class W { left = 2; constructor(public g: G) {} } let n = 2; const g = new G(); async function run(w: W) { while (w.left > 0) { w.left--; await nextFrame(); } w.g.s++; } function go() { const w = new W(g); start(run(w)); } go(); await sleep(frames(n * 2)); print(`${g.s}`);", ["1"]],
+    ["two deep, through super() and an assignment", "class G { s = 0; } class World { game: G; constructor(g: G) { this.game = g; } } class A { constructor(public world: World) {} } class B extends A { hp = 1; constructor(w: World, public id: number) { super(w); } async run() { while (this.hp > 0) { this.hp--; await nextFrame(); } this.world.game.s += this.id; } } let n = 2; const g = new G(); const w = new World(g); for (let i = 0; i < n; i++) { const b = new B(w, i + 1); start(b.run()); b.hp++; } await sleep(frames(5)); print(`${g.s}`);", ["3"]],
+    ["made again each turn too", "class Cfg { k = 0; } class B { constructor(public cfg: Cfg, public id: number) {} async run() { await nextFrame(); this.cfg.k++; print(`${this.id} ${this.cfg.k}`); } } let n = 2; for (let i = 0; i < n; i++) { const cfg = new Cfg(); const b = new B(cfg, i); start(b.run()); cfg.k += 10; }", ["0 11", "1 11"]],
+    ["a record made once", "class B { hp = 1; constructor(public cfg: { k: number }, public id: number) {} async run() { await nextFrame(); this.hp--; this.cfg.k++; print(`${this.id} ${this.cfg.k}`); } } let n = 2; const cfg = { k: n }; for (let i = 0; i < n; i++) { const b = new B(cfg, i); start(b.run()); } await sleep(frames(3)); print(`${cfg.k}`);", ["0 3", "1 4", "4"]],
+  ];
+  for (const [name, body, want] of SHARED) it(`an instance that holds a shared one: ${name}`, () => { expect(texts(compile(body))).toEqual(want); });
+
+  it("a record in a field, made elsewhere and changed, that each task's row would copy: said at the start()", () => {
+    expect(messages("class B { hp = 1; constructor(public cfg: { k: number }) {} async run() { await nextFrame(); this.hp--; print(`${this.cfg.k}`); } } let n = 2; const cfg = { k: n }; for (let i = 0; i < n; i++) { const b = new B(cfg); start(b.run()); b.hp++; } cfg.k = 7;")).toEqual(["The task is handed b, an instance of B that is made or picked again each time this start() runs: tasks started before would find another's, and a B cannot be kept apart for each task — its cfg is a record made elsewhere, whose fields change, and it would have a copy: make that record an instance of a class, which is shared. Make the instance once, outside the loop or the function around the start(), or keep what is in that field outside the class."]);
+  });
+
+  const files = (body: string, util: string) => compileScript(ts, { "main.ts": `import { change } from "./util"; program(async () => { ${body} });`, "util.ts": util }, defaultScriptNames(), { lib: LIB });
+  const BOSS = "class Boss { constructor(public id: number, public hp: number) {} } async function guard(b: Boss) { while (b.hp > 0) await nextFrame(); print(`dead ${b.id}`); }";
+  it("a field written in another file, through a type of its own", () => {
+    const util = "export interface Alive { hp: number } export function change(p: Alive) { p.hp -= 2; }";
+    expect(texts(files(`${BOSS} let n = 2; for (let i = 0; i < n; i++) { const b = new Boss(i, 2); start(guard(b)); await sleep(frames(2)); change(b); await sleep(frames(3)); }`, util))).toEqual(["dead 0", "dead 1"]);
+    expect(texts(files(`${BOSS} let n = 2; function go(k: number) { const b = new Boss(k, 2); start(guard(b)); change(b); } go(n);`, util))).toEqual(["dead 2"]);
+    const record = files("async function at(v: { hp: number }) { await nextFrame(); print(`${v.hp}`); } let n = 2; for (let i = 0; i < n; i++) { const v = { hp: i }; start(at(v)); change(v); }", util);
+    expect(record.diagnostics.map((d) => d.message)[0]).toContain("a record that is made or picked again each time this start() runs, and whose fields change");
+  });
+  const P = "class P { constructor(public x: number, public y: number) {} } async function show(p: P) { await nextFrame(); print(`${p.x} ${p.y}`); } let n = 2;";
+  for (const [name, change, want] of [
+    ["[p.x, p.y] = [p.y, p.x]", "[p.x, p.y] = [p.y, p.x];", ["10 0", "11 1"]],
+    ["({ y: p.x } = …)", "({ y: p.x } = { y: i + 7 });", ["7 10", "8 11"]],
+    ["another class's method of writing", "bump(p);", ["5 10", "6 11"]],
+  ] as [string, string, string[]][]) it(`an instance written after the start: ${name}`, () => {
+    expect(texts(compile(`class Q { constructor(public x: number) {} } function bump(q: Q) { q.x += 5; } ${P} for (let i = 0; i < n; i++) { const p = new P(i, i + 10); start(show(p)); ${change} }`))).toEqual(want);
+  });
+  it("a field of the same name written on something it cannot be changes nothing", () => {
+    expect(texts(compile("class E { hp = 3; hit() { this.hp--; } } async function show(p: { hp: number; id: number }) { await nextFrame(); print(`${p.id} ${p.hp}`); } let n = 2; const e = new E(); for (let i = 0; i < n; i++) { const p = { hp: i + 5, id: i }; start(show(p)); e.hit(); }"))).toEqual(["0 5", "1 6"]);
+  });
+  it("an instance whose constructor starts a task of its own, or that is written there after", () => {
+    expect(texts(compile("class B { hp = 2; constructor(public id: number) { start(this.loop()); this.hp = 5; } async loop() { await nextFrame(); print(`l${this.id} ${this.hp}`); } async other() { await sleep(frames(2)); print(`o${this.id} ${this.hp}`); } } let n = 2; for (let i = 0; i < n; i++) { const b = new B(i); start(b.other()); }"))).toEqual(["l0 5", "l1 5", "o0 5", "o1 5"]);
+  });
+
+  it("a variable the task shares with the code around it, handed on by its bare name", () => {
+    const go = (use: string, at = "print(`${dbl(v)}`)") => `function dbl(x: number) { return x * 2; } function not(b: boolean) { return !b; } class V { b = 1; constructor(public a: number) {} hit(k: number) { this.b += k; } } async function tell(k: number) { await nextFrame(); print(\`t${"${k}"}\`); } function go(i: number) { let v = i + 1; let on = false; start(async () => { await nextFrame(); v += 7; on = !on; ${use} }); v++; ${at}; } let n = 2; for (let i = 0; i < n; i++) { go(i); await sleep(frames(5)); }`;
+    expect(texts(compile(go("print(`${v}`);")))).toEqual(["4", "9", "6", "10"]);
+    expect(texts(compile(go("print(`${dbl(v)} ${not(on) ? 1 : 0}`);", "const o = new V(v); o.hit(v); print(`${o.a} ${o.b} ${not(on) ? 1 : 0}`)")))).toEqual(["2 3 1", "18 0", "3 4 1", "20 0"]);
+    expect(texts(compile(go("print(`${v}`);", "start(tell(v))")))).toEqual(["9", "t2", "10", "t3"]);
+  });
+  it("a let nothing assigns is a const", () => {
+    expect(texts(compile("class C { hp = 1; constructor(public id: number) {} } let n = 2; for (let i = 0; i < n; i++) { let c = new C(i); let s = `s${i}`; start(async () => { await nextFrame(); c.hp += 5; print(`${s} ${c.id} ${c.hp}`); }); c.hp = 10; await sleep(frames(5)); print(s); }"))).toEqual(["s0 0 15", "s0", "s1 1 15", "s1"]);
+  });
+  it("a record in a let, given whole again under the task", () => {
+    const AT = "async function at(v: { x: number }) { await sleep(frames(2)); print(`${v.x}`); } let n = 5;";
+    const message = "The task is handed p, a record that is given whole again (p = …) while the task may still run, and whose fields change: the task would find the new one's. Make it an instance of a class — class Wave { left = 3; } … p = new Wave() — which each task keeps as its own.";
+    expect(messages(`${AT} let p = { x: n }; start(at(p)); await nextFrame(); p = { x: 9 }; p.x++;`)).toEqual([message]);
+    expect(messages(`${AT} let p = { x: 0 }; for (let i = 0; i < n; i++) { p = { x: i }; start(at(p)); p.x++; }`)).toEqual([message]);
+    expect(texts(compile(`${AT} let p = { x: 0 }; p = { x: n }; start(at(p)); p.x++;`))).toEqual(["6"]);
+  });
+  it("which cell a value goes to is settled before the value is worked out", () => {
+    expect(texts(compile("let i = 0; let n = 7; const xs = [1, 2, 3]; const names = [\"a\", \"b\"]; function f() { i = 1; return n; } function g() { i = 1; return `n${n}`; } xs[i] = f(); i = 0; names[i] = g(); print(`${xs[0]} ${xs[1]} ${names[0]} ${names[1]}`);"))).toEqual(["7 2 n7 b"]);
+  });
+
   it("what cannot be: a record that changes, an array, made again under a task that runs", () => {
     expect(messages("async function at(v: { x: number }) { await nextFrame(); print(`${v.x}`); } let n = 2; for (let i = 0; i < n; i++) { const v = { x: i }; start(at(v)); v.x += 5; }")).toEqual(["The task is handed v, a record that is made or picked again each time this start() runs, and whose fields change: tasks started before would find another's. Make it an instance of a class — class Wave { left = 3; } … start(run(new Wave())) — which each task keeps as its own."]);
     const array = (name: string) => [`The task is handed ${name}, an array that is made or picked again each time this start() runs: tasks started before would find another's. Keep the array in a field of a class and hand over the instance, which each task keeps as its own — or make the array once, outside the loop or the function around the start().`];

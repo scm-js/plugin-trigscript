@@ -10,7 +10,7 @@
  *
  * `knownTexts` rewrites a program's IR so; what it does not take it leaves as it was, for the emitter to refuse.
  */
-import { HEAP_CELLS, acrossWaits, eachStart, isTextExpr, programDeclarations, type ArrayDecl, type Call, type FuncDecl, type At, type BoolExpr, type CompareOp, type NumExpr, type Program, type Stmt, type TextExpr, type TextPart, type VarDecl } from "../ir";
+import { HEAP_CELLS, acrossWaits, declarations, eachStart, isTextExpr, programDeclarations, type ArrayDecl, type Call, type FuncDecl, type At, type BoolExpr, type CompareOp, type NumExpr, type Program, type Stmt, type TextExpr, type TextPart, type VarDecl } from "../ir";
 
 /** The most texts one choice may be: past it, part 2's way. */
 const MOST_CHOICES = 16;
@@ -859,6 +859,54 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
     const o = x as { kind?: string };
     return o.kind === "call" || o.kind === "textCall" || Object.values(o).some((v) => v && typeof v === "object" && holdsCall(v));
   };
+  const holdsTextCall = (x: unknown): boolean => !!x && typeof x === "object" && ((x as { kind?: string }).kind === "textCall" || Object.values(x).some(holdsTextCall));
+  /** Whether a call in `later` may change what `part` reads: it writes a variable the part names, stores cells while the part reads one, or waits, and other tasks run. */
+  const mayChange = (part: TextPart, later: unknown): boolean => {
+    const names = new Set<string>();
+    let cell = false;
+    const read = (x: unknown): void => {
+      if (!x || typeof x !== "object") return;
+      const o = x as { kind?: string; id?: string };
+      if (typeof o.id === "string") names.add(o.id);
+      if (o.kind === "element" || o.kind === "textAt" || o.kind === "length") cell = true;
+      Object.values(x).forEach(read);
+    };
+    read(part);
+    if (!names.size && !cell) return false;
+    const seen = new Set<string>();
+    const writes = (x: unknown): boolean => {
+      if (!x || typeof x !== "object") return false;
+      const o = x as { kind?: string; target?: unknown; fn?: unknown };
+      if (o.kind === "sleep" || o.kind === "parallel" || (typeof o.target === "string" && names.has(o.target))) return true;
+      if (cell && (o.kind === "store" || o.kind === "storeText" || o.kind === "push" || o.kind === "pop" || o.kind === "declareArray" || o.kind === "setLength")) return true;
+      if (typeof o.fn === "string" && !seen.has(o.fn)) { seen.add(o.fn); if (writes((program.functions ?? []).find((f) => f.id === o.fn)?.body)) return true; }
+      return Object.values(x).some(writes);
+    };
+    return writes(later);
+  };
+  /** One of a text's parts as it is now: a number, or the choice of a known text, in a variable of its own; any other text made into a block of its own (given beside it). */
+  const readNow = (p: TextPart, pre: Stmt[]): [TextPart, Made?] => {
+    if ((p.kind === "number" || p.kind === "char") && !(p.kind === "number" && p.fixed)) {
+      const t = fresh("part");
+      pre.push(dec(t, num(p.expr)));
+      return [{ ...p, expr: V(t) }];
+    }
+    if (p.kind !== "value") return [p];
+    // (Texts known when built, chosen among: the choice's number kept, its texts the new variable's.)
+    const c = holdsCall(p.text) ? null : choice(p.text);
+    if (c) {
+      const t = fresh("pick");
+      pre.push(dec(t, c.expr));
+      idVars.set(t, new Set(c.texts));
+      return [{ ...p, text: { kind: "textVar", id: t } }];
+    }
+    const m = temp();
+    const body = make(p.text, m);
+    if (!body) return [p];
+    pre.push(...blockOf(m), ...body);
+    madeVars.set(m.block, m);
+    return [p, m];
+  };
   /**
    * A call among a text's parts runs before the text is begun (it may make a text of its own at the cursor), so every
    * value up to the last call is worked out first, in the parts' order, as JavaScript reads them: a number into a
@@ -870,24 +918,10 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
     const lastCall = parts.reduce((last, p, i) => (((p.kind === "number" || p.kind === "char") && holdsCall(p.expr)) || (p.kind === "value" && holdsCall(p.text)) ? i : last), -1);
     const out = parts.map((p, i): TextPart => {
       if (lastCall < 0 || i > lastCall) return p;
-      if ((p.kind === "number" || p.kind === "char") && !(p.kind === "number" && p.fixed)) {
-        const t = fresh("part");
-        pre.push(dec(t, num(p.expr)));
-        return { ...p, expr: V(t) };
-      }
-      if (p.kind !== "value" || (i === lastCall && !holdsCall(p.text))) return p;
-      // (Texts known when built, chosen among: the choice's number kept, its texts the new variable's.)
-      const c = holdsCall(p.text) ? null : choice(p.text);
-      if (c) {
-        const t = fresh("pick");
-        pre.push(dec(t, c.expr));
-        idVars.set(t, new Set(c.texts));
-        return { ...p, text: { kind: "textVar", id: t } };
-      }
-      const m = temp();
-      const body = make(p.text, m);
-      if (body) { pre.push(...blockOf(m), ...body); made.set(i, m); madeVars.set(m.block, m); }
-      return p;
+      if (p.kind === "value" && i === lastCall && !holdsCall(p.text)) return p;
+      const [read, m] = readNow(p, pre);
+      if (m) made.set(i, m);
+      return read;
     });
     return { pre, parts: out, made };
   };
@@ -1191,7 +1225,16 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
    * each into a block of its own, and looked at there.
    */
   const hoist = (x: unknown, pre: Stmt[]): unknown => {
-    if (Array.isArray(x)) return x.map((y) => hoist(y, pre));
+    if (Array.isArray(x)) {
+      // (A text's parts, and a text call further on that may change what one of them reads: read before it, `ahead`.)
+      const parts = x as TextPart[];
+      return parts.map((p, i) => {
+        const part = hoist(p, pre) as TextPart;
+        if (!parts.slice(i + 1).some((q) => q?.kind === "value" && holdsTextCall(q.text) && mayChange(p, q.text))) return part;
+        const [read, m] = readNow(part, pre);
+        return m ? { kind: "value", text: { kind: "textVar", id: m.block } } : read;
+      });
+    }
     if (!x || typeof x !== "object") return x;
     const o = x as { kind?: string };
     if (o.kind === "textLength" || o.kind === "textCode" || o.kind === "textIndexOf" || o.kind === "textTest" || o.kind === "textCompare") {
@@ -1257,6 +1300,12 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
       return [{ ...s, cond: undefined, body: [...pre, when({ kind: "not", expr: bool(cond) }, [{ kind: "break", at: here, label: "" } as Stmt]), ...stmts(s.body)], update: stmts(s.update) }];
     }
     const pre: Stmt[] = [];
+    // (Which cell, before the text a call gives: `names[i] = await name()`, and i another's meanwhile.)
+    if (s.kind === "storeText" && holdsTextCall(s.value) && mayChange({ kind: "number", expr: s.index }, s.value)) {
+      const at = fresh("at");
+      pre.push(dec(at, num(s.index)));
+      s = { ...s, index: V(at) };
+    }
     const t = { ...s, ...Object.fromEntries(Object.entries(s).filter(([key]) => key !== "then" && key !== "else" && key !== "body").map(([key, v]) => [key, v && typeof v === "object" ? hoist(v, pre) : v])) } as Stmt;
     return [...pre, ...stmt(t)];
   });
@@ -1334,7 +1383,7 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
         const a = [...textArrays.values()].find((x) => x.block === s.block);
         if (a?.grows) {
           const at = fresh("at"), e = fresh("e");
-          return [dec(at, num(s.index)), when(cmp("<", V(at), { kind: "length", array: a.addr, at: here } as NumExpr, true), [
+          return [dec(at, num(s.index)), when(cmp("<", V(at), a.length !== undefined ? k(a.length) : ({ kind: "length", array: a.addr, at: here } as NumExpr), true), [
             dec(e, element(a.addr, V(at))),
             when(cmp("!=", V(e), k(0)), [...giveBack(e), store(a.addr, V(at), k(0))]),
             store(a.block, V(at), k(0)), store(a.chars, V(at), k(0)),
@@ -1536,9 +1585,13 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
   // (The pool of blocks the cells of arrays of texts that grow take, when there are any: laid out once, and its list.)
   const P = pooled as { e: string; empty: string; free: string } | null;
   if (P) arrays.push({ id: P.free, name: "(text blocks given back)", kind: "number", length: POOL_BLOCKS, shared: true, at: here });
+  // (Not the block of a variable of the program's, of a cell of an array or of a function that is called: one for every task.)
+  const one = new Set([...textArrays.values()].flatMap((a) => a.cells.map((c) => c.block)));
+  const called = new Set((program.functions ?? []).flatMap((f) => [...f.params, ...(f.result ? [f.result.decl] : []), ...declarations(f.body)].map((d) => d.id)));
+  for (const [id, m] of madeVars) { const d = decls.get(id); if (d && (called.has(id) || (d.task === undefined && !d.temp))) one.add(m.block); }
   eachStart(body, (st) => {
     const across = acrossWaits(st.call.body);
-    for (const m of blocks.values()) if ([m.e, m.n, m.c, m.block].some((id) => across.has(id)) && !taskOf.has(m.block)) taskOf.set(m.block, st.task);
+    for (const m of blocks.values()) if (!one.has(m.block) && [m.e, m.n, m.c, m.block].some((id) => across.has(id)) && !taskOf.has(m.block)) taskOf.set(m.block, st.task);
   });
   const start: Stmt[] = [
     // (The program's own player, as the game has it now: the one a known text's writing gives it back to.)

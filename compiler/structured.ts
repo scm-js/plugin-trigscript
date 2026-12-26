@@ -124,6 +124,8 @@ export interface StructuredContext {
   refs?: ReadonlySet<TS.ClassDeclaration>;
   /** Every class declared in the script's files, top-level or not: what a type may be an instance of. */
   classes?: readonly TS.ClassDeclaration[];
+  /** Every file of the script that is part of the build: where a field of the program's may be written (`fieldWrites`). */
+  files?: readonly TS.SourceFile[];
   /** How many unit type ids an event's filter may name below (`ScriptNames.unitTypes`); 65,536 when not said. */
   unitTypes?: number;
 }
@@ -331,7 +333,7 @@ interface MethodCall { /** A function kept as a value (B3): the scope it was wri
 interface Handed { ids: Set<string>; name: string; what: "instance" | "record" | "array" | "variable"; cls?: TS.ClassDeclaration; node: TS.Node; /** The variable could be kept in an environment instead: its declaration. */ box?: TS.Node }
 
 /** An instance handed to a task whose class has to be kept by reference for it: at which start(), and why the class cannot be, when its fields say so. */
-export interface TaskRef { node: TS.Node; name: string; cls: string; why?: string }
+export interface TaskRef { node: TS.Node; name: string; cls: string; why?: string; /** Kept by reference it would compile, and lose what a field of its shares (`sharedRecord`): refused all the same. */ never?: boolean }
 
 /** What a value of a function's parameters or result is, for a function kept as a value. */
 type ValueKind = Kind | "text";
@@ -354,6 +356,8 @@ interface FunctionSite {
   busy?: boolean;
   /** The function that attempt is making: a call of itself met inside its body is a call of this — recursion. */
   making?: FuncDecl;
+  /** What its body names from outside it, for the calls that do not walk it. */
+  names?: [Binding, Scope, TS.Node][];
   /** How many inlined copies of the body are being walked right now: above zero, a call met is the function inside itself. */
   walking?: number;
 }
@@ -556,6 +560,9 @@ export class Structured {
   private readonly boxedCells = new WeakMap<Binding, BoxedCell>();
   /** Copies into environments of parameters bound before their function's body is walked: made where it starts. */
   private readonly pendingBoxes = new Map<Scope, (() => void)[]>();
+  /** What a function already made one names is being gone through, not a body walked. */
+  private through = false;
+  private readonly reached: { ids: Set<string>; node: TS.Node; message: string }[] = [];
   /** The top scope of the function kept as a value being walked. */
   private targetTop: Scope | null = null;
   private envUnreachable = false;
@@ -622,6 +629,7 @@ export class Structured {
     }
     if (this.envUnreachable) this.c.error(statements[0] ?? this.body.plan.body, "A function kept as a value uses a variable declared after it was made: declare the variable first.");
     this.settleFunctions(program);
+    this.checkReached(program);
     this.checkTasks(program);
     this.finishErrors(program);
     markViewWrites(program, this.views);
@@ -2338,9 +2346,14 @@ export class Structured {
       { const wanted = this.refWanted(t); if (wanted && this.needRef(wanted)) return no(`${key} is ${checker.typeToString(t)}, whose classes are kept by reference`); }
       if (!(t.flags & ts.TypeFlags.Object)) return no(`${key} is ${checker.typeToString(t)}`);
       if (["Map", "Set"].includes(t.symbol?.name ?? "") && t.symbol?.declarations?.every((x) => x.getSourceFile().isDeclarationFile)) return no(`${key} is a ${t.symbol.name}`);
+      const cls = this.classOfType(t);
+      // An instance made elsewhere (`new Boss(game, i)`) is still the one it was: a row holds which, not a copy of what changes.
+      if (cls) {
+        const of = this.classOfType(element);
+        if ((of ? this.sharedField(of, key) : this.sharedInRecords(key)) && this.typeChanges(t, cls, true) && this.needRef([cls])) return no(`${key} is ${checker.typeToString(t)}, whose classes are kept by reference`);
+      }
       const inner = this.shapeOf(t, why, depth + 1);
       if (!inner) return null;
-      const cls = this.classOfType(t);
       const typeArgs = cls && this.typeArgsOf(cls, t);
       fields.set(key, { kind: "record", shape: inner, ...(cls ? { cls } : {}), ...(typeArgs ? { typeArgs } : {}) });
     }
@@ -6595,7 +6608,8 @@ export class Structured {
    * A record, an instance or a list handed to a task. JavaScript hands over a reference, and what it is a reference to is
    * the task's for as long as it runs; here a record is variables, made again in the same cells at the next turn of the
    * loop around the start(). So: a reference (B9) is copied, a number; what nothing else can see change is copied, field
-   * by field; an instance that is neither goes by reference, its class walked again so; and what is made once is itself.
+   * by field, what a field of it shares with the program handed over in its turn; an instance that is neither goes by
+   * reference, its class walked again so; and what is made once is itself.
    * Null with a diagnostic when none of these is so.
    */
   private handOver(b: Binding, name: string, from: TS.Expression | undefined, at: TS.Node, params: Call["params"], handing: Handed[]): Binding | null {
@@ -6614,22 +6628,80 @@ export class Structured {
       handing.push({ ids: kept.ids, name, what: "array", node: at });
       return b;
     }
-    const fresh = !!e && (ts.isNewExpression(e) || ts.isObjectLiteralExpression(e) || (!!decl && ts.isIdentifier(e) && this.onlyHere(decl, e)));
-    if (!fresh && !kept.row && decl && this.madeOnce(decl)) return b;
-    if (this.copies(b) && (fresh || (b.cls ? this.neverChanges(b) : !this.fieldsChange(b)))) return this.asParams(b, name, at, params);
-    // (Of a class only constructors write, a field written through another type — `p.x += 5` of a `{ x: number }`: given whole again, a `let` would be another's.)
-    if (b.cls && (kept.row || (this.isValueClass(b.cls) && this.fieldsChange(b) && !(decl && this.isConst(decl))))) {
+    const made = e && this.madeOnlyFor(e, decl);
+    if (!made && !kept.row && decl && this.madeOnce(decl)) return b;
+    if (this.canBeApart(b, made)) return this.takenApart(b, made, name, at, params, handing);
+    if (b.cls && kept.row) {
       this.keepOwn(b.cls, name, at);
       return b;
     }
     if (kept.moving) { this.c.error(at, this.changedUnder(name, "record")); return null; }
+    if (!b.cls && decl && this.givenWholeLater(decl, at)) { this.c.error(at, `The task is handed ${name}, a record that is given whole again (${name} = …) while the task may still run, and whose fields change: the task would find the new one's. Make it an instance of a class — class Wave { left = 3; } … ${name} = new Wave() — which each task keeps as its own.`); return null; }
     handing.push({ ids: kept.ids, name, what: b.cls ? "instance" : "record", ...(b.cls ? { cls: b.cls } : {}), node: at });
     return b;
   }
 
+  /** The `new` or the literal something handed to a task is made by, when nothing but the task sees it: written in the start(), or under a name used nowhere else. */
+  private madeOnlyFor(e: TS.Expression, decl: TS.Node | undefined): TS.NewExpression | TS.ObjectLiteralExpression | undefined {
+    const { ts } = this;
+    const made = decl && ts.isIdentifier(e) && this.onlyHere(decl, e) ? this.unwrap((decl as TS.VariableDeclaration).initializer!) : e;
+    if (ts.isObjectLiteralExpression(made)) return made;
+    // (One whose constructor hands `this` on is seen elsewhere, whatever its name.)
+    if (!ts.isNewExpression(made)) return undefined;
+    const cls = this.classOf(made.expression);
+    return cls && !this.givesThisAway(cls) ? made : undefined;
+  }
+
+  /** What a field of something just made was given there: a value of its own (a `new`, a literal), or undefined — a thing made elsewhere, or not to be told. */
+  private madeField(made: TS.NewExpression | TS.ObjectLiteralExpression, key: string): TS.NewExpression | TS.ObjectLiteralExpression | undefined {
+    const { ts } = this;
+    let given: TS.Expression | undefined;
+    if (ts.isObjectLiteralExpression(made)) {
+      for (const p of made.properties) {
+        if (ts.isSpreadAssignment(p)) given = undefined;
+        else if (ts.isPropertyAssignment(p) && this.memberKey(p.name) === key) given = p.initializer;
+        else if (ts.isShorthandPropertyAssignment(p) && p.name.text === key) given = p.name;
+      }
+    } else {
+      const cls = this.classOf(made.expression), all = cls && this.givenTo(cls, key, made);
+      given = all?.length === 1 ? all[0] : undefined;
+    }
+    return given && this.madeOnlyFor(this.unwrap(given), undefined);
+  }
+
+  /**
+   * Whether a copy of each field is, for a task, the record or the instance itself: nothing else sees it (`made`), or no
+   * field of its is ever written. What a field holds is asked the same — and when that does change, it is handed over in
+   * its turn (`takenApart`), but for a plain record that is the instance's own: that one goes with it.
+   */
+  private canBeApart(b: Instance, made: TS.NewExpression | TS.ObjectLiteralExpression | undefined): boolean {
+    if (!made && this.fieldsChange(b)) return false;
+    return [...b.fields].every(([key, f]) => {
+      if (f.kind !== "record") return this.copies(f);
+      const own = made && this.madeField(made, key);
+      if (own) return this.canBeApart(f, own);
+      return !!f.ref || !!f.cls || !b.cls || this.neverChanges(f) || this.sharedField(b.cls, key);
+    });
+  }
+
+  private takenApart(b: Instance, made: TS.NewExpression | TS.ObjectLiteralExpression | undefined, name: string, at: TS.Node, params: Call["params"], handing: Handed[]): Binding | null {
+    const { truth, fields, ...rest } = b;
+    const mine = new Map<string, Binding>();
+    for (const [key, f] of fields) {
+      const own = f.kind === "record" && made ? this.madeField(made, key) : undefined, full = `${name}.${key}`;
+      const got = f.kind !== "record" || (!f.ref && !own && this.neverChanges(f)) ? this.asParams(f, full, at, params) : own ? this.takenApart(f, own, full, at, params, handing) : this.handOver(f, full, undefined, at, params, handing);
+      if (!got) return null;
+      mine.set(key, got);
+    }
+    const there = truth && this.asParams({ kind: "var", v: truth }, name, at, params);
+    return { ...rest, fields: mine, ...(there?.kind === "var" ? { truth: there.v } : {}) };
+  }
+
   /** An instance each task has to have one of its own of: its class kept by reference, the program walked again. */
   private keepOwn(cls: TS.ClassDeclaration, name: string, node: TS.Node) {
-    if (!this.needRef([cls])) return;
+    const lost = this.sharedRecord(cls);
+    if (!this.needRef([cls]) && !lost) return;
+    if (lost) { if (!this.refsForTasks.some((t) => t.node === node)) this.refsForTasks.push({ node, name, cls: this.className(cls), why: lost, never: true }); return; }
     const why: string[] = [];
     this.shapeOf(this.instanceType(cls), why);
     this.refsForTasks.push({ node, name, cls: this.className(cls), ...(why[0] && why[0] !== "it has no fields" && !/whose classes are kept by reference$|which are kept by reference$/.test(why[0]) ? { why: why[0] } : {}) });
@@ -6651,6 +6723,21 @@ export class Structured {
     return !this.aroundOf(decl);
   }
 
+  /** Whether a variable may be assigned after `at` has run: further down, in a loop around both, or in another function. */
+  private givenWholeLater(decl: TS.Node, at: TS.Node): boolean {
+    const { ts } = this;
+    const here = this.functionAround(at);
+    let found = false;
+    const visit = (n: TS.Node, loops: boolean): void => {
+      if (found) return;
+      const around = loops || (ts.isIterationStatement(n, false) && at.pos >= n.pos && at.end <= n.end && !(decl.pos >= n.pos && decl.end <= n.end));
+      if (ts.isBinaryExpression(n) && this.assigns(n, decl) && (around || n.pos >= at.end || this.functionAround(n) !== here)) { found = true; return; }
+      ts.forEachChild(n, (x) => visit(x, around));
+    };
+    visit(this.body.plan.root, false);
+    return found;
+  }
+
   /** The nearest loop or function around a node, inside the program. */
   private aroundOf(node: TS.Node): TS.Node | undefined {
     const { ts } = this;
@@ -6670,39 +6757,9 @@ export class Structured {
     return uses === 1;
   }
 
-  /** Whether an instance is of a class whose fields only its constructors write, and holds nothing else that changes. */
-  private neverChanges(b: Binding): boolean {
-    if (b.kind !== "record") return true;
-    // (A class's fields may be written through another type: `function bump(p: { x: number }) { p.x += 5; }`.)
-    return (!b.cls || this.isValueClass(b.cls)) && !this.fieldsChange(b) && [...b.fields.values()].every((f) => this.neverChanges(f));
-  }
-
-  /** The names of the fields written anywhere in the script on something that is no instance of a class: `w.left--`, `[p.x, p.y] = …`. */
-  private changedFields: Set<string> | null = null;
-
-  /** Whether something in the script writes a field of a record that has a name of this record's: what another name for it may be is not followed. */
-  private fieldsChange(b: Instance): boolean {
-    const { ts } = this;
-    if (!this.changedFields) {
-      const found = this.changedFields = new Set<string>();
-      const target = (e: TS.Expression): void => {
-        const u = this.unwrap(e);
-        if (ts.isArrayLiteralExpression(u)) { u.elements.forEach(target); return; }
-        if (ts.isObjectLiteralExpression(u)) { for (const p of u.properties) if (ts.isPropertyAssignment(p)) target(p.initializer); return; }
-        if (ts.isSpreadElement(u)) { target(u.expression); return; }
-        if (ts.isPropertyAccessExpression(u) && !this.classOfType(this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(u.expression)))) found.add(u.name.text);
-        // (`cost[s] = 3` of a record: any of its fields.)
-        if (ts.isElementAccessExpression(u) && !this.c.checker.getIndexTypeOfType(this.c.checker.getTypeAtLocation(u.expression), ts.IndexKind.Number)) found.add(ts.isStringLiteralLike(u.argumentExpression) ? u.argumentExpression.text : "*");
-      };
-      const walk = (n: TS.Node): void => {
-        if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) target(n.left);
-        if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) target(n.operand);
-        ts.forEachChild(n, walk);
-      };
-      for (const sf of new Set([this.c.body.sf, this.body.sf, ...(this.c.classes ?? []).map((c) => c.getSourceFile())])) walk(sf);
-    }
-    const changed = this.changedFields;
-    return changed.has("*") || [...b.fields].some(([key, f]) => changed.has(key) || (f.kind === "record" && !f.cls && this.fieldsChange(f)));
+  /** Whether nothing in the script writes a field of a record or an instance once it is made, nor of what its fields hold. */
+  private neverChanges(b: Instance): boolean {
+    return !this.fieldsChange(b) && [...b.fields.values()].every((f) => (f.kind === "record" ? !f.ref && this.neverChanges(f) : this.copies(f)));
   }
 
   /**
@@ -6841,13 +6898,18 @@ export class Structured {
     return n;
   }
 
-  /** `const c = …`, a name a const pattern gives, the variable of `for (const c of cs)`. */
+  /** `const c = …`, a name a const pattern gives, the variable of `for (const c of cs)` — or a `let` that nothing assigns after its declaration, which is one too. */
   private isConst(d: TS.Node): boolean {
     const { ts } = this;
     let n: TS.Node = d;
     while (ts.isBindingElement(n) || ts.isObjectBindingPattern(n) || ts.isArrayBindingPattern(n)) n = n.parent;
-    return ts.isVariableDeclaration(n) && (n.parent.flags & ts.NodeFlags.Const) !== 0;
+    if (!ts.isVariableDeclaration(n) || !ts.isVariableDeclarationList(n.parent)) return false;
+    if (n.parent.flags & ts.NodeFlags.Const) return true;
+    let known = this.neverAssigned.get(d);
+    if (known === undefined) this.neverAssigned.set(d, known = !this.assigns(d.getSourceFile(), d));
+    return known;
   }
+  private readonly neverAssigned = new Map<TS.Node, boolean>();
 
   /** The variables and arrays of the program declared where the code runs more than once: in a loop, or in a function that is called. */
   private madeAgain(program: Program): Set<string> {
@@ -6866,6 +6928,14 @@ export class Structured {
     visit(program.body, false);
     for (const f of this.functions) visit([f.params, f.body], true);
     return found;
+  }
+
+  /** What a kept function names through a function that was already one (`FunctionSite.names`), where that is made again: refused as it is when it names it itself. */
+  private checkReached(program: Program) {
+    if (!this.reached.length) return;
+    const again = this.madeAgain(program);
+    const windows = new Map(this.arrays.filter((a) => a.slice).map((a) => [a.id, a.slice!.of]));
+    for (const { ids, node, message } of this.reached) if ([...ids].some((id) => again.has(id) || again.has(windows.get(id) ?? ""))) this.c.error(node, message);
   }
 
   /**
@@ -9881,7 +9951,7 @@ export class Structured {
     // What a row of this class given back lets go of: its texts, its arrays' blocks, and every other cell emptied.
     const texts = this.ownedTexts(table, shape);
     const lists = this.ownedLists(table, shape);
-    const skip = new Set([...texts.map((t) => t.block.id), ...lists.flatMap((l) => [l.ptr.id, l.len.id, l.room.id, l.k.id])]);
+    const skip = new Set([...texts.flatMap((t) => [t.addr.id, t.block.id, t.chars.id]), ...lists.flatMap((l) => [l.ptr.id, l.len.id, l.room.id, l.k.id])]);
     // A field every constructor gives a first value (declared with one, or a constructor's parameter) is written over
     // when the row is made again: it needs letting go of, when it holds a reference, but no emptying.
     const given = new Set<string>();
@@ -10067,30 +10137,227 @@ export class Structured {
    * a copy of such an instance shows what a JavaScript reference to it would: nothing ever changes it in place.
    */
   private isValueClass(cls: TS.ClassDeclaration): boolean {
-    const known = this.valueClasses.get(cls);
-    if (known !== undefined) return known;
+    let known = this.valueClasses.get(cls);
+    if (known === undefined) this.valueClasses.set(cls, known = !this.typeChanges(this.instanceType(cls), cls));
+    return known;
+  }
+
+  /** Every place the script writes a field, every `new` and every record written out, in any of its files. */
+  private written: { fields: { on: TS.Type; key: string; value?: TS.Expression; /** Of `this`, by its own constructor. */ first: boolean }[]; news: TS.NewExpression[]; supers: TS.CallExpression[]; literals: TS.ObjectLiteralExpression[] } | null = null;
+
+  private fieldWrites() {
+    if (this.written) return this.written;
     const { ts } = this;
     const { checker } = this.c;
-    const props = new Set(checker.getPropertiesOfType(this.instanceType(cls)).map((p) => p.valueDeclaration).filter((d): d is TS.Declaration => !!d));
-    let written = false;
-    const target = (e: TS.Expression) => {
+    const found = this.written = { fields: [], news: [], supers: [], literals: [] } as NonNullable<Structured["written"]>;
+    const target = (e: TS.Expression, value?: TS.Expression): void => {
       const u = this.unwrap(e);
+      // `[p.x, p.y] = …`, `({ a: p.x } = …)`, `[p.x = 1] = …`.
+      if (ts.isArrayLiteralExpression(u)) { u.elements.forEach((x) => target(x)); return; }
+      if (ts.isObjectLiteralExpression(u)) { for (const p of u.properties) if (ts.isPropertyAssignment(p)) target(p.initializer); else if (ts.isSpreadAssignment(p)) target(p.expression); return; }
+      if (ts.isSpreadElement(u)) { target(u.expression); return; }
+      if (ts.isBinaryExpression(u)) { target(u.left); return; }
       if (!ts.isPropertyAccessExpression(u) && !ts.isElementAccessExpression(u)) return;
-      const sym = ts.isPropertyAccessExpression(u) ? checker.getSymbolAtLocation(u.name) : undefined;
-      if (!sym?.valueDeclaration || !props.has(sym.valueDeclaration)) return;
-      for (let n: TS.Node | undefined = u.parent; n; n = n.parent) if (ts.isConstructorDeclaration(n)) return;
-      written = true;
+      const on = checker.getTypeAtLocation(u.expression);
+      // (`cost[s] = 3` of a record: any of its fields; of an array, none.)
+      if (ts.isElementAccessExpression(u) && checker.getIndexTypeOfType(on, ts.IndexKind.Number)) return;
+      const key = ts.isPropertyAccessExpression(u) ? u.name.text : ts.isStringLiteralLike(u.argumentExpression) ? u.argumentExpression.text : "*";
+      found.fields.push({ on, key, ...(value ? { value } : {}), first: u.expression.kind === ts.SyntaxKind.ThisKeyword && this.inConstructor(u) });
     };
-    const walk = (n: TS.Node) => {
-      if (written) return;
-      if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) target(n.left);
-      if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) target(n.operand);
+    const walk = (n: TS.Node): void => {
+      if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) target(n.left, n.operatorToken.kind === ts.SyntaxKind.EqualsToken ? n.right : undefined);
+      else if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) target(n.operand);
+      else if ((ts.isForOfStatement(n) || ts.isForInStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) target(n.initializer);
+      else if (ts.isNewExpression(n)) found.news.push(n);
+      else if (ts.isCallExpression(n) && n.expression.kind === ts.SyntaxKind.SuperKeyword) found.supers.push(n);
+      else if (ts.isObjectLiteralExpression(n)) found.literals.push(n);
       ts.forEachChild(n, walk);
     };
-    const files = new Set<TS.SourceFile>([this.c.body.sf, ...(this.c.classes ?? []).map((c) => c.getSourceFile())]);
-    for (const sf of files) walk(sf);
-    this.valueClasses.set(cls, !written);
-    return !written;
+    for (const sf of new Set([this.c.body.sf, this.body.sf, ...(this.c.files ?? []), ...(this.c.classes ?? []).map((c) => c.getSourceFile())])) walk(sf);
+    return found;
+  }
+
+  /** Whether a write of `this.x` is the constructor's own, before anything else can have the instance. */
+  private inConstructor(node: TS.Node): boolean {
+    const { ts } = this;
+    const f = this.functionAround(node);
+    return !!f && ts.isConstructorDeclaration(f) && ts.isClassDeclaration(f.parent) && !this.givesThisAway(f.parent);
+  }
+
+  private readonly givingAway = new Map<TS.ClassDeclaration, boolean>();
+
+  /** Whether making an instance of a class lets something else have it: its constructor, or a field's first value, hands `this` on, keeps it in a function, or starts one of its own async methods. */
+  private givesThisAway(cls: TS.ClassDeclaration): boolean {
+    const known = this.givingAway.get(cls);
+    if (known !== undefined) return known;
+    const { ts } = this;
+    const line = this.extending(cls), kin = [...line, ...(this.c.classes ?? []).filter((c) => this.extending(c).includes(cls))];
+    const seen = new Set<TS.Node>();
+    const look = (n: TS.Node, kept: boolean): boolean => {
+      if (n.kind === ts.SyntaxKind.ThisKeyword) {
+        const p = n.parent;
+        if (kept || !((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p)) && p.expression === n)) return true;
+        const name = ts.isPropertyAccessExpression(p) ? p.name.text : undefined;
+        const called = ts.isCallExpression(p.parent) && p.parent.expression === p;
+        // A method of its own (any that a class extending it may give it), a getter, a setter: what that does.
+        return kin.some((c) => c.members.some((m) => {
+          if (!(ts.isMethodDeclaration(m) || ts.isAccessor(m)) || this.isStatic(m) || (name !== undefined && this.memberKey(m.name) !== name) || seen.has(m) || !m.body) return false;
+          if (ts.isMethodDeclaration(m) && (!called || m.asteriskToken || ts.getModifiers(m)?.some((x) => x.kind === ts.SyntaxKind.AsyncKeyword))) return true;
+          seen.add(m);
+          return look(m.body, false);
+        }));
+      }
+      if (ts.isClassLike(n) || ts.isFunctionExpression(n) || ts.isFunctionDeclaration(n)) return false;
+      const inside = kept || ts.isArrowFunction(n);
+      return ts.forEachChild(n, (x) => look(x, inside) || undefined) ?? false;
+    };
+    const given = line.some((c) => c.members.some((m) => (ts.isConstructorDeclaration(m) && !!m.body && look(m.body, false)) || (ts.isPropertyDeclaration(m) && !this.isStatic(m) && !!m.initializer && look(m.initializer, false))));
+    this.givingAway.set(cls, given);
+    return given;
+  }
+
+  /** A class and what it extends, itself first, in whichever file: what `chainOf` is of a class the program uses. */
+  private extending(cls: TS.ClassDeclaration): TS.ClassDeclaration[] {
+    const { ts } = this;
+    const chain: TS.ClassDeclaration[] = [];
+    for (let c: TS.Node | undefined = cls; c && ts.isClassDeclaration(c) && !chain.includes(c);) {
+      chain.push(c);
+      const base: TS.Expression | undefined = c.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]?.expression;
+      const id: TS.Node | undefined = base && (ts.isPropertyAccessExpression(base) ? base.name : base);
+      c = id && ts.isIdentifier(id) ? declarationOf(ts, this.c.checker, id) : undefined;
+    }
+    return chain;
+  }
+
+  /**
+   * Whether something written through a value of the type `on` may be a record with these fields, or an instance of `cls`:
+   * what other names it goes by is not followed. A class with a private member is only itself and what extends it; any
+   * other type is whatever has its properties, as TypeScript has it.
+   */
+  private mayBe(on: TS.Type, has: (name: string) => boolean, cls: TS.ClassDeclaration | undefined): boolean {
+    const { ts } = this;
+    const { checker } = this.c;
+    const t = checker.getBaseConstraintOfType(on) ?? on;
+    if (t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return true;
+    if (t.isUnion()) return t.types.some((x) => !(x.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) && this.mayBe(x, has, cls));
+    const of = t.getSymbol()?.valueDeclaration;
+    if (cls && of && ts.isClassDeclaration(of) && (this.extending(of).includes(cls) || this.extending(cls).includes(of))) return true;
+    return checker.getPropertiesOfType(t).every((p) => {
+      if (p.flags & ts.SymbolFlags.Optional) return true;
+      const d = p.valueDeclaration;
+      if (d && (ts.getCombinedModifierFlags(d) & (ts.ModifierFlags.Private | ts.ModifierFlags.Protected) || ts.isPrivateIdentifier((d as TS.PropertyDeclaration).name ?? d))) return false;
+      return has(p.name);
+    });
+  }
+
+  /** Whether something in the script writes a field of a record or an instance once it is made — not what its fields hold. */
+  private fieldsChange(b: Instance): boolean {
+    const type = b.cls && this.instanceType(b.cls);
+    const has = (name: string) => b.fields.has(name) || !!type?.getProperty(name);
+    return this.fieldWrites().fields.some((w) => !w.first && (w.key === "*" || b.fields.has(w.key)) && this.mayBe(w.on, has, b.cls));
+  }
+
+  /** The same of anything of a type: of an instance of `cls`, or of a record. `deep`: nor what its fields hold (an array's cells and a table's are taken to change). */
+  private typeChanges(type: TS.Type, cls?: TS.ClassDeclaration, deep = false, depth = 0): boolean {
+    const { ts } = this;
+    const { checker } = this.c;
+    if (depth > 4) return true;
+    const fields = checker.getPropertiesOfType(type).filter((p) => !(p.valueDeclaration && (ts.isMethodDeclaration(p.valueDeclaration) || ts.isAccessor(p.valueDeclaration))));
+    const keys = new Set(fields.map((p) => this.fieldKey(p)));
+    if (this.fieldWrites().fields.some((w) => !w.first && (w.key === "*" || keys.has(w.key)) && this.mayBe(w.on, (name) => !!type.getProperty(name), cls))) return true;
+    return deep && fields.some((p) => {
+      const t = this.resolveType(checker.getNonNullableType(checker.getTypeOfSymbol(p)));
+      if (this.kindOf(t) || this.isTextType(t)) return !!this.refClasses(t);
+      return !(t.flags & ts.TypeFlags.Object) || !(this.classOfType(t) || this.plainRecordType(t)) || this.typeChanges(t, this.classOfType(t), true, depth + 1);
+    });
+  }
+
+  /** A field's name as it is written: `hp`, `#hp`. */
+  private fieldKey(p: TS.Symbol): string {
+    const d = p.valueDeclaration;
+    return d && (this.ts.isPropertyDeclaration(d) || this.ts.isParameter(d)) ? this.memberKey(d.name as TS.PropertyName) ?? p.name : p.name;
+  }
+
+  /**
+   * Everything the script puts into a field of a class: its first value, what is assigned to it, and — of a constructor's
+   * parameter — the argument of each `new` (of `only`, that one's). Null when one of them is not written out.
+   */
+  private givenTo(cls: TS.ClassDeclaration, key: string, only?: TS.NewExpression): TS.Expression[] | null {
+    const { ts } = this;
+    const out: TS.Expression[] = [], seen = new Set<TS.Node>();
+    const type = this.instanceType(cls), { fields, news, supers } = this.fieldWrites();
+    const constructorOf = (c: TS.ClassDeclaration) => this.extending(c).flatMap((x) => x.members.filter((m) => ts.isConstructorDeclaration(m) && !!m.body))[0];
+    const line = this.extending(cls);
+    const parameter = (d: TS.ParameterDeclaration): boolean => {
+      if (seen.has(d)) return true;
+      seen.add(d);
+      const i = (d.parent as TS.ConstructorDeclaration).parameters.indexOf(d);
+      if (d.dotDotDotToken || !ts.isIdentifier(d.name) || this.assigns(d.parent, d)) return false;
+      const calls: (TS.NewExpression | TS.CallExpression)[] = supers.filter((c) => {
+        const of = this.functionAround(c)?.parent;
+        const base = of && ts.isClassDeclaration(of) ? this.extending(of)[1] : undefined;
+        return !!base && constructorOf(base) === d.parent && (!only || line.includes(of as TS.ClassDeclaration));
+      });
+      for (const n of only ? [only] : news) {
+        const id = ts.isPropertyAccessExpression(n.expression) ? n.expression.name : n.expression, of = ts.isIdentifier(id) ? declarationOf(ts, this.c.checker, id) : undefined;
+        if (!of || !ts.isClassDeclaration(of)) { if (!of) return false; continue; }
+        if (constructorOf(of) === d.parent) calls.push(n);
+      }
+      return calls.every((c) => {
+        const args = c.arguments ?? [];
+        if (args.slice(0, i + 1).some((a) => ts.isSpreadElement(a))) return false;
+        const given = args[i] ?? d.initializer;
+        return !given || add(given);
+      });
+    };
+    const add = (e: TS.Expression): boolean => {
+      const u = this.unwrap(e);
+      const d = ts.isIdentifier(u) ? declarationOf(ts, this.c.checker, u) : undefined;
+      if (d && ts.isParameter(d) && ts.isConstructorDeclaration(d.parent)) return parameter(d);
+      out.push(u);
+      return true;
+    };
+    for (const c of line) for (const m of c.members) {
+      if (ts.isPropertyDeclaration(m) && !this.isStatic(m) && this.memberKey(m.name) === key && m.initializer && !add(m.initializer)) return null;
+      if (ts.isConstructorDeclaration(m)) for (const p of m.parameters) if (ts.getModifiers(p)?.length && ts.isIdentifier(p.name) && p.name.text === key && !parameter(p)) return null;
+    }
+    for (const w of fields) if ((w.key === key || w.key === "*") && this.mayBe(w.on, (name) => !!type.getProperty(name), cls) && !(w.value && add(w.value))) return null;
+    return out;
+  }
+
+  private readonly sharedFields = new Map<TS.ClassDeclaration, Map<string, boolean>>();
+
+  /** Whether a field of a class may hold a record or an instance that something else holds too: it is given one that is not made there. */
+  private sharedField(cls: TS.ClassDeclaration, key: string): boolean {
+    const { ts } = this;
+    let known = this.sharedFields.get(cls);
+    if (!known) this.sharedFields.set(cls, known = new Map());
+    let shared = known.get(key);
+    if (shared === undefined) {
+      const given = this.givenTo(cls, key);
+      shared = !given || given.some((e) => !ts.isObjectLiteralExpression(e) && !ts.isNewExpression(e) && e.kind !== ts.SyntaxKind.NullKeyword);
+      known.set(key, shared);
+    }
+    return shared;
+  }
+
+  /** The same of a field of a plain record: some record written out, or some assignment, gives a field of that name one made elsewhere. */
+  private sharedInRecords(key: string): boolean {
+    const { ts } = this;
+    const elsewhere = (e: TS.Expression) => { const u = this.unwrap(e); return !ts.isNewExpression(u) && !ts.isObjectLiteralExpression(u); };
+    const { literals, fields } = this.fieldWrites();
+    return fields.some((w) => w.key === key && (!w.value || elsewhere(w.value))) || literals.some((l) => l.properties.some((p) => (ts.isPropertyAssignment(p) ? this.memberKey(p.name) === key && elsewhere(p.initializer) : ts.isShorthandPropertyAssignment(p) ? p.name.text === key : ts.isSpreadAssignment(p) && !!this.c.checker.getTypeAtLocation(p.expression).getProperty(key))));
+  }
+
+  /** What a class kept by reference would lose: a field that holds a plain record made elsewhere, whose fields change — a row has a copy of it. */
+  private sharedRecord(cls: TS.ClassDeclaration, depth = 0): string | undefined {
+    if (depth > 4) return undefined;
+    for (const p of this.c.checker.getPropertiesOfType(this.instanceType(cls))) {
+      const t = this.c.checker.getTypeOfSymbol(p), inner = this.classOfType(t);
+      if (inner && !this.kindOf(t)) { const lost = this.sharedRecord(inner, depth + 1); if (lost) return lost; }
+      else if (this.plainRecordType(t) && this.sharedField(cls, this.fieldKey(p)) && this.typeChanges(t, undefined, true)) return `its ${this.fieldKey(p)} is a record made elsewhere, whose fields change, and it would have a copy: make that record an instance of a class, which is shared`;
+    }
+    return undefined;
   }
 
   /** Whether a field of what a declaration holds is written anywhere: `p.x = 1`, `p.hp--`. */
@@ -10548,7 +10815,10 @@ export class Structured {
         // A variable of a number, a boolean, a unit or a text: kept in an environment, the next walk.
         if (b.kind === "var" && !b.v.shared && !b.v.temp && (this.ts.isVariableDeclaration(decl) || this.ts.isParameter(decl) || this.ts.isBindingElement(decl))) { this.boxesFound.add(decl); return; }
         const what = (decl as { name?: TS.Node }).name?.getText((decl.getSourceFile?.() ?? this.body.sf)) ?? "a variable";
-        this.c.error(node, `${name} is kept as a value, and uses ${what}, a variable of the function or the block it was written in: by the time ${name} is called, ${what} may be gone or hold another call's value. A function kept as a value may use the program's own variables and what the script knows when it is built — hand ${what} over as an argument, or keep it in a variable of the program.`);
+        const message = `${name} is kept as a value, and uses ${what}, a variable of the function or the block it was written in: by the time ${name} is called, ${what} may be gone or hold another call's value. A function kept as a value may use the program's own variables and what the script knows when it is built — hand ${what} over as an argument, or keep it in a variable of the program.`;
+        // (Through a function that is called: right when what it names is made once, known when the walk is done.)
+        if (this.through) this.reached.push({ ids: this.keptIn(b).ids, node, message });
+        else this.c.error(node, message);
       };
       const depth = this.inlineDepth;
       const copyArgsAt = this.copyArgsAt;
@@ -11190,7 +11460,9 @@ export class Structured {
         asCalled({ init: unit, label });
         return;
       }
-      if (!ts.isIdentifier(this.unwrap(arg)) && this.kindOf(this.c.checker.getTypeAtLocation(p.name)) === "boolean" && this.kindOf(this.c.checker.getTypeAtLocation(arg)) === "boolean") {
+      // (A variable kept in an environment — a function kept, or a task, uses it too — is a cell: read into the parameter's own, as an expression is.)
+      const plain = ts.isIdentifier(this.unwrap(arg)) && binding?.kind !== "cell";
+      if (!plain && this.kindOf(this.c.checker.getTypeAtLocation(p.name)) === "boolean" && this.kindOf(this.c.checker.getTypeAtLocation(arg)) === "boolean") {
         // `step(n, turns < 2)`: a comparison, or any condition of the program's, into a boolean of the parameter's own.
         const test = this.bool(arg);
         const copy = this.newVar(p.name.text, "boolean", this.sourceOfIn(target, p.name));
@@ -11199,7 +11471,7 @@ export class Structured {
         asCalled({ init: test, label });
         return;
       }
-      const value = ts.isIdentifier(this.unwrap(arg)) ? null : this.numQuietly(arg);
+      const value = plain ? null : this.numQuietly(arg);
       if (value) {
         // An expression over variables: computed into a variable of the parameter's own.
         const copy = this.newVar(p.name.text, "number", this.sourceOfIn(target, p.name), this.widthOf(this.c.checker.getTypeAtLocation(p.name)));
@@ -11224,7 +11496,16 @@ export class Structured {
     // A generic function is one copy for each set of what its type parameters are, as it is one for each array.
     const site = args ? this.siteOf(decl, args, as.closure ?? undefined, typeArgs && [...typeArgs.values()].map((t) => this.c.checker.typeToString(t)).join(",")) : undefined;
     if (site && args) {
-      if (site.fn) return this.calls(out, site.fn, args);
+      if (site.fn) {
+        // What its body names from outside it, for a kept function that calls it: the body is not walked again.
+        if (Scope.watch) {
+          const before = this.through;
+          this.through = true;
+          for (const [b, found, d] of site.names ?? []) Scope.watch(b, found, d);
+          this.through = before;
+        }
+        return this.calls(out, site.fn, args);
+      }
       // Inside the attempt to make it a function that is called: the function calls itself, and this is that call.
       if (site.making) return this.calls(out, site.making, args);
       // Met a second time, or met inside itself: one copy that every call runs, when the function can be one.
@@ -11361,7 +11642,10 @@ export class Structured {
       }
     };
     // A function written as a value is one in the scope it was written in: the same arrow in another copy of what holds it sees other variables.
-    const key = `${this.identity(decl)}${closure ? `@${this.identity(closure)}` : ""}${types ? `<${types}>` : ""}:${args.map((a) => ("binding" in a ? part(a.binding) : a.self ? `s${a.self.map((c) => this.identity(c)).join("|")}` : "")).join(",")}`;
+    // And one for each way its environment is reached: called where it was written and from a kept function's body, it is handed two.
+    const env = closure ? this.nearestEnv(closure) : null, by = env ? this.envRefAt(env, this.scope) : null;
+    const reached = by && !(by.kind === "var" && by.id === this.scopeEnv.get(env!)!.id) ? `/${JSON.stringify(by, (k, v) => (k === "at" ? undefined : v))}` : "";
+    const key = `${this.identity(decl)}${closure ? `@${this.identity(closure)}${reached}` : ""}${types ? `<${types}>` : ""}:${args.map((a) => ("binding" in a ? part(a.binding) : a.self ? `s${a.self.map((c) => this.identity(c)).join("|")}` : "")).join(",")}`;
     let site = this.sites.get(key);
     if (!site) { site = {}; this.sites.set(key, site); }
     return site;
@@ -11427,9 +11711,12 @@ export class Structured {
     const depth = this.inlineDepth;
     this.inlineDepth = 0;
     this.attempts++;
+    const watching = Scope.watch, names: NonNullable<FunctionSite["names"]> = site.names = [];
+    Scope.watch = (b, found, d) => { if (found.serial < scope.serial) names.push([b, found, d]); watching?.(b, found, d); };
     try {
       fn.body = this.walkFunction(body, kind, target, scope, () => patterns.forEach((take) => take()));
     } finally {
+      Scope.watch = watching;
       this.attempts--;
       this.inlineDepth = depth;
       (this.c as { error: StructuredContext["error"] }).error = error;

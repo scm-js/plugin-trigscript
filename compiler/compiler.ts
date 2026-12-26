@@ -550,6 +550,8 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     return classList;
   };
 
+  const scriptFiles = () => fileNames.filter((name) => !isTestFile(name)).map((name) => program.getSourceFile(name)).filter((sf) => !!sf);
+
   const triggers: TriggerRecord[] = [];
   const sources: (TriggerSource | null)[] = [];
   const programs: ProgramInfo[] = [];
@@ -583,11 +585,11 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     const forTasks: TaskRef[] = [];
     for (let walk = 0; ; walk++) {
       const said: [TS.Node, string, "compiler" | "script" | undefined][] = [];
-      emitted = new Structured({ ts, checker, body, owner, owners, perPlayer: entry.options.perPlayer, strings: collector.strings, error: (node, message, source) => { said.push([node, message, source]); }, resolve, classBody, functionBody, boxed, refs, classes: scriptClasses(), unitTypes: names.unitTypes }).run();
+      emitted = new Structured({ ts, checker, body, owner, owners, perPlayer: entry.options.perPlayer, strings: collector.strings, error: (node, message, source) => { said.push([node, message, source]); }, resolve, classBody, functionBody, boxed, refs, classes: scriptClasses(), files: scriptFiles(), unitTypes: names.unitTypes }).run();
       if ((emitted.boxes?.length || emitted.refs?.length) && walk < 6) { for (const d of emitted.boxes ?? []) boxed.add(d); for (const c of emitted.refs ?? []) refs.add(c); if (emitted.refsForTasks) { if (!forTasks.length) before = said.map(([node, message]) => [node, message]); forTasks.push(...emitted.refsForTasks); } continue; }
       const found = said.filter(([node, message]) => !before.some((b) => b[0] === node && b[1] === message));
-      if (forTasks.length && found.length) {
-        const cannot = forTasks.filter((t) => t.why), blamed = cannot.length ? cannot : forTasks.slice(0, 1);
+      if (forTasks.length && (found.length || forTasks.some((t) => t.never))) {
+        const lost = forTasks.filter((t) => t.never), cannot = lost.length ? lost : forTasks.filter((t) => t.why), blamed = cannot.length ? cannot : forTasks.slice(0, 1);
         const own = blamed.map((t): (typeof said)[number] => [t.node, `The task is handed ${t.name}, an instance of ${t.cls} that is made or picked again each time this start() runs: tasks started before would find another's, and a ${t.cls} cannot be kept apart for each task — ${(t.why ?? found[0][1]).replace(/\.$/, "")}. Make the instance once, outside the loop or the function around the start(), or keep what is in that field outside the class.`, undefined]);
         said.splice(0, said.length, ...said.filter((x) => !found.includes(x)), ...own);
       }
