@@ -7237,8 +7237,20 @@ A contributor's work (mstephenhunt, PR #106), reworked on `idle-worker-marker` a
 
 Before the language offers them, one map asks Remastered which of these work. `probes/game-powers.tsx`, base map
 `probes/lib/game-powers-base.mts`, sheet `probes/answers/game-powers.txt`, built to
-`fixtures/eud/trigscript-game-powers.scx` (lobby name "TrigScript game powers"). N, B and R move between the stops,
-each stop measures itself, and leaving one puts back what it wrote.
+`fixtures/eud/trigscript-game-powers.scx` (lobby name "TrigScript game powers"). N, B and R move between the stops. The
+tour takes about 7 minutes, 3 and a half of them by itself; a recording with a sentence is answer enough.
+
+- *A stop that ends the game can be passed:* nothing of the game's tables is read or written in a stop's first two
+  seconds, and leaving a stop puts back only what that stop wrote. (The first version put back every table at every
+  key, so one refused address would have ended the game at the first N.) The probe's tests turn a bit in every dword of
+  the tables and find it still turned.
+- *"works" and "NO EFFECT"* are said only where the number is the power's own: weapon effects, the damage table, the
+  timed life, the spells, the card's set at stop 5 (`0x68C14C`, looked at for as long as the stop lasts, since the card
+  may be drawn again only at a click) and the milliseconds a frame. "not clear" is said where the number shows neither.
+  Stops 6 and 7, a type's set and a button changed in place, have no verdict: reading back a number just written, or a
+  Marine that stopped, is no evidence of what the card shows.
+- *A unit's address* comes from the selection. Before a stop writes to the unit it adds a point of energy there and
+  reads it from the unit, and says "Not tried" if it did not arrive.
 
 What the lifted 1.16.1 game says, by the probe's own test:
 
@@ -7269,7 +7281,9 @@ unseen. The 12 ignored ones are `select()` writing the selection (`0x6284B8`), w
   against 6 KB in one of its own), and with a size next to nothing; each `select()` written out costs about 9 MB in this program
   (call one function); a program of some 95,000 triggers fails in `emit.ts` with "Maximum call stack size exceeded"
   (`splice(0, n, ...left)`); two `Unit | null` variables in one `&&` are refused ("Expected a unit of the game"), and
-  so is a text field of a table row picked by a variable (`ROWS[i].name`).
+  so is a text field of a table row picked by a variable (`ROWS[i].name`); `deaths(p, type)` with a type picked in the
+  game can be written and not read ("What to read must be known when the script is built"); a unit kept in a variable
+  of an async function run in `Promise.race` is refused by the own build.
 
 ## Work outside this repository
 

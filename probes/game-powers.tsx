@@ -1,7 +1,8 @@
 // Powers of the game a map might use, a probe to play in Remastered (docs/v4-plan.md, "What the game lets a map do").
-// Eight stops, after a page that waits: N goes to the next, B back, R runs the stop again. Leaving a stop puts back every value it wrote and
-// removes its units. Each stop measures what it did in memory and says "works" or "NO EFFECT"; what only a person can
-// see is asked in probes/answers/game-powers.txt. What might end the game comes last.
+// Eight stops, after a page that waits: N goes to the next, B back, R runs the stop again. A stop touches nothing in its
+// first two seconds, and leaving one puts back what it wrote, and only that, and removes its units: a stop that ends the
+// game can be passed. A stop says "works" or "NO EFFECT" only where its number shows the power itself, and "not clear"
+// where the number shows neither; what only a person can see is asked in probes/answers/game-powers.txt.
 //
 //   scmjs map new fixtures/eud/game-powers-blank.scx --size 96x96 --tileset jungle --players 2
 //   npx tsx probes/lib/game-powers-base.mts fixtures/eud/game-powers-blank.scx fixtures/eud/game-powers-base.scx
@@ -34,6 +35,16 @@ const FIREBAT_SET = BUTTON_SETS + 12 * units.TerranFirebat, VESSEL_SET = BUTTON_
 const FRAME_TIMES = [0, 1, 2, 3, 4, 5, 6].map((speed) => 0x5124d8 + 4 * speed);
 const MS_A_FRAME = [167, 111, 83, 67, 56, 48, 42];
 const CLOCK = 0x51ce8c;
+/** How long a stop waits before it reads or writes anything: the time to press N again, past a stop that ends the game. */
+const BEFORE_A_STOP = 48;
+/** The dwords of the game's own tables a stop writes. */
+const TABLES = [
+  { stop: 1, addresses: [EFFECT, ...SPLASH] },
+  { stop: 2, addresses: [NORMAL_ON_LARGE] },
+  { stop: 6, addresses: [FIREBAT_SET, FIREBAT_SET + 4] },
+  { stop: 7, addresses: [STOP_BUTTON, STOP_BUTTON + 16] },
+  { stop: 8, addresses: FRAME_TIMES },
+];
 /** How many frames each part of stop 8 lasts: ten seconds each. */
 const PART_FRAMES = [240, 120, 480, 240];
 
@@ -50,12 +61,11 @@ function pick(u: Unit): number {
   return deaths(cell(SELECTED), NO_TYPE);
 }
 
-/**
- * An order of Player 1's unit, as its own command would leave it: the point, the unit it is aimed at (0: none), the
- * order. Gives the unit's place: the write went nowhere if that is outside RUNS.
- */
-function giveOrder(unit: number, order: number, at: number, target: number): number {
-  const place = Math.floor((unit - UNIT_TABLE) / UNIT_BYTES);
+/** Which place of the unit table an address is. The writes below go nowhere for one outside RUNS. */
+const placeOf = (unit: number) => Math.floor((unit - UNIT_TABLE) / UNIT_BYTES);
+
+/** An order of Player 1's unit, as its own command would leave it: the point, the unit it is aimed at (0: none), the order. */
+function giveOrder(place: number, order: number, at: number, target: number) {
   RUNS.forEach((from) => {
     if (place >= from && place < from + 32) {
       setDeaths(field(from, 0x58), (7 * (place - from)) as UnitType, "set", at);
@@ -64,19 +74,28 @@ function giveOrder(unit: number, order: number, at: number, target: number): num
       setDeaths(field(from, 0x4c), (7 * (place - from)) as UnitType, "set", order * 256);
     }
   });
-  return place;
 }
 
-/** Added to the low 16 bits of a dword of a unit's that are 0 there: the other 16 keep what they hold. Its place too. */
-function addTo(unit: number, offset: 0x94 | 0x110, value: number): number {
-  const place = Math.floor((unit - UNIT_TABLE) / UNIT_BYTES);
+/** Added to a dword of a unit's: for the 16 bits of a field that are 0 there, so that the other 16 keep what they hold. */
+function addTo(place: number, offset: 0x94 | 0xa0 | 0x110, value: number) {
   RUNS.forEach((from) => {
     if (place >= from && place < from + 32) {
       if (offset == 0x94) setDeaths(field(from, 0x94), (7 * (place - from)) as UnitType, "add", value);
+      else if (offset == 0xa0) setDeaths(field(from, 0xa0), (7 * (place - from)) as UnitType, "add", value);
       else setDeaths(field(from, 0x110), (7 * (place - from)) as UnitType, "add", value);
     }
   });
-  return place;
+}
+
+/**
+ * Whether that place is this unit's, and a write there reaches it: a point of energy written, and read from the unit.
+ * An address read back wrong is nobody's, or another unit's, and what is written there says nothing of the power.
+ */
+function reaches(place: number, u: Unit): boolean {
+  const had = u.energy;
+  // (The energy is the upper 16 bits of the dword at +0xA0, in 256ths.)
+  addTo(place, 0xa0, 256 * 65536);
+  return u.energy == had + 1;
 }
 
 const TITLES = [
@@ -124,49 +143,63 @@ program(async () => {
   // Past the frames in which the map starts.
   await sleep(frames(8));
 
-  // The game's own values, before any stop has written one.
-  const effect = deaths(cell(EFFECT), NO_TYPE);
-  const splash = [0, 0, 0];
-  SPLASH.forEach((address, i) => { splash[i] = deaths(cell(address), NO_TYPE); });
-  const normalOnLarge = deaths(cell(NORMAL_ON_LARGE), NO_TYPE);
-  const firebatButtons = deaths(cell(FIREBAT_SET), NO_TYPE), firebatFirst = deaths(cell(FIREBAT_SET + 4), NO_TYPE);
-  const stopLooks = deaths(cell(STOP_BUTTON), NO_TYPE), stopText = deaths(cell(STOP_BUTTON + 16), NO_TYPE);
-  const frameTimes = [0, 0, 0, 0, 0, 0, 0];
-  FRAME_TIMES.forEach((address, i) => { frameTimes[i] = deaths(cell(address), NO_TYPE); });
+  /** The stop the tour is at, 0 for the page it opens with. */
+  let at = 0;
+  /** The stop whose numbers are in the game's tables now, 0 for none; and what was there before. */
+  let written = 0;
+  const before = [0, 0, 0, 0, 0, 0, 0];
 
-  function putEverythingBack() {
-    setDeaths(cell(EFFECT), NO_TYPE, "set", effect);
-    SPLASH.forEach((address, i) => { setDeaths(cell(address), NO_TYPE, "set", splash[i]); });
-    setDeaths(cell(NORMAL_ON_LARGE), NO_TYPE, "set", normalOnLarge);
-    setDeaths(cell(FIREBAT_SET), NO_TYPE, "set", firebatButtons);
-    setDeaths(cell(FIREBAT_SET + 4), NO_TYPE, "set", firebatFirst);
-    setDeaths(cell(STOP_BUTTON), NO_TYPE, "set", stopLooks);
-    setDeaths(cell(STOP_BUTTON + 16), NO_TYPE, "set", stopText);
-    FRAME_TIMES.forEach((address, i) => { setDeaths(cell(address), NO_TYPE, "set", frameTimes[i]); });
+  /** Called right before a stop writes a table: at its first write, keeps what the game has there. */
+  function aboutToWrite() {
+    if (written == 0) {
+      TABLES.forEach(({ stop, addresses }) => {
+        if (at == stop) addresses.forEach((address, i) => { before[i] = deaths(cell(address), NO_TYPE); });
+      });
+      written = at;
+    }
   }
 
+  /** What the stop wrote, as it was. Nothing is written when it had written nothing, nor any other stop's table. */
+  function putBack() {
+    TABLES.forEach(({ stop, addresses }) => {
+      if (written == stop) addresses.forEach((address, i) => { setDeaths(cell(address), NO_TYPE, "set", before[i]); });
+    });
+    written = 0;
+  }
+
+  /** Whether the stop has made any unit. */
+  let made = false;
   function clearUnits() {
     for (const u of unitsOf(P1)) u.remove();
     for (const u of unitsOf(P2)) u.remove();
     for (const u of allUnits({ type: units.DarkSwarm })) u.remove();
     for (const u of allUnits({ type: units.DisruptionWeb })) u.remove();
+    made = false;
   }
 
   // What each stop found, as numbers: the lines are made from them, below.
-  let at = 0;
   /** The place in the unit table of the last unit written to, on the screen beside the keys. */
   let lastPlace = 0;
   /** How far the stop has got: a line shows once its number is in. */
   let done = 0;
+  /** Whether the stop has begun: its first two seconds are over. */
+  let begun = false;
+  /** What its numbers show, line by line: 1 the power, 2 that nothing came of it, 0 neither. */
+  const shown = SPELLS.map(() => 0);
   const lost = [0, 0, 0, 0, 0, 0], lostBeside = [0, 0, 0, 0, 0, 0], lostOwn = [0, 0, 0, 0, 0, 0], timer = [0, 0, 0, 0, 0, 0];
   const hits = [0, 0, 0, 0, 0];
-  let lived = 0, deathsCounted = 0, ghosts = 0;
+  let lived = 0, isGone = false, deathsCounted = 0, ghosts = 0;
+  /** The unit's address was read back wrong, so nothing was tried (stops 3 and 5). */
+  let isMissed = false;
   const got = SPELLS.map(() => 0), spent = SPELLS.map(() => 0), failed = SPELLS.map(() => 0);
   let works = 0, failures = 0;
-  let cardBefore = 0, cardAfter = 0, buttons = 0, order = 0, orderBefore = 0;
+  /** The set of buttons the card shows; how many frames after the change that was looked at, and first was the Probe's (-1: not yet). */
+  let card = 0, cardFrames = 0, cardTaken = -1;
+  let buttons = 0, order = 0, orderBefore = 0, stopped = 0;
   const partFrames = [0, 0, 0, 0], partMs = [0, 0, 0, 0];
 
-  const verdict = (works: boolean) => works ? "\x07works" : "\x06NO EFFECT";
+  const verdict = (shows: number) => shows == 1 ? "\x07works" : shows == 2 ? "\x06NO EFFECT" : "\x03not clear";
+  const asBefore = (now: number, first: number, not: string) => now == 0 || first == 0 ? "\x03not clear" : now == first ? "\x07as it was" : not;
 
   // Nine lines at the most: the stop's title, seven of its own, and the keys.
   ui.lines(P1, () => (
@@ -178,68 +211,73 @@ program(async () => {
         <line>until stop 5 asks for a click.</line>
         <line>B from here goes to stop 8.</line>
       </>}
-      {at == 1 && <>
+      {at > 0 && !begun && <line>Begins in two seconds. N now goes past it, with nothing changed.</line>}
+      {begun && at == 1 && <>
         <line>Hit points lost by the target / the enemy beside it / your SCVs</line>
-        {done > 0 && <line>1 normal: {lost[0]} / {lostBeside[0]} / {lostOwn[0]}  {verdict(lost[0] > 0)}</line>}
-        {done > 1 && <line>2 splash: {lost[1]} / {lostBeside[1]} / {lostOwn[1]}  {verdict(lostBeside[1] > 0)}</line>}
-        {done > 2 && <line>3 splash: {lost[2]} / {lostBeside[2]} / {lostOwn[2]}  {verdict(lostBeside[2] > 0)}</line>}
-        {done > 3 && <line>10 Ensnare: {lost[3]} / {lostBeside[3]} / {lostOwn[3]}, timer {timer[3]}  {verdict(timer[3] > 0)}</line>}
-        {done > 4 && <line>4 Lockdown: {lost[4]} / {lostBeside[4]} / {lostOwn[4]}, timer {timer[4]}  {verdict(timer[4] > 0)}</line>}
-        {done > 5 && <line>11 Plague: {lost[5]} / {lostBeside[5]} / {lostOwn[5]}, timer {timer[5]}  {verdict(timer[5] > 0)}</line>}
+        {done > 0 && <line>1 normal: {lost[0]} / {lostBeside[0]} / {lostOwn[0]}  (the rifle as it is)</line>}
+        {done > 1 && <line>2 splash: {lost[1]} / {lostBeside[1]} / {lostOwn[1]}  {verdict(shown[1])}</line>}
+        {done > 2 && <line>3 splash: {lost[2]} / {lostBeside[2]} / {lostOwn[2]}  {verdict(shown[2])}</line>}
+        {done > 3 && <line>10 Ensnare: {lost[3]} / {lostBeside[3]} / {lostOwn[3]}, timer {timer[3]}  {verdict(shown[3])}</line>}
+        {done > 4 && <line>4 Lockdown: {lost[4]} / {lostBeside[4]} / {lostOwn[4]}, timer {timer[4]}  {verdict(shown[4])}</line>}
+        {done > 5 && <line>11 Plague: {lost[5]} / {lostBeside[5]} / {lostOwn[5]}, timer {timer[5]}  {verdict(shown[5])}</line>}
       </>}
-      {at == 2 && <>
+      {begun && at == 2 && <>
         <line>What one hit of a Marine takes. The number for normal damage on a</line>
         <line>large unit is made 1024, four times its 256. A Medic is small.</line>
         {done > 0 && <line>Dropship, the table as it is: {hits[0]}</line>}
         {done > 1 && <line>Medic, the table as it is: {hits[1]}</line>}
-        {done > 2 && <line>Dropship, four times: {hits[2]}  {verdict(hits[2] > hits[0])}</line>}
-        {done > 3 && <line>Medic, not changed: {hits[3]}  {hits[3] == hits[1] ? "\x07as it was" : "\x06CHANGED TOO"}</line>}
-        {done > 4 && <line>Dropship, put back: {hits[4]}  {hits[4] == hits[0] ? "\x07as it was" : "\x06NOT PUT BACK"}</line>}
+        {done > 2 && <line>Dropship, four times: {hits[2]}  {verdict(shown[2])}</line>}
+        {done > 3 && <line>Medic, not changed: {hits[3]}  {asBefore(hits[3], hits[1], "\x06CHANGED TOO")}</line>}
+        {done > 4 && <line>Dropship, put back: {hits[4]}  {asBefore(hits[4], hits[0], "\x06NOT PUT BACK")}</line>}
       </>}
-      {at == 3 && <>
+      {begun && at == 3 && <>
         <line>The Firebat is given 240 frames (10 seconds). The Ghost is not.</line>
-        <line>{done > 0 ? "Gone after " : "Still there after "}{lived} frames  {done > 0 ? verdict(lived >= 232 && lived <= 248) : ""}</line>
-        {done > 0 && <line>Counted as deaths of Player 1: {deathsCounted}</line>}
-        {done > 0 && <line>The Ghost is {ghosts > 0 ? "\x07still there" : "\x06GONE TOO"}</line>}
+        {isMissed ? <line color="red">Not tried: the script did not find the Firebat in memory.</line>
+          : <line>{isGone ? "Gone after " : "Still there after "}{lived} frames{done > 0 ? `  ${verdict(shown[0])}` : ""}</line>}
+        {isGone && <line>Counted as deaths of Player 1: {deathsCounted}</line>}
+        {isGone && <line>The Ghost is {ghosts > 0 ? "\x07still there" : "\x06GONE TOO"}</line>}
       </>}
-      {at == 4 && <>
+      {begun && at == 4 && <>
         {done < 16 && <line color="yellow">Now {done + 1} of 16: {SPELL_NAMES[done]}</line>}
-        {done > 2 && <line>{SPELL_NAMES[done - 3]}: {got[done - 3]} {MEASURED[done - 3]}, energy {spent[done - 3]}  {verdict(got[done - 3] > 0)}</line>}
-        {done > 1 && <line>{SPELL_NAMES[done - 2]}: {got[done - 2]} {MEASURED[done - 2]}, energy {spent[done - 2]}  {verdict(got[done - 2] > 0)}</line>}
-        {done > 0 && <line>{SPELL_NAMES[done - 1]}: {got[done - 1]} {MEASURED[done - 1]}, energy {spent[done - 1]}  {verdict(got[done - 1] > 0)}</line>}
+        {done > 2 && <line>{SPELL_NAMES[done - 3]}: {got[done - 3]} {MEASURED[done - 3]}, energy {spent[done - 3]}  {verdict(shown[done - 3])}</line>}
+        {done > 1 && <line>{SPELL_NAMES[done - 2]}: {got[done - 2]} {MEASURED[done - 2]}, energy {spent[done - 2]}  {verdict(shown[done - 2])}</line>}
+        {done > 0 && <line>{SPELL_NAMES[done - 1]}: {got[done - 1]} {MEASURED[done - 1]}, energy {spent[done - 1]}  {verdict(shown[done - 1])}</line>}
         <line>So far {works} of {done} work</line>
-        {failures > 0 && <line color="red">NO EFFECT: {SPELL_NAMES[failed[0]]}{failures > 1 ? ", " : ""}{failures > 1 ? SPELL_NAMES[failed[1]] : ""}{failures > 2 ? ", " : ""}{failures > 2 ? SPELL_NAMES[failed[2]] : ""}</line>}
+        {failures > 0 && <line color="red">Not seen to work: {SPELL_NAMES[failed[0]]}{failures > 1 ? ", " : ""}{failures > 1 ? SPELL_NAMES[failed[1]] : ""}{failures > 2 ? ", " : ""}{failures > 2 ? SPELL_NAMES[failed[2]] : ""}</line>}
         {failures > 3 && <line color="red">and {SPELL_NAMES[failed[3]]}{failures > 4 ? ", " : ""}{failures > 4 ? SPELL_NAMES[failed[4]] : ""}{failures > 5 ? ", " : ""}{failures > 5 ? SPELL_NAMES[failed[5]] : ""}{failures > 6 ? " and more" : ""}</line>}
       </>}
-      {at == 5 && <>
+      {begun && at == 5 && <>
         <line>The first 3 seconds: a Marine's own buttons.</line>
-        {done > 0 && <line>{cardBefore == units.None ? "The card's set cannot be read here: your eyes have to say." : `The card showed set ${cardBefore}, now ${cardAfter}  ${verdict(cardAfter == units.ProtossProbe)}`}</line>}
+        {done > 0 && <line>{isMissed ? "\x06Not tried: the script did not find the Marine in memory."
+          : cardTaken >= 0 ? `The card took the Probe's set, ${cardTaken} frames after the change  \x07works`
+          : card == units.None ? "The card's set cannot be read here: your eyes have to say."
+          : `Not yet, the card shows set ${card}: click the Marine again.`}</line>}
         {done > 0 && <line>Is there a Gather button (G)? Click it, then a mineral field.</line>}
         {done > 0 && <line>What does the game answer?</line>}
         {done > 0 && <line>Then select the other Marine: are its buttons a Marine's?</line>}
         {done > 0 && <line>The Marine's order: {order}{orderBefore > 0 ? `, the one before: ${orderBefore}` : ""}</line>}
       </>}
-      {at == 6 && <>
+      {begun && at == 6 && <>
         <line>The first 3 seconds: a Firebat's own buttons.</line>
-        {done > 0 && <line>The table now gives a Firebat {buttons} buttons  {verdict(buttons == 8)}</line>}
+        {done > 0 && <line>Written: {buttons} buttons for every Firebat. Your eyes decide.</line>}
         {done > 0 && <line>Which buttons are there now, and are they lit or grey?</line>}
         {done > 0 && <line>No change? Click the other Firebat, then this one again.</line>}
         {done > 0 && <line>Click Attack, then the ground.</line>}
         {done > 0 && <line>The Firebat's order: {order}{orderBefore > 0 ? `, the one before: ${orderBefore}` : ""}</line>}
       </>}
-      {at == 7 && <>
+      {begun && at == 7 && <>
         <line>The first 3 seconds: a Marine's own buttons.</line>
-        {done > 0 && <line>Now the second button has Psionic Storm's picture. Point at it:</line>}
+        {done > 0 && <line>Has the second button Psionic Storm's picture now? Point at it:</line>}
         {done > 0 && <line>does the text say Gather? Which key does it name?</line>}
         {done > 0 && <line>No change? Click the other Marine, then this one again.</line>}
-        {done > 0 && <line>The Marine walks to and fro. Click the button: it still stops it.</line>}
-        {done > 1 && <line>The Marine's order is now {order}  {verdict(order == orders.Stop || order == orders.Guard || order == orders.PlayerGuard)}</line>}
+        {done > 0 && <line>The Marine walks to and fro. Does a click on the button stop it?</line>}
+        {stopped > 0 && <line>Stopped {stopped} {stopped == 1 ? "time" : "times"}, by the button or its key. It walks on by itself.</line>}
       </>}
-      {at == 8 && <>
+      {begun && at == 8 && <>
         <line>A Dropship flies to and fro. Watch its pace.</line>
         <line>As it is: {partFrames[0]} frames{done > 0 && partMs[0] > 0 ? `, ${partMs[0]} ms each` : ""}</line>
-        {done > 0 && <line>Half speed: {partFrames[1]} frames{done > 1 && partMs[0] > 0 ? `, ${partMs[1]} ms each  ${verdict(partMs[1] * 2 > partMs[0] * 3)}` : ""}</line>}
-        {done > 1 && <line>Double speed: {partFrames[2]} frames{done > 2 && partMs[0] > 0 ? `, ${partMs[2]} ms each  ${verdict(partMs[2] * 4 < partMs[0] * 3)}` : ""}</line>}
+        {done > 0 && <line>Half speed: {partFrames[1]} frames{done > 1 && partMs[0] > 0 ? `, ${partMs[1]} ms each  ${verdict(shown[1])}` : ""}</line>}
+        {done > 1 && <line>Double speed: {partFrames[2]} frames{done > 2 && partMs[0] > 0 ? `, ${partMs[2]} ms each  ${verdict(shown[2])}` : ""}</line>}
         {done > 2 && <line>Put back: {partFrames[3]} frames{done > 3 && partMs[0] > 0 ? `, ${partMs[3]} ms each` : ""}</line>}
         {done > 0 && partMs[0] <= 0 && <line>The clock cannot be read here: the recording has to say.</line>}
       </>}
@@ -253,6 +291,7 @@ program(async () => {
   }
 
   function make(owner: number, type: UnitType, x: number, y: number) {
+    made = true;
     centerLocation(SPOT, x, y, 64, 64);
     if (owner == OWN) createUnit(P1, type, 1, SPOT); else createUnit(P2, type, 1, SPOT);
   }
@@ -283,13 +322,12 @@ program(async () => {
   async function weaponEffects() {
     const x = 512, y = 512;
     show(x, y);
-    // (Time to press N again, should this stop be one that ends the game.)
-    await wait(48);
     while (done < EFFECTS.length) {
       clearUnits();
       await wait(4);
-      setDeaths(cell(EFFECT), NO_TYPE, "set", (effect & -0x100) + EFFECTS[done]);
-      SPLASH.forEach((address, k) => { setDeaths(cell(address), NO_TYPE, "set", (splash[k] & -0x10000) + 48 + 24 * k); });
+      aboutToWrite();
+      setDeaths(cell(EFFECT), NO_TYPE, "set", (before[0] & -0x100) + EFFECTS[done]);
+      SPLASH.forEach((address, k) => { setDeaths(cell(address), NO_TYPE, "set", (before[k + 1] & -0x10000) + 48 + 24 * k); });
       // The target is an enemy Dropship, an Overlord beside it, two of the shooter's own SCVs under them; the Marine
       // stands out of the splash. None but the Marine can shoot.
       make(FOE, units.TerranDropship, x, y);
@@ -299,21 +337,28 @@ program(async () => {
       make(OWN, units.TerranMarine, x - 120, y);
       await wait(72);
       let target = 0, beside = 0, own = 0;
+      timer[done] = 0;
       for (const u of allUnits()) {
         const type = u.type, hp = u.hp;
         if (type == units.TerranDropship) {
-          target = hp;
+          target = 150 - hp;
           timer[done] = EFFECTS[done] == 10 ? u.ensnare : EFFECTS[done] == 4 ? u.lockdown : u.plague;
-        } else if (type == units.ZergOverlord) beside = hp;
-        else if (type == units.TerranSCV) own += hp;
+        } else if (type == units.ZergOverlord) beside = 200 - hp;
+        else if (type == units.TerranSCV) own += 60 - hp;
       }
-      lost[done] = 150 - target;
-      lostBeside[done] = 200 - beside;
-      lostOwn[done] = 120 - own;
+      lost[done] = target;
+      lostBeside[done] = beside;
+      lostOwn[done] = own;
+      // The rifle as it is hurts the target alone: a hit that still does says that the number written did nothing.
+      const isWhole = lostBeside[0] == 0 && lostOwn[0] == 0;
+      const took = EFFECTS[done] == 2 ? isWhole && target > 0 && beside > 0 && own > 0
+        : EFFECTS[done] == 3 ? isWhole && target > 0 && beside > 0 && own == 0
+        : timer[done] > 0;
+      shown[done] = took ? 1 : target > 0 && beside == 0 && own == 0 ? 2 : 0;
       done++;
       await wait(24);
     }
-    putEverythingBack();
+    putBack();
   }
 
   /* ── 2: the damage table ── */
@@ -334,6 +379,7 @@ program(async () => {
       waited++;
     }
     hits[done] = hit;
+    if (done == 2) shown[2] = hits[0] == 0 || hit < hits[0] ? 0 : hit > hits[0] ? 1 : 2;
     done++;
     await wait(24);
   }
@@ -341,8 +387,11 @@ program(async () => {
   async function damageTable() {
     show(1400, 512);
     while (done < 5) {
-      if (done == 2) setDeaths(cell(NORMAL_ON_LARGE), NO_TYPE, "set", 1024);
-      if (done == 4) putEverythingBack();
+      if (done == 2) {
+        aboutToWrite();
+        setDeaths(cell(NORMAL_ON_LARGE), NO_TYPE, "set", 1024);
+      }
+      if (done == 4) putBack();
       await oneHit(done % 2 == 0);
     }
   }
@@ -358,10 +407,19 @@ program(async () => {
     const died = deaths(P1, units.TerranFirebat);
     const firebat = first({ owner: P1, type: units.TerranFirebat });
     // (How long a unit has to live: 16 bits at +0x110, 0 for one that lives on.)
-    if (firebat) lastPlace = addTo(pick(firebat), 0x110, 240);
-    while (countUnits(P1, units.TerranFirebat) > 0 && lived < 400) {
-      await wait(1);
-      lived++;
+    isMissed = true;
+    if (firebat) {
+      lastPlace = placeOf(pick(firebat));
+      isMissed = !reaches(lastPlace, firebat);
+    }
+    if (!isMissed) {
+      addTo(lastPlace, 0x110, 240);
+      while (countUnits(P1, units.TerranFirebat) > 0 && lived < 400) {
+        await wait(1);
+        lived++;
+      }
+      isGone = countUnits(P1, units.TerranFirebat) == 0;
+      shown[0] = !isGone ? 2 : lived >= 232 && lived <= 248 ? 1 : 0;
     }
     deathsCounted = deaths(P1, units.TerranFirebat) - died;
     ghosts = countUnits(P1, units.TerranGhost);
@@ -387,13 +445,16 @@ program(async () => {
         if (type == SPELLS[i].caster) caster = u;
         else if (type == SPELLS[i].target) target = u;
       }
-      let found = 0, most = 0;
+      let found = 0, most = 0, isGiven = false;
       if (caster) if (target) {
-        caster.energy = ENERGY;
-        target.energy = 100;
         const hp = target.hp, shields = target.shields, wasX = target.x, wasY = target.y;
         const aimedAt = pick(target);
-        lastPlace = giveOrder(pick(caster), SPELLS[i].order, wasX + wasY * 65536, SPELLS[i].atUnit ? aimedAt : 0);
+        isGiven = reaches(placeOf(aimedAt), target);
+        lastPlace = placeOf(pick(caster));
+        if (!reaches(lastPlace, caster)) isGiven = false;
+        caster.energy = ENERGY;
+        target.energy = 100;
+        if (isGiven) giveOrder(lastPlace, SPELLS[i].order, wasX + wasY * 65536, SPELLS[i].atUnit ? aimedAt : 0);
         // (The most of its energy that was gone, since it grows back.)
         let waited = 0;
         while (waited < 80) {
@@ -418,9 +479,13 @@ program(async () => {
         if (by == SWARM) for (const u of allUnits({ type: units.DarkSwarm })) found++;
         if (by == WEB) for (const u of allUnits({ type: units.DisruptionWeb })) found++;
       }
+      // (Recalled is far: a Marine may step aside by itself.)
+      if (by == MOVED && found < 64) found = 0;
       got[i] = found;
       spent[i] = most;
-      if (found > 0) works++;
+      // (Energy gone and nothing to show for it: something came of the order, and the picture has to say what.)
+      shown[i] = !isGiven ? 0 : found > 0 ? 1 : most == 0 ? 2 : 0;
+      if (shown[i] == 1) works++;
       else { failed[failures] = i; failures++; }
       done++;
     }
@@ -438,23 +503,31 @@ program(async () => {
     if (marine) {
       const address = pick(marine);
       await wait(72);
-      cardBefore = local.card.buttonSet;
       // (A unit's set of buttons: 16 bits at +0x94, 0 for a Marine.)
-      lastPlace = addTo(address, 0x94, units.ProtossProbe);
+      lastPlace = placeOf(address);
+      isMissed = !reaches(lastPlace, marine);
+      if (!isMissed) addTo(lastPlace, 0x94, units.ProtossProbe);
       pick(marine);
-      await wait(24);
-      cardAfter = local.card.buttonSet;
+      await wait(1);
+      cardFrames = 1;
+      card = local.card.buttonSet;
       done = 1;
       await watchOrders(marine);
     }
   }
 
-  /** The unit's order and the one before it, for as long as the stop runs. */
+  /** The unit's order and the one before it, and at stop 5 the card's set, for as long as the stop runs. */
   async function watchOrders(unit: Unit) {
     order = unit.orderId;
     while (true) {
       const now = unit.orderId;
       if (now != order) { orderBefore = order; order = now; }
+      if (at == 5) {
+        // (The card may be drawn again only when a person clicks: it is looked at for as long as the stop lasts.)
+        card = local.card.buttonSet;
+        if (cardTaken < 0 && !isMissed && card == units.ProtossProbe) cardTaken = cardFrames;
+        cardFrames++;
+      }
       await wait(1);
     }
   }
@@ -471,6 +544,7 @@ program(async () => {
     if (firebat) {
       pick(firebat);
       await wait(72);
+      aboutToWrite();
       setDeaths(cell(FIREBAT_SET), NO_TYPE, "set", deaths(cell(VESSEL_SET), NO_TYPE));
       setDeaths(cell(FIREBAT_SET + 4), NO_TYPE, "set", deaths(cell(VESSEL_SET + 4), NO_TYPE));
       pick(firebat);
@@ -494,15 +568,23 @@ program(async () => {
       pick(marine);
       await wait(72);
       // Its picture Psionic Storm's (275), its text Gather's (675, with G for its key); its place and what it does as they were.
-      setDeaths(cell(STOP_BUTTON), NO_TYPE, "set", (stopLooks & 0xffff) + 275 * 65536);
-      setDeaths(cell(STOP_BUTTON + 16), NO_TYPE, "set", (stopText & -0x10000) + 675);
+      aboutToWrite();
+      setDeaths(cell(STOP_BUTTON), NO_TYPE, "set", (before[0] & 0xffff) + 275 * 65536);
+      setDeaths(cell(STOP_BUTTON + 16), NO_TYPE, "set", (before[1] & -0x10000) + 675);
       pick(marine);
-      walkToAndFro(marine, x + 96, y);
       done = 1;
-      await wait(12);
-      while (marine.orderId == orders.Patrol) await wait(1);
-      order = marine.orderId;
-      done = 2;
+      while (true) {
+        walkToAndFro(marine, marine.x > x ? x - 96 : x + 96, y);
+        let waited = 0;
+        while (marine.orderId != orders.Patrol && waited < 12) { await wait(1); waited++; }
+        if (marine.orderId == orders.Patrol) {
+          while (marine.orderId == orders.Patrol) await wait(1);
+          // (Another order, a click on the ground or on Move, says nothing of the button.)
+          const now = marine.orderId;
+          if (now == orders.Stop || now == orders.Guard || now == orders.PlayerGuard) stopped++;
+        }
+        await wait(72);
+      }
     }
   }
 
@@ -524,9 +606,9 @@ program(async () => {
     const dropship = first({ owner: P1, type: units.TerranDropship });
     if (dropship) walkToAndFro(dropship, x + 192, y);
     while (done < PART_FRAMES.length) {
-      if (done == 1) setFrameTimes(true);
+      if (done == 1) { aboutToWrite(); setFrameTimes(true); }
       if (done == 2) setFrameTimes(false);
-      if (done == 3) putEverythingBack();
+      if (done == 3) putBack();
       // (The computer's clock is kept as minus the milliseconds.)
       const from = deaths(cell(CLOCK), NO_TYPE);
       let frame = 0;
@@ -536,11 +618,18 @@ program(async () => {
         if (frame % 8 == 0) partFrames[done] = frame;
       }
       partMs[done] = Math.floor((from - deaths(cell(CLOCK), NO_TYPE)) / PART_FRAMES[done]);
+      // (As long as before, give or take a seventh, is no effect; a computer that cannot keep up with double speed may land between.)
+      if (done == 1) shown[1] = partMs[1] * 2 > partMs[0] * 3 ? 1 : Math.abs(partMs[1] - partMs[0]) * 7 <= partMs[0] ? 2 : 0;
+      if (done == 2) shown[2] = partMs[2] * 4 < partMs[0] * 3 ? 1 : Math.abs(partMs[2] - partMs[0]) * 7 <= partMs[0] ? 2 : 0;
       done++;
     }
   }
 
   async function runStop() {
+    if (at > 0) {
+      await wait(BEFORE_A_STOP);
+      begun = true;
+    }
     if (at == 1) await weaponEffects();
     else if (at == 2) await damageTable();
     else if (at == 3) await timedLife();
@@ -559,10 +648,15 @@ program(async () => {
     } catch {
       const by = step;
       step = -1;
-      putEverythingBack();
-      clearUnits();
+      putBack();
+      if (made) clearUnits();
+      begun = false;
       done = 0;
       lived = 0;
+      isGone = false;
+      isMissed = false;
+      cardTaken = -1;
+      stopped = 0;
       works = 0;
       failures = 0;
       orderBefore = 0;
@@ -575,8 +669,13 @@ program(async () => {
   }
 }, { name: "tour" });
 
-/** Whether the test runs in the lifted game: the simulator has units and keys, and none of the powers. */
-const isGame = (sim: unknown) => (sim as { game?: { u8?: unknown } }).game?.u8 !== undefined;
+/** The lifted game's memory, null in the simulator, which has units and keys and none of the powers. */
+interface Memory { getUint32(at: number, little: true): number; setUint32(at: number, value: number, little: true): void; getUint8(at: number): number; setUint8(at: number, value: number): void; setUint16(at: number, value: number, little: true): void }
+const memoryOf = (sim: unknown) => (sim as { game?: { m?: Memory } }).game?.m ?? null;
+/** A stop's frames, from its key to the last line it prints by itself. */
+const STOP_FRAMES = [760, 700, 330, 16 * 130, 160, 160, 160, 1160];
+/** The places in the unit table of the units with this order. */
+const withOrder = (m: Memory, order: number) => Array.from({ length: 64 }, (_, i) => UNIT_TABLE + UNIT_BYTES * (1636 + i)).filter((unit) => m.getUint8(unit + 0x4d) == order);
 
 test("N, B and R move the tour, round both ends", (sim) => {
   const isAt = (stop: number) => expect(sim.printed().filter((line) => line.includes("STOP ")).pop() ?? "").toContain(`STOP ${stop} of 8`);
@@ -588,13 +687,88 @@ test("N, B and R move the tour, round both ends", (sim) => {
   sim.press("R").frames(20); isAt(2);
 });
 test("every stop that can say so says that it works", (sim) => {
-  if (!isGame(sim)) return;
-  const frames = [750, 700, 400, 16 * 130, 140, 140, 140, 1200];
-  sim.frames(20).press("N");
-  for (const count of frames) {
-    sim.frames(count);
-    expect(sim.printed().filter((line) => line.includes("NO EFFECT") || line.includes("NOT PUT BACK") || line.includes("TOO")).join()).toBe("");
-    sim.press("N").frames(20);
+  if (!memoryOf(sim)) return;
+  sim.frames(20);
+  for (const count of STOP_FRAMES) sim.press("N").frames(count);
+  const lines = sim.printed();
+  expect(lines.filter((line) => /NO EFFECT|not clear|NOT PUT BACK|CHANGED TOO|GONE TOO|Not tried/.test(line)).join()).toBe("");
+  for (const line of ["2 splash: 15 / 17 / 36  works", "3 splash: 15 / 17 / 0  works", "Dropship, four times: 20  works", "Gone after 240 frames  works", "So far 16 of 16 work"]) expect(lines.some((l) => l.includes(line))).toBe(true);
+});
+test("no stop says works where there are no powers", (sim) => {
+  if (memoryOf(sim)) return;
+  sim.frames(20);
+  for (const count of STOP_FRAMES) sim.press("N").frames(count + 100);
+  expect(sim.printed().filter((line) => line.includes("works")).join()).toBe("");
+});
+test("leaving the first page, or a stop in its first second, writes no table", (sim) => {
+  const m = memoryOf(sim);
+  if (!m) return;
+  sim.frames(20);
+  // (A bit of each dword turned: one that is put back, though its stop never wrote it, loses the bit.)
+  const all = TABLES.flatMap((t) => t.addresses);
+  const turned = all.map((address) => (m.getUint32(address, true) ^ 4) >>> 0);
+  all.forEach((address, i) => m.setUint32(address, turned[i], true));
+  const isTurned = () => expect(all.map((address) => m.getUint32(address, true)).join()).toBe(turned.join());
+  for (const key of ["N", "N", "R", "N", "N", "N", "N", "N", "N", "N", "B"] as const) { sim.press(key).frames(24); isTurned(); }
+});
+test("leaving a stop puts back what it wrote, and nothing else", (sim) => {
+  const m = memoryOf(sim);
+  if (!m) return;
+  sim.frames(20);
+  const all = TABLES.flatMap((t) => t.addresses.map((address) => ({ stop: t.stop, address })));
+  const own = all.map(({ address }) => m.getUint32(address, true));
+  // Frames until the stop has written its table (stop 1: its second effect, the first being the rifle's own); the stops between, passed in their first second.
+  const wrote = [200, 180, 0, 0, 0, 160, 160, 320];
+  for (let stop = 1; stop <= STOPS; stop++) {
+    sim.press("N").frames(wrote[stop - 1] || 20);
+    const now = all.map(({ address }) => m.getUint32(address, true));
+    expect(`${stop}: ${all.filter((_, i) => now[i] != own[i]).map((d) => d.stop).join()}`).toBe(`${stop}: ${all.filter((d) => d.stop == stop).map((d) => d.stop).join()}`);
+    all.forEach((d, i) => { if (d.stop != stop) m.setUint32(d.address, (own[i] ^ 4) >>> 0, true); });
+    sim.press("R").frames(10);
+    expect(`${stop}: ${all.map((d) => m.getUint32(d.address, true)).join()}`).toBe(`${stop}: ${all.map((d, i) => d.stop == stop ? own[i] : (own[i] ^ 4) >>> 0).join()}`);
+    all.forEach((d, i) => m.setUint32(d.address, own[i], true));
   }
-  expect(sim.printed().some((line) => line.includes("So far 16 of 16 work"))).toBe(true);
+});
+test("the unit's time taken away again: the Firebat is still there", (sim) => {
+  const m = memoryOf(sim);
+  if (!m) return;
+  sim.frames(20);
+  for (let i = 0; i < 3; i++) sim.press("N").frames(12);
+  sim.frames(70);
+  for (let k = 0; k < 420; k++) {
+    for (let place = 1636; place < 1700; place++) m.setUint16(UNIT_TABLE + UNIT_BYTES * place + 0x110, 0, true);
+    sim.frames(1);
+  }
+  expect(sim.printed().filter((line) => /Gone after|NO EFFECT/.test(line)).join()).toBe("Still there after 400 frames  NO EFFECT");
+});
+test("the card drawn again only after a click still works", (sim) => {
+  const m = memoryOf(sim);
+  if (!m) return;
+  const CARD = 0x68c14c;
+  sim.frames(20);
+  for (let i = 0; i < 5; i++) sim.press("N").frames(12);
+  for (let k = 0; k < 250; k++) { m.setUint16(CARD, k < 200 ? 0 : 64, true); sim.frames(1); }
+  const said = sim.printed().filter((line) => /Not yet|The card/.test(line));
+  expect(said[0]).toBe("Not yet, the card shows set 0: click the Marine again.");
+  expect(/^The card took the Probe's set, \d+ frames after the change  works$/.test(said[said.length - 1])).toBe(true);
+});
+test("stops 6 and 7 leave it to the eyes, and only a stop counts at 7", (sim) => {
+  const m = memoryOf(sim);
+  if (!m) return;
+  const order = (from: number, to: number) => withOrder(m, from).forEach((unit) => { m.setUint8(unit + 0x4d, to); m.setUint8(unit + 0x4e, 0); });
+  sim.frames(20);
+  for (let i = 0; i < 6; i++) sim.press("N").frames(12);
+  sim.frames(150).press("N").frames(170);
+  expect(withOrder(m, orders.Patrol).length).toBe(1);
+  order(orders.Patrol, orders.Move);
+  sim.frames(100);
+  // (It walks again by itself, and nothing was counted.)
+  expect(withOrder(m, orders.Patrol).length).toBe(1);
+  expect(sim.printed().some((line) => line.includes("Stopped"))).toBe(false);
+  order(orders.Patrol, orders.Stop);
+  sim.frames(100);
+  expect(withOrder(m, orders.Patrol).length).toBe(1);
+  const lines = sim.printed();
+  expect(lines.some((line) => line.includes("Stopped 1 time, by the button or its key."))).toBe(true);
+  expect(lines.filter((line) => /works|NO EFFECT/.test(line)).join()).toBe("");
 });
