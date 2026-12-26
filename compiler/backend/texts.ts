@@ -10,7 +10,7 @@
  *
  * `knownTexts` rewrites a program's IR so; what it does not take it leaves as it was, for the emitter to refuse.
  */
-import { HEAP_CELLS, acrossWaits, declarations, eachStart, isTextExpr, isUnitExpr, programDeclarations, type ArrayDecl, type Call, type FuncDecl, type At, type BoolExpr, type CompareOp, type NumExpr, type Program, type Stmt, type TextExpr, type TextPart, type UnitExpr, type VarDecl } from "../ir";
+import { HEAP_CELLS, acrossWaits, declarations, eachStart, isOnce as once, isTextExpr, isUnitExpr, programDeclarations, type ArrayDecl, type Call, type FuncDecl, type At, type BoolExpr, type CompareOp, type NumExpr, type Program, type Stmt, type TextExpr, type TextPart, type UnitExpr, type VarDecl } from "../ir";
 import { refusedAt } from "./emit";
 
 /** The most texts one choice may be: past it, part 2's way. */
@@ -1892,11 +1892,9 @@ const holds = (x: unknown, kinds: ReadonlySet<string>): boolean => {
   if (!x || typeof x !== "object") return false;
   return kinds.has((x as { kind: string }).kind) || Object.entries(x).some(([key, v]) => v && typeof v === "object" && !NOT_VALUES.has(key) && holds(v, kinds));
 };
-const ACTS = new Set(["call", "textCall", "pop", "edge"]), CHANCE = new Set([...ACTS, "random", "randomInt"]);
+const ACTS = new Set(["call", "textCall", "pop", "edge"]);
 /** Whether working an expression out does something: a call, a pop, `rose()`. */
 const acts = (x: unknown): boolean => holds(x, ACTS);
-/** Whether an expression is to be worked out once, and never not at all: it does something, or is by chance. */
-const once = (x: unknown): boolean => holds(x, CHANCE);
 function isStmt(o: unknown): boolean {
   return !!o && typeof o === "object" && STMT_KINDS.has((o as { kind?: string }).kind ?? "");
 }

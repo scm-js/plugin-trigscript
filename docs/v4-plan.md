@@ -4640,9 +4640,18 @@ is laid out once, its address set at the program's start.
   `split` whose text, separator and limit nothing in the loop changes (`changes`) is still made once, before it. Any
   other method of the pieces in a loop's test (`s.split(",").some(…)`) is refused where the text may change.
   `s.at(-1)` with the number written out was always an empty text, and is the last character.
-  Left open, the same in the simulator: a field read by a text (`cost[pick()]`) is worked out before what stands to its
-  left and on a side that is not taken, which shows when the key is a call that counts; `names[i] ?? other` and
-  `names.at(i) ?? other` give an empty text past the list's end, not the other one.
+  *What the third review found, since the same day:* two conditions compared (`(s[k++] === ",") !== open`) were each
+  worked out twice, so a side that does something did it once or twice; each is now worked out once, in order
+  (`sameValue`, `eachOnce`), and `x === next()` of a number or nothing runs `next()` though there is none. The same
+  fault with a call or `k++` on a side, and the key of `prices.get(key()) ?? 0`, was main's own. A text a call gives,
+  to the left of a call that calls the function again, is made from what it was handed before the variables between
+  changed (`settledText`, `recursion.ts`); where it reads them otherwise, the build refuses it in words. The place in
+  `s.split(",")[next()]` is worked out where it stands. `s[i] ?? other`, and the same of a list's text (`names[i]`,
+  `names.at(i)`, `titles[i]`) and of a piece of a `split`, gives the other text past either end, as `s.at(i) ?? other`
+  did, however many `??` follow one another (`textOr`). The random programs compare conditions and read texts so too.
+  Left open, the same in the simulator: a field or a Map read by a text (`cost[pick()]`) is worked out before what stands to its
+  left and on a side that is not taken, which shows when the key is a call that counts; a text past the end kept in a
+  variable first (`const c = s[i]; c ?? "x"`) is an empty text, not undefined.
 - **Made**: templates, `padStart` / `padEnd`, `repeat`, `slice` (of one byte a character: from the byte; else walked),
   `for … of` over its characters; the library's `trim`, case, `replace`, `parseInt`, `join`, `clock` and `thousands`,
   which stand on these.

@@ -230,7 +230,8 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
      * what it is made from may be changed on the way: then it is made, and kept.
      */
     const settledText = (t: TextExpr, later: unknown[], pre: Stmt[], w: Where): TextExpr => {
-      const number = (e: Expr, kind: Kind): Expr => (steady(e, later) ? e : kept(e, kind, pre, w));
+      // (Each is before what follows it in the text too: `s.slice(q, q++)`.)
+      const settled = (x: Expr | TextExpr, kind: Kind | "text", after: unknown[]): Expr | TextExpr => (isTextExpr(x) ? settledText(x, [...after, ...later], pre, w) : steady(x, [...after, ...later]) ? x : kept(x, framed(kind), pre, w));
       const made = (): TextExpr => {
         const decl: VarDecl = { id: `(kept)#r${nextId++}`, name: "(kept)", kind: "text", text: textHasId(t, keptAs) ? "id" : "made", shared: false, temp: true, at: w.at };
         own.add(decl.id);
@@ -241,21 +242,29 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
         case "text": case "built": return t;
         case "textVar": return touches(later, own.has(t.id) ? NONE : byId).writes.has(t.id) ? made() : t;
         case "textAt": if (touches(later, byId).writes.has(t.addr)) return made(); break;
-        case "textTernary": return sidesOf(t, (x, into) => settledText(x, later, into, w), pre, w);
+        case "textTernary": return sidesOf(t, (x, into) => settledText(x, later, into, w), pre, w, later);
         case "textCall": {
-          const mine = touches(t, byId), theirs = touches(later, byId), inside = new Set([...t.call.params.map((p) => p.decl), ...(t.call.result ? [t.call.result.decl] : []), ...declarations(t.call.body)].map((d) => d.id));
-          const clash = (a: Set<string>, b: Set<string>) => [...a].some((id) => b.has(id) && !inside.has(id) && !own.has(id));
-          return clash(mine.writes, theirs.writes) || clash(mine.writes, theirs.reads) || clash(mine.reads, theirs.writes) ? made() : t;
+          const c = t.call, theirs = touches(later, byId), near = touches(later, NONE), inside = new Set([...c.params.map((p) => p.decl), ...(c.result ? [c.result.decl] : []), ...declarations(c.body)].map((d) => d.id));
+          const meets = (a: Set<string>, key: "reads" | "writes") => [...a].some((id) => !inside.has(id) && (own.has(id) ? near : theirs)[key].has(id));
+          const clash = (x: unknown) => { const { reads, writes } = touches(x, byId); return meets(writes, "writes") || meets(writes, "reads") || meets(reads, "writes"); };
+          if (!clash(t)) return t;
+          if (clash({ ...t, call: { ...c, params: [] } })) return made();
+          // (What it is handed is all that changes: that is worked out now, and the text made after the call still.)
+          return { ...t, call: { ...c, params: c.params.map((p, i) => ({ ...p, init: settled(p.init, p.decl.kind, c.params.slice(i + 1).map((x) => x.init)) })) } } as TextExpr;
         }
         default: break;
       }
-      return mapText(t, { num: (e) => number(e, "number") as NumExpr, bool: (e) => number(e, "boolean") as BoolExpr, text: (x) => settledText(x, later, pre, w), call: (c) => c });
+      const parts: unknown[] = [];
+      mapText(t, { num: (e) => { parts.push(e); return e; }, bool: (e) => { parts.push(e); return e; }, text: (x) => { parts.push(x); return x; }, call: (c) => c });
+      let i = 0;
+      const one = (kind: Kind | "text") => (x: Expr | TextExpr) => settled(x, kind, parts.slice(++i));
+      return mapText(t, { num: one("number") as (e: NumExpr) => NumExpr, bool: one("boolean") as (e: BoolExpr) => BoolExpr, text: one("text") as (x: TextExpr) => TextExpr, call: (c) => c });
     };
 
-    /** `c ? a : b` of two texts, what each needs done first (`side`) done only when it is the one taken. */
-    const sidesOf = (t: TextExpr & { kind: "textTernary" }, side: (x: TextExpr, into: Stmt[]) => TextExpr, pre: Stmt[], w: Where): TextExpr => {
+    /** `c ? a : b` of two texts, what each needs done first (`side`) done only when it is the one taken; `later`, what is worked out before the text is read. */
+    const sidesOf = (t: TextExpr & { kind: "textTernary" }, side: (x: TextExpr, into: Stmt[]) => TextExpr, pre: Stmt[], w: Where, later: unknown[] = []): TextExpr => {
       const given = rewrite(t.cond, "boolean", pre, w) as BoolExpr;
-      const cond = (steady(given, [t.whenTrue, t.whenFalse]) ? given : kept(given, "boolean", pre, w)) as BoolExpr;
+      const cond = (steady(given, [t.whenTrue, t.whenFalse, ...later]) ? given : kept(given, "boolean", pre, w)) as BoolExpr;
       const arm = (x: TextExpr, taken: BoolExpr): TextExpr => {
         const inner: Stmt[] = [];
         const value = side(x, inner);

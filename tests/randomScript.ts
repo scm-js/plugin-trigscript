@@ -51,6 +51,7 @@ export type BExpr =
   | { k: "or"; items: BExpr[] }
   | { k: "not"; e: BExpr }
   | { k: "tcmp"; op: "===" | "!=="; l: TExpr; r: TExpr }
+  | { k: "beq"; op: "===" | "!=="; l: BExpr; r: BExpr }
   | { k: "bcall"; fn: string; args: Arg[] }
   | { k: "switchIs"; n: number };
 export type TExpr =
@@ -59,6 +60,8 @@ export type TExpr =
   | { k: "tmpl"; parts: (string | NExpr | TExpr)[] }
   | { k: "tslice"; name: string; from: NExpr; to?: NExpr }
   | { k: "tat"; name: string; i: NExpr }
+  /** `name[i] ?? other`, `name.at(i) ?? other`, `name.split(cut)[i] ?? other`. */
+  | { k: "tor"; name: string; at?: boolean; cut?: string; i: NExpr; other: TExpr }
   | { k: "ttern"; c: BExpr; t: TExpr; f: TExpr };
 export type Arg = NExpr | BExpr;
 
@@ -211,6 +214,7 @@ export function randomProgram(r: Rng, label: string): ProgramTree {
       () => ({ k: "or", items: [bool(s, depth - 1, cond), bool(s, depth - 1, cond)] }),
       () => ({ k: "not", e: bool(s, depth - 1, cond) }),
       () => cmp(s, depth - 1),
+      () => ({ k: "beq", op: r.pick(["===", "!=="]), l: bool(s, depth - 1), r: bool(s, depth - 1) }),
     ];
     const boolFns = s.calls.filter((f) => f.returns === "boolean");
     if (boolFns.length) inner.push(() => call(s, r.pick(boolFns), depth - 1) as BExpr);
@@ -227,6 +231,8 @@ export function randomProgram(r: Rng, label: string): ProgramTree {
     if (s.texts.length) inner.push(
       () => ({ k: "tat", name: r.pick(s.texts), i: r.chance(0.5) ? { k: "bin", op: "&", l: num(s, 1), r: { k: "const", v: 7 } } : num(s, 1) }),
       () => ({ k: "tslice", name: r.pick(s.texts), from: { k: "bin", op: "%", l: num(s, 1), r: { k: "const", v: 5 } }, ...(r.chance(0.5) ? { to: num(s, 1) } : {}) }),
+      // (The pieces of a split in a function that calls itself are texts on its stack, which a map of our own refuses.)
+      () => ({ k: "tor", name: r.pick(s.texts), ...(r.chance(0.3) ? { at: true } : !s.textsRead && r.chance(0.4) ? { cut: r.pick(["", "a", "1", "z"]) } : {}), i: r.chance(0.7) ? { k: "bin", op: "%", l: num(s, 1), r: { k: "const", v: 5 } } : num(s, 1), other: text(s, depth - 1) }),
     );
     return r.pick(inner)();
   };
@@ -366,8 +372,8 @@ function rn(e: NExpr, m: Mode): string {
     case "field": return `${e.rec}.${e.field}`;
     case "bin": {
       const l = rn(e.l, m), r = rn(e.r, m);
-      // (`a << (b > (c))` is a generic call to TypeScript's parser too: the count written as a sum.)
-      if (m === "ts") return `(${l} ${e.op} ${e.op === "<<" && r.startsWith("(") ? `(0 + ${r})` : r})`;
+      // (`a << (b > (c))` and `a << f(b > (c))` are generic calls to TypeScript's parser too: the count written as a sum.)
+      if (m === "ts") return `(${l} ${e.op} ${e.op === "<<" && r.includes("(") ? `(0 + ${r})` : r})`;
       switch (e.op) {
         case "+": case "-": return `((${l} ${e.op} ${r}) | 0)`;
         case "*": return `Math.imul(${l}, ${r})`;
@@ -394,6 +400,8 @@ function rb(e: BExpr, m: Mode): string {
     case "or": return `(${e.items.map((x) => rb(x, m)).join(" || ")})`;
     case "not": return `!${rb(e.e, m)}`;
     case "tcmp": return `(${rt(e.l, m)} ${e.op} ${rt(e.r, m)})`;
+    // (`as boolean`: a variable tested around it is `true` or `false` to TypeScript, and two of those have "no overlap".)
+    case "beq": { const side = (x: BExpr) => (m === "ts" ? `(${rb(x, m)} as boolean)` : rb(x, m)); return `(${side(e.l)} ${e.op} ${side(e.r)})`; }
     case "bcall": return `${e.fn}(${e.args.map((a) => ra(a, m)).join(", ")})`;
     case "switchIs": return m === "ts" ? `switchIs(switches.Switch${e.n}, "set")` : `__switches[${e.n}]`;
   }
@@ -405,11 +413,12 @@ function rt(e: TExpr, m: Mode): string {
     case "tmpl": return "`" + e.parts.map((p) => (typeof p === "string" ? p : "${" + ("k" in p && isText(p) ? rt(p as TExpr, m) : rn(p as NExpr, m)) + "}")).join("") + "`";
     case "tslice": return `${e.name}.slice(${rn(e.from, m)}${e.to ? `, ${rn(e.to, m)}` : ""})`;
     case "tat": return `${e.name}.charAt(${rn(e.i, m)})`;
+    case "tor": return `(${e.name}${e.cut !== undefined ? `.split(${JSON.stringify(e.cut)})` : ""}${e.at ? `.at(${rn(e.i, m)})` : `[${rn(e.i, m)}]`} ?? ${rt(e.other, m)})`;
     case "ttern": return `(${rb(e.c, m)} ? ${rt(e.t, m)} : ${rt(e.f, m)})`;
   }
 }
-const isText = (e: NExpr | TExpr | BExpr): e is TExpr => e.k === "tlit" || e.k === "tvar" || e.k === "tmpl" || e.k === "tslice" || e.k === "tat" || e.k === "ttern";
-const isBool = (e: Arg): e is BExpr => e.k === "bconst" || e.k === "bvar" || e.k === "cmp" || e.k === "and" || e.k === "or" || e.k === "not" || e.k === "tcmp" || e.k === "bcall" || e.k === "switchIs";
+const isText = (e: NExpr | TExpr | BExpr): e is TExpr => e.k === "tlit" || e.k === "tvar" || e.k === "tmpl" || e.k === "tslice" || e.k === "tat" || e.k === "tor" || e.k === "ttern";
+const isBool = (e: Arg): e is BExpr => e.k === "bconst" || e.k === "bvar" || e.k === "cmp" || e.k === "and" || e.k === "or" || e.k === "not" || e.k === "tcmp" || e.k === "beq" || e.k === "bcall" || e.k === "switchIs";
 const ra = (a: Arg, m: Mode) => (isBool(a) ? rb(a, m) : rn(a, m));
 
 function rs(s: Stmt, m: Mode, ind: string): string {

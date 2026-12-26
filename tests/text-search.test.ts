@@ -161,6 +161,11 @@ describe("the order things are done in, about a text looked into", () => {
     + says("ns.length", "ns.at(-1)", "ns.pop()", "ns.length * 10 + (ns.shift() ?? '').length", "ns.length", "n > 30 ? ns.pop() : 'x'", "ns.at(next() - 2)") + says("ns.pop() ?? 'z'", "ns.shift() ?? 'z'", "ns.shift() ?? 'z'", "ns.length"),
     ["4 d d 31 2 x c", "c bb z 0"]);
 
+  ordered("the pieces of a split read at a place that counts, beside something and on a side that is not taken",
+    says("next()", "s.split('')[next()]", "s.split('')[p]", "n > 30 ? s.split('')[next()] : '-'", "n > 30 && s.split('')[next()] === '4'", "p")
+    + `let i = 0; for (const q of [1, 2]) print(\`\${i}: \${s.split("")[i++]}\`); while (s.split("")[i++] !== "x") p += 10; print(\`\${i} \${p}\`);`,
+    ["1 7 7 - false 2", "0: 4", "1: 2", "5 22"]);
+
   it("a known text sliced from a call's place is not taken for one sliced from the start", () => {
     expect(same(`${CALLS} print(\`\${"abcdef".slice(look(2), 4)}|\${"abcdef".slice(next()).length} \${E[next() - 3 + one].slice(look(1), 2).length}\`);`)).toEqual(["cd|4 1"]);
   });
@@ -178,6 +183,42 @@ describe("a text in a loop's test, worked out again every turn", () => {
   });
 });
 
+describe("two conditions compared, each worked out once and in order", () => {
+  const compared = (name: string, body: string, lines: string[]) => it(name, () => {
+    expect(same(`let s = "a,b,c,d"; s += none; let k = 0; let g = 0; let on = n > 5; const ns = ["a" + none, "bb" + none];
+      let some: number | undefined = undefined; if (n > 5) some = 1; let nothing: number | undefined = undefined; if (n > 50) nothing = 1; let yes: boolean | undefined = undefined; if (n > 5) yes = true;
+      function next(): number { g += 1; return g; } function flip(): boolean { on = !on; g += 1; return on; } function put(): number { some = 2; g += 1; return 1; }\n${body}`)).toEqual(lines);
+  });
+  compared("a character at a place that counts, either side", `for (let i = 0; i < 4; i++) { if ((s[k++] === ",") !== on) print(\`\${i} swap \${k}\`); else print(\`\${i} same \${k}\`); on = !on; }
+    print(\`\${on === (s[k++] === ",")} \${(s.slice(k++) === s) === on} \${(s.charCodeAt(k++) > 50) === (s[k++] === s[0])} \${(ns.pop() === "bb") === on} \${k} \${ns.length}\`);`,
+    ["0 swap 1", "1 swap 2", "2 swap 3", "3 swap 4", "false false false true 8 1"]);
+  compared("calls, k++ and a pop, with a constant, nested, and in a loop's test", `print(\`\${(next() === 1) === on} \${on !== (k++ === 0)} \${flip() === flip()} \${on === flip()} \${flip() === on} \${(next() > 5) === true} \${false !== (next() > 5)} \${g} \${k}\`);
+    print(\`\${(on === flip()) === (flip() !== on)} \${n > 30 && on === flip()} \${g}\`); while ((next() > 12) !== on) k++; do k++; while (flip() === k < 20); print(\`\${g} \${k}\`);`,
+    ["true false false false true true true 7 1", "true false 9", "14 5"]);
+  compared("a number or nothing, whose other side runs though there is none", `print(\`\${some === next()} \${nothing === next()} \${next() !== nothing} \${yes === flip()} \${flip() !== yes} \${yes === true} \${g}\`); print(\`\${some === put()} \${put() === some} \${k++ === nothing} \${k} \${g} \${nothing === some}\`);`,
+    ["true false true false false true 5", "true false false 1 7 false"]);
+  compared("the key of a Map's value or another", `const prices = new Map<"a" | "b", number>(); prices.set("a", 4); function key(): "a" | "b" { g += 1; return g > 1 ? "b" : "a"; }
+    print(\`\${prices.get(key()) ?? 100} \${g}\`); print(\`\${prices.get(key()) ?? 100} \${g}\`);`, ["4 1", "100 2"]);
+  compared("in a function that calls itself, the call on either side", `function f(d: number): number { if (d <= 0) return 0; const y = (s[k++] === ",") === (f(d - 1) > 1); print(\`\${d} \${y} \${k}\`); return d; } f(3);
+    function h(d: number): number { if (d <= 0) return 0; const y = (h(h(d - 1) - 1) > 0) !== (next() > 2); print(\`\${d} \${y} \${g}\`); return d; } h(2);`,
+    ["1 true 3", "2 false 3", "3 false 3", "1 false 1", "2 false 2"]);
+});
+
+describe("a place past either end of a text, or of a list of them, with another text for it", () => {
+  const past = (name: string, body: string, lines: string[]) => it(name, () => {
+    expect(same(`let s = "a,b,c,d"; s += none; let w = "ab"; if (n > 10) w = "cd"; let k = 0; let g = 0; function next(): number { g += 1; return g; }
+      function mk(j: number): string { return "m" + String(j) + none; } const ns = ["a" + none, "bb" + none]; const L = ["la", "lb", "lc"];\n${body}`)).toEqual(lines);
+  });
+  const says = (...values: string[]) => "print(`" + values.map((v) => `\${${v}}`).join(" ") + "`);";
+  past("s[i] ?? other", says("s[1] ?? 'x'", "s[99] ?? 'x'", "s[k + 50] ?? 'x'", "s[k - 1] ?? 'x'", "s.at(k - 1) ?? 'x'", "w[k + 1] ?? 'x'", "w[k + 2] ?? w[k]", "'ab'[k + 5] ?? 'zz'", "(s + '!')[k + 7] ?? 'zz'", "(s[k + 9] ?? '') === ''")
+    + says("s[next() + 6] ?? mk(next())", "s[next()] ?? mk(next())", "n > 30 ? s[next()] ?? 'y' : 'z'", "s[k + 9] ?? s[k + 8] ?? 'e'", "(n > 30 ? w : s[k + 9]) ?? 'c'", "g"),
+    [", x x x d d c zz ! true", "m2 , z e c 3"]);
+  past("in a loop's test, as a parser asks", `let i = 0; while ("+-".includes(s[i] ?? "x") || i < s.length) i++; while ((s[k++] ?? "!") !== "!"); print(\`\${i} \${k}\`);`, ["7 8"]);
+  past("a list's text, a known list's and a piece of a split", says("ns[k + 1] ?? 'x'", "ns[k + 2] ?? 'x'", "ns.at(k - 1) ?? 'x'", "ns.at(-3) ?? 'x'", "ns[next() + 1] ?? ns[k] ?? 'q'", "L[k + 1] ?? 'x'", "L[k + 3] ?? 'x'", "s.split(',')[k + 3] ?? 'x'", "s.split(',')[next() + 2] ?? 'x'", "s.split(',').at(-1) ?? 'x'", "g"),
+    ["bb x bb x a lb x d x d 2"]);
+  past("in a function that calls itself", `function f(d: number): number { if (d <= 0) return 0; print(\`\${s[k++] ?? "x"}\${f(d - 1)}\${s[(k += 3)] ?? "yy"}\`); return d; } f(3);`, ["b0d", ",1yy", "a2yy"]);
+});
+
 describe("a text read in a function that calls itself", () => {
   const SCRIPT = `let s = "((7)3)"; s += none; let k = 0; let g = 0; function next(): number { g += 1; return g; }`;
   const recursive = (name: string, body: string, lines: string[]) => it(name, () => { expect(same(`${SCRIPT}\n${body}`)).toEqual(lines); });
@@ -187,6 +228,13 @@ describe("a text read in a function that calls itself", () => {
   recursive("beside the call: what stands to its left is read as it was", `function f(d: number): number { if (d <= 0) return 0; print(\`\${s[k++]}\${k} \${f(d - 1)} \${s[k++] + s.slice(k, k + f(d - 1))}\`); return k; } f(2);`, ["(2 0 7", "35 0 )", "(1 3 )3)"]);
   recursive("the call on one side of a choice of texts", `function f(d: number): number { g += 1; if (d <= 0) return 0; print(d > 1 ? \`x\${f(d - 1)}\` : "end"); return d; } f(3); print(\`\${g}\`);`, ["end", "x1", "x2", "3"]);
   recursive("a known text the call changes", `let w = "ab"; if (n > 10) w = "cd"; function f(d: number): number { if (d <= 0) return 0; if (d > 1) w = "ef"; else w = "gh"; print(\`\${w}\${f(d - 1)}\${w}\`); return d; } f(2);`, ["gh0gh", "ef1gh"]);
+
+  recursive("a text a call gives, from a variable of the function's own that what stands between changes", `function mk(j: number): string { return "m" + String(j) + none; } function pair(a: number, b: number): string { return String(a) + "/" + String(b); }
+    function f(d: number): number { if (d <= 0) return 0; let q = d; const o = { a: d }; const inc = () => { q++; return q; };
+      print(\`\${mk(q)} \${q++} \${pair(q, q++)} \${mk(q)} \${inc()} \${mk(o.a)} \${o.a++} \${q > 1 ? mk(q * 2) : "z"} \${q--} \${s.replace("7", String(q))} \${q++} \${f(d - 1)} \${mk(q)}\`); return d; } f(2);`,
+    ["m1 1 2/2 m3 4 m1 1 m8 4 ((3)3) 3 0 m4", "m2 2 3/3 m4 5 m2 2 m10 5 ((4)3) 4 1 m5"]);
+  recursive("the test of a choice of texts that what follows it changes", `function f(d: number): number { if (d <= 0) return 0; let q = d > 1; const flip = () => { q = !q; return 1; }; print(\`\${q ? "x" : "y"} \${flip()} \${f(d - 1)} \${q}\`); return d; } f(2);`, ["y 1 0 true", "x 1 1 false"]);
+  recursive("a slice whose end moves its start", `function f(d: number): number { if (d <= 0) return 0; let q = 1; print(\`\${s.slice(q, (q += 2))} \${q} \${f(d - 1)}\`); return d; } f(2);`, ["(7 3 0", "(7 3 1"]);
 
   it("a made text the call may change is kept in the simulator, and refused in words by the build", () => {
     const r = compile(`${SCRIPT} function f(d: number): number { if (d <= 0) return 0; s += "c"; print(\`\${s} \${f(d - 1)}\`); return d; } f(2);`);
