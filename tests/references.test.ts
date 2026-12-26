@@ -65,6 +65,10 @@ describe("what references are kept in", () => {
   it("an array of numbers inside an instance", () => {
     same("class S { xs: number[] = []; total() { let t = 0; for (const x of this.xs) t += x; return t; } } let k = 3; let z: S | null = null; const s = new S(); if (k > 9) z = s; s.xs.push(k); s.xs.push(5); print(`${s.total()} ${s.xs.length} ${z === null ? 1 : 0}`);");
   });
+  it("functions in an instance: in a list of its own, handed to its constructor, in a generic class", () => {
+    same("class W { heard: ((k: number) => void)[] = []; constructor(public id: number, public done: (k: number) => void) {} run() { for (const h of this.heard) h(this.id); this.done(this.id); } } let n = 2; let w: W | null = null; w = new W(n, (k) => { print(`d${k}`); }); w.heard.push((k) => { print(`h${k}`); }); w.run();");
+    same("class On<T> { fns: ((v: T) => void)[] = []; add(f: (v: T) => void) { this.fns.push(f); } emit(v: T) { for (const f of this.fns) f(v); } } let n = 5; let s: On<number> | null = null; s = new On<number>(); s.add((k) => { print(`${k + 1}`); }); s.emit(n);");
+  });
   it("a Map's values and a Set's keys", () => {
     same("class P { constructor(public x: number) {} } let k = 9; const m = new Map<number, P>(); const a = new P(k); m.set(1, a); m.set(2, new P(2)); const s = new Set<P>(); s.add(a); s.add(a); s.add(new P(1)); print(`${m.get(1)?.x ?? -1} ${m.get(3)?.x ?? -1} ${s.size} ${s.has(a) ? 1 : 0}`);");
   });

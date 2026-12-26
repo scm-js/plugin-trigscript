@@ -117,7 +117,7 @@ describe("tasks", () => {
     expect(messages(`async function w(n: number) { await sleep(frames(n)); start(w(n)); } start(w(1));`)[0]).toContain("calls itself");
     expect(messages(`async function a() { let mine = 1; await sleep(frames(1)); start(async () => { print(\`\${mine}\`); }); mine++; } start(a());`)).toEqual(["This task uses mine, a variable of the task it is started from: which of that task's copies it would find is not settled. Hand it over as an argument instead — start(f(mine))."]);
     expect(messages(`async function show(n: number) { print(\`\${n}\`); } async function a() { let mine = 1; await sleep(frames(1)); start(show(mine)); } start(a());`)).toEqual([]);
-    expect(messages(`let n = 3; for (let i = 0; i < n; i++) start(async () => { await sleep(frames(1)); print(\`\${i}\`); });`)).toEqual(["This task reads i, which the loop around the start() changes: JavaScript gives each turn its own, and here the task would find it as it is when it reads it. Hand it over as an argument instead — an async function that takes it, start(f(i))."]);
+    expect(messages(`let n = 3; for (let i = 0; i < n; i++) start(async () => { await sleep(frames(1)); print(\`\${i}\`); });`)).toEqual([]);
     expect(messages(`for (const i of [1, 2]) start(async () => { await sleep(frames(i)); print(\`\${i}\`); });`)).toEqual([]);
     expect(messages(`start(async () => {}, { max: 0 });`)).toEqual(["start()'s options are written out, as { max: 40 }: how many of this start's tasks can run at once, a whole number from 1 to 255."]);
   });
@@ -133,6 +133,7 @@ describe("what a task is handed is its own", () => {
     ["an instance made in the start", `${C} for (let i = 0; i < n; i++) start(life(new C(i + 1)));`, ["c1", "c2", "c3"]],
     ["for…of over instances", `${C} const cs: C[] = []; for (let i = 0; i < n; i++) cs.push(new C(i + 1)); for (const c of cs) start(life(c)); await sleep(frames(9)); print(\`\${cs[1].hp}\`);`, ["c1", "c2", "c3", "0"]],
     ["forEach over instances", `${C} const cs: C[] = []; for (let i = 0; i < n; i++) cs.push(new C(i + 1)); cs.forEach((c) => { start(c.run()); });`, ["m1", "m2", "m3"]],
+    ["an instance made in the start, its method; and one a getter gives", `${C} class H { u: C; constructor(k: number) { this.u = new C(k); } get it() { return this.u; } } for (let i = 0; i < n; i++) { start(new C(i + 1).run()); const h = new H(i + 5); start(h.it.run()); }`, ["m1", "m2", "m3", "m5", "m6", "m7"]],
     ["a method, with arguments", `${C} for (let i = 0; i < n; i++) { const c = new C(i + 1); start(c.add(i * 10)); }`, ["1+0", "2+10", "3+20"]],
     ["two starts, from two loops", `${C} for (let i = 0; i < n; i++) { const c = new C(i + 1); start(life(c)); } for (let i = 0; i < 2; i++) { const c = new C(i + 5); start(life(c)); }`, ["c1", "c2", "c3", "c5", "c6"]],
     ["from a function called in a loop", `${C} function spawn(k: number) { const c = new C(k); start(life(c)); } for (let i = 0; i < n; i++) spawn(i + 1);`, ["c1", "c2", "c3"]],
@@ -177,10 +178,45 @@ describe("what a task is handed is its own", () => {
     expect(r.ir[0].arrays).toEqual([]);
   });
 
-  it("a variable used after the start too: refused where the code runs again, one variable where it runs once", () => {
+  it("a variable used after the start too: one for each time the code around the start runs, as JavaScript has it", () => {
     const ROUND = "async function round() { let left = 2; start(async () => { await nextFrame(); left--; }); await sleep(frames(3)); print(`${left}`); }";
     expect(texts(compile(`${ROUND} await round();`))).toEqual(["1"]);
-    expect(messages(`${ROUND} let n = 3; for (let i = 0; i < n; i++) await round();`)).toEqual(["This task reads left, a variable that is made again each time the code around this start() runs and that is used after it too: tasks started before would find another's. Hand it over as an argument instead — an async function that takes it, start(f(left)) — or keep it in a field of an instance, which each task keeps as its own."]);
+    expect(texts(compile(`${ROUND} let n = 3; for (let i = 0; i < n; i++) await round();`))).toEqual(["1", "1", "1"]);
+  });
+
+  const FN: [string, string, string[]][] = [
+    ["a loop's counter, and one the turn itself changes", "let n = 4; for (let i = 0; i < 2; i++) start(async () => { await nextFrame(); print(`${i}`); }); for (let i = 0; i < n; i++) { start(async () => { await sleep(frames(2)); print(`x${i}`); }); i++; }", ["0", "1", "x1", "x3"]],
+    ["a local async function started, an arrow and a declared one", "let n = 3; for (let i = 0; i < n; i++) { const q = i; const inner = async () => { await nextFrame(); print(`${q}`); }; start(inner()); } function go(q: number) { async function inner() { await sleep(frames(2)); print(`g${q}`); } start(inner()); } for (let i = 0; i < n; i++) go(i);", ["0", "1", "2", "g0", "g1", "g2"]],
+    ["a local function the task calls, and one that calls it", "class C { hp = 3; constructor(public id: number) {} } function spawn(k: number) { const c = new C(k); const tick = () => { c.hp--; }; const twice = () => { tick(); tick(); }; start(async () => { twice(); await nextFrame(); tick(); print(`${c.id}:${c.hp}`); }); } let n = 3; for (let i = 0; i < n; i++) spawn(i);", ["0:0", "1:0", "2:0"]],
+    ["a local async function the task awaits", "class C { hp = 1; constructor(public id: number) {} } let n = 2; for (let i = 0; i < n; i++) { const c = new C(i + 1); const inner = async () => { await nextFrame(); c.hp--; print(`${c.id}`); }; start(async () => { await inner(); }); }", ["1", "2"]],
+    ["a function handed on by the function around the start", "function go(f: () => void) { start(async () => { await nextFrame(); f(); }); } let n = 2; for (let i = 0; i < n; i++) { const q = i; go(() => { print(`${q}`); }); }", ["0", "1"]],
+    ["two functions handed to it that share a variable", "async function both(f: () => Promise<void>, g: () => Promise<void>) { await f(); await g(); } let n = 2; for (let i = 0; i < n; i++) { let q = i; start(both(async () => { await nextFrame(); q++; }, async () => { await nextFrame(); print(`${q}`); })); }", ["1", "2"]],
+    ["the functions two calls of one function gave", "function mk(k: number) { return () => { print(`${k}`); }; } let n = 2; for (let i = 0; i < n; i++) { const a = mk(i), b = mk(i + 10); start(async () => { await nextFrame(); a(); b(); }); }", ["0", "10", "1", "11"]],
+    ["a variable another function changes later", "import { every } from \"trigscript/timers\"; let n = 2; for (let i = 0; i < n; i++) { let q = i; const inc = () => { q += 10; }; every(2, inc, 2); start(async () => { await sleep(frames(8)); print(`${q}`); }); }", ["20", "21"]],
+    ["an instance written through another type", "class P { constructor(public x: number) {} } function bump(p: { x: number }) { p.x += 5; } async function show(p: P) { await nextFrame(); print(`${p.x}`); } let n = 2; for (let i = 0; i < n; i++) { const p = new P(i); start(show(p)); bump(p); } let p = new P(n); start(show(p)); bump(p); p = new P(20); start(show(p));", ["5", "6", "7", "20"]],
+    ["a signal in an instance, and one handed over", "import { Signal } from \"trigscript/signals\"; class C { done = new Signal<number>(); constructor(public id: number) {} async run() { await nextFrame(); this.done.emit(this.id); } } async function f(s: Signal<number>, k: number) { await sleep(frames(2)); s.emit(k); } let n = 2; for (let i = 0; i < n; i++) { const c = new C(i); c.done.on((k) => { print(`${k}`); }); start(c.run()); const s = new Signal<number>(); s.on((k) => { print(`s${k}`); }); start(f(s, i)); }", ["0", "1", "s0", "s1"]],
+  ];
+  for (const [name, body, want] of FN) it(`through functions: ${name}`, () => {
+    const imports = body.match(/^import .*? from "[^"]*"; /)?.[0] ?? "";
+    expect(texts(compileScript(ts, { "main.ts": `${imports}program(async () => { ${body.slice(imports.length)} });` }, defaultScriptNames(), { lib: LIB }))).toEqual(want);
+  });
+
+  const DONE = "class C { constructor(public id: number, public done: (k: number) => void) {} async run() { await nextFrame(); this.done(this.id); } begin() { start(this.run()); } arrow() { start(async () => { await nextFrame(); this.done(this.id); }); } } async function f(c: C) { await nextFrame(); c.done(c.id); } let n = 1;";
+  for (const [name, call] of [["handed over", "start(f(c));"], ["its method", "start(c.run());"], ["from a method", "c.begin();"], ["an arrow in a method", "c.arrow();"]]) it(`an instance with a function in a field: ${name}`, () => {
+    expect(texts(compile(`${DONE} const c = new C(n, (k) => { print(\`\${k}\`); }); ${call}`))).toEqual(["1"]);
+    expect(texts(compile(`${DONE} for (let i = 0; i < 3; i++) { const c = new C(i, (k) => { print(\`\${k}.\${i}\`); }); ${call} }`))).toEqual(["0.0", "1.1", "2.2"]);
+  });
+  it("an instance with a function in a field: made in the start()", () => {
+    expect(texts(compile(`${DONE} start(f(new C(n, (k) => { print(\`\${k}\`); })));`))).toEqual(["1"]);
+  });
+
+  it("an instance that cannot be kept by reference: itself when made once, said at the start() when made again", () => {
+    const M = "class C { m = new Map<number, number>(); constructor(public id: number) { this.m.set(1, id + 5); } } async function f(c: C) { await nextFrame(); print(`${c.m.get(1) ?? -1}`); } let n = 2;";
+    expect(texts(compile(`${M} const c = new C(n); for (let i = 0; i < n; i++) start(f(c));`))).toEqual(["7", "7"]);
+    expect(texts(compile(`${M} function go() { const c = new C(n); start(f(c)); } go();`))).toEqual(["7"]);
+    const cannot = (why: string, name = "c") => [`The task is handed ${name}, an instance of C that is made or picked again each time this start() runs: tasks started before would find another's, and a C cannot be kept apart for each task — ${why}. Make the instance once, outside the loop or the function around the start(), or keep what is in that field outside the class.`];
+    expect(messages(`${M} for (let i = 0; i < n; i++) { const c = new C(i); start(f(c)); await sleep(frames(3)); }`)).toEqual(cannot("m is a Map"));
+    expect(messages("class C { g = [[0, 0], [0, 0]]; constructor(public id: number) { this.g[1][0] = id; } async run() { await nextFrame(); print(`${this.g[1][0]}`); } } let n = 2; for (let i = 0; i < n; i++) { const c = new C(i); start(c.run()); }")).toEqual(cannot("g is an array of something other than numbers, booleans or units"));
   });
 
   it("what cannot be: a record that changes, an array, made again under a task that runs", () => {
@@ -192,7 +228,8 @@ describe("what a task is handed is its own", () => {
     expect(messages(`${SAY} const g = [[n, 1], [5, 6]]; for (let i = 0; i < n; i++) start(say(g[i]));`)).toEqual(array("g[i]"));
     // Made once, it is every task's.
     expect(texts(compile(`${SAY} const xs = [n, 2]; for (let i = 0; i < n; i++) start(say(xs));`))).toEqual(["2", "2"]);
-    expect(messages("async function twice(f: () => Promise<void>) { await f(); await f(); } let n = 2; for (let i = 0; i < n; i++) start(twice(async () => { await nextFrame(); print(`${i}`); }));")[0]).toContain("This function is handed to a task and reads i, which the loop around the start() changes");
+    // What a local function reads is as the arrow's own.
+    expect(messages(`${SAY} for (let i = 0; i < n; i++) { const xs = [i, 2]; const show = () => { print(\`\${xs[0]}\`); }; start(async () => { await nextFrame(); show(); }); }`)).toEqual(array("xs"));
   });
 });
 

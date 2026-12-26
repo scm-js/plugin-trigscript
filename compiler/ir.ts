@@ -801,6 +801,37 @@ export function eachStart(root: unknown, visit: (s: Extract<Stmt, { kind: "start
   for (const v of Object.values(o)) if (v && typeof v === "object") eachStart(v, visit);
 }
 
+/**
+ * The names a task's statements use on both sides of a wait (a `sleep`, a `parallel`): what is written before the task
+ * lets the frame go and read after it wakes, which another slot of the same task must not write between. Read in the
+ * order the statements are in, a loop that waits taken whole for what its head names. The body of a task started
+ * inside is that task's own.
+ */
+export function acrossWaits(root: unknown): Set<string> {
+  const first = new Map<string, number>(), out = new Set<string>();
+  let waits = 0;
+  const name = (id: string) => {
+    const at = first.get(id);
+    if (at === undefined) first.set(id, waits);
+    else if (at !== waits) out.add(id);
+  };
+  const walk = (x: unknown): void => {
+    if (typeof x === "string") { name(x); return; }
+    if (!x || typeof x !== "object") return;
+    if (Array.isArray(x)) { x.forEach(walk); return; }
+    const o = x as Record<string, unknown>;
+    if (o.kind === "sleep" || o.kind === "parallel") waits++;
+    if (o.kind === "start" && o.call) { walk((o.call as Call).params); return; }
+    const loop = o.kind === "while" || o.kind === "do" || o.kind === "for" || o.kind === "unitLoop" || o.kind === "textLoop";
+    const before = waits;
+    for (const [k, v] of Object.entries(o)) if (k !== "kind" && k !== "at" && k !== "label" && k !== "original") walk(v);
+    if (loop && waits !== before) for (const [k, v] of Object.entries(o)) if (k !== "body" && v && typeof v === "object" && k !== "at") walk(v);
+    if (o.kind === "parallel") waits++;
+  };
+  walk(root);
+  return out;
+}
+
 export const isUnitExpr = (e: NumExpr | BoolExpr | UnitExpr | TextExpr): e is UnitExpr =>
   e.kind === "unitNull" || e.kind === "unitVar" || e.kind === "pick" || e.kind === "unitAt" || e.kind === "unitOrderTarget" || e.kind === "unitMoveTarget" || (e.kind === "call" && e.call.result?.kind === "unit");
 

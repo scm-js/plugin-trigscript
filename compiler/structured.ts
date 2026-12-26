@@ -328,7 +328,10 @@ type CallArgument = { init: NumExpr | BoolExpr | UnitExpr | TextExpr; label: str
 interface MethodCall { /** A function kept as a value (B3): the scope it was written in, which its body sees. */ closure?: Scope | null; /** A generator, walked by a for…of: a copy of its body at each loop. */ generator?: boolean; self?: Binding; args?: readonly TS.Expression[]; nothing?: boolean; first?: (scope: Scope) => void; /** The call gives an instance: where the one it returns is kept, and the name one it makes is declared under. */ instance?: { name: string; made?: Binding }; /** What runs before the body, inside the call: the calls before this one in a chain (`v.add(w).scale(2)`), so that they run where the expression does. */ before?: Stmt[] }
 
 /** Something a task was handed as itself: the variables and arrays it is kept in, what the script calls it, and — an instance — its class. */
-interface Handed { ids: Set<string>; name: string; what: "instance" | "record" | "array" | "variable"; cls?: TS.ClassDeclaration; node: TS.Node }
+interface Handed { ids: Set<string>; name: string; what: "instance" | "record" | "array" | "variable"; cls?: TS.ClassDeclaration; node: TS.Node; /** The variable could be kept in an environment instead: its declaration. */ box?: TS.Node }
+
+/** An instance handed to a task whose class has to be kept by reference for it: at which start(), and why the class cannot be, when its fields say so. */
+export interface TaskRef { node: TS.Node; name: string; cls: string; why?: string }
 
 /** What a value of a function's parameters or result is, for a function kept as a value. */
 type ValueKind = Kind | "text";
@@ -374,6 +377,8 @@ export interface Emitted {
   envVars?: ReadonlySet<string>;
   /** Classes this walk found the program needs to keep by reference that it did not: walk again with them in `refs`. */
   refs?: TS.ClassDeclaration[];
+  /** Which of them a start() asked for (`keepOwn`). */
+  refsForTasks?: TaskRef[];
 }
 
 /** A field of a value of the build, read as the program is lowered: a getter that refuses says why, as a call would. */
@@ -410,11 +415,17 @@ export class Structured {
   private readonly views: View[] = [];
   /** The inline depth at which the next call is a task's (`start(wave(n))`): its parameters are copies of the arguments, never the caller's variables. */
   private copyArgsAt = -1;
+  /** That call: one made on the way to it — `start(new Wave(n).run())`, a getter's — is not the task. */
+  private startedCall: TS.Expression | null = null;
   /** What the start() being walked hands its task as itself, not as a copy: settled once the program is walked (`checkTasks`). */
   private handing: Handed[] = [];
   private readonly handedTo = new Map<number, Handed[]>();
-  /** What an async arrow given to start() reads that is made anew each time the code around the start() runs: each a parameter of the task's, handed over as it starts. */
-  private captured: { binds: Map<TS.Node, Binding>; params: Call["params"] } | null = null;
+  /** The classes `start()` made ones kept by reference: where, for what, and what in one cannot be. */
+  private readonly refsForTasks: TaskRef[] = [];
+  /** What the functions of the start() that hands these over have of their own already (`ownFunction`): the same for each of them, as a variable two of them read is one. `open`: how many are being followed. */
+  private readonly owned = new WeakMap<Handed[], { functions: Map<FnValue, FnValue>; taken: Map<Binding, Binding>; any: boolean; open: number }>();
+  /** An async arrow given to start(), as the task has it (`ownFunction`): the scope its body is walked in, and what is handed over as it starts. */
+  private captured: { closure: Scope | null; params: Call["params"] } | null = null;
   /** The arguments of a started method that several classes give bodies of their own, worked out once for all of them. */
   private readonly takenArgs = new Map<TS.Expression, (Binding | undefined)[]>();
   private scope: Scope = new Scope(null);
@@ -473,8 +484,11 @@ export class Structured {
 
   /** What a generic class's type parameters are in `new C<…>(…)`, by what the checker says the instance is. */
   private classTypeArgs(cls: TS.ClassDeclaration, at: TS.Node): TypeArgs | undefined {
+    return cls.typeParameters?.length ? this.typeArgsOf(cls, this.c.checker.getTypeAtLocation(at)) : undefined;
+  }
+
+  private typeArgsOf(cls: TS.ClassDeclaration, type: TS.Type): TypeArgs | undefined {
     if (!cls.typeParameters?.length) return undefined;
-    const type = this.c.checker.getTypeAtLocation(at);
     const args = (type.flags & this.ts.TypeFlags.Object) && ((type as TS.ObjectType).objectFlags & this.ts.ObjectFlags.Reference) ? this.c.checker.getTypeArguments(type as TS.TypeReference) : [];
     const out: TypeArgs = new Map();
     cls.typeParameters.forEach((tp, i) => { const sym = this.c.checker.getSymbolAtLocation(tp.name); if (sym && args[i]) out.set(sym, this.resolveType(args[i])); });
@@ -614,7 +628,7 @@ export class Structured {
     const boxes = [...this.boxesFound].filter((d) => !this.boxed.has(d));
     const refs = [...this.refsFound].filter((c) => !this.refs.has(c));
     void at;
-    return { program, nodeOf: (node) => this.nodes.get(node), ...(boxes.length ? { boxes } : {}), ...(refs.length ? { refs } : {}), ...(this.pool ? { envVars: this.pool.envVars } : {}) };
+    return { program, nodeOf: (node) => this.nodes.get(node), ...(boxes.length ? { boxes } : {}), ...(refs.length ? { refs } : {}), ...(this.refsForTasks.length ? { refsForTasks: this.refsForTasks } : {}), ...(this.pool ? { envVars: this.pool.envVars } : {}) };
   }
 
   private lineOf(node: TS.Node): number {
@@ -2323,10 +2337,12 @@ export class Structured {
       }
       { const wanted = this.refWanted(t); if (wanted && this.needRef(wanted)) return no(`${key} is ${checker.typeToString(t)}, whose classes are kept by reference`); }
       if (!(t.flags & ts.TypeFlags.Object)) return no(`${key} is ${checker.typeToString(t)}`);
+      if (["Map", "Set"].includes(t.symbol?.name ?? "") && t.symbol?.declarations?.every((x) => x.getSourceFile().isDeclarationFile)) return no(`${key} is a ${t.symbol.name}`);
       const inner = this.shapeOf(t, why, depth + 1);
       if (!inner) return null;
       const cls = this.classOfType(t);
-      fields.set(key, { kind: "record", shape: inner, ...(cls ? { cls } : {}) });
+      const typeArgs = cls && this.typeArgsOf(cls, t);
+      fields.set(key, { kind: "record", shape: inner, ...(cls ? { cls } : {}), ...(typeArgs ? { typeArgs } : {}) });
     }
     return fields.size ? fields : no("it has no fields");
   }
@@ -2735,7 +2751,7 @@ export class Structured {
         case "list": return [name, { kind: "inner", lists: this.listsAt(of, key, f), index }];
         case "text": return [name, this.textCells(of, key, index)];
         case "squad": { const [ptr, epd, uid] = UNIT_PARTS.map((part) => this.listsAt(of, `${key} ${part}`, { of: "number", width: { unsigned: true } })); return [name, { kind: "innerUnits", name: `${of.name}[…].${key.replace(/ /g, ".")}`, ptr, epd, uid, index }]; }
-        case "record": return [name, { kind: "record", fields: build(f.shape, `${key} `), ...(f.cls ? { cls: f.cls } : {}) }];
+        case "record": return [name, { kind: "record", fields: build(f.shape, `${key} `), ...(f.cls ? { cls: f.cls } : {}), ...(f.typeArgs ? { typeArgs: f.typeArgs } : {}) }];
         case "maybe": return [name, { kind: "maybe", value: { kind: "cell", a: of.fields.get(key)!, index }, there: { kind: "cell", a: of.fields.get(`${key} there`)!, index } }];
         default: return [name, { kind: "cell", a: of.fields.get(key)!, index }];
       }
@@ -4297,10 +4313,9 @@ export class Structured {
     const out: Call = { name: fn.name ?? `${method}'s function`, at, label, params: [], body: [] };
     if (kind !== "void") out.result = { decl: this.newVar(`(${method}'s function result)`, kind, at, { temp: true }), kind };
     this.mark(out, arg!);
-    const scope = new Scope(fn.closure);
+    const scope = new Scope(waits && this.captured ? this.captured.closure : fn.closure);
     let ok = true;
     if (waits && this.captured) {
-      for (const [decl, b] of this.captured.binds) scope.bind(decl, b);
       out.params.push(...this.captured.params);
       this.captured = null;
     }
@@ -4386,6 +4401,8 @@ export class Structured {
     if (b.kind === "var" && b.v.kind === kind) return kind === "number" ? varRef(b.v) : kind === "unit" ? unitRef(b.v) : boolRef(b.v);
     if (b.kind === "cell" && b.a.kind === kind) return { kind: "element", array: b.a.id, index: b.index, at: this.at(at) };
     if (b.kind === "unitAt" && kind === "unit") return this.unitAtPlaces(b, at);
+    // (A function handed over, `constructor(public done: () => void)`, kept in a row: its number.)
+    if (b.kind === "fn" && kind === "number") return this.functionId(b.fn, at);
     if (b.kind === "value") {
       if (kind === "boolean" && typeof b.value === "boolean") return { kind: "const", value: b.value };
       if (kind === "number") return this.constOf({ value: b.value }, at);
@@ -6462,14 +6479,17 @@ export class Structured {
     let call: Call | undefined;
     const fn = ts.isCallExpression(e) ? this.unwrap(e.expression) : e;
     const arrow = ts.isArrowFunction(fn) || ts.isFunctionExpression(fn) ? fn : undefined;
-    const caught = arrow ? this.loopCapture(arrow, node, true) : undefined;
-    if (caught) { this.c.error(caught, `This task reads ${caught.text}, which the loop around the start() changes: JavaScript gives each turn its own, and here the task would find it as it is when it reads it. Hand it over as an argument instead — an async function that takes it, start(f(${caught.text})).`); return; }
     const outer = this.handing, inCallback = this.inCallback;
     const handing: Handed[] = this.handing = [];
     // (Started from a function given to an array method, the task waits on its own: the method's loop does not.)
     this.inCallback = 0;
     try {
-      if (arrow) this.captured = this.capture(arrow, node, handing);
+      if (arrow) {
+        const params: Call["params"] = [];
+        const own = this.ownFunction({ decl: arrow, parameters: arrow.parameters, body: arrow.body, closure: this.scope, target: this.body }, node, params);
+        if (!own) return;
+        this.captured = { closure: own.closure, params };
+      }
       if (ts.isArrowFunction(e) || ts.isFunctionExpression(e)) {
         if (e.parameters.length) { this.c.error(e, "The function start() runs takes nothing: start(async () => { … })."); return; }
         if (!ts.isCallExpression(node)) { refuse(); return; }
@@ -6477,12 +6497,13 @@ export class Structured {
       } else if (ts.isCallExpression(e) && this.isPromise(e)) {
         // The call's arguments are worked out at the start: the parameters are copies, whatever the function does with them.
         this.copyArgsAt = this.inlineDepth;
-        let stmts: Stmt[];
-        try { stmts = this.collect(() => this.task(e)); } finally { this.copyArgsAt = -1; }
+        this.startedCall = e;
+        let stmts: Stmt[], taken: boolean;
+        try { stmts = this.collect(() => this.task(e)); } finally { taken = this.copyArgsAt === -1; this.copyArgsAt = -1; }
         // Only a call of a function of the script is a body to run as a task; sleep(), until(), Promise.all and .then() are not.
         // What comes before it works out what is handed over — an instance made there, a cell's place — and is done at the start.
         const last = stmts[stmts.length - 1];
-        call = last?.kind === "call" && !last.call.fn && !this.isThen(e) ? last.call : undefined;
+        call = last?.kind === "call" && !last.call.fn && !this.isThen(e) && (arrow || taken) ? last.call : undefined;
         if (!call) { if (stmts.length) refuse(); return; }
         this.out.push(...stmts.slice(0, -1));
       } else { refuse(); return; }
@@ -6519,10 +6540,14 @@ export class Structured {
       };
       look(n);
     };
+    const seen = new Set<unknown>();
     const visit = (x: unknown): void => {
-      if (!x || typeof x !== "object") return;
+      if (!x || typeof x !== "object" || seen.has(x)) return;
+      seen.add(x);
       if (x instanceof Map) { x.forEach(visit); return; }
       const o = x as Record<string, unknown>;
+      // (A value of the script, a function — what one reads of the block it was written in is `ownFunction`'s.)
+      if (o.kind === "value" || o.kind === "fn") return;
       // (A declaration, of a variable or of an array.)
       if (typeof o.id === "string" && typeof o.name === "string") { ids.add(o.id); return; }
       if (typeof o.kind === "string" && "pos" in o) return;
@@ -6561,6 +6586,7 @@ export class Structured {
       case "cell": return param(b.a.kind, { kind: "element", array: b.a.id, index: b.index, at: this.at(at) }, b.a);
       case "unitAt": return param("unit", this.unitAtPlaces(b, at));
       case "textAt": return param("text", this.textAtCells(b, at));
+      case "fn": { const fn = this.ownFunction(b.fn, at, params); return fn && fn !== b.fn ? { kind: "fn", fn } : b; }
       default: return b;
     }
   }
@@ -6583,6 +6609,7 @@ export class Structured {
     const e = from && this.unwrap(from);
     const decl = e && ts.isIdentifier(e) ? this.gameDeclaration(e) : undefined;
     const kept = this.keptIn(b);
+    if (e && (ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e))) name = e.getText();
     if (b.kind !== "record") {
       handing.push({ ids: kept.ids, name, what: "array", node: at });
       return b;
@@ -6590,13 +6617,22 @@ export class Structured {
     const fresh = !!e && (ts.isNewExpression(e) || ts.isObjectLiteralExpression(e) || (!!decl && ts.isIdentifier(e) && this.onlyHere(decl, e)));
     if (!fresh && !kept.row && decl && this.madeOnce(decl)) return b;
     if (this.copies(b) && (fresh || (b.cls ? this.neverChanges(b) : !this.fieldsChange(b)))) return this.asParams(b, name, at, params);
-    if (b.cls && kept.row) {
-      if (this.needRef([b.cls])) this.c.error(at, `${name} is an instance kept in an array, handed to a task: its class is kept by reference.`);
+    // (Of a class only constructors write, a field written through another type — `p.x += 5` of a `{ x: number }`: given whole again, a `let` would be another's.)
+    if (b.cls && (kept.row || (this.isValueClass(b.cls) && this.fieldsChange(b) && !(decl && this.isConst(decl))))) {
+      this.keepOwn(b.cls, name, at);
       return b;
     }
     if (kept.moving) { this.c.error(at, this.changedUnder(name, "record")); return null; }
     handing.push({ ids: kept.ids, name, what: b.cls ? "instance" : "record", ...(b.cls ? { cls: b.cls } : {}), node: at });
     return b;
+  }
+
+  /** An instance each task has to have one of its own of: its class kept by reference, the program walked again. */
+  private keepOwn(cls: TS.ClassDeclaration, name: string, node: TS.Node) {
+    if (!this.needRef([cls])) return;
+    const why: string[] = [];
+    this.shapeOf(this.instanceType(cls), why);
+    this.refsForTasks.push({ node, name, cls: this.className(cls), ...(why[0] && why[0] !== "it has no fields" && !/whose classes are kept by reference$|which are kept by reference$/.test(why[0]) ? { why: why[0] } : {}) });
   }
 
   /** What is said of a record or an array a task cannot be handed. */
@@ -6637,7 +6673,8 @@ export class Structured {
   /** Whether an instance is of a class whose fields only its constructors write, and holds nothing else that changes. */
   private neverChanges(b: Binding): boolean {
     if (b.kind !== "record") return true;
-    return (b.cls ? this.isValueClass(b.cls) : !this.fieldsChange(b)) && [...b.fields.values()].every((f) => this.neverChanges(f));
+    // (A class's fields may be written through another type: `function bump(p: { x: number }) { p.x += 5; }`.)
+    return (!b.cls || this.isValueClass(b.cls)) && !this.fieldsChange(b) && [...b.fields.values()].every((f) => this.neverChanges(f));
   }
 
   /** The names of the fields written anywhere in the script on something that is no instance of a class: `w.left--`, `[p.x, p.y] = …`. */
@@ -6669,51 +6706,133 @@ export class Structured {
   }
 
   /**
-   * What an async arrow given to start() reads that is made anew each time the code around the start() runs — a const of
-   * the loop's body or of the function it is in, a parameter nothing assigns, `this` — handed over as an argument is, so
-   * that each task has its own. So is a variable nothing but the task uses once it has started (`settled`). Any other is
-   * the program's, and the task sees it change, as in JavaScript — refused when it is made again (`checkTasks`).
+   * A function a task runs — an async arrow given to start(), a local function it starts or calls, one it is handed — as
+   * the task has it. What it reads that is made anew each time the code around the start() runs — a const of the loop's
+   * body or of the function it is in, a parameter nothing assigns, a for's own counter, `this` — is handed over as an
+   * argument is, so that each task has its own. So is a variable nothing but the task uses once it has started
+   * (`settled`). What it reads through another local function is the same: that one, too, is walked seeing the task's own.
+   * Any other variable is the program's, and the task sees it change, as in JavaScript — refused when it is made again
+   * (`checkTasks`). `fn` itself when it reads none of these; null with a diagnostic.
    */
-  private capture(fn: TS.ArrowFunction | TS.FunctionExpression, at: TS.Node, handing: Handed[]): { binds: Map<TS.Node, Binding>; params: Call["params"] } {
+  private ownFunction(fn: FnValue, at: TS.Node, params: Call["params"]): FnValue | null {
     const { ts } = this;
-    const out = { binds: new Map<TS.Node, Binding>(), params: [] as Call["params"] };
-    const seen = new Set<TS.Node>();
-    const take = (decl: TS.Node, name: string, use: TS.Expression): void => {
-      const b = decl === THIS ? this.scope.lookup(THIS) : this.bindingOf(use);
-      if (!b || b.kind === "value" || b.kind === "fn") return;
-      if (b.kind === "var" || b.kind === "cell" || b.kind === "maybe" || b.kind === "unitAt" || b.kind === "textAt") { out.binds.set(decl, this.asParams(b, name, use, out.params)); return; }
-      const mine = this.handOver(b, name, use, at, out.params, handing);
-      if (mine && mine !== b) out.binds.set(decl, mine);
+    const handing = this.handing;
+    let mine = this.owned.get(handing);
+    if (!mine) this.owned.set(handing, mine = { functions: new Map(), taken: new Map(), any: false, open: 0 });
+    const had = mine, { functions, taken } = mine;
+    let ok = true;
+    const take = (b: Binding, name: string, use: TS.Expression): Binding => {
+      const known = taken.get(b);
+      if (known) return known;
+      const own = b.kind === "var" || b.kind === "cell" || b.kind === "maybe" || b.kind === "unitAt" || b.kind === "textAt" ? this.asParams(b, name, use, params) : this.handOver(b, name, use, use.getSourceFile() === at.getSourceFile() ? at : use, params, handing);
+      if (!own) ok = false;
+      if (own && own !== b) had.any = true;
+      taken.set(b, own ?? b);
+      return own ?? b;
     };
-    const visit = (n: TS.Node, own: boolean): void => {
-      if (n.kind === ts.SyntaxKind.ThisKeyword && own && !seen.has(THIS)) { seen.add(THIS); take(THIS, "this", n as TS.Expression); }
-      if (ts.isIdentifier(n)) {
-        const d = declarationOf(ts, this.c.checker, n);
-        if (d && !seen.has(d) && !this.boxed.has(d) && !(d.pos >= fn.pos && d.end <= fn.end) && this.aroundOf(d) && (ts.isParameter(d) || ts.isVariableDeclaration(d) || ts.isBindingElement(d))) {
-          seen.add(d);
-          if ((ts.isParameter(d) ? !this.assigns(d.parent, d) : this.isConst(d)) || this.settled(d, fn, at)) take(d, n.text, n);
-          else { const b = this.bindingOf(n); if (b && b.kind !== "value" && b.kind !== "fn") handing.push({ ids: this.keptIn(b).ids, name: n.text, what: "variable", node: n }); }
-        }
+    const follow = (f: FnValue): FnValue => {
+      // (At the top of the program, or of a file, it sees what is made once.)
+      if (!f.closure || f.closure === this.topScope) return f;
+      const known = functions.get(f);
+      if (known) return known;
+      const closure = new Scope(f.closure), copy: FnValue = { ...f, closure };
+      functions.set(f, copy);
+      // The variables kept in environments (closures over locals) are reached through the one there is as the task starts.
+      const env = this.boxed.size ? this.nearestEnv(f.closure) : null, reached = env && env !== this.topScope ? this.envRefAt(env, f.closure) : null;
+      if (env && reached) {
+        const held = this.newVar("(environment)", "number", this.sourceOfIn(f.target as Body, f.decl));
+        params.push({ decl: held, init: reached, label: this.label(at) });
+        this.envBoundaries.set(closure, { expr: varRef(held), env });
+        had.any = true;
       }
-      ts.forEachChild(n, (x) => visit(x, own && !(ts.isFunctionLike(x) && !ts.isArrowFunction(x)) && !ts.isClassLike(x)));
+      const saved = this.enterBody(f.target as Body), scope = this.scope;
+      this.scope = f.closure;
+      try {
+        const caught = this.loopCapture(f.decl, at, true);
+        if (caught && !this.keepShared(caught)) { this.c.error(caught, `This task reads ${caught.text}, which the loop around the start() changes: JavaScript gives each turn its own, and here the task would find it as it is when it reads it. Hand it over as an argument instead — an async function that takes it, start(f(${caught.text})).`); ok = false; return copy; }
+        const seen = new Set<TS.Node>();
+        const visit = (n: TS.Node, own: boolean): void => {
+          if (!ok) return;
+          if ((n.kind === ts.SyntaxKind.ThisKeyword || n.kind === ts.SyntaxKind.SuperKeyword) && own && !seen.has(THIS)) {
+            seen.add(THIS);
+            const b = this.scope.lookup(THIS);
+            if (b && b.kind !== "value") { const mine = take(b, "this", n as TS.Expression); if (mine !== b) closure.bind(THIS, mine); }
+          }
+          if (ts.isIdentifier(n)) {
+            const d = declarationOf(ts, this.c.checker, n);
+            if (d && !seen.has(d) && !this.boxed.has(d) && !(d.pos >= f.decl.pos && d.end <= f.decl.end) && this.aroundOf(d) && (ts.isParameter(d) || ts.isVariableDeclaration(d) || ts.isBindingElement(d) || ts.isFunctionDeclaration(d))) {
+              seen.add(d);
+              const b = this.bindingOf(n), called = b?.kind === "fn" ? b.fn : ts.isFunctionDeclaration(d) ? this.fnValueOf(n) : undefined;
+              if (called) { const mine = follow(called); if (mine !== called) closure.bind(d, { kind: "fn", fn: mine }); }
+              else if (!b || b.kind === "value") { /* The script's own. */ }
+              else if ((ts.isParameter(d) ? !this.assigns(d.parent, d) : this.isConst(d) || this.isCounter(d, f.decl)) || this.settled(d, at)) { const mine = take(b, n.text, n); if (mine !== b) closure.bind(d, mine); }
+              else handing.push({ ids: this.keptIn(b).ids, name: n.text, what: "variable", node: n, ...(b.kind === "var" && b.v.kind !== "text" && !b.v.shared ? { box: d } : {}) });
+            }
+          }
+          ts.forEachChild(n, (x) => visit(x, own && !(ts.isFunctionLike(x) && !ts.isArrowFunction(x)) && !ts.isClassLike(x)));
+        };
+        visit(f.body, ts.isArrowFunction(f.decl));
+      } finally {
+        this.scope = scope;
+        this.leaveBody(saved);
+      }
+      return copy;
     };
-    visit(fn.body, true);
-    return out;
+    had.open++;
+    const copy = follow(fn);
+    had.open--;
+    return !ok ? null : had.any || had.open ? copy : fn;
   }
 
-  /** Whether nothing but `fn`, an arrow given to the start() `at`, uses a variable once the task has started: each use elsewhere comes before, with no loop between it and the start, so that a copy is the variable. */
-  private settled(decl: TS.Node, fn: TS.Node, at: TS.Node): boolean {
+  /**
+   * Whether nothing but what the start() `at` starts uses a variable once it has started: each use elsewhere comes
+   * before, with no loop between it and the start — or is in a local function that is only called, and only there — so
+   * that a copy is the variable. Of a function: whether it is so called.
+   */
+  private settled(decl: TS.Node, at: TS.Node, asked = new Set<TS.Node>()): boolean {
     const { ts } = this;
     const around = ts.isParameter(decl) ? decl.parent : this.aroundOf(decl);
     if (!around || around !== this.aroundOf(at) || (ts.isForStatement(around) && !!around.initializer && decl.pos >= around.initializer.pos && decl.end <= around.initializer.end)) return false;
+    asked.add(decl);
+    const here = this.functionAround(at), name = (decl as { name?: TS.Node }).name;
+    const written = ts.isVariableDeclaration(decl) && decl.initializer ? this.unwrap(decl.initializer) : decl;
+    const isFunction = ts.isFunctionLike(written);
+    // (One that waits, or is handed on, may run on after the start.)
+    if (isFunction && ts.canHaveModifiers(written) && ts.getModifiers(written)?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) return false;
+    const fine = (use: TS.Node): boolean => {
+      if (isFunction && !(ts.isCallExpression(use.parent) && use.parent.expression === use)) return false;
+      const f = this.functionAround(use);
+      if (f === here) return use.pos < at.end;
+      const of = !f ? undefined : ts.isFunctionDeclaration(f) ? f : ts.isVariableDeclaration(f.parent) && this.isConst(f.parent) ? f.parent : undefined;
+      return !!of && (asked.has(of) || this.settled(of, at, asked));
+    };
     let only = true;
     const visit = (n: TS.Node): void => {
-      if (!only || n === fn) return;
-      if (ts.isIdentifier(n) && n.pos !== decl.pos && declarationOf(ts, this.c.checker, n) === decl && (n.pos > at.pos || this.functionAround(n) !== this.functionAround(at))) { only = false; return; }
+      if (!only || n === at) return;
+      if (ts.isIdentifier(n) && n !== name && declarationOf(ts, this.c.checker, n) === decl && !fine(n)) { only = false; return; }
       ts.forEachChild(n, visit);
     };
     visit(around);
     return only;
+  }
+
+  /**
+   * A variable a task and the code around it both use, made again each time that code runs: kept in an environment, one
+   * for each run of it (closures over locals), the program walked again. False when it is of no kind that can be — a
+   * text among them: a map of our own keeps none there.
+   */
+  private keepShared(use: TS.Identifier): boolean {
+    const d = declarationOf(this.ts, this.c.checker, use), b = this.bindingOf(use);
+    if (!d || b?.kind !== "var" || b.v.kind === "text" || b.v.shared || this.boxed.has(d)) return false;
+    this.boxesFound.add(d);
+    return true;
+  }
+
+  /** The counter of a `for` that only its own update writes (`for (let i = 0; i < n; i++)`): for a function written in its body, it does not change. */
+  private isCounter(d: TS.Node, fn: TS.Node): boolean {
+    const { ts } = this;
+    const loop = ts.isVariableDeclaration(d) ? d.parent.parent : undefined;
+    return !!loop && ts.isForStatement(loop) && loop.initializer === d.parent && fn.pos >= loop.statement.pos && fn.end <= loop.statement.end && !this.assigns(loop.statement, d) && !(loop.condition && this.assigns(loop.condition, d));
   }
 
   private functionAround(node: TS.Node): TS.Node | undefined {
@@ -6769,7 +6888,8 @@ export class Structured {
         const theirs = [...h.ids].some((id) => owner.has(id) && !mine.has(owner.get(id)!.task));
         // (A variable of the task it is started from is said to be so, below.)
         if (h.what === "variable" ? theirs || ![...h.ids].some((id) => again.has(id)) : !theirs && ![...h.ids].some((id) => again.has(id))) continue;
-        if (h.cls) { if (this.needRef([h.cls])) this.c.error(h.node, `${h.name} is an instance made again while tasks handed it run: its class is kept by reference.`); }
+        if (h.cls) this.keepOwn(h.cls, h.name, h.node);
+        else if (h.box) this.boxesFound.add(h.box);
         else if (h.what === "variable") this.c.error(h.node, `This task reads ${h.name}, a variable that is made again each time the code around this start() runs and that is used after it too: tasks started before would find another's. Hand it over as an argument instead — an async function that takes it, start(f(${h.name})) — or keep it in a field of an instance, which each task keeps as its own.`);
         else this.c.error(h.node, this.changedUnder(h.name, h.what === "array" ? "array" : "record"));
         return;
@@ -6792,8 +6912,8 @@ export class Structured {
     });
   }
 
-  /** A variable of the program, declared inside a loop around `at`, that `fn` reads: what a task must not close over. `changing`: a const is not one, nor what only the task uses from there on: handed over as it is (`capture`). */
-  private loopCapture(fn: TS.ArrowFunction | TS.FunctionExpression, at: TS.Node, changing = false): TS.Identifier | undefined {
+  /** A variable of the program, declared inside a loop around `at`, that `fn` reads: what a task must not close over. `changing`: a const is not one, nor what only the task uses from there on: handed over as it is (`ownFunction`). */
+  private loopCapture(fn: FnValue["decl"], at: TS.Node, changing = false): TS.Identifier | undefined {
     const { ts } = this;
     const loops: TS.Node[] = [];
     for (let n: TS.Node | undefined = at.parent; n; n = n.parent) {
@@ -6806,11 +6926,11 @@ export class Structured {
       if (found) return;
       if (ts.isIdentifier(n)) {
         const d = this.c.checker.getSymbolAtLocation(n)?.valueDeclaration;
-        if (d && ts.isVariableDeclaration(d) && !(d.pos >= fn.pos && d.end <= fn.end) && loops.some((l) => d.pos >= l.pos && d.end <= l.end) && !(changing && (this.isConst(d) || this.settled(d, fn, at))) && this.bindingOf(n)?.kind === "var") found = n;
+        if (d && ts.isVariableDeclaration(d) && !(d.pos >= fn.pos && d.end <= fn.end) && loops.some((l) => d.pos >= l.pos && d.end <= l.end) && !(changing && (this.isConst(d) || this.isCounter(d, fn) || this.settled(d, at))) && this.bindingOf(n)?.kind === "var") found = n;
       }
       ts.forEachChild(n, visit);
     };
-    visit(fn.body);
+    if (fn.body) visit(fn.body);
     return found;
   }
 
@@ -9448,7 +9568,7 @@ export class Structured {
     if (!ts.isPropertyAccessExpression(callee)) return undefined;
     const ofCaught = this.caughtMember(e, callee, false);
     if (ofCaught !== undefined) return ofCaught;
-    const starts = this.copyArgsAt === this.inlineDepth;
+    const starts = this.copyArgsAt === this.inlineDepth && e === this.startedCall;
     const found = this.memberAt(callee, (m, name) => ts.isMethodDeclaration(m) && this.memberKey(m.name) === name);
     if (!found) return found;
     const run = (member: TS.ClassElement, self: Binding | undefined, name: string): Call | null => {
@@ -9817,6 +9937,8 @@ export class Structured {
     if (ts.isCallExpression(e) && this.madeHere.has(e)) return this.madeHere.get(e) ?? undefined;
     const place = this.num(e);
     const row = place ? this.refRow(this.temp(place, e, place.kind !== "const" && !(place.kind === "var" && this.isTemp(place.id))), classes, e) : undefined;
+    const typeArgs = classes.length === 1 && this.typeArgsOf(classes[0], this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(expr)));
+    if (row && typeArgs) row.typeArgs = typeArgs;
     if (ts.isCallExpression(e)) this.madeHere.set(e, row ?? null);
     return row;
   }
@@ -9876,7 +9998,7 @@ export class Structured {
     const out: Call = { name, at, label, params: [], body: [] };
     if (kind !== "void") out.result = { decl: this.newVar(`(${name} result)`, kind, at, { temp: true, ...(kind === "number" ? this.widthOf(type) : {}) }), kind };
     const cases: { value: number | null; body: Stmt[] }[] = [];
-    if (this.copyArgsAt === this.inlineDepth && this.ts.isCallExpression(e)) {
+    if (this.copyArgsAt === this.inlineDepth && e === this.startedCall && this.ts.isCallExpression(e)) {
       // Started as a task: which instance, and what it is handed, are settled at the start, once for every class's body.
       this.copyArgsAt = -1;
       const row = this.handOver(self, "this", undefined, e, out.params, this.handing);
@@ -9906,7 +10028,10 @@ export class Structured {
     const h = this.evaluate(arg);
     if (h && !isGameValue(h.value)) return undefined;
     const type = this.c.checker.getTypeAtLocation(arg);
-    if (this.isFunctionType(type)) return undefined;
+    if (this.isFunctionType(type)) {
+      const given = this.fnValueOf(arg), fn = given && this.ownFunction(given, arg, params);
+      return !given ? undefined : fn ? { kind: "fn", fn } : null;
+    }
     const name = arg.getText(this.body.sf).slice(0, LABEL_LENGTH), label = this.label(arg);
     const kind = this.isTextType(type) ? "text" : this.kindOf(type);
     if (!kind) {
@@ -10275,7 +10400,8 @@ export class Structured {
     const decl = declarationOf(ts, this.c.checker, named);
     if (!decl) return undefined;
     const known = this.fnValues.get(decl);
-    if (known) return known;
+    // (One written in a function or a loop's body sees the copy of it being walked, which the last one was not.)
+    if (known && !(ts.isFunctionDeclaration(decl) && this.declaredIn.has(decl) && this.declaredIn.get(decl) !== known.closure)) return known;
     const closure = this.body === this.c.body ? this.topScope : null;
     let fn: FnValue | undefined;
     if (ts.isFunctionDeclaration(decl) && decl.body && this.body.plan.game.has(decl) && !decl.asteriskToken) {
@@ -10318,6 +10444,9 @@ export class Structured {
     if (p && ts.isCallExpression(p) && p.arguments.includes(fn.decl as TS.Expression)) return `the function handed to ${p.expression.getText(sf)}`;
     return "the function";
   }
+
+  /** Where functions' numbers start: out of the way of the pool's rows, when there may be a pool (environments, objects by reference), which a call through a number tells them from. */
+  private fnBase(): number { return this.boxed.size || this.refs.size ? FN_BASE : 0; }
 
   /** What a value of this type is to a function kept as a value: a number, a boolean, a unit, a text. */
   private valueKind(type: TS.Type): ValueKind | null {
@@ -10368,7 +10497,7 @@ export class Structured {
       if (this.attempts > 0) this.walkTarget({ fn, t, node, returned });
       else this.pendingTargets.push({ fn, t, node, returned, ...(this.typeArgs.length ? { typeArgs: [...this.typeArgs] } : {}) });
     }
-    const value = this.mark<NumExpr>({ kind: "const", value: this.boxed.size ? FN_BASE + t.id : t.id, fn: t.fd.id }, node);
+    const value = this.mark<NumExpr>({ kind: "const", value: this.fnBase() + t.id, fn: t.fd.id }, node);
     if (!t.envScope) return value;
     // Reached from where the function was written — the same run of its block, wherever it is handed on to (a function
     // known when built never outlives it) — not from here, which may be a game function that sees nothing of the program.
@@ -10641,7 +10770,7 @@ export class Structured {
     if (ts.isIdentifier(e.expression)) {
       const decl = this.gameDeclaration(e.expression);
       if (decl && ts.isFunctionDeclaration(decl)) {
-        const where = this.declaredIn.get(decl);
+        const own = this.scope.lookup(decl), where = own?.kind === "fn" ? own.fn.closure : this.declaredIn.get(decl);
         return this.inline(e, decl.parameters, decl.body, this.body, decl.name?.text, decl, where && where !== this.topScope ? { closure: where } : {}) ?? null;
       }
     }
@@ -10746,7 +10875,7 @@ export class Structured {
       for (const v of Object.values(o)) if (v && typeof v === "object") walk(v);
     };
     walk(program.body);
-    const base = this.boxed.size ? FN_BASE : 0;
+    const base = this.fnBase();
     for (const d of this.dispatchers.values()) {
       const cases: { value: number | null; body: Stmt[] }[] = [];
       const { at, label } = d;
@@ -10814,7 +10943,7 @@ export class Structured {
     }
     const what = name ?? "The function";
     // The call start() runs as a task: its arguments are worked out at the start, and the caller's variables may change after.
-    const copies = this.copyArgsAt === this.inlineDepth;
+    const copies = this.copyArgsAt === this.inlineDepth && call === this.startedCall;
     if (copies) this.copyArgsAt = -1;
     const handing = this.handing;
     const taken = this.takenArgs.get(call);
@@ -10832,7 +10961,12 @@ export class Structured {
     this.callees.set(out, decl);
     // A function of the body closes over the program's variables; a game function sees only its own; a function written as
     // a value (B3) sees the scope it was written in.
-    const closure = as.closure !== undefined ? as.closure : target === this.body && target === this.c.body ? this.topScope : null;
+    let closure = as.closure !== undefined ? as.closure : target === this.body && target === this.c.body ? this.topScope : null;
+    if (copies && closure) {
+      const own = this.ownFunction({ decl: decl as FnValue["decl"], parameters, body, closure, target }, call, out.params);
+      if (!own) return undefined;
+      closure = own.closure;
+    }
     const scope = new Scope(closure);
     if (copies && as.before?.length) { this.out.push(...as.before); as = { ...as, before: undefined }; }
     if (copies && as.self?.kind === "record") {
@@ -10946,12 +11080,14 @@ export class Structured {
         return;
       }
       if (fnArg && copies) {
-        const caught = ts.isArrowFunction(fnArg.decl) || ts.isFunctionExpression(fnArg.decl) ? this.loopCapture(fnArg.decl, call) : undefined;
+        const caught = ts.isArrowFunction(fnArg.decl) || ts.isFunctionExpression(fnArg.decl) ? this.loopCapture(fnArg.decl, call, true) : undefined;
         if (caught) { this.c.error(caught, `This function is handed to a task and reads ${caught.text}, which the loop around the start() changes: JavaScript gives each turn its own, and here the task would find it as it is when it reads it. Hand ${caught.text} over as an argument of its own.`); ok = false; return; }
       }
       if (fnArg) {
         if (this.assigns(body, p)) { this.c.error(p, `${p.name.text} is the function handed over; keep another in a let of the function's own to change it.`); ok = false; return; }
-        const b: Binding = { kind: "fn", fn: fnArg };
+        const own = copies ? this.ownFunction(fnArg, call, out.params) : fnArg;
+        if (!own) { ok = false; return; }
+        const b: Binding = { kind: "fn", fn: own };
         scope.bind(p, b);
         asCalled({ binding: b });
         return;
@@ -11002,7 +11138,8 @@ export class Structured {
         if (given === null) { ok = false; return; }
         if (given) { scope.bind(p, given); asCalled({ binding: given }); return; }
       }
-      const binding = this.listOf(arg);
+      // (`bump(p)`, an instance kept by reference handed to a parameter of a plain type, `{ x: number }`: the row it is.)
+      const binding = this.refClasses(this.c.checker.getTypeAtLocation(arg)) && !this.kindOf(this.c.checker.getTypeAtLocation(p.name)) ? this.objectOf(arg) : this.listOf(arg);
       // An array reaches a function as itself, as it does in TypeScript: what the function stores, the caller sees.
       if (binding?.kind === "array" || binding?.kind === "records" || binding?.kind === "units" || binding?.kind === "keyed" || binding?.kind === "hash" || binding?.kind === "texts" || binding?.kind === "grid" || binding?.kind === "lists") {
         if (copies) this.handOver(binding, arg.getText(this.body.sf).slice(0, LABEL_LENGTH), arg, arg, out.params, handing);

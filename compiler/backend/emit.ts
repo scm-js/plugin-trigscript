@@ -19,7 +19,7 @@
  * falls through one trigger whose conditions failed (13.4 ns); a branch is a trigger that sets its own next pointer to
  * where it goes, put back by an action at the place it went to.
  */
-import { STACK_DEPTH, type ArrayDecl, type BoolExpr, type Call, type FuncDecl, type NumExpr, type ProgramErrors, type ReadSource, type Stmt, type TableCell, type TextPart, type VarDecl, type At } from "../ir";
+import { STACK_DEPTH, acrossWaits, type ArrayDecl, type BoolExpr, type Call, type FuncDecl, type NumExpr, type ProgramErrors, type ReadSource, type Stmt, type TableCell, type TextPart, type VarDecl, type At } from "../ir";
 import type { Range } from "../ranges";
 import { PlayerGroup, type ActionRecord, type ConditionRecord } from "../../vendor/triggers";
 import { actionDef } from "../../vendor/triggerDefs";
@@ -4704,7 +4704,7 @@ function holdsKind(x: unknown, kind: string): boolean {
  * with `running` and `taskHandle` worked out against the slots: a number is a task's while one slot's number is it.
  * Or why not. The new variables' declarations go into `known`.
  */
-function planTasks(root: Stmt, key: string, known: Map<string, VarDecl>, arrays: Map<string, ArrayDecl>): { root: Stmt; slots: Map<Stmt, TaskSlot[]>; once: Set<Stmt> } | string {
+function planTasks(root: Stmt, key: string, known: Map<string, VarDecl>, arrays: Map<string, ArrayDecl>, functions: Map<string, FuncDecl>): { root: Stmt; slots: Map<Stmt, TaskSlot[]>; once: Set<Stmt> } | string {
   // Which starts run more than once, and which start each is inside.
   const seen = new Map<Stmt, number>(), many = new Set<Stmt>(), parent = new Map<Stmt, Stmt | null>();
   const visit = (x: unknown, looped: boolean, task: Stmt | null): void => {
@@ -4759,7 +4759,31 @@ function planTasks(root: Stmt, key: string, known: Map<string, VarDecl>, arrays:
     for (const v of Object.values(s)) if (v && typeof v === "object") findOutside(v);
   };
   findOutside(root);
-  /** Slot k's own names (`id~k`): the task's variables, its texts' blocks. */
+  // What the rewriters keep between the parts of one expression, read again after a part that waits: `${k} ${await f()}`.
+  const kept = new Map([...many].map((st) => {
+    const call = (st as StartStmt).call, declared = new Set(declsIn(call).map((d) => d.id));
+    return [st, [...acrossWaits(call.body)].filter((id) => (id.startsWith("@text.") ? declared.has(id) : /^@t.+\.\d+$/.test(id)))];
+  }));
+  // The functions a task calls that name its variables (one written inside it, `const hit = () => { left--; }`, called
+  // twice), themselves or through another: a slot's own too, with all they declare.
+  const reaching = new Map([...many].map((st) => {
+    const s = st as StartStmt, mine = new Set([...declsIn(s.call).filter((d) => d.task === s.task), ...(outside.get(s.task) ?? []).map((o) => o.decl)].map((d) => d.id));
+    for (const o of outside.get(s.task) ?? []) if (o.kind === "textBlock") mine.add(o.block);
+    const found = new Map<string, FuncDecl>(), names = new Map<string, Set<string>>();
+    const all = (x: unknown, into: Set<string>): void => {
+      if (typeof x === "string") into.add(x);
+      else if (x && typeof x === "object") Object.values(x).forEach((v) => all(v, into));
+    };
+    const reach = (into: Set<string>): void => { for (const id of into) if (functions.has(id) && !names.has(id)) { const own = new Set<string>(); names.set(id, own); all(functions.get(id)!.body, own); reach(own); } };
+    const top = new Set<string>();
+    if (functions.size) { all(s.call.body, top); reach(top); }
+    for (let more = true; more;) {
+      more = false;
+      for (const [id, own] of names) if (!found.has(id) && [...own].some((n) => mine.has(n) || found.has(n))) { found.set(id, functions.get(id)!); more = true; }
+    }
+    return [st, [...found.values()]];
+  }));
+  /** Slot k's own names (`id~k`): the task's variables, its texts' blocks, the functions that name them. */
   const ownNames = (s: StartStmt, k: number, rename: Map<string, string>): Map<string, string> => {
     const own = new Map(rename);
     if (!k) return own;
@@ -4768,6 +4792,8 @@ function planTasks(root: Stmt, key: string, known: Map<string, VarDecl>, arrays:
       own.set(o.decl.id, `${o.decl.id}~${k}`);
       if (o.kind === "textBlock") own.set(o.block, `${o.block}~${k}`);
     }
+    for (const id of kept.get(s) ?? []) own.set(id, `${id}~${k}`);
+    for (const f of reaching.get(s) ?? []) for (const id of [f.id, ...f.params.map((p) => p.id), ...(f.result ? [f.result.decl.id] : []), ...declsIn(f.body).map((d) => d.id)]) own.set(id, `${id}~${k}`);
     return own;
   };
   const starts = new Map([...parent.keys()].map((st) => [(st as StartStmt).task, st as StartStmt]));
@@ -4785,8 +4811,10 @@ function planTasks(root: Stmt, key: string, known: Map<string, VarDecl>, arrays:
     if (o.kind === "start" && typeof o.task === "number" && o.call) {
       const s = o as unknown as StartStmt, plan = plans.get(s.task)!;
       const calls = plan.handles.map((h, k) => {
-        const call = remake(s.call, { kind: "var", id: h }, ownNames(s, k, rename)) as Call;
-        for (const d of declsIn(call)) if (!known.has(d.id)) known.set(d.id, d);
+        const names = ownNames(s, k, rename), call = remake(s.call, { kind: "var", id: h }, names) as Call;
+        const own = k ? (reaching.get(s) ?? []).map((f) => remake(f, { kind: "var", id: h }, names) as FuncDecl) : [];
+        for (const f of own) functions.set(f.id, f);
+        for (const d of [...declsIn(call), ...own.flatMap((f) => [...f.params, ...(f.result ? [f.result.decl] : []), ...declsIn(f.body)])]) if (!known.has(d.id)) known.set(d.id, d);
         return call;
       });
       const made = { ...s, call: calls[0] } as StartStmt;
@@ -6001,8 +6029,9 @@ export function emitBody(body: Stmt[], decls: Map<string, VarDecl>, key: string,
   rw.bits = tops;
   const block = rw.stmt(plainFns(inlined({ kind: "block", body, at: body[0]?.at } as Stmt, functions)) as Stmt);
   // The tasks' slots, each start's planned (and the variables of a slot after the first declared).
-  const planned = planTasks(block.length === 1 ? block[0] : ({ kind: "block", body: block, at: body[0]?.at } as Stmt), key, known, arrays);
+  const planned = planTasks(block.length === 1 ? block[0] : ({ kind: "block", body: block, at: body[0]?.at } as Stmt), key, known, arrays, functions);
   if (typeof planned === "string") return planned;
+  for (const d of known.values()) if (d.bits) tops.set(d.id, 2 ** d.bits - 1);
   const s = planned.root;
   // (The map's events pass, its statements as the program's: laid out apart, before the run's `@wake`.)
   const passed = pass?.length ? rw.stmt({ kind: "block", body: pass, at: pass[0].at } as Stmt) : [];

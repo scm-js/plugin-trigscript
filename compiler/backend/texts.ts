@@ -10,7 +10,7 @@
  *
  * `knownTexts` rewrites a program's IR so; what it does not take it leaves as it was, for the emitter to refuse.
  */
-import { HEAP_CELLS, eachStart, isTextExpr, programDeclarations, type ArrayDecl, type Call, type FuncDecl, type At, type BoolExpr, type CompareOp, type NumExpr, type Program, type Stmt, type TextExpr, type TextPart, type VarDecl } from "../ir";
+import { HEAP_CELLS, acrossWaits, eachStart, isTextExpr, programDeclarations, type ArrayDecl, type Call, type FuncDecl, type At, type BoolExpr, type CompareOp, type NumExpr, type Program, type Stmt, type TextExpr, type TextPart, type VarDecl } from "../ir";
 
 /** The most texts one choice may be: past it, part 2's way. */
 const MOST_CHOICES = 16;
@@ -447,20 +447,10 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
   const madeVars = new Map<string, Made>();
   for (const d of decls.values()) if (d.kind === "text" && d.text === "made") madeVars.set(d.id, { e: `${d.id}@e`, n: `${d.id}@n`, c: `${d.id}@c`, block: `${d.id}@block` });
   // (A task's texts are each slot's own, as its variables are: their blocks and lengths marked as the task's, for
-  // `planTasks`. A temporary is read in the frame it is made, and one block does for every slot — unless something
-  // inside an expression of the task's waits, `${await name(1)} ${await name(2)}`.)
-  const taskOf = new Map<string, number>(), waiting = new Set<number>();
-  const waits = (x: unknown): boolean => !!x && typeof x === "object" && ((x as { kind?: string }).kind === "sleep" || (x as { kind?: string }).kind === "parallel" || Object.values(x).some(waits));
-  eachStart(program.body, (st) => {
-    const look = (x: unknown): void => {
-      if (!x || typeof x !== "object" || waiting.has(st.task)) return;
-      const o = x as { kind?: string; call?: Call };
-      if ((o.kind === "call" || o.kind === "textCall") && !("label" in o) && waits(o.call!.body)) waiting.add(st.task);
-      Object.values(o).forEach(look);
-    };
-    look(st.call.body);
-  });
-  for (const [id, m] of madeVars) { const d = decls.get(id)!; if (d.task !== undefined && (!d.temp || waiting.has(d.task))) taskOf.set(m.block, d.task); }
+  // `planTasks`. A temporary is read in the frame it is made, and one block does for every slot — unless something in
+  // the expression it is for waits, `${await name(1)} ${await name(2)}`: those are found once the program is lowered.)
+  const taskOf = new Map<string, number>();
+  for (const [id, m] of madeVars) { const d = decls.get(id)!; if (d.task !== undefined && !d.temp) taskOf.set(m.block, d.task); }
   const SCRATCH: Made = { e: "@text.scratch@e", n: "@text.scratch@n", c: "@text.scratch@c", block: "@text.scratch" };
   // (A buffer JSX is put together in — `buildText`, read as `built` — is a made text of its own.)
   const buffers = new Map<string, Made>();
@@ -1546,6 +1536,10 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
   // (The pool of blocks the cells of arrays of texts that grow take, when there are any: laid out once, and its list.)
   const P = pooled as { e: string; empty: string; free: string } | null;
   if (P) arrays.push({ id: P.free, name: "(text blocks given back)", kind: "number", length: POOL_BLOCKS, shared: true, at: here });
+  eachStart(body, (st) => {
+    const across = acrossWaits(st.call.body);
+    for (const m of blocks.values()) if ([m.e, m.n, m.c, m.block].some((id) => across.has(id)) && !taskOf.has(m.block)) taskOf.set(m.block, st.task);
+  });
   const start: Stmt[] = [
     // (The program's own player, as the game has it now: the one a known text's writing gives it back to.)
     ...[...globals].filter((id) => read.has(id)).map((id) => dec(id, id === ME ? peek(k(CURRENT)) : k(0), ROUTED.has(id))),
