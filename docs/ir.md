@@ -283,9 +283,12 @@ variables, but not those of a task it was started from (the front end refuses th
 What a task is handed is its own from the start on. An instance made again while tasks run is
 kept by reference, so what the task has is its number, counted as held until another task takes
 the slot. A record nothing writes to, an instance nothing else sees, a unit, a text and what an
-async arrow reads of the loop or the function around the `start` are parameters, one for each value.
-The front end refuses the rest at its line: a record whose fields change, an array, or a variable
-used after the `start` too, when it is made again each time the `start` runs.
+async arrow reads of the loop or the function around the `start`, through the local functions it
+reaches as well, are parameters, one for each value. A variable the task shares with the code
+around it is kept as one of a closure's is (*Functions as values*), one for each time that code runs.
+The front end refuses the rest at its line, when it is made again each time the `start` runs: a
+record whose fields change, an array, a text used after the `start` too, or an instance of a class
+that cannot be kept by reference.
 
 ## Expressions
 

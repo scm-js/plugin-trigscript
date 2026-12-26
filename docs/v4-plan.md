@@ -7251,9 +7251,34 @@ well the own build refused it with "a if it does not lower".
   and the simulator seemed to disagree. It now counts as many as any one computer showed.
 - *Tested* in the simulator and in the lifted 1.16.1 game (`probes/game-task-arguments.ts`).
 
+**The review's findings (second round, same day).** What the review of the first round found, and how each was taken:
+- *A function in a field* of an instance handed over sent the compiler round in circles until it ran out of stack. The
+  walk over what an instance holds stops at functions and at what it has seen.
+- *What a task reads through a local function* (`const hit = () => c.hp--`, an `async function inner()` started by
+  name) was still the last turn's. The local functions a task reaches are followed now, and bound over the task's own.
+- *A variable the task shares with the code around it* (`left--` in the task, `left` read after) was refused. It is
+  kept as a closure's variable is, one for each time that code runs. A loop's counter in a started arrow is copied.
+- *An awaited number or text inside a template* kept what came before it in one place for all the slots: two tasks in
+  the same expression at once, started a frame apart, printed each other's, in the game only. What crosses a wait is
+  the slot's own now (`acrossWaits` in `ir.ts`), worked out from the finished statements.
+- *A class that cannot be kept by reference* (a grid, a Map or a Set in a field) works as before when the instance is
+  made once; made again for each start, it gets one error at the `start()` that says which field.
+- *An instance written through another type of its fields* (`p: { x: number }`) counted as unchanging.
+- *Older, found on the way:* `start(new Wave(n).run())` copied the constructor's arguments in place of the instance and
+  every task had the last one (first round's); a function of a task's, called more than once, wrote to another
+  slot's variable; a local function handed on by name from a function called twice was the first call's; a class kept by
+  reference with a list of functions called nothing. All fixed.
+- *Tested* in the simulator, on the own build's bytes with the lines each case must print written down, and in the
+  lifted 1.16.1 game (`probes/game-task-functions.ts`).
+
 **Open:**
-- *A script that was accepted can be refused now:* an async arrow in a function called more than once that shares a
-  `let` with it (`left--` in the task, `left` read after). It was right only when each call ended before the next.
+- *A choice between two texts runs the calls on both of its sides:* with `` const s = k === 0 ? await mk(k) : `zz${k}` ``
+  the own build runs `mk`, and waits for it, whatever `k` is; the simulator runs only the side chosen. The text that
+  comes out is the right one, but what `mk` does besides, and the time it takes, are not. The same without `await`,
+  in a task or not; a choice between numbers is right. Older than this branch. Until it is fixed: `if` / `else`.
+- *Scripts that were accepted can be refused now,* each right before only when every task ended before the next start:
+  a record whose fields change, an array or a text used after the `start` too, or an instance with a grid, a Map or a
+  Set, made again for each start.
 - *A made text is a block for each slot,* so a task with texts and the default `max` is a large one: `{ max: 4 }` helps.
 - *The own build still refuses* a `start` inside a task of several slots, and an array declared in one.
 - *Not played in Remastered.*
