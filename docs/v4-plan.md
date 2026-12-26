@@ -7233,6 +7233,31 @@ A contributor's work (mstephenhunt, PR #106), reworked on `idle-worker-marker` a
 - *Workers are fixed types here too,* as for `autoMining()` above.
 - *scm-js:* the library guide and the language guide, with the release that has this.
 
+### What a task is handed is its own (2026-12-26, branch `fix-tasks`)
+
+`start(life(cs[i]))` in a loop gave every task the last turn's instance, and with the instance pushed into an array as
+well the own build refused it with "a if it does not lower".
+
+- *The wrong value:* an instance is a set of the program's variables, or a row at an index, made again in the same
+  cells at each turn. The task was handed those cells. Now the front end notes what each `start` hands over as itself,
+  and once the program is walked (`checkTasks`) an instance made again has its class kept by reference; what nothing
+  else can see change is copied into the task; a record whose fields change, an array and a variable used after the
+  `start` too are refused at their line.
+- *The refusal:* counting references gave a `start` without a handle a variable that was never declared (`closures.ts`).
+- *Found on the way:* a text made in a task was one block for all of its slots, so three tasks each printed the last
+  one's (silently, in the game only); a text could not be handed to a task by the own build at all; a reference in a
+  task's own variable was not let go of; an array of numbers in an instance kept by reference read 0. All four fixed.
+- *The test harness:* `sim.printed()` in the game showed a line printed three times in one frame as one, so the game
+  and the simulator seemed to disagree. It now counts as many as any one computer showed.
+- *Tested* in the simulator and in the lifted 1.16.1 game (`probes/game-task-arguments.ts`).
+
+**Open:**
+- *A script that was accepted can be refused now:* an async arrow in a function called more than once that shares a
+  `let` with it (`left--` in the task, `left` read after). It was right only when each call ended before the next.
+- *A made text is a block for each slot,* so a task with texts and the default `max` is a large one: `{ max: 4 }` helps.
+- *The own build still refuses* a `start` inside a task of several slots, and an array declared in one.
+- *Not played in Remastered.*
+
 ## Work outside this repository
 
 - **scm-sim:** the EUD-permitting module build (A0); the trigger hooks (A1); `run(…)` with

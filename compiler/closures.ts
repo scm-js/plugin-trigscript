@@ -350,7 +350,10 @@ export function countReferences(program: Pick<Program, "body">, functions: FuncD
           if (!kept.length) break;
           const temps = kept.map((p) => { const t = tmp("(handed to the task)", at); out.push({ kind: "declare", decl: t, init: p.init as NumExpr, at, label }); p.init = ref(t); return t; });
           const handle = s.handle ? decls.get(s.handle) ?? m.newVar("(task)", "number", at) : m.newVar("(task)", "number", at);
-          if (!s.handle) s.handle = handle.id;
+          if (!s.handle) {
+            s.handle = handle.id;
+            out.push({ kind: "declare", decl: handle, init: num(0), at, label });
+          }
           out.push(s);
           const slot = tmp("(slot)", at);
           const then: Stmt[] = [{ kind: "declare", decl: slot, init: { kind: "binary", op: "%", left: { kind: "var", id: s.handle }, right: num(256), at, label }, at, label }];

@@ -280,6 +280,13 @@ was started. Tasks run on after the program has ended. A task's body may read th
 variables, but not those of a task it was started from (the front end refuses that), and a
 `sleep`, an `await` or a `parallel` in it is the task's own.
 
+What a task is handed is its own from the start on. An instance made again while tasks run is
+kept by reference, so what the task has is its number, counted as held until another task takes
+the slot. A record nothing writes to, an instance nothing else sees, a unit, a text and what an
+async arrow reads of the loop or the function around the `start` are parameters, one for each value.
+The front end refuses the rest at its line: a record whose fields change, an array, or a variable
+used after the `start` too, when it is made again each time the `start` runs.
+
 ## Expressions
 
 Numbers (`NumExpr`):

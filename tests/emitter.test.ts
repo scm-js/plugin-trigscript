@@ -2225,6 +2225,20 @@ describe("a map of our own, tasks", () => {
     expect(r.got.filter((t) => !t.endsWith(said))).toEqual(r.want);
   });
 
+  const LIFE = "class C { hp = 2; constructor(public id: number) {} async run() { while (this.hp > 0) { this.hp--; await nextFrame(); } print(`m${this.id}`); } } async function life(c: C) { while (c.hp > 0) { c.hp--; await nextFrame(); } print(`c${c.id}`); } let n = 3;";
+  const HANDED: [string, string, string?][] = [
+    ["an instance from an array", `${LIFE} const cs: C[] = []; for (let i = 0; i < n; i++) { cs.push(new C(i + 1)); start(life(cs[i])); }`],
+    ["an instance kept in an array too, its method started later", `${LIFE} const cs: C[] = []; for (let i = 0; i < n; i++) { const c = new C(i + 1); cs.push(c); start(life(c)); } await sleep(frames(5)); for (const c of cs) { c.hp = 1; start(c.run()); }`],
+    ["an instance only the task has, each player's own", `${LIFE} async function go(c: C) { await c.run(); } for (let i = 0; i < n; i++) { const c = new C(i + 1); start(go(c)); }`, "{ owner: AllPlayers }"],
+    ["an instance let go of while the task runs", `${LIFE} for (let i = 0; i < n; i++) { let c: C | null = new C(i + 1); start(life(c)); c = null; } await nextFrame(); const x = new C(90); const y = new C(91); print(\`\${x.id + y.id}\`);`],
+    ["an instance with an array of its own", "class S { xs: number[] = []; async go() { await nextFrame(); let t = 0; for (const x of this.xs) t += x; print(`${t}`); } } let n = 3; for (let i = 0; i < n; i++) { const s = new S(); s.xs.push(i); s.xs.push(5); start(s.go()); }"],
+    ["references a task's own variables hold, over two rounds of its slots", "class N { next: N | null = null; constructor(public v: number) {} } async function walk(k: number) { let p: N | null = new N(k); p.next = new N(k + 10); while (p) { await nextFrame(); print(`${p.v}`); p = p.next; } } let n = 2; for (let i = 0; i < n; i++) start(walk(i)); await sleep(frames(5)); for (let i = 0; i < n; i++) start(walk(i + 5)); await nextFrame(); const y = new N(70); print(`${y.v}`);"],
+    ["texts, and one kept in the task", "async function say(a: string, k: number, b: string) { const both = `${a}-${b}`; await sleep(frames(k)); print(both); } let n = 3; for (let i = 0; i < n; i++) { const t = start(say(`a${i}`, 4 - i, `b${i}`), { max: 4 }); if (i === 1) t.cancel(); }"],
+    ["a text once, and a record with one", "async function say(p: { x: number; name: string }) { await nextFrame(); print(`${p.x} ${p.name}`); } let n = 3; const p = { x: n, name: `only ${n}` }; start(say(p));"],
+    ["texts awaited in one expression", "async function nm(k: number): Promise<string> { await nextFrame(); return `n${k}`; } async function say(n: number) { print(`${await nm(n)} ${await nm(n + 10)}`); } let n = 2; for (let i = 0; i < n; i++) { start(say(i), { max: 4 }); await nextFrame(); }"],
+  ];
+  for (const [name, body, options] of HANDED) it(`hands a task its own: ${name}`, () => same(`program(async () => { ${body} }${options ? `, ${options}` : ""});`, 20));
+
   it("starts a task from a task later in the turn, and earlier, in the frame it is started", () => {
     same([
       "async function late(n: number) {",

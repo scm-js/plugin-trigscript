@@ -4747,6 +4747,30 @@ function planTasks(root: Stmt, key: string, known: Map<string, VarDecl>, arrays:
   }
   const every = [...plans.values()].flatMap((p) => p.handles);
   const slots = new Map<Stmt, TaskSlot[]>(), once = new Set<Stmt>();
+  // What of a task's is declared outside it, as the program starts, and is a slot's own as its variables are: a
+  // reference a variable of its holds from one task to the next (`heldVariables`), a text's block and lengths (`texts.ts`).
+  const outside = new Map<number, Extract<Stmt, { kind: "declare" | "textBlock" }>[]>();
+  const findOutside = (x: unknown): void => {
+    if (!x || typeof x !== "object") return;
+    if (Array.isArray(x)) { x.forEach(findOutside); return; }
+    const s = x as Stmt;
+    if (s.kind === "start") return;
+    if ((s.kind === "declare" || s.kind === "textBlock") && s.decl.task !== undefined && plans.has(s.decl.task)) outside.set(s.decl.task, [...(outside.get(s.decl.task) ?? []), s]);
+    for (const v of Object.values(s)) if (v && typeof v === "object") findOutside(v);
+  };
+  findOutside(root);
+  /** Slot k's own names (`id~k`): the task's variables, its texts' blocks. */
+  const ownNames = (s: StartStmt, k: number, rename: Map<string, string>): Map<string, string> => {
+    const own = new Map(rename);
+    if (!k) return own;
+    for (const d of declsIn(s.call)) if (d.task === s.task) own.set(d.id, `${d.id}~${k}`);
+    for (const o of outside.get(s.task) ?? []) {
+      own.set(o.decl.id, `${o.decl.id}~${k}`);
+      if (o.kind === "textBlock") own.set(o.block, `${o.block}~${k}`);
+    }
+    return own;
+  };
+  const starts = new Map([...parent.keys()].map((st) => [(st as StartStmt).task, st as StartStmt]));
   // (Copied where it is rewritten: the program's IR is the simulator's too, and each run's.)
   const remake = (x: unknown, handle: NumExpr, rename: Map<string, string>): unknown => {
     if (Array.isArray(x)) return x.map((y) => remake(y, handle, rename));
@@ -4761,10 +4785,7 @@ function planTasks(root: Stmt, key: string, known: Map<string, VarDecl>, arrays:
     if (o.kind === "start" && typeof o.task === "number" && o.call) {
       const s = o as unknown as StartStmt, plan = plans.get(s.task)!;
       const calls = plan.handles.map((h, k) => {
-        // (Slot k's own variables: the task's, `id~k`.)
-        const own = new Map(rename);
-        if (k) for (const d of declsIn(s.call)) if (d.task === s.task) own.set(d.id, `${d.id}~${k}`);
-        const call = remake(s.call, { kind: "var", id: h }, own) as Call;
+        const call = remake(s.call, { kind: "var", id: h }, ownNames(s, k, rename)) as Call;
         for (const d of declsIn(call)) if (!known.has(d.id)) known.set(d.id, d);
         return call;
       });
@@ -4773,10 +4794,25 @@ function planTasks(root: Stmt, key: string, known: Map<string, VarDecl>, arrays:
       if (!many.has(s)) once.add(made);
       return made;
     }
+    if (o.kind === "if" && typeof o.slotOf === "number") {
+      const s = o as unknown as Extract<Stmt, { kind: "if" }>, st = starts.get(s.slotOf!)!, started = (s.cond as Extract<BoolExpr, { kind: "compare" }>).left;
+      return { kind: "block", at: s.at, body: plans.get(s.slotOf!)!.handles.map((id, k): Stmt => ({
+        kind: "if", at: s.at, label: s.label, then: remake(s.then, handle, ownNames(st, k, rename)) as Stmt[],
+        cond: { kind: "and", items: [{ kind: "compare", op: ">", left: remake(started, handle, rename) as NumExpr, right: { kind: "const", value: 0 }, at: s.at, label: "" }, { kind: "compare", op: "==", left: remake(started, handle, rename) as NumExpr, right: { kind: "var", id }, at: s.at, label: "" }] },
+      })) };
+    }
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(o)) out[k] = remake(v, handle, rename);
     return out;
   };
+  for (const [task, own] of outside) for (let k = 1; k < plans.get(task)!.n; k++) {
+    const names = ownNames(starts.get(task)!, k, new Map());
+    for (const o of own) {
+      const s = remake(o, { kind: "const", value: 0 }, names) as typeof o;
+      known.set(s.decl.id, s.decl);
+      declares.push(s);
+    }
+  }
   const made = remake(root, { kind: "const", value: 0 }, new Map()) as Stmt;
   return { root: declares.length ? { kind: "block", body: [...declares, made], at: made.at } : made, slots, once };
 }
