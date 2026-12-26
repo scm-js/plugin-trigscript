@@ -199,6 +199,19 @@ describe("two conditions compared, each worked out once and in order", () => {
     ["true false true false false true 5", "true false false 1 7 false"]);
   compared("the key of a Map's value or another", `const prices = new Map<"a" | "b", number>(); prices.set("a", 4); function key(): "a" | "b" { g += 1; return g > 1 ? "b" : "a"; }
     print(\`\${prices.get(key()) ?? 100} \${g}\`); print(\`\${prices.get(key()) ?? 100} \${g}\`);`, ["4 1", "100 2"]);
+  const ROWS = `const waves = [{ size: 1 as number | undefined, open: true as boolean | undefined }, { size: 2 as number | undefined, open: false as boolean | undefined }, { size: 3 as number | undefined, open: true as boolean | undefined }]; if (n > 50) { waves[1].size = undefined; waves[1].open = undefined; } waves[2].size = undefined;`;
+  compared("a row's number or nothing at a place that counts, compared and tested", `${ROWS} let i = 0; for (const w of [1, 2, 3]) if (waves[i++].size === w) print(\`wave \${w}\`);
+    print(\`\${i} \${waves[next()].open === false} \${waves[next() - 2].size === waves[k++].size} \${waves[next() - 1].size !== undefined} \${g} \${k}\`); if (waves[k--].size) print(\`there \${k}\`); i = 1;
+    print(\`\${i === waves[i++ - 1].size} \${some === waves[next() - 4].size} \${waves[next() - 3].size === waves[2].size} \${flip() === waves[next() - 5].open} \${waves[k++].open === flip()} \${i} \${g} \${k}\`);`,
+    ["wave 1", "wave 2", "3 true true false 3 1", "there 0", "true true true false true 2 8 1"]);
+  compared("a row's number or nothing at a place that counts, or another, kept, stored and handed over", `${ROWS} function twiceOf(v: number | undefined): number { return v === undefined ? -1 : v + v; }
+    print(\`\${waves[k++].size ?? 9} \${waves[next() + 1].size ?? next()} \${k} \${g}\`); const v = waves[next() - 2].size; let w = n > 5 ? waves[k++].size : undefined; print(\`\${v ?? 9} \${w ?? 9} \${g} \${k}\`);
+    w = waves[next() - 4].size; print(\`\${w ?? 9} \${twiceOf(waves[next() - 4].size)} \${twiceOf(waves[k].size)} \${g}\`); waves[k++].size = k * 10; waves[next() - 6].size! += 5; print(\`\${waves[0].size ?? 9} \${waves[2].size ?? 9} \${g}\`);
+    const o = { a: next(), size: waves[next() - 7].size, b: next() }; print(\`\${o.a} \${o.size ?? 9} \${o.b}\`);`, ["1 2 1 2", "2 2 3 2", "1 4 -1 5", "6 30 6", "7 2 9"]);
+  compared("a Map's value kept, whose key counts", `const m = new Map<number, number>(); m.set(1, 7); m.set(3, 8); const v = m.get(next()); let w = m.get(next()); print(\`\${v ?? 0} \${w ?? 0} \${g}\`); w = n > 5 ? m.get(next()) : m.get(next()); print(\`\${w ?? 0} \${g}\`);
+    const at = new Map<"a" | "b", number>(); at.set("b", 5); function key(): "a" | "b" { g += 1; return g > 4 ? "b" : "a"; } let u = at.get(key()); print(\`\${u ?? 0} \${g}\`); u = at.get(key()); print(\`\${u ?? 0} \${g}\`);`,
+    ["7 0 2", "8 3", "0 4", "5 5"]);
+  compared("xs.at(i) where it stands", `const xs = [1, 2, 3]; if (n > 50) xs[0] = 0; print(\`\${next()} \${xs.at(next()) ?? 9} \${n > 30 ? xs.at(next()) ?? 9 : 0} \${xs.at(next() - 4) ?? 9} \${g}\`); let i = -3; while ((xs.at(i) ?? 0) < 3) i++; print(\`\${i}\`);`, ["1 3 0 3 3", "-1"]);
   compared("in a function that calls itself, the call on either side", `function f(d: number): number { if (d <= 0) return 0; const y = (s[k++] === ",") === (f(d - 1) > 1); print(\`\${d} \${y} \${k}\`); return d; } f(3);
     function h(d: number): number { if (d <= 0) return 0; const y = (h(h(d - 1) - 1) > 0) !== (next() > 2); print(\`\${d} \${y} \${g}\`); return d; } h(2);`,
     ["1 true 3", "2 false 3", "3 false 3", "1 false 1", "2 false 2"]);
@@ -216,6 +229,12 @@ describe("a place past either end of a text, or of a list of them, with another 
   past("in a loop's test, as a parser asks", `let i = 0; while ("+-".includes(s[i] ?? "x") || i < s.length) i++; while ((s[k++] ?? "!") !== "!"); print(\`\${i} \${k}\`);`, ["7 8"]);
   past("a list's text, a known list's and a piece of a split", says("ns[k + 1] ?? 'x'", "ns[k + 2] ?? 'x'", "ns.at(k - 1) ?? 'x'", "ns.at(-3) ?? 'x'", "ns[next() + 1] ?? ns[k] ?? 'q'", "L[k + 1] ?? 'x'", "L[k + 3] ?? 'x'", "s.split(',')[k + 3] ?? 'x'", "s.split(',')[next() + 2] ?? 'x'", "s.split(',').at(-1) ?? 'x'", "g"),
     ["bb x bb x a lb x d x d 2"]);
+  past("a pop, a shift or a split that is not reached is not done", says("s[k] ?? ns.pop() ?? 'x'", "ns[k] ?? ns.shift() ?? 'x'", "s.at(k) ?? s.split(',')[next()] ?? 'x'", "ns.length", "g") + `const q = ["p" + none, "q" + none]; const on = n > 5;
+    const a = s[k] ?? ns.pop() ?? "x"; let b = ""; b = (on ? w : ns.pop()) ?? "x"; function take(): string { return ns.pop() ?? q.pop() ?? "none"; } print(\`\${a} \${b} \${ns.length}\`);`
+    + says("take()", "q.length", "(on ? ns.pop() : q.shift()) ?? 'x'", "ns.pop() ?? q.shift() ?? 'x'", "take()", "take()", "ns.length + q.length"),
+    ["a a a 2 0", "a cd 2", "bb 2 a p q none 0"]);
+  past("the pieces of a later link, made when it is reached", `function cut(): number { s = "x,y" + none; return 9; } ` + says("L[cut()] ?? s.split(',')[0] ?? 'x'", "s.split(',')[next() + 9] ?? ns.pop() ?? 'x'", "ns.length", "s.split(',')[next() - 1] ?? ns.pop() ?? 'x'", "ns.length", "g")
+    + `while ((ns.pop() ?? s[k++] ?? "end") !== "end"); print(\`\${k} \${ns.length}\`);`, ["x bb 1 y 1 2", "4 0"]);
   past("in a function that calls itself", `function f(d: number): number { if (d <= 0) return 0; print(\`\${s[k++] ?? "x"}\${f(d - 1)}\${s[(k += 3)] ?? "yy"}\`); return d; } f(3);`, ["b0d", ",1yy", "a2yy"]);
 });
 

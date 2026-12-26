@@ -60,7 +60,7 @@ export type TExpr =
   | { k: "tmpl"; parts: (string | NExpr | TExpr)[] }
   | { k: "tslice"; name: string; from: NExpr; to?: NExpr }
   | { k: "tat"; name: string; i: NExpr }
-  /** `name[i] ?? other`, `name.at(i) ?? other`, `name.split(cut)[i] ?? other`. */
+  /** `name[i] ?? other`, `name.at(i) ?? other`, `name.split(cut)[i] ?? other`; `a ?? b ?? c` when the other is one too. */
   | { k: "tor"; name: string; at?: boolean; cut?: string; i: NExpr; other: TExpr }
   | { k: "ttern"; c: BExpr; t: TExpr; f: TExpr };
 export type Arg = NExpr | BExpr;
@@ -413,7 +413,7 @@ function rt(e: TExpr, m: Mode): string {
     case "tmpl": return "`" + e.parts.map((p) => (typeof p === "string" ? p : "${" + ("k" in p && isText(p) ? rt(p as TExpr, m) : rn(p as NExpr, m)) + "}")).join("") + "`";
     case "tslice": return `${e.name}.slice(${rn(e.from, m)}${e.to ? `, ${rn(e.to, m)}` : ""})`;
     case "tat": return `${e.name}.charAt(${rn(e.i, m)})`;
-    case "tor": return `(${e.name}${e.cut !== undefined ? `.split(${JSON.stringify(e.cut)})` : ""}${e.at ? `.at(${rn(e.i, m)})` : `[${rn(e.i, m)}]`} ?? ${rt(e.other, m)})`;
+    case "tor": return `(${e.name}${e.cut !== undefined ? `.split(${JSON.stringify(e.cut)})` : ""}${e.at ? `.at(${rn(e.i, m)})` : `[${rn(e.i, m)}]`} ?? ${e.other.k === "tor" ? rt(e.other, m).slice(1, -1) : rt(e.other, m)})`;
     case "ttern": return `(${rb(e.c, m)} ? ${rt(e.t, m)} : ${rt(e.f, m)})`;
   }
 }
