@@ -5680,7 +5680,7 @@ and `sweep3.md` of 2026-10-23, 119 scripts) comes to:
 | Built both ways, lines differ by timing, ours earlier | cutscene ("B: 4 got there" at frame 204 against 221), own-step5 (a transmission's wait), own-triggers (B at frame 3 against 6: eudplib runs a trigger it should not) |
 | Built both ways, lines differ because the game is random | tetris, snake (the board drawn from random pieces: played by hand, the pack) |
 | Built both ways, eudplib's lines wrong | own-fields ("C: a unit count WRONG" from eudplib, ok from ours), key-held (eudplib prints garbage where ours prints "taps 0 let go 0") |
-| Refused by the own build | leftovers (a function that calls itself and gives back a text), strings (a unit's name written from a made text), game-closures and game-references (the length of the texts' address array of records kept in an array that grows) |
+| Refused by the own build | leftovers (a function that calls itself and gives back a text), strings (a unit's name written from a made text) |
 | Not built here | bad-apple, halftone, sound-probe (their video, image and base map are not on this disk). Built after 4.0 (2026-10-25): bad-apple was **refused** — its 657,477 brush words, 18 bits wide, laid out as cell triggers past the 65,536 — and is built since a list longer than 16,384 is read where it is (`readInPlace`), all 5,216 frames equal their cover in the lifted game, game-check clean; halftone builds |
 | `game-*.ts` tests in the game on the own build, all passed | arrays-cost 7, async 3, clamps 2, cursors 4, emitter 10, errors 7, fdiv 7, fixed 6, function-values, generators 3, location-stale 2, math 4, program 3, ranges 5, short-circuit 1, small-gaps, stdlib-core 5, tasks 4 (after the fix above), thresholds 2, ui 1, unit-order 3, values 3, unit-pixels 1 |
 | `game-*.ts` tests failing in the game on the own build | events, events-2, events-input, key-held, key-tap, local, local-players, players, tests, raycaster, cutscene, lowering — the harness's events and input on a map of our own (the Open list), to be looked at one by one in step 17; text-arrays past the lifted game's 64 KB of strings |
@@ -7271,14 +7271,40 @@ well the own build refused it with "a if it does not lower".
 - *Tested* in the simulator, on the own build's bytes with the lines each case must print written down, and in the
   lifted 1.16.1 game (`probes/game-task-functions.ts`).
 
+**The review's findings (third round, same day).** What the review of the second round found:
+- *An instance that holds a shared one* (`new Boss(game, i)`) had the shared one copied into its row, so each task
+  added to a `game` of its own. What is made once is itself; what only the task has is taken apart, field by field;
+  a field that may be shared and changes has its class kept by reference too. `cs.push(new C(shared))`, wrong on main
+  with no task about, is right by the same rule. A *record* made elsewhere cannot go by reference: said at the `start()`.
+- *Whether a field changes* was asked of the program's own file and of writes through the same type. All of the
+  script's files are read now, destructuring and `for…of` targets among them, through any type the object may have.
+- *A variable the task shares with the code around it* could not be handed on by its bare name (`dbl(v)`). It is read.
+- *A `let` nothing assigns* is treated as a `const`.
+- *`total += await f()` read `total` after the wait* in the own build, as on main. What is read before a wait in an
+  expression is kept now: a variable, a cell, the place of a store, a text (`` `${s}${await name()}` ``, `s += …`).
+- *Older, found on the way:* the place of a store is settled before its value, in the simulator as in the game;
+  `s + name()` in the own build read `s` after the call; a text of the *program's* written in a task was one for each
+  slot (the second round's, right on main); a class kept by reference with a text in it was refused by the own build in
+  a program that waits ("a assign it does not lower"), and its texts' blocks were never given back
+  (`game-closures` and `game-references` run in the own build now); a local function called both where it was written
+  and from a kept function used one of the two's variables, or the last turn's.
+- *Tested* in the simulator, on the own build's bytes, with 520 random programs of tasks against JavaScript, and in the
+  lifted 1.16.1 game (`probes/game-task-shared.ts`).
+
 **Open:**
+- *A parameter that is never assigned reads the caller's variable itself,* so a function handed `q` that changes `q`,
+  or that waits while another task does, sees the new value (`async function f(k) { await …; print(k); }`, `f(q)`).
+  JavaScript hands over the value. The simulator and the game agree, and main does the same. Until it is fixed: hand
+  over `q + 0`, or copy it first.
 - *A choice between two texts runs the calls on both of its sides:* with `` const s = k === 0 ? await mk(k) : `zz${k}` ``
   the own build runs `mk`, and waits for it, whatever `k` is; the simulator runs only the side chosen. The text that
   comes out is the right one, but what `mk` does besides, and the time it takes, are not. The same without `await`,
   in a task or not; a choice between numbers is right. Older than this branch. Until it is fixed: `if` / `else`.
 - *Scripts that were accepted can be refused now,* each right before only when every task ended before the next start:
-  a record whose fields change, an array or a text used after the `start` too, or an instance with a grid, a Map or a
-  Set, made again for each start.
+  a record whose fields change (in any of the script's files, and one given whole again under the task), an array or a
+  text used after the `start` too, or an instance with a grid, a Map, a Set or a changing record made elsewhere, made
+  again for each start. (A kept function that reaches an array or a record of the block around it through a local
+  function called there too is refused when that block runs more than once; it was wrong before.)
 - *A made text is a block for each slot,* so a task with texts and the default `max` is a large one: `{ max: 4 }` helps.
 - *The own build still refuses* a `start` inside a task of several slots, and an array declared in one.
 - *Not played in Remastered.*

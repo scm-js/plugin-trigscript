@@ -184,7 +184,7 @@ frame's `saves`, and a `slice` is never declared.
 | `push` | `array`, `value` | One more cell at the end of an array that grows. |
 | `pop` | `array` | `xs.pop();` with its value unused. |
 | `setLength` | `array`, `value` | `xs.length = n`: cut to n cells; an n above the length changes nothing. |
-| `store` | `array`, `index`, `value` | `hp[i] = value`; `hp[i] += v` arrives as a store of `hp[i] + v`. The value is evaluated, then the index; nothing is stored past either end. |
+| `store` | `array`, `index`, `value` | `hp[i] = value`; `hp[i] += v` arrives as a store of `hp[i] + v`. The index is evaluated, then the value, as JavaScript does; nothing is stored past either end. |
 | `assignBool` | `target`, `value` | `target = value` for a boolean. |
 | `assignUnit` | `target`, `value` | `target = value` for a unit variable. |
 | `unitLoop` | `decl`, `filter`, `source?`, `was?`, `event?`, `body` | `for (const u of unitsAt(…))`: the body once for every unit the filter matches, oldest first — the game's unit table from slot 0 and then from 1699 downwards, stopping once every unit in use has been met — within the frame (the compiler refuses a `sleep` inside). `decl` is the unit of the turn; `break` and `continue` are the loop's. With `source` (`on.created` / `on.died`, since version 18; `killed`, `ordered`, `morphed` since 19) the units are this frame's events pass's instead, `was` a number variable set at each turn and `event` a filter of the event's own (*Events*, below). |
@@ -282,13 +282,15 @@ variables, but not those of a task it was started from (the front end refuses th
 
 What a task is handed is its own from the start on. An instance made again while tasks run is
 kept by reference, so what the task has is its number, counted as held until another task takes
-the slot. A record nothing writes to, an instance nothing else sees, a unit, a text and what an
+the slot. Where only the task has it, its own fields are copied, and an instance in one of them is
+handed over in turn: one made once is shared, not copied. A record nothing writes to, an instance nothing else sees, a unit, a text and what an
 async arrow reads of the loop or the function around the `start`, through the local functions it
 reaches as well, are parameters, one for each value. A variable the task shares with the code
 around it is kept as one of a closure's is (*Functions as values*), one for each time that code runs.
 The front end refuses the rest at its line, when it is made again each time the `start` runs: a
 record whose fields change, an array, a text used after the `start` too, or an instance of a class
-that cannot be kept by reference.
+that cannot be kept by reference. "Change" is looked for in all of the script's files, through every
+type the object may be written through.
 
 ## Expressions
 
