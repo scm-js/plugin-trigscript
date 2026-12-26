@@ -522,9 +522,16 @@ export class GameSim implements TestWorldLike {
   /** What was shown, in order, with the game's colour codes taken out. `player`: only the player at this computer is seen. */
   printed(player?: number): string[] {
     if (player === undefined) {
-      // (A line every computer showed at once is one line, as the simulator has it.)
-      const seen = new Set<string>();
-      return this.everyone().filter((l) => { const k = `${l.frame}\u0000${l.text}`; if (seen.has(k)) return false; seen.add(k); return true; }).map((l) => clean(l.text));
+      // (A line every computer showed at once is one line, as the simulator has it. One that a computer showed twice in a
+      // frame is two: as many as any of them showed.)
+      const most = new Map<string, number>(), by = new Map<string, number>();
+      const again = (counts: Map<string, number>, k: string) => { const n = (counts.get(k) ?? 0) + 1; counts.set(k, n); return n; };
+      return this.everyone().filter((l) => {
+        const k = `${l.frame}\u0000${l.text}`, n = again(by, `${l.player}\u0000${k}`);
+        if (n <= (most.get(k) ?? 0)) return false;
+        most.set(k, n);
+        return true;
+      }).map((l) => clean(l.text));
     }
     if (player === this.game.localPlayer) return this.shown.map((l) => clean(l.text));
     const theirs = this.shownBy.get(player);
