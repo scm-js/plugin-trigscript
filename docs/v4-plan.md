@@ -7394,11 +7394,45 @@ well the own build refused it with "a if it does not lower".
 - *Tested* in the simulator, on the own build's bytes, with 520 random programs of tasks against JavaScript, and in the
   lifted 1.16.1 game (`probes/game-task-shared.ts`).
 
+**Fourth round: the place of a store, and a parameter by value.**
+- *The place of a store* was still worked out after the value in the own build for a list that grows, a row's field, a
+  list in a row and bytes, when the value calls or waits and the index is a bare variable (`xs[i] = f()`). It is settled
+  first everywhere now, as in the simulator (`moves` in `emit.ts`, used by `heap.ts`).
+- *A place that does something* (`names[i++] = …`, `cs[i++].v += 6`, `xs[i++]++`) was worked out twice for texts,
+  numbers or nothing, and classes kept by reference; and `xs[f()] += 1` used as a value could read one cell and give
+  another. Once now (`placeIndex`, `placed`).
+- *A local function calling another one twice*, called from a kept one, failed in the build ("read before the body
+  writes it"): the emitter put a function that is one `return` in its call's place although a function inside it reads
+  the parameter by name. The same step gave `k` for `return ++k`, and the changed `q` for `g(q)` with `return f() + k`
+  where `f` changes `q`. It asks for all three now (`named`, `moves`).
+- *A parameter is the value handed over.* The front end gives each one a variable of its own, and `params.ts` takes it
+  away again, once the whole program is walked, where nothing changes the caller's variable while the parameter may be
+  read: what the call runs, and, if it waits, the tasks, branches and program beside it. An ordinary call is built as
+  before.
+- *An instance handed to a function that waits* (`await run(units[0])`, `await units[0].go()`) was not held while it
+  did: given up meanwhile, its row went to the next instance made. It is held for as long as the call lasts.
+- *Tested* against JavaScript in the simulator and on the own build's bytes (the forms of a store times what the value
+  does, and random programs of calls and waits), and in the lifted 1.16.1 game (`probes/game-by-value.ts`).
+
+**Fifth round: a function that runs again inside itself** (a review of the fourth, then random recursive programs against
+JavaScript; all but the first two silently wrong on main too, in the build, the simulator or both).
+- *The cell an update used as a value goes to* (`const left = (hp[i] -= dmg())`, `return memo[k] = …`) was kept for the
+  walk of the whole program, so the same function walked inside its own right side took the outer one's. Kept for one
+  walk of a body now (`enterBody`).
+- *Functions that call each other* lost their parameters in the build: `savesOnly` (`texts.ts`) left them off the stack.
+- *A parameter handed `q`* where the function it stands in changes `q` when it runs again (`q++; show(q)`) read the
+  changed one: `params.ts` leaves out only that function's own variables now, not what else it writes.
+- *A local function called twice in a function that calls itself* uses that one's variables, but a call of it put them
+  back after (what it wrote was lost), and its own call of the outer function did not keep them. Who borrows what is
+  worked out once (`borrowed`, `ir.ts`): a call of the local function leaves them as they are, and one that runs the
+  outer one again keeps them. The same knowledge decides what stands to the left of such a call: `x + up()` reads `x` first.
+- *An argument read from an array of the function's own* (`f(d - 1, xs[0])`) was read after the array had been put
+  aside for the call, and was 0 (`aroundCall`, `heap.ts`).
+- *The rest of a call's arguments* (`...a: number[]`) was filled before the whole statement: `up() * 10 + f(q)` read
+  `q` too early, `while (f(q) > 0)` once. It is filled at the head of the call's body now.
+- *Tested* with 2,200 random recursive programs, and in the lifted game (`probes/game-by-value.ts`).
+
 **Open:**
-- *A parameter that is never assigned reads the caller's variable itself,* so a function handed `q` that changes `q`,
-  or that waits while another task does, sees the new value (`async function f(k) { await …; print(k); }`, `f(q)`).
-  JavaScript hands over the value. The simulator and the game agree, and main does the same. Until it is fixed: hand
-  over `q + 0`, or copy it first.
 - *A choice between two texts runs the calls on both of its sides:* with `` const s = k === 0 ? await mk(k) : `zz${k}` ``
   the own build runs `mk`, and waits for it, whatever `k` is; the simulator runs only the side chosen. The text that
   comes out is the right one, but what `mk` does besides, and the time it takes, are not. The same without `await`,
@@ -7408,6 +7442,8 @@ well the own build refused it with "a if it does not lower".
   text used after the `start` too, or an instance with a grid, a Map, a Set or a changing record made elsewhere, made
   again for each start. (A kept function that reaches an array or a record of the block around it through a local
   function called there too is refused when that block runs more than once; it was wrong before.)
+- *A text around a call that comes back* is still refused by the own build, a local function's use of the outer one's
+  text included (`s += "x"; f(d - 1);` in one called twice): it keeps only numbers on the stack.
 - *A made text is a block for each slot,* so a task with texts and the default `max` is a large one: `{ max: 4 }` helps.
 - *The own build still refuses* a `start` inside a task of several slots, and an array declared in one.
 - *Not played in Remastered.*

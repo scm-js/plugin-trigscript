@@ -16,7 +16,8 @@
  * What it does not take — an array that grows inside another, one of texts, a task's, one a function that calls itself
  * keeps — it leaves as it was, for the emitter to refuse.
  */
-import { HEAP_CELLS, HEAP_SMALLEST, heapCells, type ArrayDecl, type At, type BoolExpr, type Call, type CompareOp, type FuncDecl, type NumExpr, type Program, type Stmt, type VarDecl } from "../ir";
+import { eachCall, HEAP_CELLS, HEAP_SMALLEST, heapCells, type ArrayDecl, type At, type BoolExpr, type Call, type CompareOp, type FuncDecl, type NumExpr, type Program, type Stmt, type VarDecl } from "../ir";
+import { moves } from "./emit";
 
 /**
  * The numbers a growing array is kept as: where its block is, its length, its room, its block's class — and where its
@@ -56,6 +57,9 @@ function renamed(x: unknown, from: string, to: string): unknown {
   if ((o.kind === "assign" || o.kind === "assignBool") && o.target === from) out.target = to;
   return out;
 }
+/** Whether a value names one of these arrays. */
+const names = (x: unknown, arrays: ReadonlySet<string>): boolean => !!x && typeof x === "object" && (arrays.has((x as { array: string }).array) || Object.values(x).some((v) => names(v, arrays)));
+const holdsCall = (x: unknown): boolean => { let found = false; eachCall(x, () => { found = true; }); return found; };
 /** The heap's functions that only read a cell. */
 const PURE = /^@heap\.(get|read|rowRead)\./;
 
@@ -297,10 +301,16 @@ export function growingArrays(program: Program, cells = HEAP_CELLS): Program {
     return { params: [v], body: pushed(h, V(v.id)) };
   });
   const setter = (h: Handle): FuncDecl => ownFn(h, "set", () => {
-    // (The value first, then the index: as the simulator works them out, and a call its arguments.)
-    const v = num(`${h.decl.id}@sv`), i = num(`${h.decl.id}@si`);
-    return { params: [v, i], body: stored(h, V(i.id), V(v.id)) };
+    // (The index first, then the value: as JavaScript works them out, and a call its arguments.)
+    const i = num(`${h.decl.id}@si`), v = num(`${h.decl.id}@sv`);
+    return { params: [i, v], body: stored(h, V(i.id), V(v.id)) };
   });
+  /**
+   * Whether working out what is stored may change where it goes (`xs[i] = f()`, where `f` moves `i`, or waits while
+   * another task does). Such a store is a call of the array's `setter`, whose arguments are each kept in turn.
+   */
+  const written = new Map((program.functions ?? []).map((f) => [f.id, f]));
+  const moving = (s: Extract<Stmt, { kind: "store" }>): boolean => moves(s.index, s.value, written);
   /** `xs.pop()` as a value: the last cell, the array a cell shorter; 0 when it is empty. */
   const poppers = new Map<string, FuncDecl>();
   const popper = (h: Handle): FuncDecl => {
@@ -326,7 +336,8 @@ export function growingArrays(program: Program, cells = HEAP_CELLS): Program {
   /**
    * A call that may come back into the function it is in, which has arrays that grow of its own (`Call.saves.arrays`):
    * each one's numbers into variables the call keeps on the stack with the function's others, the array empty for the
-   * call; after it, the block the inner run left given back, and the numbers taken back.
+   * call; after it, the block the inner run left given back, and the numbers taken back. An argument that reads one of
+   * them (`f(d - 1, xs[0])`), or calls what may, is worked out while it still has its cells, and those to its left before it.
    */
   const aroundCall = (s: Extract<Stmt, { kind: "call" }>): Stmt[] => {
     const was = here;
@@ -335,7 +346,7 @@ export function growingArrays(program: Program, cells = HEAP_CELLS): Program {
       const saves = s.call.saves!;
       const mine = saves.arrays.map((id) => handles.get(id)).filter((h): h is Handle => !!h && !h.through);
       const outer = (h: Handle) => ({ p: `${h.p}@outer`, n: `${h.n}@outer`, r: `${h.r}@outer`, k: `${h.k}@outer`, e: `${h.e}@outer` });
-      const before: Stmt[] = [], after: Stmt[] = [];
+      const given: Stmt[] = [], before: Stmt[] = [], after: Stmt[] = [];
       for (const h of mine) {
         const o = outer(h);
         for (const [id, top] of [[o.p, H - 1], [o.n, H], [o.r, H], [o.k, classes - 1], [o.e, H]] as const) extra.set(id, top);
@@ -343,9 +354,18 @@ export function growingArrays(program: Program, cells = HEAP_CELLS): Program {
         after.push(...give(h), set(h.p, V(o.p)), set(h.n, V(o.n)), set(h.r, V(o.r)), set(h.k, V(o.k)), set(h.e, V(o.e)));
       }
       const vars = [...saves.vars, ...mine.flatMap((h) => Object.values(outer(h)))];
-      const inner = walk(s.call) as Call;
-      const call: Stmt = { ...s, call: { ...inner, saves: { ...saves, vars, arrays: saves.arrays.filter((id) => !mine.some((h) => h.decl.id === id)) } } };
-      return [...before, call, ...after];
+      const inner = walk(s.call) as Call, ids = new Set(mine.map((h) => h.decl.id));
+      // (A row of one is read through it.)
+      for (const [id, h] of handles) if (h.through && ids.has(h.through.ptr)) ids.add(id);
+      const last = s.call.params.reduce((m, p, i) => (names(p.init, ids) || holdsCall(p.init) ? i : m), -1);
+      const params = inner.params.map((p, i) => {
+        if (i > last || p.init.kind === "const") return p;
+        const decl: VarDecl = { id: fresh("a"), name: p.decl.name, kind: p.decl.kind, ...(p.decl.text ? { text: p.decl.text } : {}), shared: false, at: here, temp: true };
+        given.push({ kind: "declare", decl, init: p.init, at: here, label: "" });
+        return { ...p, init: { kind: decl.kind === "text" ? "textVar" : decl.kind === "unit" ? "unitVar" : "var", id: decl.id } as typeof p.init };
+      });
+      const call: Stmt = { ...s, call: { ...inner, params, saves: { ...saves, vars, arrays: saves.arrays.filter((id) => !mine.some((h) => h.decl.id === id)) } } };
+      return [...given, ...before, call, ...after];
     } finally {
       here = was;
     }
@@ -385,6 +405,10 @@ export function growingArrays(program: Program, cells = HEAP_CELLS): Program {
       { kind: "return", value: V(out), at: here, label: "" } as Stmt,
     ] };
   });
+  const rowSetter = (h: Handle): FuncDecl => ownFn(h, "rowSet", () => {
+    const i = num(`${h.decl.id}@si`), v = num(`${h.decl.id}@sv`);
+    return { params: [i, v], body: [...load(h), ...stored({ ...h, through: undefined }, V(i.id), V(v.id)), ...putBack(h, true)] };
+  });
   /**
    * A statement on a row: what it is worked out from first (it may change the row itself), then the row's numbers taken,
    * the statement done as to an array that grows alone, and the numbers put back.
@@ -407,6 +431,7 @@ export function growingArrays(program: Program, cells = HEAP_CELLS): Program {
           return [...pre, ...load(h), when(cmp("<", n, V(h.n)), [set(h.n, n), ...putBack(h, false)])];
         }
         case "store": {
+          if (moving(s)) return [callStmt(rowSetter(h), [rewriteNum(s.index), kept(h, s.value)])];
           const v = hold(s.value)!;
           const i = once(rewriteNum(s.index), pre);
           const j = i.kind === "const" || i.kind === "var" ? i : V(fresh("i"));
@@ -508,15 +533,14 @@ export function growingArrays(program: Program, cells = HEAP_CELLS): Program {
           return [...pre, when(cmp("<", n, V(h.n)), [set(h.n, n), set(h.e, bin("+", V(h.p), n))])];
         }
         case "store": {
-          // The value, then the index, as the simulator works them out; at the length it is a push. (At a loop's index,
-          // inside the array or tested on the way in: `loops`.)
+          // At the length it is a push. (At a loop's index, inside the array or tested on the way in: `loops`.)
           const sure = s.index.kind === "var" ? inside(h, s.index.id) : undefined;
           if (sure === "inside") return [store(cellAt(h, (s.index as { id: string }).id), kept(h, s.value))];
           if (sure) {
             const v = once(kept(h, s.value), pre);
             return [...pre, when({ kind: "var", id: sure } as BoolExpr, [store(cellAt(h, (s.index as { id: string }).id), again(v))], stored(h, s.index, v))];
           }
-          if (!hot || cold) return [callStmt(setter(h), [kept(h, s.value), rewriteNum(s.index)])];
+          if (!hot || cold || moving(s)) return [callStmt(setter(h), [rewriteNum(s.index), kept(h, s.value)])];
           const v = once(kept(h, s.value), pre);
           const i = rewriteNum(s.index);
           const j = i.kind === "const" || i.kind === "var" ? i : V(fresh("i"));

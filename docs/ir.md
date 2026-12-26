@@ -24,8 +24,8 @@ Everything TypeScript-specific is gone by the time a program reaches the IR:
 - Records (`let p = { lives: 3, alive: true }`) are a variable per field, named
   `p.lives`, `p.alive`.
 - A function used once is inlined at its call as a `call` node holding the body, with
-  parameter copies where the function assigns a parameter, and a result variable when
-  it returns something. `return` inside the body writes the result and leaves. A function
+  parameter copies where the function assigns a parameter or the caller's variable may change
+  under it, and a result variable when it returns something. `return` inside the body writes the result and leaves. A function
   used more than once is, when it can be, one of `Program.functions`, and its `call` nodes
   name it (`fn`) in place of carrying a body — see *Functions that are called*.
 - `for` loops whose start, bound and step are known, and `for…of` over a known list,
@@ -346,9 +346,11 @@ A `Call`:
 Call { name?, at, label, params: { decl, init, label }[], result?: { decl, kind }, body: Stmt[] }
 ```
 
-`params` are the parameters bound by copy (the function assigns them), each a variable
-initialised from the argument; a parameter the function only reads is the caller's own
-variable, already substituted in the body. `result` is the variable `return` writes.
+`params` are the parameters bound by copy (the function assigns them, or something changes the
+caller's variable while they may still be read: the call itself, or what runs while it waits), each a
+variable initialised from the argument; any other parameter is the caller's own variable, already
+substituted in the body. A call that waits and is handed a reference has its parameters as `declare`
+statements at the head of its body instead. `result` is the variable `return` writes.
 
 ### Functions that are called
 
@@ -454,7 +456,9 @@ each. A function off every cycle, and the program's body, are left exactly as th
   in (parameters, locals, the parameters and results of what is inlined in it, other calls'
   results, the temporaries above) but this call's own result and the made texts of an inlined
   call that holds no such call, which are done with where it ends. `arrays`: the growing arrays
-  declared in the function. `within`: the function's name, for the words of an overflow. A
+  declared in the function. A local function in `Program.functions` names the variables of the function it is
+  written in: a call of it leaves those out (they are the same run's), and a call it makes that runs the other
+  function anew lists them. `within`: the function's name, for the words of an overflow. A
   backend, in this order: works out every argument; puts on the stack where the function
   returns to, the `vars` (a cell each, three for a unit or a made text) and the `arrays`' handles (four
   cells each), and sets those handles to "no block"; sets the parameters; runs the body;

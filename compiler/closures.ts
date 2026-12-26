@@ -12,7 +12,7 @@
  * moved up out of the pool's way; a row of the pool (an environment, or a closure: the function's number and the
  * environment it was made in) is its place, 1 to `CLOSURE_CAP` − 1. 0 is none.
  */
-import type { ArrayDecl, At, BoolExpr, Call, FuncDecl, NumExpr, Program, Stmt, TextExpr, UnitExpr, VarDecl } from "./ir";
+import { acrossWaits as acrossWaitsIn, eachStart, type ArrayDecl, type At, type BoolExpr, type Call, type FuncDecl, type NumExpr, type Program, type Stmt, type TextExpr, type UnitExpr, type VarDecl } from "./ir";
 
 /** Where the numbers of functions that keep nothing start; below it a number is a row of the pool. */
 export const FN_BASE = 1 << 20;
@@ -167,7 +167,7 @@ const isCall = (o: Record<string, unknown>): boolean => Array.isArray(o.params) 
  * The counting, once the program is walked: which variables and arrays may hold a reference (what a `make` gave, and
  * whatever was given one of those, to a fixed point), then every place that stores into one holds the new reference
  * and lets go of the old, and every wait of the program sweeps first. Parameters and a call's result are not counted:
- * they live no longer than the statement or the call that set them. Gives the problems it found, in words.
+ * they live no longer than the statement or the call that set them (those of a call that waits are made variables). Gives the problems it found, in words.
  */
 export function countReferences(program: Pick<Program, "body">, functions: FuncDecl[], pool: ClosurePool, m: PoolMaker, fresh?: WeakSet<object>): { at: At; message: string }[] {
   const problems: { at: At; message: string }[] = [];
@@ -240,6 +240,27 @@ export function countReferences(program: Pick<Program, "body">, functions: FuncD
     for (const v of Object.values(o)) if (v && typeof v === "object" && parks(v)) return true;
     return false;
   };
+  // The parameters of a call that waits live as long as it does, whatever the caller does meanwhile (`await run(units[0])`):
+  // declared in its body, they are variables as any other. (A task's are held for its slot, below.)
+  const settle = (root: unknown): void => {
+    if (!root || typeof root !== "object") return;
+    if (Array.isArray(root)) { root.forEach(settle); return; }
+    const o = root as Record<string, unknown>;
+    if (o.kind === "start") { const c = o.call as Call; settle(c.params); settle(c.body); return; }
+    if (isCall(o)) {
+      const c = o as unknown as Call;
+      if (!c.fn && c.params.some((p) => vars.has(p.decl.id)) && parks(c.body)) {
+        for (const p of c.params) params.delete(p.decl.id);
+        c.body.unshift(...c.params.map((p): Stmt => ({ kind: "declare", decl: p.decl, init: p.init, at: c.at, label: p.label })));
+        c.params = [];
+      }
+    }
+    for (const v of Object.values(o)) if (v && typeof v === "object") settle(v);
+  };
+  settle(program.body);
+  // (A variable of the front end's own — the row a method that waits was called on — only when it is read on both sides of a wait.)
+  const crossing = acrossWaitsIn(program.body);
+  eachStart(program.body, (st) => acrossWaitsIn(st.call.body).forEach((id) => crossing.add(id)));
   const lists = (root: unknown): void => {
     if (!root || typeof root !== "object") return;
     if (Array.isArray(root)) {
@@ -253,7 +274,7 @@ export function countReferences(program: Pick<Program, "body">, functions: FuncD
     for (const v of Object.values(root as Record<string, unknown>)) if (v && typeof v === "object") lists(v);
   };
   lists(program.body);
-  const counted = (id: string) => vars.has(id) && !params.has(id) && !decls.get(id)?.temp && (acrossWaits.has(id) || pool.envVars.has(id));
+  const counted = (id: string) => vars.has(id) && !params.has(id) && (!decls.get(id)?.temp || crossing.has(id)) && (acrossWaits.has(id) || pool.envVars.has(id));
   const at0 = (s: { at?: At }): At => s.at ?? pool.make.at;
   const tmp = (name: string, at: At) => m.newVar(name, "number", at, { temp: true });
   const sweepCall = (at: At, label: string): Stmt => ({ kind: "if", cond: cmp(">", ref(pool.queueN), num(0), at, label), then: [{ kind: "call", call: { name: pool.sweep.name, fn: pool.sweep.id, at, label, params: [], body: [] }, at, label }], at, label });
