@@ -5476,11 +5476,80 @@ export class Structured {
       if (!fromEnd) return num(0);
       return this.mark<NumExpr>({ kind: "intrinsic", name: "max", args: [this.mark<NumExpr>({ kind: "binary", op: "+", left: length, right: index, at: this.at(at), label: this.label(at) }, at), num(0)], at: this.at(at), label: this.label(at) }, at);
     }
-    const i = this.temp(index, at);
-    const clamped = this.mark<NumExpr>({ kind: "intrinsic", name: "max", args: [i, num(0)], at: this.at(at), label: this.label(at) }, at);
-    if (!fromEnd) return clamped;
+    const [first, i] = this.twice(index, at);
+    const inside = (x: NumExpr) => this.mark<NumExpr>({ kind: "intrinsic", name: "max", args: [x, num(0)], at: this.at(at), label: this.label(at) }, at);
+    if (!fromEnd) return inside(first);
     const back = this.mark<NumExpr>({ kind: "intrinsic", name: "max", args: [this.mark<NumExpr>({ kind: "binary", op: "+", left: length, right: i, at: this.at(at), label: this.label(at) }, at), num(0)], at: this.at(at), label: this.label(at) }, at);
-    return this.mark<NumExpr>({ kind: "ternary", cond: { kind: "compare", op: "<", left: i, right: num(0), at: this.at(at), label: this.label(at) }, whenTrue: back, whenFalse: clamped, at: this.at(at), label: this.label(at) }, at);
+    return this.mark<NumExpr>({ kind: "ternary", cond: { kind: "compare", op: "<", left: first, right: num(0), at: this.at(at), label: this.label(at) }, whenTrue: back, whenFalse: inside(i), at: this.at(at), label: this.label(at) }, at);
+  }
+
+  /**
+   * Whether a part of a text is worked out where it stands, not ahead of its statement: in a loop's condition, which is
+   * worked out again every turn, and in a statement that does something besides (a call, `i++`) — which may stand to its
+   * left, or be on a side of a `?:` that is not taken.
+   */
+  private staysPut(at: TS.Node): boolean {
+    const { ts } = this;
+    let top = at;
+    while (top.parent && !ts.isStatement(top.parent) && !ts.isFunctionLike(top.parent)) top = top.parent;
+    const s = top.parent;
+    if (s && ((ts.isWhileStatement(s) || ts.isDoStatement(s)) ? s.expression === top : ts.isForStatement(s) && s.condition === top)) return true;
+    // (What an assignment writes, it writes last.)
+    return ts.isBinaryExpression(top) && isAssignment(ts, top) ? this.does(top.left) || this.does(top.right) : this.does(top);
+  }
+
+  /** Whether working an expression out does something that shows: a call of a function (not a method of a text, nor Math's), an assignment, `i++`. */
+  private does(n: TS.Node): boolean {
+    const { ts } = this;
+    if (ts.isFunctionLike(n)) return false;
+    if (ts.isCallExpression(n)) {
+      const f = n.expression;
+      const plain = ts.isPropertyAccessExpression(f) ? this.isTextTyped(f.expression) || (ts.isIdentifier(f.expression) && /^(Math|Number)$/.test(f.expression.text) && this.isGlobal(f)) : ts.isIdentifier(f) && /^(String|Number|parseInt|isNaN|i32|u32)$/.test(f.text) && !this.gameDeclaration(f);
+      if (!plain) return true;
+    }
+    if (ts.isNewExpression(n) || ts.isAwaitExpression(n) || ts.isYieldExpression(n) || ts.isTaggedTemplateExpression(n) || ts.isDeleteExpression(n)) return true;
+    if (ts.isPostfixUnaryExpression(n) || (ts.isPrefixUnaryExpression(n) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken))) return true;
+    if (ts.isBinaryExpression(n) && isAssignment(ts, n)) return true;
+    if (ts.isPropertyAccessExpression(n) && (this.c.checker.getSymbolAtLocation(n.name)?.flags ?? 0) & ts.SymbolFlags.GetAccessor) return true;
+    return !!ts.forEachChild(n, (c) => this.does(c) || undefined);
+  }
+
+  /**
+   * A number read more than once while one value is worked out: how it is read first, and how from then on. As `temp`
+   * has it; or, where it is to stay (`staysPut`), worked out at the first reading, in a call of its own.
+   */
+  private twice(value: NumExpr, at: TS.Node): [NumExpr, NumExpr] {
+    const plain = (x: NumExpr) => x.kind === "const" || x.kind === "var";
+    if (plain(value) || !this.staysPut(at)) { const t = this.temp(value, at); return [t, t]; }
+    if (value.kind === "binary" && (value.op === "+" || value.op === "-") && plain(value.left) && plain(value.right)) return [value, value];
+    const where = { at: this.at(at), label: this.label(at) };
+    const kept = this.newVar("(index)", "number", where.at, { temp: true }), decl = this.newVar("(index)", "number", where.at, { temp: true });
+    const body: Stmt[] = [{ kind: "declare", decl: kept, init: value, ...where }, { kind: "return", value: varRef(kept), ...where }];
+    return [this.mark<NumExpr>({ kind: "call", call: { name: "(index)", ...where, params: [], result: { decl, kind: "number" }, body } }, at), varRef(kept)];
+  }
+
+  /**
+   * A text made from one that is looked at more than once, `made` from the text to look at. Where it is to stay
+   * (`staysPut`) and that text is more than a variable, or a place in it (`places`) does something that may change it:
+   * all of it in a call of its own, with a copy of the text.
+   */
+  private fromText(given: TextExpr, places: readonly TS.Expression[], at: TS.Node, made: (of: TextExpr) => TextExpr | null): TextExpr | null {
+    const own = given.kind !== "text" && (given.kind !== "textVar" || places.some((p) => this.does(p))) && this.staysPut(at);
+    if (!own) return made(this.textTemp(given, at));
+    const where = { at: this.at(at), label: this.label(at) };
+    const kept = given.kind === "textVar" && textHasId(given, this.keptAs) ? "id" as const : "made" as const;
+    const copy = this.newVar("(text)", "text", where.at, { temp: true, text: kept });
+    this.textKinds.set(copy.id, kept);
+    let value: TextExpr | null = null;
+    const body = this.collect(() => {
+      this.emit({ kind: "declare", decl: copy, init: given, ...where }, at);
+      value = made({ kind: "textVar", id: copy.id });
+      if (value) this.emit({ kind: "return", value, ...where }, at);
+    });
+    if (!value) return null;
+    const decl = this.newVar("(part of a text)", "text", where.at, { temp: true, text: "made" });
+    this.textKinds.set(decl.id, "made");
+    return this.mark<TextExpr>({ kind: "textCall", call: { name: "(part of a text)", ...where, params: [], result: { decl, kind: "text" }, body } }, at);
   }
 
   /** A text that is looked at more than once while one value is worked out: itself when that costs nothing, else a temporary holding it. */
@@ -5496,24 +5565,28 @@ export class Structured {
 
   /** The one character at a place, or nothing past either end: `s[i]`, `s.charAt(i)`, `s.at(i)`. */
   private characterAt(of: TextExpr, index: TS.Expression, fromEnd: boolean, at: TS.Node): TextExpr | null {
-    const given = this.num(index);
-    if (!given) return null;
-    const held = this.textTemp(of, at);
-    // A place below zero that is not counted from the end is past the start: nothing.
-    if (!fromEnd && given.kind === "const" && given.value < 0) return { kind: "text", text: "" };
-    const i = this.temp(given, at);
-    const slice = (start: NumExpr): TextExpr => this.mark<TextExpr>({ kind: "textSlice", of: held, start, end: this.mark<NumExpr>({ kind: "binary", op: "+", left: start, right: num(1), at: this.at(at), label: this.label(at) }, at), at: this.at(at), label: this.label(at) }, at);
-    if (i.kind === "const") return slice(i);
-    if (fromEnd) return slice(this.temp(this.placeInSigned(held, i, at), at));
-    return this.mark<TextExpr>({ kind: "textTernary", cond: { kind: "compare", op: "<", left: i, right: num(0), at: this.at(at), label: this.label(at) }, whenTrue: { kind: "text", text: "" }, whenFalse: slice(i), at: this.at(at), label: this.label(at) }, at);
+    return this.fromText(of, [index], at, (held) => {
+      const given = this.num(index);
+      if (!given) return null;
+      // A place below zero that is not counted from the end is past the start: nothing.
+      if (!fromEnd && given.kind === "const" && given.value < 0) return { kind: "text", text: "" };
+      const where = { at: this.at(at), label: this.label(at) };
+      const slice = (start: NumExpr, again = start, inside = (x: NumExpr) => x): TextExpr => this.mark<TextExpr>({ kind: "textSlice", of: held, start: inside(start), end: inside(this.mark<NumExpr>({ kind: "binary", op: "+", left: again, right: num(1), ...where }, at)), ...where }, at);
+      const [first, i] = this.twice(given, at);
+      if (i.kind === "const") return slice(i);
+      if (fromEnd) return slice(...this.twice(this.placeInSigned(held, first, i, at), at));
+      // (Worked out in the text's own order, the text before the place: both ends inside it.)
+      if (first !== i) return slice(first, i, (x) => this.mark<NumExpr>({ kind: "intrinsic", name: "max", args: [x, num(0)], ...where }, at));
+      return this.mark<TextExpr>({ kind: "textTernary", cond: { kind: "compare", op: "<", left: i, right: num(0), ...where }, whenTrue: { kind: "text", text: "" }, whenFalse: slice(i), ...where }, at);
+    });
   }
 
   /** `at(i)`'s place: counted from the end when below zero, and past the end (so: nothing) when that is still below zero. */
-  private placeInSigned(of: TextExpr, i: NumExpr, at: TS.Node): NumExpr {
+  private placeInSigned(of: TextExpr, first: NumExpr, i: NumExpr, at: TS.Node): NumExpr {
     const length = this.mark<NumExpr>({ kind: "textLength", of, at: this.at(at), label: this.label(at) }, at);
     const back = this.mark<NumExpr>({ kind: "binary", op: "+", left: length, right: i, at: this.at(at), label: this.label(at) }, at);
     const whenBelow = this.mark<NumExpr>({ kind: "ternary", cond: { kind: "compare", op: "<", left: back, right: num(0), at: this.at(at), label: this.label(at) }, whenTrue: length, whenFalse: back, at: this.at(at), label: this.label(at) }, at);
-    return this.mark<NumExpr>({ kind: "ternary", cond: { kind: "compare", op: "<", left: i, right: num(0), at: this.at(at), label: this.label(at) }, whenTrue: whenBelow, whenFalse: i, at: this.at(at), label: this.label(at) }, at);
+    return this.mark<NumExpr>({ kind: "ternary", cond: { kind: "compare", op: "<", left: first, right: num(0), at: this.at(at), label: this.label(at) }, whenTrue: whenBelow, whenFalse: i, at: this.at(at), label: this.label(at) }, at);
   }
 
   private static readonly TEXT_METHODS = "slice, substring, at, charAt, indexOf, lastIndexOf, includes, startsWith, endsWith, padStart, padEnd, repeat, concat, trim, trimStart, trimEnd, replace, replaceAll, toUpperCase, toLowerCase, split, codePointAt, toString and length";
@@ -5543,20 +5616,21 @@ export class Structured {
         const given = this.text(receiver);
         if (!given) return null;
         if (args.length === 0) return given;
-        const of = this.textTemp(given, e);
-        const fromEnd = method === "slice";
-        const a = this.num(args[0]);
-        const b = args[1] ? this.num(args[1]) : undefined;
-        if (!a || b === null) return null;
-        let start = this.placeIn(of, a, fromEnd, e);
-        let end = b ? this.placeIn(of, b, fromEnd, e) : undefined;
-        if (method === "substring" && end) {
-          // substring(5, 2) is substring(2, 5).
-          const s = this.temp(start, e), t = this.temp(end, e);
-          start = this.mark<NumExpr>({ kind: "intrinsic", name: "min", args: [s, t], at: this.at(e), label: this.label(e) }, e);
-          end = this.mark<NumExpr>({ kind: "intrinsic", name: "max", args: [s, t], at: this.at(e), label: this.label(e) }, e);
-        }
-        return this.mark<TextExpr>({ kind: "textSlice", of, start, ...(end ? { end } : {}), at: this.at(e), label: this.label(e) }, e);
+        return this.fromText(given, args, e, (of) => {
+          const fromEnd = method === "slice";
+          const a = this.num(args[0]);
+          const b = args[1] ? this.num(args[1]) : undefined;
+          if (!a || b === null) return null;
+          let start = this.placeIn(of, a, fromEnd, e);
+          let end = b ? this.placeIn(of, b, fromEnd, e) : undefined;
+          if (method === "substring" && end) {
+            // substring(5, 2) is substring(2, 5).
+            const [s1, s] = this.twice(start, e), [t1, t] = this.twice(end, e);
+            start = this.mark<NumExpr>({ kind: "intrinsic", name: "min", args: [s1, t1], at: this.at(e), label: this.label(e) }, e);
+            end = this.mark<NumExpr>({ kind: "intrinsic", name: "max", args: [s, t], at: this.at(e), label: this.label(e) }, e);
+          }
+          return this.mark<TextExpr>({ kind: "textSlice", of, start, ...(end ? { end } : {}), at: this.at(e), label: this.label(e) }, e);
+        });
       }
       case "padStart": case "padEnd": {
         if (!wants(1, 2, "the length and, optionally, what to fill with")) return null;
@@ -5901,16 +5975,20 @@ export class Structured {
       const left = this.unwrap(e.left);
       if (ts.isCallExpression(left) && ts.isPropertyAccessExpression(left.expression) && left.expression.name.text === "at" && left.arguments.length === 1 && this.isTextTyped(left.expression.expression)) {
         const given = this.text(left.expression.expression);
-        const index = this.num(left.arguments[0]);
-        if (!given || !index) return null;
-        const of = this.textTemp(given, e);
-        const i = this.temp(index, e, true);
-        const place = this.temp(this.mark<NumExpr>({ kind: "ternary", cond: { kind: "compare", op: "<", left: i, right: num(0), at: this.at(e), label: this.label(e) }, whenTrue: this.mark<NumExpr>({ kind: "binary", op: "+", left: this.mark<NumExpr>({ kind: "textLength", of, at: this.at(e), label: this.label(e) }, e), right: i, at: this.at(e), label: this.label(e) }, e), whenFalse: i, at: this.at(e), label: this.label(e) }, e), e, true);
-        const inside: BoolExpr = { kind: "and", items: [{ kind: "compare", op: ">=", left: place, right: num(0), at: this.at(e), label: this.label(e) }, { kind: "compare", op: "<", left: place, right: this.mark<NumExpr>({ kind: "textLength", of, at: this.at(e), label: this.label(e) }, e), at: this.at(e), label: this.label(e) }] };
-        const other = this.text(e.right);
-        if (!other) return null;
-        const one = this.mark<TextExpr>({ kind: "textSlice", of, start: place, end: this.mark<NumExpr>({ kind: "binary", op: "+", left: place, right: num(1), at: this.at(e), label: this.label(e) }, e), at: this.at(e), label: this.label(e) }, e);
-        return this.mark<TextExpr>({ kind: "textTernary", cond: inside, whenTrue: one, whenFalse: other, at: this.at(e), label: this.label(e) }, e);
+        if (!given) return null;
+        const where = { at: this.at(e), label: this.label(e) };
+        return this.fromText(given, [left.arguments[0]], e, (of) => {
+          const index = this.num(left.arguments[0]);
+          if (!index) return null;
+          const length = this.mark<NumExpr>({ kind: "textLength", of, ...where }, e);
+          const [i1, i] = this.twice(index, e);
+          const [first, place] = this.twice(this.mark<NumExpr>({ kind: "ternary", cond: { kind: "compare", op: "<", left: i1, right: num(0), ...where }, whenTrue: this.mark<NumExpr>({ kind: "binary", op: "+", left: length, right: i, ...where }, e), whenFalse: i, ...where }, e), e);
+          const inside: BoolExpr = { kind: "and", items: [{ kind: "compare", op: ">=", left: first, right: num(0), ...where }, { kind: "compare", op: "<", left: place, right: length, ...where }] };
+          const other = this.text(e.right);
+          if (!other) return null;
+          const one = this.mark<TextExpr>({ kind: "textSlice", of, start: place, end: this.mark<NumExpr>({ kind: "binary", op: "+", left: place, right: num(1), ...where }, e), ...where }, e);
+          return this.mark<TextExpr>({ kind: "textTernary", cond: inside, whenTrue: one, whenFalse: other, ...where }, e);
+        });
       }
       // `names.pop() ?? other`: the other text when the array was empty, as JavaScript's undefined would have it.
       const popped = ts.isCallExpression(left) && ts.isPropertyAccessExpression(left.expression) && left.expression.name.text === "pop" && left.arguments.length === 0 ? this.bindingOf(left.expression.expression) : undefined;
@@ -5926,10 +6004,10 @@ export class Structured {
     if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.BarBarToken) {
       // `s || "none"`: the other text when this one is empty.
       const given = this.text(e.left);
-      const other = this.text(e.right);
-      if (!given || !other) return null;
-      const of = this.textTemp(given, e);
-      return this.mark<TextExpr>({ kind: "textTernary", cond: { kind: "textCompare", op: "!=", left: of, right: { kind: "text", text: "" }, at: this.at(e), label: this.label(e) }, whenTrue: of, whenFalse: other, at: this.at(e), label: this.label(e) }, e);
+      return given && this.fromText(given, [], e, (of) => {
+        const other = this.text(e.right);
+        return other && this.mark<TextExpr>({ kind: "textTernary", cond: { kind: "textCompare", op: "!=", left: of, right: { kind: "text", text: "" }, at: this.at(e), label: this.label(e) }, whenTrue: of, whenFalse: other, at: this.at(e), label: this.label(e) }, e);
+      });
     }
     this.c.error(e, "Expected a text: one written out, a text variable, a template, or a method of one.");
     return null;
@@ -12288,6 +12366,9 @@ function arithOp(ts: typeof TS, kind: TS.SyntaxKind): ArithOp | null {
     default: return null;
   }
 }
+
+/** `x = v`, `x += v` and their kin. */
+const isAssignment = (ts: typeof TS, e: TS.BinaryExpression): boolean => e.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && e.operatorToken.kind <= ts.SyntaxKind.LastAssignment;
 
 function compoundOp(ts: typeof TS, kind: TS.SyntaxKind): ArithOp | null {
   switch (kind) {

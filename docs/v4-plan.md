@@ -4623,9 +4623,17 @@ is laid out once, its address set at the program's start.
   each search), one of several by tables of where each is and its lengths; `"0123456789abcdef".indexOf(ch)` reads a
   character's place from a table by its code (0.014 ms against 0.058 the long way, in the lifted game with Remastered's
   weights). `tests/text-search.test.ts` holds every pairing to JavaScript, the simulator and the built map.
-  Left open: a call that is handed or gives a text runs whether or not the side of a `?:` or `&&` it is on is taken
-  (`n > 20 && f("a").indexOf("a") >= 0` calls `f`), as `hoist` makes texts before the statement; the simulator and
-  JavaScript do not call it.
+  *In the script's order, since the same day:* what a text needs done first — a call that is handed or gives one, a
+  search at a place a call gives — was done before the whole statement, so before what stands to its left, and on a
+  side of a `?:`, `&&` or `||` that is not taken too. Now what stands to the left and may not wait is put in variables
+  first, and what a side needs is done inside that side (`list` and `sides`, `backend/texts.ts`). The front end's own
+  variables for a place in a text (`s[next()]`, `s.slice(i + 1)`) are worked out where they stand in a loop's test and
+  in a statement that does something besides (`staysPut`, `structured.ts`): `while (s[i + 1] !== "x")` read the
+  same character every turn.
+  Left open, the same in the simulator: what the front end still works out before the statement — the array of
+  `s.split(…)`, a text taken off an array (`names.pop()`), a field read by a text (`cost[pick()]`) — is worked out
+  before what stands to its left and on a side that is not taken, and `split` in a loop's test only once. It shows
+  when the text, the separator or the key is a call that counts, and always for `pop()` on a side.
 - **Made**: templates, `padStart` / `padEnd`, `repeat`, `slice` (of one byte a character: from the byte; else walked),
   `for … of` over its characters; the library's `trim`, case, `replace`, `parseInt`, `join`, `clock` and `thousands`,
   which stand on these.

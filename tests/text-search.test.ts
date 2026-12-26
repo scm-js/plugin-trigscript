@@ -117,3 +117,46 @@ describe("a search in a text", () => {
     expect((own.programs[0].functions ?? []).map((f) => f.id).filter((id) => /find|prefix|order|code/.test(id))).toEqual([]);
   });
 });
+
+describe("the order things are done in, about a text looked into", () => {
+  /** Calls that count (`p`), look into a text themselves, make one, or change the text looked into. */
+  const CALLS = `const D = "0123456789"; let s = "4271x"; s += none; let t = "ab"; t += none; let p = 0;
+    const L = ["a", "ab", "b한", "cab"]; const E = ["ab", "ab", "ab"];
+    function next(): number { p += 1; return p; }
+    function look(k: number): number { let u = "qab"; u += none; p += 1; return u.indexOf("b") - 2 + k; }
+    function tag(x: string): string { p += 1; return x + none; }
+    function has(x: string): boolean { p += 1; return x.length > 1; }
+    function grow(): number { t += "c"; return t.length; }
+    function add(a: number, b: number): number { return a * 100 + b; }`;
+  const says = (...values: string[]) => "print(`" + values.map((v) => `\${${v}}`).join(" ") + "`);";
+  const ordered = (name: string, body: string, lines: string[]) => it(name, () => { expect(same(`${CALLS}\n${body}`)).toEqual(lines); });
+
+  ordered("a place, and where a search starts, from a call that looks into a text itself",
+    says("s.charCodeAt(look(1))", "s.indexOf('1', look(2))", "D.indexOf('7', look(0))", "L[look(1)].indexOf('b', look(0))", "tag('xaba').indexOf(tag('a'), look(2))", "s.slice(look(1), look(3))", "s[look(2)]", "p"),
+    ["50 3 7 1 3 27 7 11"]);
+  ordered("what stands before a search is done before it",
+    says("next() * 100 + D.indexOf(s[p])", "add(next(), D.indexOf(s[p]))", "next() * 100 + D.indexOf(s[next()])", "p") + says("next()", "s.slice(next() - 4)", "s.charAt(next() - 5)", "p", "p + D.indexOf(tag('7')) + p"),
+    ["102 207 299 4", "5 71x 7 7 22"]);
+  ordered("a text a call changes, read before the call and after it",
+    says("t.indexOf('c')", "grow()", "t.indexOf('c')", "t.length * 10 + grow() + t.length") + says("t", "grow()", "t"),
+    ["-1 3 2 38", "abcc 5 abccc"]);
+  ordered("a search, or a call that gives a text, on a side that is not taken",
+    `if (n > 30 && D.indexOf(tag("4")) > 0) print("no"); if (n > 10 || has(tag("a"))) print(\`\${p}\`);`
+    + says("n > 30 ? D.indexOf(s[next()]) : 7", "p", "n > 10 ? D.indexOf(s[next()]) : D.indexOf(tag('1'))", "p", "n > 30 && has(s.slice(next()))", "n > 10 && has(s.slice(next()))", "p")
+    + says("(n > 30 ? tag('a') : 'none')", "(n > 30 ? s.slice(next()) : s.slice(1, 3))", "(n > 30 ? L[next()] : L[1]).indexOf('b')", "n > 30 ? s.replace('4', tag('9')) : 'no'", "p"),
+    ["0", "7 0 2 1 false true 3", "none 27 1 no 3"]);
+  ordered("a choice of more than two texts by a call, asked once and only where it is taken",
+    says("L[next()].indexOf('b')", "L[next()].length", "n > 30 ? L[next()].length : 0", "p", "next() * 10 + L[p].length"),
+    ["1 2 0 2 33"]);
+  ordered("a list whose texts are all the same still works out its place",
+    says("E[next()].indexOf('b')", "p", "E[next() - 1].length", "p", "E[next() - 2].includes('a')", "p"),
+    ["1 1 2 2 true 3"]);
+  ordered("in a loop's test, worked out again every turn",
+    `let i = 0; while (i < 9 && s[i + 1] !== "x") i++; let j = 0; while (D.includes(s[j + 1])) { j++; if (j > 9) break; }
+    while (D.indexOf(s[next()]) >= 0) { if (p > 9) break; } let k = 0; do k++; while (k < 9 && s.slice(k + 1, k + 2) !== "x"); print(\`\${i} \${j} \${p} \${k}\`);`,
+    ["3 3 4 3"]);
+
+  it("a known text sliced from a call's place is not taken for one sliced from the start", () => {
+    expect(same(`${CALLS} print(\`\${"abcdef".slice(look(2), 4)}|\${"abcdef".slice(next()).length} \${E[next() - 3 + one].slice(look(1), 2).length}\`);`)).toEqual(["cd|4 1"]);
+  });
+});
