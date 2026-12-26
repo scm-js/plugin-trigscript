@@ -5764,9 +5764,9 @@ are fixed above; the gate's part 2 is done.
   lifted game's 64 KB. *The hoister's narrowing:* `let b = false; if (b) { f(b || x) }` is `never` to TypeScript (the
   variable narrowed to false, then nothing), and the error says "must be known when the script is built": right, badly
   worded. *The lifted game's eudplib build* prints the same lines as ours, so `--eudplib` is kept only until step 17.
-  *Texts in records kept in an array that grows:* `probes/game-closures.ts` and `game-references.ts` are refused ("a
-  assign it does not lower": the length of the texts' address array, `(kept) addr`, `(objects) name.addr`) — a B9 shape
-  the texts pass does not make; through eudplib until taken. *The `game-*.ts` probes that fail in the lifted game on
+  *Texts in records kept in an array that grows:* `probes/game-closures.ts` and `game-references.ts` were refused ("a
+  assign it does not lower") — **fixed 2026-12-26**: a text given back read the length of an array of a fixed size, which
+  has none; both pass in the lifted game. *The `game-*.ts` probes that fail in the lifted game on
   the own build* (the table above) are to be gone through one by one at the start of step 17: most drove the players'
   input, and the unit-properties record was the fault (2026-10-24); what is left after it is to be seen. *A text made inside a function that calls itself:* `t = \`${t}${f(d - 2)}\`` in `f` reads `t` after the inner call
   in the simulator and in the map (the same in both), before it in JavaScript ("zzz000" against "zzz0000"); a template
@@ -7279,11 +7279,31 @@ unseen. The 12 ignored ones are `select()` writing the selection (`0x6284B8`), w
   how the command card looks and when it is drawn again, and whether the pace follows the table.
 - *Met while writing it, not fixed:* `centerLocation(l, x, y)` without a size cost 27 MB of payload in this program (73 KB
   against 6 KB in one of its own), and with a size next to nothing; each `select()` written out costs about 9 MB in this program
-  (call one function); a program of some 95,000 triggers fails in `emit.ts` with "Maximum call stack size exceeded"
-  (`splice(0, n, ...left)`); two `Unit | null` variables in one `&&` are refused ("Expected a unit of the game"), and
-  so is a text field of a table row picked by a variable (`ROWS[i].name`); `deaths(p, type)` with a type picked in the
-  game can be written and not read ("What to read must be known when the script is built"); a unit kept in a variable
-  of an async function run in `Promise.race` is refused by the own build.
+  (call one function); a text field of a table row picked by a variable is refused (`ROWS[i].name`); `deaths(p, type)` with a
+  type picked in the game can be written and not read ("What to read must be known when the script is built"). The others
+  met there are fixed (the next section).
+
+### Older faults found on the way (2026-12-26)
+
+Found by the reviews of that day's four fixes, in code that was there before; `tests/one-side.test.ts` holds them.
+
+- **A function written in a program that prints did nothing** when called with values known when the script is built
+  (`const say = (s: string) => { print(s); }; say("xyz")`), with no error, in the simulator and the map alike: it was run
+  at build time and its `print()`, which gives back nothing, was not seen as an action let go (`actsInGame`). A function
+  at the top of a file was right (`usesGame`).
+- **`c ? a : b` between texts did both sides' calls** in the map, and so did `&&` and `||` where the second part makes a
+  text or takes one, and a `?:` between numbers whose side takes one: the texts pass made every text a statement needs
+  before it (`hoist`). What a side needs is made under its test now. The simulator was right.
+- **`NAMES[i]` past the end read the list's first text** in the map: a cell past the end is 0, the pool's first text.
+  The empty text is in the pool (and first in it) when the index is not known to be inside.
+- **Refused, now taken:** `if (a && b)` of two units; `if (i % 2)`, a number worked out as a condition; a unit variable in
+  a task of `Promise.race` or `Promise.all`; `start()` of a function that waits, inside an `on.*` handler; a class's text
+  field that starts known and is given a made text by the program; a text kept by a closure in a program that sleeps in
+  a loop (above).
+- **The simulator** kept a unit's most hit points and shields as they were when `stats(t).maxHp` was written.
+- **A very large program** could overflow the compiler's stack where empty triggers are dropped (every trigger spread
+  into one call's arguments); they are put back one at a time.
+- *Open:* a script the own build refuses is only a warning in Problems, and its `test()`s, run in the simulator, still pass.
 
 ## Work outside this repository
 

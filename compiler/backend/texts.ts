@@ -233,12 +233,19 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
     for (const v of Object.values(o)) if (v && typeof v === "object") collect(v);
   };
   collect([program.body, program.functions ?? []]);
+  /** What a list of texts can read at an index: its texts, and the empty one unless the index is known to be inside it. */
+  const listTexts = (a: ArrayDecl, index: NumExpr): string[] => {
+    const at = index.kind === "const" ? [index.value, index.value] : (index as { range?: [number, number] }).range;
+    const inside = !!at && at[0] >= 0 && at[1] < (a.values?.length ?? 0);
+    if (!inside) pool.id("");
+    return [...new Set(inside ? a.texts! : [...a.texts!, ""])];
+  };
   const possible = (t: TextExpr): string[] | null => {
     switch (t.kind) {
       case "text": return [t.text];
       case "textVar": return idVars.has(t.id) ? [...idVars.get(t.id)!] : null;
       case "textTernary": { const a = possible(t.whenTrue), b = possible(t.whenFalse); return a && b ? [...a, ...b] : null; }
-      case "textOf": { const a = arrayById.get(t.array); return a?.texts ? [...a.texts] : null; }
+      case "textOf": { const a = arrayById.get(t.array); return a?.texts ? listTexts(a, t.index) : null; }
       default: return null;
     }
   };
@@ -279,7 +286,8 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
           arrays.push(decl);
           arrayById.set(id, decl);
         }
-        return { expr: { kind: "element", array: id, index: num(t.index), at: t.at }, texts: [...new Set(a.texts)] };
+        // (Past its end a list reads 0, and the pool's texts are in order: with the empty text among them, it is that one.)
+        return { expr: { kind: "element", array: id, index: num(t.index), at: t.at }, texts: listTexts(a, t.index) };
       }
       case "textSlice": {
         const of = choice(t.of);
@@ -1181,6 +1189,10 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
     }
   };
 
+  /** A condition as a number, 1 or 0. */
+  const one = (cond: BoolExpr): NumExpr => ({ kind: "ternary", cond: bool(cond), whenTrue: k(1), whenFalse: k(0), at: here, label: "" });
+  /** A condition asked once, its answer kept: a test of that. */
+  const answerOf = (cond: BoolExpr, pre: Stmt[]): BoolExpr => { const c = fresh("cond"); pre.push(dec(c, one(cond))); return cmp("!=", V(c), k(0)); };
   /**
    * A statement's texts that are only made to be looked at — a call's result, a text compared or measured — made first,
    * each into a block of its own, and looked at there.
@@ -1217,6 +1229,33 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
       if (!r) return o;
       pre.push(...r.pre);
       return { kind: "var", id: c.result.decl.id };
+    }
+    // (Of a choice, only the side taken is worked out, and of `a && b` and `a || b` the second only when it is asked:
+    // what a side needs made first — a function it calls, too — is made under the test, the test's answer kept.)
+    if (o.kind === "textTernary" || o.kind === "ternary") {
+      const t = o as { cond: BoolExpr; whenTrue: unknown; whenFalse: unknown };
+      const cond = hoist(t.cond, pre) as BoolExpr, a: Stmt[] = [], b: Stmt[] = [];
+      const whenTrue = hoist(t.whenTrue, a), whenFalse = hoist(t.whenFalse, b);
+      if (!a.length && !b.length) return { ...o, cond, whenTrue, whenFalse };
+      const asked = answerOf(cond, pre);
+      pre.push(when(asked, a, b));
+      return { ...o, cond: asked, whenTrue, whenFalse };
+    }
+    if ((o.kind === "and" || o.kind === "or") && Array.isArray((o as { items?: unknown }).items)) {
+      const items = (o as { items: BoolExpr[] }).items;
+      let left: BoolExpr[] = [];
+      for (const item of items) {
+        const needs: Stmt[] = [];
+        const next = hoist(item, left.length ? needs : pre) as BoolExpr;
+        if (needs.length) {
+          const so = fresh("so"), first: BoolExpr = left.length === 1 ? left[0] : ({ ...o, items: left } as BoolExpr);
+          pre.push(dec(so, one(first)));
+          const asked = cmp("!=", V(so), k(0));
+          pre.push(when(o.kind === "and" ? asked : cmp("==", V(so), k(0)), [...needs, set(so, one(next))]));
+          left = [asked];
+        } else left.push(next);
+      }
+      return left.length === 1 ? left[0] : { ...o, items: left };
     }
     // (Statement lists — a call's body among them — are not looked into: their statements are rewritten as theirs.)
     const out: Record<string, unknown> = {};
@@ -1255,6 +1294,8 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
     const t = { ...s, ...Object.fromEntries(Object.entries(s).filter(([key]) => key !== "then" && key !== "else" && key !== "body").map(([key, v]) => [key, v && typeof v === "object" ? hoist(v, pre) : v])) } as Stmt;
     return [...pre, ...stmt(t)];
   });
+  /** How many cells an array of made texts has: fixed, or its length as it is. */
+  const lengthOf = (a: { addr: string; length?: number }): NumExpr => (a.length !== undefined ? k(a.length) : ({ kind: "length", array: a.addr, at: here } as NumExpr));
   const stmt = (s: Stmt): Stmt[] => {
     if ("at" in s && s.at) here = s.at;
     switch (s.kind) {
@@ -1309,7 +1350,7 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
           const reads = readsArray(s.value, a.addr);
           const made = reads ? [...blockOf(SCRATCH), ...w.pre, ...begin(V(SCRATCH.e)), ...w.body, ...finish(SCRATCH)] : w.pre;
           const fill = reads ? copyBlock(SCRATCH, into) : [...begin(V(into.e)), ...w.body, ...finish(into)];
-          return [dec(at, num(s.index)), ...made, when(cmp("<", V(at), a.length !== undefined ? k(a.length) : ({ kind: "length", array: a.addr, at: here } as NumExpr), true), [
+          return [dec(at, num(s.index)), ...made, when(cmp("<", V(at), lengthOf(a), true), [
             dec(into.e, element(a.addr, V(at))), dec(into.n, k(0)), dec(into.c, k(0)),
             when(cmp("==", V(into.e), k(0)), [...takeBlock(into.e), store(a.addr, V(at), V(into.e))]),
             when(cmp("!=", V(into.e), k(0)), fill),
@@ -1329,7 +1370,7 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
         const a = [...textArrays.values()].find((x) => x.block === s.block);
         if (a?.grows) {
           const at = fresh("at"), e = fresh("e");
-          return [dec(at, num(s.index)), when(cmp("<", V(at), { kind: "length", array: a.addr, at: here } as NumExpr, true), [
+          return [dec(at, num(s.index)), when(cmp("<", V(at), lengthOf(a), true), [
             dec(e, element(a.addr, V(at))),
             when(cmp("!=", V(e), k(0)), [...giveBack(e), store(a.addr, V(at), k(0))]),
             store(a.block, V(at), k(0)), store(a.chars, V(at), k(0)),

@@ -1806,6 +1806,11 @@ export class ProgramSimulation {
     if (text !== undefined) { this.tables.set(this.cellKey(c), text); return; }
     const raw = scaled ? value : value * (c.scale ?? 1);
     this.tables.set(this.cellKey(c), Math.min(raw, cellMax(c.width)));
+    // The game asks the type's table for a unit's most, so the units on the map have the new one at once.
+    if (c.name === "unit.maxHp" || c.name === "unit.maxShields") {
+      const most = this.tableRead(c);
+      for (const u of this.game.units) if (u.alive && u.type === c.index) { if (c.name === "unit.maxHp") u.maxHp = Math.max(1, most); else u.maxShields = most; }
+    }
   }
 
   /** What a program did to a unit, for the log: the game's nearest action, with the unit in words. */

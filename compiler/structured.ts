@@ -387,6 +387,8 @@ export class Structured {
   private readonly ts: typeof TS;
   /** The body being walked: the program's, or the game function being inlined. */
   private body: Body;
+  /** The program's own body, whatever is being walked: a class's or a function's is `body` meanwhile. */
+  private readonly main: Body;
   private inlineDepth = 0;
   /** An async function with no await in it (nor a for await): its name or the node to say so at; undefined for any other. */
   private neverAwaits(decl: TS.Node): TS.Node | undefined {
@@ -553,6 +555,7 @@ export class Structured {
     this.c = { ...c, checker };
     this.ts = c.ts;
     this.body = c.body;
+    this.main = c.body;
     this.boxed = c.boxed ?? new Set();
     this.refs = c.refs ?? new Set();
   }
@@ -5146,7 +5149,7 @@ export class Structured {
       const handed = this.handedToCall(at);
       // A field of a class is written in the class's own methods too, wherever the class is declared.
       const cls = prop?.valueDeclaration?.parent;
-      const keptAs = prop && !handed ? this.textKept(init, (left) => ts.isPropertyAccessExpression(left) && this.c.checker.getSymbolAtLocation(left.name) === prop, cls && ts.isClassDeclaration(cls) ? cls : undefined) : "made";
+      const keptAs = prop && !handed ? this.textKept(init, (left) => ts.isPropertyAccessExpression(left) && this.isMember(left.name, prop), cls && ts.isClassDeclaration(cls) ? cls : undefined) : "made";
       if (init) return { kind: "var", v: this.declareText(full, init, keptAs, this.sourceOf(nameNode), at) };
       const v = this.newVar(full, "text", this.sourceOf(nameNode), { text: keptAs });
       this.emit({ kind: "declare", decl: v, init: { kind: "text", text: "" }, at: this.at(at), label: this.label(at) }, at);
@@ -5452,7 +5455,19 @@ export class Structured {
     };
     walk(this.body.plan.body);
     if (also && !made) walk(also);
+    // A field of a class made while the class's own body is walked: what the program gives it counts as well.
+    if (!made && this.body !== this.main) {
+      const was = this.body;
+      this.body = this.main;
+      try { walk(this.main.plan.body); } finally { this.body = was; }
+    }
     return made ? "made" : "id";
+  }
+
+  /** Whether a name after a dot is the member `prop`: the checker may have a symbol of its own for it at each use, with the one declaration. */
+  private isMember(name: TS.Node, prop: TS.Symbol): boolean {
+    const found = this.c.checker.getSymbolAtLocation(name);
+    return found === prop || (!!found?.valueDeclaration && found.valueDeclaration === prop.valueDeclaration);
   }
 
   /** A text variable with its first value. */
@@ -6440,6 +6455,13 @@ export class Structured {
    * variables and arrays are the task's: a cell for each of its slots, so tasks of the same start keep theirs apart.
    */
   private startTask(expr: TS.Expression, node: TS.Node, max: number, handle?: VarDecl) {
+    // A task started from a function that runs within the frame (a listener's, a forEach's) waits in its own time.
+    const within = this.inCallback;
+    this.inCallback = 0;
+    try { this.startTaskOf(expr, node, max, handle); } finally { this.inCallback = within; }
+  }
+
+  private startTaskOf(expr: TS.Expression, node: TS.Node, max: number, handle?: VarDecl) {
     const { ts } = this;
     const e = this.unwrap(expr);
     const task = ++this.taskCount;
@@ -9124,7 +9146,7 @@ export class Structured {
     const type = this.c.checker.getTypeAtLocation(p.name);
     if (typeof from.value === "string" && this.isTextType(type)) {
       const [, prop] = this.c.checker.getSymbolsOfParameterPropertyDeclaration(p, (p.name as TS.Identifier).text);
-      const keptAs = hasTextMark(from.value) || !prop ? "made" : this.textKept(undefined, (left) => this.ts.isPropertyAccessExpression(left) && this.c.checker.getSymbolAtLocation(left.name) === prop);
+      const keptAs = hasTextMark(from.value) || !prop ? "made" : this.textKept(undefined, (left) => this.ts.isPropertyAccessExpression(left) && this.isMember(left.name, prop));
       const v = this.newVar(full, "text", this.sourceOf(p.name), { text: keptAs });
       this.emit({ kind: "declare", decl: v, init: this.literalText(from.value, p), at: this.at(p), label: this.label(p) }, p);
       return { kind: "var", v };
@@ -11715,6 +11737,7 @@ export class Structured {
       return this.mark<UnitExpr>({ kind: "call", call }, e);
     }
     if (ts.isConditionalExpression(e)) { this.c.error(e, "Choose the unit with an if: let u = a; if (…) u = b;"); return null; }
+    if (ts.isBinaryExpression(e) && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(e.operatorToken.kind)) { this.c.error(e, "Choose the unit with an if: let u = a; if (!u) u = b;. (Two units tested together are a condition: if (a && b).)"); return null; }
     this.c.error(e, "Expected a unit of the game.");
     return null;
   }
@@ -11963,7 +11986,9 @@ export class Structured {
     const { ts } = this;
     const e = this.unwrap(expr);
     if (depth > 64) { this.c.error(e, "The condition nests too deeply."); return FALSE; }
-    if (this.isUnitTyped(e)) {
+    // (`a && b` of two units has a unit's type too, and is a test of each.)
+    const both = ts.isBinaryExpression(e) && (e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken || e.operatorToken.kind === ts.SyntaxKind.BarBarToken);
+    if (!both && this.isUnitTyped(e)) {
       // `if (target)`: there is a unit, and it is still on the map.
       const unit = this.unitExpr(e);
       return unit ? this.mark<BoolExpr>({ kind: "unitAlive", unit, at: this.at(e), label: this.label(e) }, e) : FALSE;
@@ -12027,6 +12052,11 @@ export class Structured {
       if (op === ts.SyntaxKind.BarBarToken) return this.mark<BoolExpr>({ kind: "or", items: [this.boolInner(e.left, depth + 1), this.boolInner(e.right, depth + 1)] }, e);
       const cmp = compareOp(ts, op);
       if (cmp) return this.comparison(e, cmp, depth);
+      // `if (i % 2)`: a number worked out, true when it is not 0.
+      if (this.kindOf(this.c.checker.getTypeAtLocation(e)) === "number" && op < ts.SyntaxKind.FirstAssignment) {
+        const value = this.num(e);
+        return value ? this.mark<BoolExpr>({ kind: "test", expr: value, at: this.at(e), label: this.label(e) }, e) : FALSE;
+      }
       this.c.error(e, "Expected a condition.");
       return FALSE;
     }

@@ -4485,7 +4485,9 @@ class Emitter {
     if (on.size) {
       const past = (l: string): string => { while (on.has(l)) l = on.get(l)!; return l; };
       const left = triggers.filter((t) => !on.has(t.label));
-      triggers.splice(0, triggers.length, ...left);
+      // (One at a time: a call takes only so many arguments, and a program can have more triggers than that.)
+      triggers.length = 0;
+      for (const t of left) triggers.push(t);
       for (const t of triggers) {
         if (typeof t.next === "string") t.next = past(t.next);
         for (const a of t.acts) if (typeof a.value === "object" && "label" in a.value) a.value = { label: past(a.value.label) };
