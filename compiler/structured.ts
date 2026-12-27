@@ -60,7 +60,7 @@ import type * as TS from "typescript";
 import { ActionFlag, ActionType, ConditionFlag, PlayerGroup } from "../vendor/triggers";
 import type { ActionRecord } from "../vendor/triggers";
 import type { HoistedThunks, ProgramPlan } from "./hoist";
-import { actsInGame, clockCall, declarationOf, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, ON_EVENTS, scriptArrow } from "./hoist";
+import { actsInGame, clockCall, declarationOf, functionActs, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, ON_EVENTS, scriptArrow } from "./hoist";
 import { CAST_ORDERS, ORDER_NAMES } from "./orders";
 import { TECH_NAMES } from "../vendor/gameNames";
 import { DEAF_KEYS, KEY_NAMES, keyName, parseChatPattern, type ChatPattern, type InputSource } from "./input";
@@ -99,8 +99,11 @@ export interface Body {
   name?: string;
 }
 
-/** The body being walked and what its expressions were bound to so far: what `enterBody` puts aside for `leaveBody`. */
-interface Walked { body: Body; pinned: Map<TS.Node, Binding>; madeHere: Map<TS.Node, Binding | null> }
+/** A label around the statement being walked, the loop it is of, and the jumps to it from a loop or a switch inside. */
+interface LabelFrame { name: string; loop: TS.IterationStatement; jumps: (TS.BreakStatement | TS.ContinueStatement)[]; brk?: VarDecl; cont?: VarDecl }
+
+/** The body being walked, the labels around it and what its expressions were bound to so far: what `enterBody` puts aside for `leaveBody`. */
+interface Walked { body: Body; pinned: Map<TS.Node, Binding>; madeHere: Map<TS.Node, Binding | null>; labels: LabelFrame[] }
 
 export function newBody(plan: ProgramPlan, sf: TS.SourceFile, values: HoistedThunks, name?: string): Body {
   return { plan, sf, values, memo: new Map(), constMemo: new Map(), ...(name ? { name } : {}) };
@@ -287,8 +290,11 @@ type Texts = Extract<Binding, { kind: "texts" }>;
 const TEXT_FIELD = "(text)";
 /** The slots a Map or a Set over any number starts with: a power of two, as every size of it is. */
 const HASH_START = 8;
-/** What a row is given: a value a column, and what fills the arrays it holds once the row is there. */
-interface RowValues { cells: Map<string, NumExpr | BoolExpr>; fill: ((of: Records, index: NumExpr) => boolean)[] }
+/**
+ * What a row is given: a value a column, and what fills the arrays and texts it holds once the row is there. `ahead`: what
+ * of those is kept in a row itself, copied — for a row that takes another's place, or moves others (`rs[i] = { ...rs[i], id: 9 }`).
+ */
+interface RowValues { cells: Map<string, NumExpr | BoolExpr>; fill: ((of: Records, index: NumExpr) => boolean)[]; ahead?: (() => void)[] }
 /** Where a field's value comes from: the script has it, it is written there, or it is something of the program's. */
 type FieldSource = { value: unknown } | { expr: TS.Expression } | { binding: Binding };
 /** A record — and, with `cls`, an instance of a class of the program. */
@@ -309,6 +315,14 @@ const FALSE: BoolExpr = { kind: "const", value: false };
 const num = (value: number): NumExpr => ({ kind: "const", value });
 const varRef = (v: VarDecl): NumExpr => ({ kind: "var", id: v.id });
 const boolRef = (v: VarDecl): BoolExpr => ({ kind: "var", id: v.id });
+
+/** Whether a value may read an array's cells (a text's too) or its length, itself or in a call: what a store or a push before it would change. */
+function readsCells(v: unknown): boolean {
+  if (!v || typeof v !== "object") return false;
+  if (Array.isArray(v)) return v.some(readsCells);
+  const o = v as Record<string, unknown>;
+  return o.kind === "call" || o.kind === "textAt" || typeof o.array === "string" || Object.values(o).some(readsCells);
+}
 const unitRef = (v: VarDecl): UnitExpr => ({ kind: "unitVar", id: v.id });
 /** A variable as the value it holds, whatever that is. */
 const refOf = (v: VarDecl): NumExpr | BoolExpr | UnitExpr | TextExpr => (v.kind === "number" ? varRef(v) : v.kind === "unit" ? unitRef(v) : v.kind === "text" ? { kind: "textVar", id: v.id } : boolRef(v));
@@ -892,7 +906,7 @@ export class Structured {
     if (ts.isElementAccessExpression(e)) {
       const obj = sub(e.expression);
       const key = sub(e.argumentExpression);
-      if (!obj || !key || obj.value === null || obj.value === undefined) return undefined;
+      if (!obj || !key || obj.value === null || obj.value === undefined || inGame(key.value)) return undefined;
       if (typeof obj.value === "string" && hasTextMark(obj.value)) return undefined;
       return { value: readField(obj.value, String(key.value)) };
     }
@@ -904,7 +918,7 @@ export class Structured {
       if (this.keepsState(e)) return undefined;
       // One that makes an action and lets it go (`function pay(p, n) { setResources(…); }`) gives back undefined here, and
       // the action would go nowhere: its body is walked as the program's.
-      if (this.actsInGame(e)) return undefined;
+      if (this.actsInGame(e) || e.arguments.some((a) => functionActs(ts, this.c.checker, a))) return undefined;
       const self = ts.isPropertyAccessExpression(e.expression) ? sub(e.expression.expression)?.value : undefined;
       const args: unknown[] = [];
       for (const a of e.arguments) {
@@ -1179,7 +1193,7 @@ export class Structured {
     if (ts.isBreakStatement(s) || ts.isContinueStatement(s)) {
       const kind = ts.isBreakStatement(s) ? "break" : "continue";
       if (s.label) {
-        let frame: (typeof this.labels)[number] | undefined;
+        let frame: LabelFrame | undefined;
         for (const f of this.labels) if (f.name === s.label.text) frame = f;
         if (!frame) { this.c.error(s, `${kind} ${s.label.text} names a loop this one is not inside.`); return; }
         // A jump to the loop it is directly in is a plain one; from deeper, a flag of the label's, and out a level at a time.
@@ -1219,7 +1233,7 @@ export class Structured {
    * leaves, the flag is tested and broken out of again, until the labelled loop's own body, where it breaks or continues
    * that loop and the flag is cleared. `brk` and `cont` are made only when such a jump is there.
    */
-  private labels: { name: string; loop: TS.IterationStatement; jumps: (TS.BreakStatement | TS.ContinueStatement)[]; brk?: VarDecl; cont?: VarDecl }[] = [];
+  private labels: LabelFrame[] = [];
 
   /** The loop or switch a statement is in (`loops` false: the loop), within its function; a label is passed through. */
   private enclosing(n: TS.Node, loops = false): TS.Node | undefined {
@@ -1260,7 +1274,7 @@ export class Structured {
     };
     scan(s.statement);
     const at = this.at(s), label = this.label(s);
-    const frame: (typeof this.labels)[number] = { name: s.label.text, loop, jumps };
+    const frame: LabelFrame = { name: s.label.text, loop, jumps };
     if (jumps.some((j) => ts.isBreakStatement(j))) { frame.brk = this.newVar(`(break ${frame.name})`, "boolean", at); this.emit({ kind: "declare", decl: frame.brk, init: FALSE, at, label }, s); }
     if (jumps.some((j) => ts.isContinueStatement(j))) { frame.cont = this.newVar(`(continue ${frame.name})`, "boolean", at); this.emit({ kind: "declare", decl: frame.cont, init: FALSE, at, label }, s); }
     this.labels.push(frame);
@@ -2314,16 +2328,17 @@ export class Structured {
    * the class's. A number, a boolean, a unit, an array of those (which a row keeps as one that grows), a record or an
    * instance of the same.
    */
-  private shapeOf(element: TS.Type, why?: string[], depth = 0): RowShape | null {
+  private shapeOf(element: TS.Type, why?: string[], within: readonly TS.Type[] = []): RowShape | null {
     const { ts } = this;
     const checker = this.c.checker;
     const fields: RowShape = new Map();
     const no = (what: string) => { why?.push(what); return null; };
-    if (depth > 4) return no("it holds itself, and a row has every one of its cells when the script is built");
+    if (within.includes(element)) return no("it holds itself, and a row has every one of its cells when the script is built");
+    if (within.length > 8) return no("it is nested more than nine deep, one record inside another");
     // A union of records (B9): every member's fields, one column each; a field of one kind only is empty in the others' rows.
     if (element.isUnion() && element.types.every((t) => (t.flags & ts.TypeFlags.Object) !== 0)) {
       for (const t of element.types) {
-        const one = this.shapeOf(t, why, depth);
+        const one = this.shapeOf(t, why, within);
         if (!one) return null;
         for (const [k, f] of one) {
           const had = fields.get(k);
@@ -2364,7 +2379,7 @@ export class Structured {
         const of = this.classOfType(element);
         if ((of ? this.sharedField(of, key) : this.sharedInRecords(key)) && this.typeChanges(t, cls, true) && this.needRef([cls])) return no(`${key} is ${checker.typeToString(t)}, whose classes are kept by reference`);
       }
-      const inner = this.shapeOf(t, why, depth + 1);
+      const inner = this.shapeOf(t, why, [...within, element]);
       if (!inner) return null;
       const typeArgs = cls && this.typeArgsOf(cls, t);
       fields.set(key, { kind: "record", shape: inner, ...(cls ? { cls } : {}), ...(typeArgs ? { typeArgs } : {}) });
@@ -2585,8 +2600,9 @@ export class Structured {
           if (f.kind === "boolean") { if (typeof src.value !== "boolean") { this.c.error(where, `${name}: ${field} is true or false, got ${describe(src.value)}.`); return false; } v = { kind: "const", value: src.value }; }
           else v = this.constOf({ value: src.value }, where);
         } else if ("expr" in src) v = f.kind === "number" ? this.num(src.expr) : this.boolValue(src.expr);
-        else v = src.binding.kind === "record" ? null : (this.valueOf(src.binding, f.kind, where) as NumExpr | BoolExpr | null);
-        if (!v) return false;
+        // (An instance kept by reference — `new Boss(this)` — is its row.)
+        else v = src.binding.kind === "record" ? (f.kind === "number" && src.binding.ref ? (src.binding.ref.place as NumExpr) : null) : (this.valueOf(src.binding, f.kind, where) as NumExpr | BoolExpr | null);
+        if (!v) { if ("binding" in src && src.binding.kind === "record") this.c.error(where, `${name}: ${field} takes an instance that is kept by reference, and this one is kept in variables of its own.`); return false; }
         out.cells.set(key, v);
         return true;
       }
@@ -2612,10 +2628,32 @@ export class Structured {
       }
       case "text": {
         for (const part of TEXT_PARTS) out.cells.set(`${key} ${part}`, num(0));
+        // One that reads cells (`n${rs.length}`), or beside something that does: made before the row is there, or its old fields are gone.
+        let held: VarDecl | undefined, early: TextExpr | null = null;
+        if ("expr" in src) {
+          early = this.text(src.expr);
+          if (!early) return false;
+          if (readsCells(early) || ((ts.isObjectLiteralExpression(at) || ts.isNewExpression(at)) && this.does(at))) {
+            held = this.newVar(`(${field})`, "text", this.at(where), { temp: true, text: "made" });
+            this.emit({ kind: "declare", decl: held, init: early, at: this.at(where), label: this.label(where) }, where);
+          }
+        }
+        if ("binding" in src && src.binding.kind === "textAt") {
+          const from = src.binding;
+          (out.ahead ??= []).push(() => {
+            held = this.newVar(`(${field})`, "text", this.at(where), { temp: true, text: "made" });
+            this.emit({ kind: "declare", decl: held, init: this.textAtCells(from, where), at: this.at(where), label: this.label(where) }, where);
+          });
+        }
         out.fill.push((of, index) => {
           let value: TextExpr | null;
+          if (held) {
+            this.storeTextAt(this.textCells(of, key, index), { kind: "textVar", id: held.id }, where);
+            this.emit({ kind: "assignText", target: held.id, value: { kind: "text", text: "" }, at: this.at(where), label: this.label(where) }, where);
+            return true;
+          }
           if ("value" in src) { if (typeof src.value !== "string") { this.c.error(where, `${name}: ${field} is a text, got ${describe(src.value)}.`); return false; } value = this.literalText(src.value, where); }
-          else if ("expr" in src) value = this.text(src.expr);
+          else if ("expr" in src) value = early;
           else if (src.binding.kind === "value" && typeof src.binding.value === "string") value = this.literalText(src.binding.value, where);
           else value = src.binding.kind === "var" && src.binding.v.kind === "text" ? { kind: "textVar", id: src.binding.v.id } : src.binding.kind === "textAt" ? this.textAtCells(src.binding, where) : null;
           if (!value) { if (!("expr" in src)) this.c.error(where, `${name}: ${field} is a text.`); return false; }
@@ -2626,8 +2664,26 @@ export class Structured {
       }
       case "list": {
         zero(key);
+        const early = "expr" in src ? this.writtenOut(src.expr, f) : undefined;
+        if (early === null) return false;
+        const source = (): ArrayDecl | undefined => {
+          if ("value" in src) return undefined;
+          const b = "expr" in src ? this.listOf(src.expr) : src.binding.kind === "inner" ? { kind: "array" as const, a: this.innerOf(src.binding.lists, src.binding.index, where) } : src.binding.kind === "row" ? { kind: "array" as const, a: this.windowOf(src.binding, where) } : src.binding;
+          return b?.kind === "array" && b.a.kind === f.of ? b.a : undefined;
+        };
+        let kept: ArrayDecl | undefined, copied = false;
+        if (!early && !("value" in src) && !("expr" in src && this.evaluate(src.expr))) (out.ahead ??= []).push(() => {
+          if ("expr" in src) { const e = this.unwrap(src.expr); if (ts.isArrayLiteralExpression(e) && e.elements.length === 0) return; }
+          kept = source();
+          if (kept?.through) { kept = this.copyAside(kept, field, where); copied = true; }
+        });
         out.fill.push((of, index) => {
           const into = () => this.innerOf(this.listsAt(of, key, f), index, where);
+          if (kept) {
+            this.copyCells(into(), kept, where);
+            if (copied) this.emit({ kind: "declareArray", array: kept.id, init: [], at: this.at(where), label: this.label(where) }, where);
+            return true;
+          }
           if ("value" in src) {
             if (!Array.isArray(src.value)) { this.c.error(where, `${name}: ${field} is an array, got ${describe(src.value)}.`); return false; }
             if (src.value.length === 0) return true;
@@ -2639,20 +2695,29 @@ export class Structured {
             }
             return true;
           }
+          if (early) { const inner = into(); for (const v of early) this.emit({ kind: "push", array: inner.id, value: v, at: this.at(where), label: this.label(where) }, where); return true; }
           if ("expr" in src) { const e = this.unwrap(src.expr); return ts.isArrayLiteralExpression(e) && e.elements.length === 0 ? true : this.fillInner(into(), f.of, src.expr); }
-          const b = src.binding.kind === "inner" ? { kind: "array" as const, a: this.innerOf(src.binding.lists, src.binding.index, where) } : src.binding.kind === "row" ? { kind: "array" as const, a: this.windowOf(src.binding, where) } : src.binding;
-          if (b.kind !== "array" || b.a.kind !== f.of) { this.c.error(where, `${name}: ${field} is an array of ${f.of}s.`); return false; }
-          this.copyCells(into(), b.a, where);
+          const from = source();
+          if (!from) { this.c.error(where, `${name}: ${field} is an array of ${f.of}s.`); return false; }
+          this.copyCells(into(), from, where);
           return true;
         });
         return true;
       }
       case "squad": {
         for (const part of UNIT_PARTS) zero(`${key} ${part}`);
+        let kept: Record<(typeof UNIT_PARTS)[number], ArrayDecl> | undefined;
+        if ("binding" in src || ("expr" in src && !ts.isArrayLiteralExpression(this.unwrap(src.expr)))) (out.ahead ??= []).push(() => {
+          const b = "expr" in src ? this.listOf(this.unwrap(src.expr)) : "binding" in src ? this.unitsOf(src.binding, where) : undefined;
+          if (b?.kind !== "units") return;
+          const aside = (a: ArrayDecl) => (a.through ? this.copyAside(a, field, where) : a);
+          kept = { ptr: aside(b.ptr), epd: aside(b.epd), uid: aside(b.uid) };
+        });
         out.fill.push((of, index) => {
           const i = this.temp(index, where, true);
           const inners = () => UNIT_PARTS.map((part) => [this.innerOf(this.listsAt(of, `${key} ${part}`, { of: "number", width: { unsigned: true } }), i, where), part] as const);
           if ("value" in src) { if (Array.isArray(src.value) && src.value.length === 0) return true; this.c.error(where, `${name}: ${field} is an array of units, which starts empty or with units of the game.`); return false; }
+          if (kept) { for (const [a, part] of inners()) this.copyCells(a, kept[part], where); return true; }
           const e = "expr" in src ? this.unwrap(src.expr) : undefined;
           if (e && ts.isArrayLiteralExpression(e)) {
             if (e.elements.length === 0) return true;
@@ -2843,12 +2908,15 @@ export class Structured {
   private rowValues(name: string, literal: TS.ObjectLiteralExpression, shape: RowShape): RowValues | null {
     const from = this.literalSource(literal);
     if (!from) return null;
-    const out: RowValues = { cells: new Map(), fill: [] };
+    const out: RowValues = { cells: new Map(), fill: [] }, acts = shape.size > 1 && this.does(literal);
     for (const [field, f] of shape) {
       // An optional field left out (B9) is undefined; a field of another kind of a union of records, empty.
       const src = from(field) ?? (f.kind === "maybe" ? { value: undefined } : this.unionShapes.has(shape) ? this.emptyField(f) : undefined);
       if (!src) { this.c.error(literal, `${name}: a record has ${[...shape.keys()].join(", ")}; ${field} is missing.`); return null; }
       if (!this.rowField(name, field, f, src, out, literal)) return null;
+      // `{ id: i++, at: i }`: in order, when one does something.
+      const v = acts && (f.kind === "number" || f.kind === "boolean") ? out.cells.get(field) : undefined;
+      if (v) out.cells.set(field, this.heldCell(v, literal, { ...(f as { width: object }).width, kind: f.kind }));
     }
     return out;
   }
@@ -2868,8 +2936,8 @@ export class Structured {
     const b = field.kind === "inner" ? { kind: "array" as const, a: this.innerOf(field.lists, field.index, e) } : this.unitsOf(field, e);
     if (b.kind === "array") {
       if (!b.a.dynamic && !b.a.through) { this.c.error(e.left, `${b.a.name} has a fixed size of ${b.a.length} cells. Assign its cells one at a time, or declare it empty ([]) and push to it if it must be cleared and refilled.`); return; }
-      this.emit({ kind: "declareArray", array: b.a.id, init: [], at, label }, e);
-      if (!empty) this.fillInner(b.a, b.a.kind, e.right);
+      if (empty) this.emit({ kind: "declareArray", array: b.a.id, init: [], at, label }, e);
+      else this.refill(b.a, e.right, e);
       return;
     }
     if (b.kind !== "units") return;
@@ -2896,9 +2964,31 @@ export class Structured {
     const row = ts.isNewExpression(literal) ? this.newRow(of, literal, shape, of) : this.rowValues(of.name, literal, shape);
     if (!row || !index) return;
     const i = this.temp(index, e, (row.fill.length > 0 || this.owns(of)) && !(index.kind === "var" && this.isTemp(index.id)));
+    row.ahead?.forEach((keep) => keep());
     this.releaseRow(of, i, e);
-    for (const [key, a] of of.fields) this.emit({ kind: "store", array: a.id, index: i, value: row.cells.get(key)!, at: this.at(e), label: this.label(e) }, e);
+    // `rs[i] = { x: rs[i].y, y: rs[i].x }`: each value as it is before any is stored, when one after the first may read a cell.
+    const cells = [...of.fields].map(([key, a]) => [a, row.cells.get(key)!] as const);
+    const held = cells.slice(1).some(([, v]) => readsCells(v)) ? cells.map(([a, v]) => [a, this.heldCell(v, e, a)] as const) : cells;
+    for (const [a, value] of held) this.emit({ kind: "store", array: a.id, index: i, value, at: this.at(e), label: this.label(e) }, e);
     for (const fill of row.fill) if (!fill(of, i)) return;
+  }
+
+  /** An array's cells as they are now, in an array of their own. */
+  private copyAside(a: ArrayDecl, name: string, node: TS.Node): ArrayDecl {
+    const own = this.newArray(`(${name})`, a.kind, 0, this.sourceOf(node), { ...(a.bits ? { bits: a.bits } : {}), ...(a.unsigned ? { unsigned: true } : {}), ...(a.fixed ? { fixed: true } : {}) });
+    own.dynamic = true;
+    this.emit({ kind: "declareArray", array: own.id, init: [], at: this.at(node), label: this.label(node) }, node);
+    this.copyCells(own, a, node);
+    return own;
+  }
+
+  /** What goes into a cell of `a`, worked out now into a variable of the cell's own kind and width, for a store that comes later. */
+  private heldCell(v: NumExpr | BoolExpr, e: TS.Node, a: { kind: string; bits?: 8 | 16; unsigned?: boolean; fixed?: boolean }): NumExpr | BoolExpr {
+    if (v.kind === "const") return v;
+    const width = { ...(a.bits ? { bits: a.bits } : {}), ...(a.unsigned ? { unsigned: true } : {}), ...(a.fixed ? { fixed: true } : {}) };
+    const t = this.newVar("(cell)", a.kind as "number" | "boolean", this.at(e), { temp: true, ...(a.kind === "number" ? width : {}) });
+    this.emit({ kind: "declare", decl: t, init: v, at: this.at(e), label: this.label(e) }, e);
+    return a.kind === "number" ? varRef(t) : boolRef(t);
   }
 
   /** `waves.push({ … })`, `waves.pop()`: every column moves together, and a row that goes gives the blocks of its arrays back. */
@@ -2909,6 +2999,7 @@ export class Structured {
     if (method === "push") {
       if (e.arguments.length === 0) { this.c.error(e, "push() takes the record to add."); return; }
       // `q.push(hit ? { kind: "hit", n } : { kind: "heal", h })`: the one the condition picks, each written out.
+      const several = e.arguments.length > 1 && !e.arguments.some((x) => ts.isConditionalExpression(this.unwrap(x))), rows: (() => boolean)[] = [];
       const pushOne = (arg: TS.Expression): boolean => {
         const literal = this.unwrap(arg);
         if (ts.isConditionalExpression(literal)) {
@@ -2924,13 +3015,21 @@ export class Structured {
         const shape = this.rowShape(of);
         const row = ts.isNewExpression(literal) ? this.newRow(of, literal, shape, of) : this.rowValues(of.name, literal, shape);
         if (!row) return false;
-        const place = row.fill.length ? this.newVar(`(row of ${of.name})`, "number", at, { temp: true }) : undefined;
-        if (place) this.emit({ kind: "declare", decl: place, init: { kind: "length", array: [...of.fields.values()][0].id, at }, at, label }, e);
-        for (const [key, a] of of.fields) { a.dynamic = true; this.emit({ kind: "push", array: a.id, value: row.cells.get(key)!, at, label }, e); }
-        for (const fill of row.fill) if (!fill(of, varRef(place!))) return false;
-        return true;
+        // (Of several, each is worked out before any is there; so is `{ name, id: rs.length }`, whose name makes the array longer.)
+        const early = several || [...of.fields.keys()].slice(1).some((key) => readsCells(row.cells.get(key)));
+        const cells = [...of.fields].map(([key, a]) => [a, early ? this.heldCell(row.cells.get(key)!, arg, a) : row.cells.get(key)!] as const);
+        const add = () => {
+          const place = row.fill.length ? this.newVar(`(row of ${of.name})`, "number", at, { temp: true }) : undefined;
+          if (place) this.emit({ kind: "declare", decl: place, init: { kind: "length", array: cells[0][0].id, at }, at, label }, e);
+          for (const [a, value] of cells) { a.dynamic = true; this.emit({ kind: "push", array: a.id, value, at, label }, e); }
+          for (const fill of row.fill) if (!fill(of, varRef(place!))) return false;
+          return true;
+        };
+        if (several) { rows.push(add); return true; }
+        return add();
       };
       for (const arg of e.arguments) if (!pushOne(arg)) return;
+      for (const add of rows) if (!add()) return;
       return;
     }
     if (method === "shift" || method === "unshift" || method === "splice") {
@@ -2944,7 +3043,8 @@ export class Structured {
         const row = ts.isNewExpression(literal) ? this.newRow(of, literal, shape, of) : this.rowValues(of.name, literal, shape);
         if (!row) return;
         // Worked out before anything moves, as JavaScript's arguments are.
-        const held = new Map([...row.cells].map(([key, v]) => [key, this.temp(v as NumExpr, arg, true) as NumExpr | BoolExpr]));
+        row.ahead?.forEach((keep) => keep());
+        const held = new Map([...row.cells].map(([key, v]) => [key, this.heldCell(v, arg, of.fields.get(key)!)]));
         rows.push({ ...row, cells: held });
       }
       const s0 = this.spliceRows([...of.fields.values()], of, sp.start, sp.remove, rows.length, e);
@@ -3301,7 +3401,11 @@ export class Structured {
         if (as !== "statement") return wrong(`${a.name}.push(…) stands on its own; the new length is ${a.name}.length.`);
         if (e.arguments.length === 0) return wrong("push() takes what to add.");
         if (!this.grows(a, e)) return null;
-        for (const x of e.arguments) { const value = one(x); if (!value) return null; this.emit({ kind: "push", array: a.id, value, at, label }, e); }
+        // `xs.push(xs.length, xs.length)`: every argument is worked out before any is added.
+        const acts = e.arguments.length > 1 && e.arguments.some((x) => this.does(x)), given: (NumExpr | BoolExpr)[] = [];
+        for (const x of e.arguments) { const value = one(x); if (!value) return null; given.push(acts ? this.heldCell(value, x, a) : value); }
+        const held = !acts && given.slice(1).some(readsCells) ? given.map((v, i) => this.heldCell(v, e.arguments[i], a)) : given;
+        for (const value of held) this.emit({ kind: "push", array: a.id, value, at, label }, e);
         return true;
       }
       case "pop": {
@@ -3636,6 +3740,19 @@ export class Structured {
     return this.innerAt(l, i, node, name);
   }
 
+  /**
+   * The values of a list written out — `[gr[i][1], gr[i][2], n]` — worked out now, for a row that is emptied or added
+   * before they go in. Undefined of anything else, and of one the script knows; null with a diagnostic.
+   */
+  private writtenOut(x: TS.Expression, lists: { of: "number" | "boolean"; width?: object; bits?: 8 | 16; unsigned?: boolean; fixed?: boolean }): (NumExpr | BoolExpr)[] | null | undefined {
+    const { ts } = this, list = this.unwrap(x), of = lists.of;
+    if (!ts.isArrayLiteralExpression(list) || list.elements.length === 0 || list.elements.some((y) => ts.isSpreadElement(y) || ts.isOmittedExpression(y)) || this.evaluate(x)) return undefined;
+    const vs: (NumExpr | BoolExpr)[] = [];
+    for (const y of list.elements) { const v = of === "number" ? this.num(y) : this.boolValue(y); if (!v) return null; vs.push(this.heldCell(v, y, { ...lists, ...lists.width, kind: of })); }
+    return vs;
+  }
+
+
   private innerAt(l: Lists, i: VarDecl, node: TS.Node, name?: string): ArrayDecl {
     const a = this.newArray(name ?? `${l.name}[…]`, l.of, 0, this.sourceOf(node), { ...(l.bits ? { bits: l.bits } : {}), ...(l.unsigned ? { unsigned: true } : {}) });
     a.dynamic = true;
@@ -3652,6 +3769,28 @@ export class Structured {
     this.emit({ kind: "declare", decl: i, init: from, at, label }, node);
     this.emit({ kind: "for", cond: { kind: "compare", op: "<", left: varRef(i), right: { kind: "length", array: l.ptr.id, at }, at, label }, update: [{ kind: "assign", target: i.id, value: { kind: "binary", op: "+", left: varRef(i), right: num(1), at, label }, at, label }],
       body: [{ kind: "declareArray", array: row.id, init: [], at, label }], at, label }, node);
+  }
+
+  /**
+   * An array that starts over with what it is given — `[a, b]`, `[]`, an array of the program, one made there — copied.
+   * What is given may read the cells it had (`gr[i] = [...gr[i], 9]`), so it is worked out before they go.
+   */
+  private refill(into: ArrayDecl, right: TS.Expression, e: TS.Node) {
+    const { ts } = this;
+    const at = this.at(e), label = this.label(e), list = this.unwrap(right);
+    const clear = () => this.emit({ kind: "declareArray", array: into.id, init: [], at, label }, e);
+    const early = this.writtenOut(right, { ...into, of: into.kind as "number" | "boolean" });
+    if (early === null) return;
+    if (early) { clear(); for (const value of early) this.emit({ kind: "push", array: into.id, value, at, label }, e); return; }
+    if (this.evaluate(right) || (ts.isArrayLiteralExpression(list) && list.elements.length === 0)) { clear(); this.fillInner(into, into.kind as "number" | "boolean", right); return; }
+    const b = this.listOf(right);
+    if (b?.kind !== "array" || b.a.kind !== into.kind) { this.c.error(right, `A row is written out — [a, b], [] — or is an array of ${into.kind}s, whose cells are copied.`); return; }
+    if (b.a.id === into.id) return;
+    // `gr[i] = gr[j]`: a row given itself stays as it is.
+    const same = b.a.through && into.through && b.a.through.ptr === into.through.ptr;
+    const copy = () => { clear(); this.copyCells(into, b.a, e); };
+    if (!same) { copy(); return; }
+    this.emit({ kind: "if", cond: { kind: "compare", op: "!=", left: { kind: "var", id: into.through!.index }, right: { kind: "var", id: b.a.through!.index }, at, label }, then: this.collect(copy), else: [], at, label }, e);
   }
 
   /** The cells a row is given — `[a, b]`, `[]`, or an array of the program, copied. Pushed into `into`. False with a diagnostic. */
@@ -3865,6 +4004,12 @@ export class Structured {
       if (Array.isArray(from)) { this.c.error(pattern, `${pattern.text} would be an array written out where it is used; give it a declaration of its own: let ${pattern.text} = [a, b].`); return false; }
       scope.bind(key, this.takenCopy(from, pattern.text, pattern));
       return true;
+    }
+    // `{ hp } = m`, m kept by reference: the fields of its row.
+    if (ts.isObjectBindingPattern(pattern) && !Array.isArray(from) && from.kind !== "record" && from.kind !== "value") {
+      const classes = this.refClasses(this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(ts.isVariableDeclaration(pattern.parent) ? pattern.parent.initializer ?? pattern : pattern.parent)));
+      const place = classes && (this.valueOf(from, "number", pattern) as NumExpr | null), row = place && this.refRow(this.temp(place, pattern, true), classes, pattern);
+      if (row) from = row;
     }
     let ok = true;
     if (ts.isObjectBindingPattern(pattern)) {
@@ -4575,7 +4720,9 @@ export class Structured {
         if (as !== holds) return wrong(`${name}(…) gives what ${this.overName(over)} holds: a ${holds}.`);
         // A unit that was not found is no unit, as first() gives; a number has nothing of the kind.
         let none: NumExpr | BoolExpr | UnitExpr | null = holds === "unit" ? NO_UNIT : null;
-        if (holds !== "unit" && found) none = holds === "number" ? num(0) : FALSE;
+        // (An instance kept by reference that was not found is null, which is 0.)
+        if (holds === "number" && this.refClasses(this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(e)))) none = num(0);
+        else if (holds !== "unit" && found) none = holds === "number" ? num(0) : FALSE;
         else if (holds !== "unit") {
           if (!otherwise) return wrong(`${name}(…) is undefined when nothing is found, and there is no undefined when the map is played: say what it is then — ${name}(…) ?? 0 — or take the place with ${method === "find" ? "findIndex" : "findLastIndex"}(…), which is -1.`);
           none = holds === "number" ? this.num(otherwise) : this.boolValue(otherwise);
@@ -5671,6 +5818,8 @@ export class Structured {
       return !!ts.forEachChild(n, (c) => assigned(c, inFunction && !out) || undefined);
     };
     if (by.some((n) => assigned(n, false))) return true;
+    const waits = (n: TS.Node): boolean => !ts.isFunctionLike(n) && (ts.isAwaitExpression(n) || !!ts.forEachChild(n, (c) => waits(c) || undefined));
+    if (this.functionAround(by[0]) !== this.functionAround(decl) && by.some(waits)) return assigned(decl.getSourceFile(), false);
     return by.some((n) => this.does(n, false)) && assigned(decl.getSourceFile(), true);
   }
 
@@ -6835,6 +6984,7 @@ export class Structured {
   private copies(b: Binding): boolean {
     if (b.kind === "record") return [...b.fields.values()].every((f) => this.copies(f));
     if (b.kind === "maybe") return this.copies(b.value) && this.copies(b.there);
+    if (b.kind === "array" && b.a.values) return true;
     return b.kind === "value" || b.kind === "var" || b.kind === "cell" || b.kind === "unitAt" || b.kind === "textAt" || b.kind === "fn";
   }
 
@@ -6936,11 +7086,32 @@ export class Structured {
   private canBeApart(b: Instance, made: TS.NewExpression | TS.ObjectLiteralExpression | undefined): boolean {
     if (!made && this.fieldsChange(b)) return false;
     return [...b.fields].every(([key, f]) => {
+      if (f.kind === "texts" && b.cls && this.sameTexts(b.cls, key)) return true;
       if (f.kind !== "record") return this.copies(f);
       const own = made && this.madeField(made, key);
       if (own) return this.canBeApart(f, own);
       return !!f.ref || !!f.cls || !b.cls || this.neverChanges(f) || this.sharedField(b.cls, key);
     });
+  }
+
+  /** Whether a field is a list of texts known when the script is built, only ever read a text at a time: the same for every instance. */
+  private sameTexts(cls: TS.ClassDeclaration, key: string): boolean {
+    const { ts } = this;
+    const m = this.memberOf(cls, (x) => ts.isPropertyDeclaration(x) && !this.isStatic(x) && this.memberKey(x.name) === key) as TS.PropertyDeclaration | undefined;
+    if (!m?.initializer) return false;
+    const saved = this.enterBody(this.classBodies.get(cls) ?? this.body), known = this.evaluate(m.initializer);
+    this.leaveBody(saved);
+    if (!known) return false;
+    const reads = (n: TS.Node): boolean => {
+      if (ts.isPropertyAccessExpression(n) && n.name.text === key) {
+        const p = n.parent;
+        const read = (ts.isPropertyAccessExpression(p) && p.name.text === "length") || (ts.isForOfStatement(p) && p.expression === n)
+          || (ts.isElementAccessExpression(p) && p.expression === n && !(ts.isBinaryExpression(p.parent) && p.parent.left === p && isAssignment(ts, p.parent)));
+        if (!read) return false;
+      }
+      return !ts.forEachChild(n, (c) => !reads(c) || undefined);
+    };
+    return [...new Set([this.c.body.sf, this.body.sf, ...(this.c.files ?? []), cls.getSourceFile()])].every(reads);
   }
 
   private takenApart(b: Instance, made: TS.NewExpression | TS.ObjectLiteralExpression | undefined, name: string, at: TS.Node, params: Call["params"], handing: Handed[]): Binding | null {
@@ -6962,7 +7133,7 @@ export class Structured {
     if (!this.needRef([cls]) && !lost) return;
     if (lost) { if (!this.refsForTasks.some((t) => t.node === node)) this.refsForTasks.push({ node, name, cls: this.className(cls), why: lost, never: true }); return; }
     const why: string[] = [];
-    this.shapeOf(this.instanceType(cls), why);
+    this.withTypeArgs(this.onlyTypeArgs(cls), () => this.shapeOf(this.instanceType(cls), why));
     this.refsForTasks.push({ node, name, cls: this.className(cls), ...(why[0] && why[0] !== "it has no fields" && !/whose classes are kept by reference$|which are kept by reference$/.test(why[0]) ? { why: why[0] } : {}) });
   }
 
@@ -7212,6 +7383,7 @@ export class Structured {
     eachStart(program.body, (st) => {
       const mine = new Set([st.task]);
       eachStart(st.call.body, (inner) => mine.add(inner.task));
+      let settledOne = false;
       for (const h of this.handedTo.get(st.task) ?? []) {
         for (const id of [...h.ids]) windows.get(id)?.forEach((x) => h.ids.add(x));
         const theirs = [...h.ids].some((id) => owner.has(id) && !mine.has(owner.get(id)!.task));
@@ -7221,8 +7393,9 @@ export class Structured {
         else if (h.box) this.boxesFound.add(h.box);
         else if (h.what === "variable") this.c.error(h.node, `This task reads ${h.name}, a variable that is made again each time the code around this start() runs and that is used after it too: tasks started before would find another's. Hand it over as an argument instead — an async function that takes it, start(f(${h.name})) — or keep it in a field of an instance, which each task keeps as its own.`);
         else this.c.error(h.node, this.changedUnder(h.name, h.what === "array" ? "array" : "record"));
-        return;
+        settledOne = true;
       }
+      if (settledOne) return;
       let found: string | undefined;
       const visit = (root: unknown): void => {
         if (found || !root || typeof root !== "object") return;
@@ -7503,11 +7676,10 @@ export class Structured {
           // `grid[y] = [0, 0, 0]`: the row's cells, every one read before any is stored.
           const row = this.bindingOf(left);
           if (row?.kind === "inner") {
-            // `buckets[i] = [a, b]`: the row starts over with these — what it held goes back first. (Worked out before that, so `[...]` of its own cells would be lost: a row is not assigned from itself.)
+            // `buckets[i] = [a, b]`: the row starts over with these — what it held goes back first.
             if (op !== ts.SyntaxKind.EqualsToken) { this.c.error(e, "A row takes = only."); return; }
             const inner = this.innerOf(row.lists, row.index, e);
-            this.emit({ kind: "declareArray", array: inner.id, init: [], at: this.at(e), label: this.label(e) }, e);
-            this.fillInner(inner, row.lists.of, e.right);
+            this.refill(inner, e.right, e);
             return;
           }
           if (row?.kind === "row") {
@@ -7737,6 +7909,11 @@ export class Structured {
     // a function of the script's that it calls by its name.
     if (typeof callee === "function" && ts.isPropertyAccessExpression(e.expression) && this.actsInGame(e)) {
       const name = e.expression.name.text;
+      const of = this.unwrap(e.expression.expression), ofDecl = ts.isIdentifier(of) ? this.c.checker.getSymbolAtLocation(of)?.declarations?.[0] : undefined;
+      if (!ofDecl || !(ts.isNamespaceImport(ofDecl) || ts.isModuleDeclaration(ofDecl))) {
+        this.c.error(e, `${e.expression.getText()}() shows a line or makes actions, which only the program can do, and a program does not run a function kept in a field of something outside it. Write it as a function of its own at the top of the file and call it by its name (which of several: a switch), or have it return its actions.`);
+        return;
+      }
       this.c.error(e, `${e.expression.getText()}() makes actions, which only the program can run, and a program runs such a function when it calls it by its name. Import it by name (import { ${name} } from …) and call ${name}(…), or have it return its actions.`);
       return;
     }
@@ -8356,12 +8533,16 @@ export class Structured {
     const label = this.label(e);
     const columns = [...of.rows.fields.values()];
     if (method === "push" && e.arguments.length > 0) {
+      // Worked out before any row is there: `names.push(names[0])` reads the array as it was.
+      const texts: [TS.Expression, VarDecl][] = [];
       for (const arg of e.arguments) {
         const value = this.text(arg);
         if (!value) return;
-        // Worked out before the row is there: `names.push(names[0])` reads the array as it was.
         const held = this.newVar("(pushed)", "text", at, { temp: true, text: "made" });
         this.emit({ kind: "declare", decl: held, init: value, at, label }, arg);
+        texts.push([arg, held]);
+      }
+      for (const [arg, held] of texts) {
         const place = this.newVar(`(row of ${of.name})`, "number", at, { temp: true });
         this.emit({ kind: "declare", decl: place, init: { kind: "length", array: columns[0].id, at }, at, label }, arg);
         for (const a of columns) { a.dynamic = true; this.emit({ kind: "push", array: a.id, value: num(0), at, label }, arg); }
@@ -9912,6 +10093,19 @@ export class Structured {
     const starts = this.copyArgsAt === this.inlineDepth && e === this.startedCall;
     const found = this.memberAt(callee, (m, name) => ts.isMethodDeclaration(m) && this.memberKey(m.name) === name);
     if (!found) return found;
+    // `cs[p].hit(next())`: which instance it is, before the arguments change what says so.
+    const places = new Map<NumExpr, NumExpr>();
+    const settle = (b: Binding): Binding => {
+      if (b.kind === "record") return b.ref ? b : { ...b, fields: new Map([...b.fields].map(([k, f]) => [k, settle(f)])) };
+      if (b.kind === "maybe") return { ...b, value: settle(b.value) as typeof b.value, there: settle(b.there) as typeof b.there };
+      if (b.kind === "unitAt" || !("index" in b) || !b.index) return b;
+      const index = b.index as NumExpr;
+      if (index.kind === "const") return b;
+      if (!places.has(index)) places.set(index, this.temp(index, e, true));
+      return { ...b, index: places.get(index)! } as Binding;
+    };
+    const objAt = this.unwrap(callee.expression);
+    if (found.self?.kind === "record" && !found.self.ref && ts.isElementAccessExpression(objAt) && e.arguments.some((a) => this.does(a))) found.self = settle(found.self);
     const run = (member: TS.ClassElement, self: Binding | undefined, name: string): Call | null => {
       const method = member as TS.MethodDeclaration;
       if (!method.body) { this.c.error(e, `${name} has no body here: it is abstract, and what this instance is does not give it one.`); return null; }
@@ -10110,7 +10304,7 @@ export class Structured {
   /** The classes a program can make: declared in its body, or at the top of one of the script's files. Not an error's class, nor an abstract one. */
   private knownClasses(): TS.ClassDeclaration[] {
     const { ts } = this;
-    return (this.c.classes ?? []).filter((c) => (isScriptClass(ts, c) || this.c.body.plan.game.has(c) || this.body.plan.game.has(c))
+    return (this.c.classes ?? []).filter((c) => ((isScriptClass(ts, c) && this.classBodies.has(c)) || this.c.body.plan.game.has(c) || this.body.plan.game.has(c))
       && !ts.getModifiers(c)?.some((m) => m.kind === ts.SyntaxKind.AbstractKeyword) && !this.extendsBuiltin(c));
   }
 
@@ -10200,7 +10394,7 @@ export class Structured {
     o.merged.add(cls);
     if (!o.tags.has(cls)) o.tags.set(cls, OBJECT_TAG + o.tags.size + 1);
     const why: string[] = [];
-    const shape = this.shapeOf(this.instanceType(cls), why) ?? (why[0] === "it has no fields" ? new Map() as RowShape : null);
+    const shape = this.withTypeArgs(this.onlyTypeArgs(cls), () => this.shapeOf(this.instanceType(cls), why)) ?? (why[0] === "it has no fields" ? new Map() as RowShape : null);
     if (!shape) { this.c.error(node, `${this.className(cls)} is kept by reference, and cannot be: ${why[0] ?? "its fields could not be read"}. An instance kept by reference holds numbers, booleans, texts, units, references, arrays of those, and records or instances of the same.`); return false; }
     const table = o.table;
     const into = table.shape!;
@@ -10249,6 +10443,14 @@ export class Structured {
     const t = this.c.checker.getTypeOfSymbol(prop);
     const el = this.c.checker.isArrayType(t) ? this.c.checker.getIndexTypeOfType(t, this.ts.IndexKind.Number) : undefined;
     return !!el && !!this.refClasses(el);
+  }
+
+  /** What a generic class's type parameters are, when every `new` of the script gives them the same. */
+  private onlyTypeArgs(cls: TS.ClassDeclaration): TypeArgs | undefined {
+    if (!cls.typeParameters?.length) return undefined;
+    const all = this.fieldWrites().news.filter((n) => this.classOf(n.expression) === cls).map((n) => this.classTypeArgs(cls, n));
+    const say = (a: TypeArgs | undefined) => a && [...a.values()].map((t) => this.c.checker.typeToString(this.c.checker.getBaseTypeOfLiteralType(t))).join();
+    return all.length && all.every((a) => say(a) === say(all[0])) ? all[0] : undefined;
   }
 
   /** A reference as the row it is: the object table's cells at `place`, and the classes it may be an instance of. */
@@ -10416,7 +10618,7 @@ export class Structured {
   }
 
   /** Every place the script writes a field, every `new` and every record written out, in any of its files. */
-  private written: { fields: { on: TS.Type; key: string; value?: TS.Expression; /** Of `this`, by its own constructor. */ first: boolean }[]; news: TS.NewExpression[]; supers: TS.CallExpression[]; literals: TS.ObjectLiteralExpression[] } | null = null;
+  private written: { fields: { on: TS.Type; plain?: boolean; key: string; value?: TS.Expression; /** Of `this`, by its own constructor. */ first: boolean }[]; news: TS.NewExpression[]; supers: TS.CallExpression[]; literals: TS.ObjectLiteralExpression[] } | null = null;
 
   private fieldWrites() {
     if (this.written) return this.written;
@@ -10435,7 +10637,7 @@ export class Structured {
       // (`cost[s] = 3` of a record: any of its fields; of an array, none.)
       if (ts.isElementAccessExpression(u) && checker.getIndexTypeOfType(on, ts.IndexKind.Number)) return;
       const key = ts.isPropertyAccessExpression(u) ? u.name.text : ts.isStringLiteralLike(u.argumentExpression) ? u.argumentExpression.text : "*";
-      found.fields.push({ on, key, ...(value ? { value } : {}), first: u.expression.kind === ts.SyntaxKind.ThisKeyword && this.inConstructor(u) });
+      found.fields.push({ on, ...(this.isPlainRecord(u.expression) ? { plain: true } : {}), key, ...(value ? { value } : {}), first: u.expression.kind === ts.SyntaxKind.ThisKeyword && this.inConstructor(u) });
     };
     const walk = (n: TS.Node): void => {
       if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) target(n.left, n.operatorToken.kind === ts.SyntaxKind.EqualsToken ? n.right : undefined);
@@ -10448,6 +10650,15 @@ export class Structured {
     };
     for (const sf of new Set([this.c.body.sf, this.body.sf, ...(this.c.files ?? []), ...(this.c.classes ?? []).map((c) => c.getSourceFile())])) walk(sf);
     return found;
+  }
+
+  /** Whether an expression is a record written out where its name is declared, and nothing else ever: no instance of a class. */
+  private isPlainRecord(x: TS.Expression): boolean {
+    const { ts } = this;
+    const id = this.unwrap(x), d = ts.isIdentifier(id) ? declarationOf(ts, this.c.checker, id) : undefined;
+    if (!d || !ts.isVariableDeclaration(d) || !d.initializer || !ts.isIdentifier(d.name)) return false;
+    if (!ts.isObjectLiteralExpression(this.unwrap(d.initializer))) return false;
+    return !!(d.parent.flags & ts.NodeFlags.Const) || !this.assigns(d.getSourceFile(), d);
   }
 
   /** Whether a write of `this.x` is the constructor's own, before anything else can have the instance. */
@@ -10537,7 +10748,7 @@ export class Structured {
     if (depth > 4) return true;
     const fields = checker.getPropertiesOfType(type).filter((p) => !(p.valueDeclaration && (ts.isMethodDeclaration(p.valueDeclaration) || ts.isAccessor(p.valueDeclaration))));
     const keys = new Set(fields.map((p) => this.fieldKey(p)));
-    if (this.fieldWrites().fields.some((w) => !w.first && (w.key === "*" || keys.has(w.key)) && this.mayBe(w.on, (name) => !!type.getProperty(name), cls))) return true;
+    if (this.fieldWrites().fields.some((w) => !w.first && !(cls && w.plain) && (w.key === "*" || keys.has(w.key)) && this.mayBe(w.on, (name) => !!type.getProperty(name), cls))) return true;
     return deep && fields.some((p) => {
       const t = this.resolveType(checker.getNonNullableType(checker.getTypeOfSymbol(p)));
       if (this.kindOf(t) || this.isTextType(t)) return !!this.refClasses(t);
@@ -11826,8 +12037,10 @@ export class Structured {
         else if (ts.isClassDeclaration(decl.parent) && !topClass && (closure === null || decl.parent.parent !== this.c.body.plan.body)) site.never = "its class is declared inside a block or a function, whose variables it may use";
         else {
           site.busy = true;
+          const open = this.attempting.get(decl) ?? 0;
+          this.attempting.set(decl, open + 1);
           let made: FuncDecl | string;
-          try { made = this.callable(parameters, body, target, name ?? "function", decl, kind, args, closure, at, site); } finally { site.busy = false; site.making = undefined; }
+          try { made = open >= 2 ? "it is called from inside itself, by way of a function that cannot be one that is called" : this.callable(parameters, body, target, name ?? "function", decl, kind, args, closure, at, site); } finally { this.attempting.set(decl, open); site.busy = false; site.making = undefined; }
           if (typeof made === "string") site.never = made;
           else {
             site.fn = made;
@@ -11839,8 +12052,10 @@ export class Structured {
       }
     }
     const because = site?.never ?? (args ? "" : why);
+    const told = this.toldOf.get(this.c.error) ?? new Set<TS.Node>();
     if (because) this.inlinedBecause.set(decl, { why: because, name: name ?? "function", at });
-    if (deep) {
+    if (deep || ((this.walkingBodies.get(decl) ?? 0) > 0 && told.has(decl))) {
+      if ((this.walkingBodies.get(decl) ?? 0) > 0) { told.add(decl); this.toldOf.set(this.c.error, told); }
       this.c.error(call, (this.walkingBodies.get(decl) ?? 0) > 0
         ? `${what} calls itself, and here it cannot be a function that is called${because ? ` — ${because}` : ""}. A call that is not one is a copy of the function's body, and these copies would have no end.${because.startsWith("it sleeps") || because.startsWith("it runs as a task") ? " A function that waits cannot call itself yet: write the recursion as a loop — while (n > 0) { …; await sleep(…); n--; }." : ""}`
         : "Functions nest too deeply: a call that is inlined is a copy of the function's body, and these are sixteen inside one another.");
@@ -12124,15 +12339,23 @@ export class Structured {
    * this is in), each time with cells and instances of its own.
    */
   private enterBody(target: Body): Walked {
-    const saved = { body: this.body, pinned: this.pinned, madeHere: this.madeHere };
+    const saved = { body: this.body, pinned: this.pinned, madeHere: this.madeHere, labels: this.labels };
+    this.labels = [];
     this.body = target;
     this.pinned = new Map();
     this.madeHere = new Map();
     return saved;
   }
 
+  /** The functions that were said to call themselves where they cannot, by who was told: one is said once, and not walked again. */
+  private readonly toldOf = new WeakMap<object, Set<TS.Node>>();
+  /** The values of rows' cells being worked out in a call of their own (`num`). */
+  private readonly inRow = new Set<TS.Node>();
+  /** How many attempts at making a function one that is called are open, inside one another. */
+  private readonly attempting = new Map<TS.Node, number>();
+
   private leaveBody(saved: Walked) {
-    ({ body: this.body, pinned: this.pinned, madeHere: this.madeHere } = saved);
+    ({ body: this.body, pinned: this.pinned, madeHere: this.madeHere, labels: this.labels } = saved);
   }
 
   private sourceOfIn(target: Body, node: TS.Node): { file: string; line: number; column: number } {
@@ -12227,12 +12450,13 @@ export class Structured {
     const right = assigns ? (e as TS.BinaryExpression).right : undefined;
     const place = this.unwrap(target);
     let pinned = false;
+    const readsCell = (x: TS.Node): boolean => !!ts.forEachChild(x, (c) => (ts.isElementAccessExpression(c) || ts.isPropertyAccessExpression(c) || readsCell(c)) || undefined);
     const body = this.collect(() => {
       // (`ids[next++]++`, `hp[i] -= hit()`: the cell it is, once, for what is read, stored and given.)
-      if ((this.does(target) || (right && this.does(right))) && !this.pinned.has(place)) {
+      if ((this.does(target) || (right && this.does(right)) || readsCell(place)) && !this.pinned.has(place)) {
         const b = this.bindingOf(place);
         const cell = b?.kind === "cell" ? b : !b && ts.isElementAccessExpression(place) ? this.elementOf(place) : undefined;
-        if (cell) { this.pinned.set(place, { kind: "cell", a: cell.a, index: this.placeIndex(cell.index, place, right, true) }); pinned = true; }
+        if (cell) { this.pinned.set(place, { kind: "cell", a: cell.a, index: cell.index.kind !== "const" && readsCells(cell.index) ? this.temp(cell.index, place, true) : this.placeIndex(cell.index, place, right, true) }); pinned = true; }
       }
       let before: VarDecl | null = null;
       if (ts.isPostfixUnaryExpression(e)) {
@@ -12257,6 +12481,17 @@ export class Structured {
     // A function as a value (B3): its number.
     const fn = ts.isArrowFunction(e) || ts.isFunctionExpression(e) || ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) ? this.fnValueOf(e) : undefined;
     if (fn) return this.functionId(fn, e);
+    // `paths[q].length` in a loop's test, `gr[nx()][0]` beside something that does: the row's place is worked out where
+    // the value stands, in a call of its own, and not before the statement.
+    if (!this.inRow.has(e)) {
+      const list = ts.isElementAccessExpression(e) ? e.expression : ts.isPropertyAccessExpression(e) && e.name.text === "length" ? e.expression : ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) ? e.expression.expression : undefined;
+      const l = list && this.unwrap(list);
+      if (l && (ts.isElementAccessExpression(l) || ts.isPropertyAccessExpression(l)) && !this.evaluate(e) && !this.leads(e) && this.staysPut(e)) {
+        let inner = false;
+        this.collect(() => { inner = this.bindingOf(l)?.kind === "inner"; });
+        if (inner) { this.inRow.add(e); try { return this.ownCall("(row)", "number", e, () => this.num(expr)); } finally { this.inRow.delete(e); } }
+      }
+    }
     // `new Bullet(x, y)` of a class kept by reference (B9): the row it is made on.
     if (ts.isNewExpression(e)) { const cls = this.classOf(e.expression); if (cls && this.isRefClass(cls)) return this.newObject(e, cls); }
     // `this` of an instance kept by reference: its row.
@@ -13364,6 +13599,20 @@ export class Structured {
         const same = !isOnce(lm ? o : [o, there]) ? equal(there, v, o)
           : lm ? this.eachOnce([[there, "boolean"], [v, kindM, width(e.left)], [o, kindM, width(other)]], e, ([t, a, b]) => equal(t as BoolExpr, a, b))
             : this.eachOnce([[o, kindM, width(other)]], e, ([b]) => equal(there, v, b));
+        return op === "==" ? same : { kind: "not", expr: same };
+      }
+    }
+    if (op === "==" || op === "!=") {
+      const { ts } = this;
+      const isGet = (x: TS.Expression) => { const u = this.unwrap(x); return ts.isCallExpression(u) && ts.isPropertyAccessExpression(u.expression) && u.expression.name.text === "get" && ["hash", "keyed"].includes(this.bindingOf(u.expression.expression)?.kind ?? ""); };
+      const other = isGet(e.left) ? e.right : isGet(e.right) ? e.left : undefined;
+      const nothing = other && this.evaluate(other);
+      const kindG = other && this.kindOf(this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(isGet(e.left) ? e.left : e.right)));
+      if (other && (kindG === "number" || kindG === "boolean") && !(nothing && (nothing.value === undefined || nothing.value === null))) {
+        const l = this.maybeValue(e.left, kindG), r = this.maybeValue(e.right, kindG);
+        if (!l || !r) return FALSE;
+        const width = (x: TS.Expression) => (kindG === "number" ? this.widthOf(this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(x))) : undefined);
+        const same = this.eachOnce([[l.value, kindG, width(e.left)], [l.there, "boolean"], [r.value, kindG, width(e.right)], [r.there, "boolean"]], e, ([v, a, w, b]) => ({ kind: "or", items: [{ kind: "and", items: [{ kind: "not", expr: a as BoolExpr }, { kind: "not", expr: b as BoolExpr }] }, { kind: "and", items: [a as BoolExpr, b as BoolExpr, this.sameValue(v, w, kindG, e)] }] }));
         return op === "==" ? same : { kind: "not", expr: same };
       }
     }

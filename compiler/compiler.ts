@@ -575,7 +575,7 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     // Walked again when kept functions turned out to use variables of the blocks they were written in: those are kept in
     // environments the next walk (closures over locals), and only the last walk's errors are said.
     // Walked again, too, when classes turned out to be kept by reference (B9): their instances are rows of the object
-    // table the next walk.
+    // table the next walk. (Each walk gives back only what the ones before did not know, so this ends.)
     const boxed = new Set<TS.Node>();
     const refs = new Set<TS.ClassDeclaration>();
     let emitted: ReturnType<Structured["run"]>;
@@ -583,15 +583,16 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     // said at the start(), and not what the walk with it so stumbles on.
     let before: [TS.Node, string][] = [];
     const forTasks: TaskRef[] = [];
-    for (let walk = 0; ; walk++) {
+    for (;;) {
       const said: [TS.Node, string, "compiler" | "script" | undefined][] = [];
       emitted = new Structured({ ts, checker, body, owner, owners, perPlayer: entry.options.perPlayer, strings: collector.strings, error: (node, message, source) => { said.push([node, message, source]); }, resolve, classBody, functionBody, boxed, refs, classes: scriptClasses(), files: scriptFiles(), unitTypes: names.unitTypes }).run();
-      if ((emitted.boxes?.length || emitted.refs?.length) && walk < 6) { for (const d of emitted.boxes ?? []) boxed.add(d); for (const c of emitted.refs ?? []) refs.add(c); if (emitted.refsForTasks) { if (!forTasks.length) before = said.map(([node, message]) => [node, message]); forTasks.push(...emitted.refsForTasks); } continue; }
+      if (emitted.boxes?.length || emitted.refs?.length) { for (const d of emitted.boxes ?? []) boxed.add(d); for (const c of emitted.refs ?? []) refs.add(c); if (emitted.refsForTasks) { if (!forTasks.length) before = said.map(([node, message]) => [node, message]); forTasks.push(...emitted.refsForTasks); } continue; }
       const found = said.filter(([node, message]) => !before.some((b) => b[0] === node && b[1] === message));
       if (forTasks.length && (found.length || forTasks.some((t) => t.never))) {
-        const lost = forTasks.filter((t) => t.never), cannot = lost.length ? lost : forTasks.filter((t) => t.why), blamed = cannot.length ? cannot : forTasks.slice(0, 1);
-        const own = blamed.map((t): (typeof said)[number] => [t.node, `The task is handed ${t.name}, an instance of ${t.cls} that is made or picked again each time this start() runs: tasks started before would find another's, and a ${t.cls} cannot be kept apart for each task — ${(t.why ?? found[0][1]).replace(/\.$/, "")}. Make the instance once, outside the loop or the function around the start(), or keep what is in that field outside the class.`, undefined]);
-        said.splice(0, said.length, ...said.filter((x) => !found.includes(x)), ...own);
+        const lost = forTasks.filter((t) => t.never), cannot = lost.length ? lost : forTasks.filter((t) => t.why);
+        const own = cannot.map((t): (typeof said)[number] => [t.node, `The task is handed ${t.name}, an instance of ${t.cls} that is made or picked again each time this start() runs: tasks started before would find another's, and a ${t.cls} cannot be kept apart for each task — ${(t.why ?? found[0][1]).replace(/\.$/, "")}. Make the instance once, outside the loop or the function around the start(), or keep what is in that field outside the class.`, undefined]);
+        if (cannot.length) said.splice(0, said.length, ...said.filter((x) => !found.includes(x)), ...own);
+        else for (const x of found) x[1] = `${x[1].replace(/\.$/, "")}. (Its class is kept by reference, because an instance is handed to a start().)`;
       }
       for (const [node, message, source] of said) nodeError(node, message, source);
       break;

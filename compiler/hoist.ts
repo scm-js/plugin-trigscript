@@ -432,8 +432,32 @@ export function actsInGame(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, 
     ts.forEachChild(n, look);
   };
   if ((fn as TS.FunctionLikeDeclaration).body) look(fn);
+  // An arrow that is one call — `() => print("t")` — and a call whose value is used, `show(x) + 1`: what they show is lost
+  // all the same.
+  const whole = (fn as TS.FunctionLikeDeclaration).body;
+  if (!found && whole && !ts.isBlock(whole) && ts.isCallExpression(strip(whole)) && shows(strip(whole) as TS.CallExpression)) found = true;
+  const used = (n: TS.Node): void => {
+    if (found || (n !== fn && ts.isFunctionLike(n) && !isCallbackArgument(ts, n))) return;
+    const to = ts.isCallExpression(n) ? own(n) : undefined;
+    if (to && actsInGame(ts, checker, to, seen)) { found = true; return; }
+    ts.forEachChild(n, used);
+  };
+  if (whole) used(fn);
   actsMemo.set(fn, found);
   return found;
+}
+
+/** Whether an argument is a function of the script's — written there, or named — that acts in the game when it is run (`NAMES.forEach(show)`). */
+export function functionActs(ts: typeof TS, checker: TS.TypeChecker, a: TS.Expression): boolean {
+  const strip = (e: TS.Expression): TS.Expression => { while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e)) e = e.expression; return e; };
+  const x = strip(a);
+  let fn: TS.Node | undefined = ts.isArrowFunction(x) || ts.isFunctionExpression(x) ? x : undefined;
+  if (ts.isIdentifier(x)) {
+    const d = declarationOf(ts, checker, x);
+    if (d && ts.isFunctionDeclaration(d)) fn = d;
+    else if (d && ts.isVariableDeclaration(d) && d.initializer) { const i = strip(d.initializer); if (ts.isArrowFunction(i) || ts.isFunctionExpression(i)) fn = i; }
+  }
+  return !!fn && actsInGame(ts, checker, fn);
 }
 
 const keepsStateMemo = new WeakMap<TS.Node, boolean>();
@@ -893,6 +917,8 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       // So does one of a function that changes what outlives the call, a closure's variable or a field (`keepsState`), one
       // that reaches program() or trigger() (`reachesForbidden`), and one that makes an action and lets it go
       // (`actsInGame`: `function pay(p, n) { setResources(…); }`, whose action would go nowhere when the script is built).
+      // One handed such a function (`NAMES.forEach(show)`) runs it.
+      if (ts.isCallExpression(n) && n.arguments.some((x) => functionActs(ts, checker, x))) { ok = false; return; }
       if (ts.isCallExpression(n)) {
         const callee = checker.getResolvedSignature(n)?.declaration;
         if (callee && ts.isFunctionLike(callee) && (callee as TS.FunctionLikeDeclaration).body && !callee.getSourceFile().isDeclarationFile && (keepsState(ts, checker, callee) || reachesForbidden(ts, checker, callee) || actsInGame(ts, checker, callee))) { ok = false; return; }

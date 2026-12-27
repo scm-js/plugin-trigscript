@@ -45,7 +45,7 @@ export class TextPool {
   /** A text's number, as a constant of the IR filled in by `finish`. */
   id(text: string): NumExpr {
     if (this.done) throw new Error("the pool of texts is finished");
-    const node = { kind: "const" as const, value: 0 };
+    const node = { kind: "const" as const, value: 0, pooled: text };
     this.refs.push({ node, text });
     return node;
   }
@@ -89,7 +89,7 @@ const chars = (s: string) => [...s];
 /** A number worked out from the values of the variables it reads, when it is of the few kinds this knows. */
 function evaluate(e: NumExpr, env: Map<string, number>): number | undefined {
   switch (e.kind) {
-    case "const": return e.fixed ? undefined : e.value;
+    case "const": return e.fixed || (e as { pooled?: string }).pooled !== undefined ? undefined : e.value;
     case "var": return env.get(e.id);
     case "unary": { const x = evaluate(e.expr, env); return x === undefined ? undefined : -x | 0; }
     case "binary": {
@@ -194,6 +194,20 @@ function rangeOf(nums: (NumExpr | undefined)[], id: string): [number, number] | 
   return out && out[0] <= out[1] ? out : undefined;
 }
 
+/** A number with every test of which text `pick` is answered as for `text`. */
+function settled(e: NumExpr, pick: NumExpr, text: string): NumExpr {
+  const same = JSON.stringify(pick);
+  const map = (x: unknown): unknown => {
+    if (Array.isArray(x)) return x.map(map);
+    if (!x || typeof x !== "object") return x;
+    const o = x as { kind?: string; op?: string; left?: unknown; right?: { pooled?: string } };
+    if (o.kind === "compare" && (o.op === "==" || o.op === "!=") && o.right?.pooled !== undefined && JSON.stringify(o.left) === same) return { kind: "const", value: (o.right.pooled === text) === (o.op === "==") };
+    if ((o as { pooled?: string }).pooled !== undefined) return x;
+    return Object.fromEntries(Object.entries(o).map(([key, v]) => [key, map(v)]));
+  };
+  return map(e) as NumExpr;
+}
+
 /** A number with each scratch variable the front end declared just before it (`decl.temp`) seen through. */
 function through(e: NumExpr, temps: Map<string, NumExpr>): NumExpr {
   const map = (x: unknown): unknown => {
@@ -239,6 +253,7 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
     if (!x || typeof x !== "object") return;
     const o = x as Record<string, unknown>;
     if (o.kind === "declare" && idVars.has((o.decl as VarDecl).id)) writes.push({ target: (o.decl as VarDecl).id, value: o.init as TextExpr });
+    else if (o.kind !== "declare" && o.decl && o.init && idVars.has((o.decl as VarDecl).id)) writes.push({ target: (o.decl as VarDecl).id, value: o.init as TextExpr });
     if (o.kind === "assignText" && idVars.has(o.target as string)) writes.push({ target: o.target as string, value: o.value as TextExpr });
     for (const v of Object.values(o)) if (v && typeof v === "object") collect(v);
   };
@@ -335,6 +350,10 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
       // One choice: a test of which text it is, for each but the last. Of more texts than that, but read at a value:
       // a table of what f gives of each, read there.
       const c = many[0], read = c.list ?? c.over;
+      if (c.texts.length > MOST_CHOICES && c.list && c.texts.includes("")) {
+        const rs = [...c.list.results, ""].map((s) => f(of.map((x) => (x === c ? s : x.texts[0])), known)), end = k(rs.length - 1);
+        if (rs.length <= MOST_CELLS) return cells(rs, { kind: "ternary", cond: { kind: "compare", op: "<", left: c.list.index, right: end, unsigned: true, at, label: "" }, whenTrue: c.list.index, whenFalse: end, at, label: "" }, at);
+      }
       if (c.texts.length > MOST_CHOICES && read && read.results.length <= MOST_CELLS) return cells(read.results.map((s) => f(of.map((x) => (x === c ? s : x.texts[0])), known)), read.index, at);
       if (c.texts.length > MOST_CHOICES) return null;
       const results = c.texts.map((s) => f(of.map((x) => (x === c ? s : x.texts[0])), known));
@@ -346,7 +365,7 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
       // One choice, and numbers that read a variable: for each text it can be, a table of the variable (below), the one
       // its text is picked by a test of which it is. Two choices: for each text of the one, the other's.
       const c = many[0];
-      const each = c.texts.map((s) => table(of.map((x) => (x === c ? { expr: pool.id(s), texts: [s] } : x)), nums, f, at));
+      const each = c.texts.map((s) => table(of.map((x) => (x === c ? { expr: pool.id(s), texts: [s] } : x)), nums.map((x) => (x ? settled(x, c.expr, s) : x)), f, at));
       if (each.some((t) => !t)) return null;
       let expr = each[each.length - 1]!.expr;
       for (let i = each.length - 2; i >= 0; i--) expr = { kind: "ternary", cond: { kind: "compare", op: "==", left: c.expr, right: pool.id(c.texts[i]), at, label: "" }, whenTrue: each[i]!.expr, whenFalse: expr, at, label: "" };
@@ -866,6 +885,11 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
       }
       case "template": return writeParts(t.parts);
       case "textSlice": {
+        const known = knownOf(choice(t.of));
+        if (known !== undefined && enc.encode(known).length > TEXT_BYTES) {
+          const x = keptText(known);
+          return { pre: [], body: [set(SE, x.e), set(SN, x.n), set(SC, x.c), set(LO, t.start ? num(t.start) : k(0)), set(HI, t.end ? num(t.end) : x.c), slice()] };
+        }
         const src = source(t.of);
         return src ? { pre: src.pre, body: writeSlice(src.m, t.start ? num(t.start) : k(0), t.end ? num(t.end) : undefined) } : null;
       }
@@ -1059,7 +1083,9 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
     if (c.result?.kind === "text" && !result) return null;
     if (result) pre.push(...blockOf(result));
     results.push({ into: result, failed: false });
+    const was = here;
     const body = c.fn ? c.body : stmts(c.body);
+    here = was;
     if (results.pop()!.failed) return null;
     const { result: _, ...rest } = c;
     void _;
@@ -1379,7 +1405,8 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
   const list = (values: unknown[], pre: Stmt[], calm: boolean): unknown[] => {
     const out: unknown[] = [];
     for (const x of values) {
-      const p: Stmt[] = [], y = hoist(x, p, calm);
+      const was = here, p: Stmt[] = [], y = hoist(x, p, calm);
+      here = was;
       if (p.length) {
         const kept = [effects(x)], keeps = new Set<number>();
         for (let j = out.length - 1; j >= 0; j--) {
@@ -1629,7 +1656,10 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
         // A text handed to a task: made as it is now into a block of the start's, and copied into the slot the task took.
         if (!s.call.params.some((p) => p.decl.kind === "text")) break;
         const pre: Stmt[] = [], into: Stmt[] = [], params: Call["params"] = [];
-        for (const p of s.call.params) {
+        const last = s.call.params.map((p) => p.decl.kind === "text").lastIndexOf(true);
+        const inits = list(s.call.params.map((p) => p.init), pre, true);
+        for (const [i, p0] of s.call.params.entries()) {
+          const p = { ...p0, init: (i < last && p0.decl.kind !== "text" ? keep(inits[i], pre) : inits[i]) as typeof p0.init };
           if (p.decl.kind !== "text") { params.push({ ...p, init: walk(p.init) as NumExpr }); continue; }
           const m = madeVars.get(p.decl.id);
           if (!m) {
@@ -1655,8 +1685,14 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
       case "textLoop": {
         // Each character made into the loop's variable — the byte that starts it and those after it — then the body.
         // (The walk's own reader: the body may read texts with the run time's.)
-        const m = madeVars.get(s.decl.id), src = m ? source(s.of) : null;
+        const m = madeVars.get(s.decl.id);
+        let src = m ? source(s.of) : null;
         if (!m || !src) break;
+        const does = effects(s.body);
+        if ((madeOf(s.of) || s.of.kind === "textAt") && ([...effects(s.of).reads].some((id) => does.writes.has(id)) || does.waits)) {
+          const own = temp();
+          src = { pre: [...src.pre, ...blockOf(own), ...copyBlock(src.m, own)], m: own };
+        }
         const r: Reader = { se: fresh("se"), so: fresh("so"), i: fresh("i"), b: fresh("b") }, look = fresh("look");
         return [
           ...src.pre, ...blockOf(m), dec(r.se, V(src.m.e)), dec(r.so, k(0)), dec(r.i, k(0)), dec(r.b, k(0)), dec(look, k(0)),

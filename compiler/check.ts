@@ -34,7 +34,7 @@ export function checkProgram(program: Program): { errors: ProgramDiagnostic[]; h
 }
 
 /** Every expression of a statement list, calls' bodies included. */
-function expressions(body: Stmt[], visit: (e: NumExpr | BoolExpr) => void, pick?: (u: UnitExpr & { kind: "pick" }) => void) {
+function expressions(body: Stmt[], visit: (e: NumExpr | BoolExpr) => void, pick?: (u: UnitExpr & { kind: "pick" }) => void, calls?: (c: Call) => void) {
   const unit = (u: UnitExpr): void => { if (u.kind === "call") call(u.call); else if (u.kind === "pick") pick?.(u); else if (u.kind === "unitAt") { expr(u.ptr); expr(u.epd); expr(u.uid); } else if (u.kind === "unitOrderTarget" || u.kind === "unitMoveTarget") unit(u.unit); };
   const any = (e: NumExpr | BoolExpr | UnitExpr | TextExpr) => (isTextExpr(e) ? text(e) : isUnitExpr(e) ? unit(e) : expr(e));
   const looks: TextMap = { num: (e) => { expr(e); return e; }, bool: (e) => { expr(e); return e; }, call: (c) => { call(c); return c; } };
@@ -61,7 +61,7 @@ function expressions(body: Stmt[], visit: (e: NumExpr | BoolExpr) => void, pick?
       default: break;
     }
   };
-  const call = (c: Call) => { for (const p of c.params) any(p.init); c.body.forEach(stmt); };
+  const call = (c: Call) => { calls?.(c); for (const p of c.params) any(p.init); c.body.forEach(stmt); };
   const stmt = (s: Stmt) => {
     switch (s.kind) {
       case "declare": if (!s.failed) any(s.init); break;
@@ -268,7 +268,7 @@ function assigned(body: Stmt[], functions: Map<string, FuncDecl>, into = new Set
   };
   // A pop() whose value is used — `const i = queue.pop()!` — is an expression, and shortens the array as the statement
   // does; a call used as a value — `xs[n++] = 1`, whose index is the update's call — assigns what its body does.
-  const pops = (stmts: Stmt[]) => expressions(stmts, (e) => { if (e.kind === "pop") into.add(whole(e.array)); else if (e.kind === "call") call(e.call); });
+  const pops = (stmts: Stmt[]) => expressions(stmts, (e) => { if (e.kind === "pop") into.add(whole(e.array)); }, undefined, call);
   body.forEach(stmt);
   pops(body);
   return into;

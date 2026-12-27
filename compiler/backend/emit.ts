@@ -4641,7 +4641,7 @@ export function liveAfterCalls(body: Stmt[], fn = "", lent = new Map<string, Set
       case "block": return seq(s.body, after, flow);
       case "while": return loop(s.cond, s.body, [], after, true, flow);
       case "for": return loop(s.cond, s.body, s.update, after, true, flow);
-      case "do": return loop(s.cond, s.body, [], after, false, flow);
+      case "do": return loop(s.cond, s.body, s.before ?? [], after, false, flow);
       case "break": return flow.brk;
       case "continue": return flow.cont;
       case "switch": {
@@ -4805,7 +4805,8 @@ function planTasks(root: Stmt, key: string, known: Map<string, VarDecl>, arrays:
       if (o.kind === "textBlock") own.set(o.block, `${o.block}~${k}`);
     }
     for (const id of kept.get(s) ?? []) own.set(id, `${id}~${k}`);
-    for (const f of reaching.get(s) ?? []) for (const id of [f.id, ...f.params.map((p) => p.id), ...(f.result ? [f.result.decl.id] : []), ...declsIn(f.body).map((d) => d.id)]) own.set(id, `${id}~${k}`);
+    const copied = reaching.get(s) ?? [], others = new Set([...functions.values()].filter((f) => !copied.includes(f)).flatMap((f) => f.params.map((p) => p.id)));
+    for (const f of copied) for (const id of [f.id, ...f.params.map((p) => p.id), ...(f.result ? [f.result.decl.id] : []), ...declsIn(f.body).map((d) => d.id)]) if (!others.has(id)) own.set(id, `${id}~${k}`);
     return own;
   };
   const starts = new Map([...parent.keys()].map((st) => [(st as StartStmt).task, st as StartStmt]));
