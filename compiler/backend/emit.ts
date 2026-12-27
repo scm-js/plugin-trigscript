@@ -881,7 +881,8 @@ class Scope {
     if (a.slice) {
       const of = this.arrays.get(a.slice.of);
       if (!of || !nativeArray(of) || of.slice || !this.ok(a.slice.offset)) return null;
-      return { array: of, index: merged(index.c, [...index.terms, { id: a.slice.offset, k: 1 }]), jump: true, guard: index, limit: a.length, ...(safe ? { safe } : {}) };
+      // (A row of a table the script has: where the table is read in place, so is the row.)
+      return { array: of, index: merged(index.c, [...index.terms, { id: a.slice.offset, k: 1 }]), ...(of.values && readInPlace(of.values) ? {} : { jump: true }), guard: index, limit: a.length, ...(safe ? { safe } : {}) };
     }
     if (a.values && readInPlace(a.values)) return { array: a, index };
     return { array: a, index, jump: true, ...(safe ? { safe } : {}) };
@@ -1166,7 +1167,7 @@ function inRegion(arrays: Map<string, ArrayDecl>, id: string): boolean {
   if (!a || !nativeArray(a)) return false;
   if (a.slice) {
     const of = arrays.get(a.slice.of);
-    return !!of && nativeArray(of) && !of.slice;
+    return !!of && nativeArray(of) && !of.slice && !(of.values && readInPlace(of.values));
   }
   if (a.values) return !readInPlace(a.values);
   return true;
@@ -1805,7 +1806,7 @@ class Emitter {
    * (read from 0 up: one below zero is past the end, which reads 0) and that bit of the cell — read where it is, the
    * condition's player field the cell's EPD, a place of the index — adding the bit to every place of the target. The
    * index is tested first: the game stops at a trigger's first condition that fails, so a cell past the end is never
-   * read.
+   * read. A window's own index is tested against its length before that.
    */
   readTable(target: string, t: Table, at?: At): void {
     if (t.jump) return this.readCell(target, t, at);
@@ -1817,12 +1818,13 @@ class Emitter {
     this.write(index, t.index, false);
     this.write(target, { c: 0, terms: [] }, false);
     const bits = t.array.values!.reduce((m, v) => (m | (v >>> 0)) >>> 0, 0);
-    const inside: Cond = { dword: this.home(index, 0), compare: "atMost", value: t.array.values!.length - 1 };
+    const inside: Cond[] = [{ dword: this.home(index, 0), compare: "atMost", value: t.array.values!.length - 1 }];
+    if (t.guard && !t.safe) inside.unshift({ dword: this.home(this.alone(t.guard, "cg"), 0), compare: "atMost", value: t.limit! - 1 });
     for (let j = 0; j < 32; j++) {
       if (!((bits >>> j) & 1)) continue;
       const cell: Cond = { dword: { element: t.array.id }, compare: "atLeast", value: 1, mask: u(2 ** j) };
       this.condPlayers.set(cell, { id: index, scale: stride, add: 0, base: t.array.id });
-      this.push({ conds: [{ ...inside }, cell], items: [{ bump: { target, add: u(2 ** j) } }], at });
+      this.push({ conds: [...inside.map((c) => ({ ...c })), cell], items: [{ bump: { target, add: u(2 ** j) } }], at });
     }
     this.open().items.push({ copy: target, ...(this.at ? { at: this.at } : {}) });
   }

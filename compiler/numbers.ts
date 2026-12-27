@@ -205,7 +205,7 @@ export function typeNumbers(program: Program): ProgramDiagnostic[] {
       case "element": e.index = whole(e.index, e.at, "An index"); return [e, arrayType(e.array)];
       case "pop": return [e, arrayType(e.array)];
       // The length of an array that does not grow is a constant. Only on the pass that is for good: by then the front end has met every push.
-      case "length": { const a = arrays.get(e.array); return settled && a && !a.dynamic ? [{ kind: "const", value: a.length }, "flex"] : [e, "i32"]; }
+      case "length": { const a = arrays.get(e.array); if (settled && a?.slice?.length !== undefined) return [{ kind: "var", id: a.slice.length }, "i32"]; return settled && a && !a.dynamic ? [{ kind: "const", value: a.length }, "flex"] : [e, "i32"]; }
       case "cast": {
         // Gone only on the pass that is for good: the first one still has to find it here the second time.
         const [inner, t] = num(e.expr);

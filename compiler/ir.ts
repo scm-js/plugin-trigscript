@@ -133,7 +133,8 @@ export interface ArrayDecl {
    * used. It has no cells of its own and is never declared; past its own end it reads 0 and stores nothing, as any
    * array does, so a row never reaches into the next.
    */
-  slice?: { of: string; offset: string };
+  /** `length`: a variable with how many of the window's cells are the row's, where rows differ (a table the script has). */
+  slice?: { of: string; offset: string; length?: string };
   /**
    * The array is one that grows *inside* another — `buckets[i]` of `let buckets: number[][] = [[], []]`, the `path` of
    * `squads[i]`: its handle is not cells of its own but cell `index` (a variable of the program, set before this is

@@ -3982,6 +3982,13 @@ the ledger is the list it can be written again from at 4.0.
   `u.give(p)`, `u.order(…, l)`, `print`'s `to` and an event's filter; a filter's `type`; `const mine = unitsOf(p)` and a
   filter kept in a variable. *createUnit()* of more than one gives nothing to keep. *A unit variable in a function that
   calls itself* is refused by our build, as it was.
+- Step 1 of the powers round, part 3 (2026-12-27). *Columns not taken:* functions (`ITEMS[i].run()`), tuples
+  (`[string, number][]`), lists of texts or records, a record some rows have not, texts with `name()` or `color()`.
+  *Rows:* two compared (`it === ITEMS[0]`), one of two (`c ? ITEMS[a] : ITEMS[b]`), given by a getter, or `undefined` at
+  first (`let best: Item | undefined`). `bag.push(ITEMS[i])` asks for a spread. *A program's own table* with an optional
+  text or lists of different lengths is refused. *undefined and null* in a column are one thing. *A fixed number in a text
+  that is kept* (`const s = `${rate}``) and *an empty list of records with a text that nothing uses* are refused by our
+  build, as they were.
 - Step 15's leftovers (2026-10-23). *Two bench lines slower* than the Python side's: REF_FIELD_WRITE 43 → 51 ns,
   DIV_CONST_R 261 → 293. *The allowlist* is not made anew from own-build traces (`scripts/allowlist.mts`); the
   probes' traces say nothing outside it is touched, which is what the list is for. *`game-check`'s line checks*
@@ -7607,6 +7614,32 @@ in a list of actions and in `trigger()` it is the action it was.
 - *The simulator* has room everywhere; a test's `sim.noRoom(at)` takes it away.
 - *Where it is tested:* `tests/create-unit.test.ts`, and in the lifted game `probes/game-create-unit.ts`: 33 of 90 Reavers
   made and 57 null, every unit given the one made.
+
+### Tables looked up by a value of the program
+
+`const ITEMS = [{ name: "Sword", cost: 5, bonus: 3, spots: [1, 2] }, …]` above the program, and `ITEMS[i]` in it. Before,
+only a column of whole numbers or booleans could be read; the rest was refused, and so was `const it = ITEMS[i]`.
+
+- *A column is what its values are* (`recordTable`, `tableRow`, `tableColumn`): booleans, numbers (fixed when one has a
+  fraction), texts (a union of them too), a record inside the row, a list of numbers or booleans. A column some rows have
+  not is a value and whether there is one, as a variable of `number | undefined` is: `?? 4`, `if (it.note)`,
+  `=== undefined`, a default in a pattern. A column that is none of these is refused where it is read, by name and with the
+  reason; the rest of the table reads.
+- *Lists of different lengths* lie in one flat table, each as wide as the longest, their lengths beside it. A row is a
+  window (`ArrayDecl.slice`) whose length is a variable (`slice.length`). Lists of lists the script made (`GRID[i][j]`,
+  `for (const x of JAGGED[i])`) are the same, and so are lists with nothing in some places.
+- *In the map* a table with few bits is read where it lies and any other from cell triggers. A window always took the
+  cells, so a table read both ways was laid out twice under one name, and each read the other's: a window on such a table is
+  read in place now, its own length tested first.
+- *Which row* a name has is settled as it is given: `const it = ITEMS[i]`, `const p = ITEMS[i].pos`, a pattern, a row a
+  function gives, a row handed to a function that may move `i`. `let best = ITEMS[0]; … best = it` is the row's place, when
+  everything it is given is a row of that table and no field of it is written.
+- *Found on the way, wrong on main for the program's own records too, and right now:* `t?.hp === 5`, `if (t?.hp)` and
+  `t?.name ?? "nobody"` read the first row when `find()` found none; `{ o = 4 }` of a field that was missing gave 0; a
+  record taken out of a row (`const { pos } = T[i]`), a missing field taken out, and a row given by `(n) => T[n]` went with
+  `i` afterwards. `const w = WAVES[i]` in a loop written out turn by turn was refused.
+- *Where it is tested:* `tests/script-tables.test.ts` (each case as JavaScript, simulated and on a map of our own), and
+  `probes/game-tables.ts` in the lifted game.
 
 ## Work outside this repository
 

@@ -14,13 +14,15 @@ export type Binding =
    * growing together. `waves[i]` is a record of cells, so what is written through it is written into the array, as an
    * object of a TypeScript array is a reference.
    */
-  | { kind: "records"; name: string; fields: Map<string, ArrayDecl>; cls?: TS.ClassDeclaration; shape?: RowShape }
+  | { kind: "records"; name: string; fields: Map<string, ArrayDecl>; cls?: TS.ClassDeclaration; shape?: RowShape; /** A list the script has: the row at an index, its fields read where the build keeps them. Nothing writes one. */ table?: (index: NumExpr) => Extract<Binding, { kind: "record" }>; rows?: readonly unknown[] }
   /** `const names: string[] = []`: an array of texts a program fills — an array of records with the one field `text`, which is what keeps each text's cells and owns its block. */
   | { kind: "texts"; name: string; rows: Extract<Binding, { kind: "records" }> }
   /** A unit kept as its three numbers, each somewhere a number can be: a field of a row (`squads[i].leader`), or of a row held in temporaries. */
   | { kind: "unitAt"; ptr: Place; epd: Place; uid: Place }
   /** A text kept in cell `index` of three arrays: a row's (`waves[i].name`). */
   | { kind: "textAt"; addr: ArrayDecl; block: ArrayDecl; chars: ArrayDecl; index: NumExpr }
+  /** A text of a table the script has (`ITEMS[i].name`): `a` holds which of its `texts` each row has. */
+  | { kind: "textOf"; a: ArrayDecl; index: NumExpr }
   /** `squads[i].members` before anything needs it as an array of units: a row of each of the three arrays of arrays that grow. */
   | { kind: "innerUnits"; name: string; ptr: Extract<Binding, { kind: "lists" }>; epd: Extract<Binding, { kind: "lists" }>; uid: Extract<Binding, { kind: "lists" }>; index: NumExpr }
   /** An array of units: three arrays of numbers — where each unit is, the same as an EPD, and its slot's uniqueness byte — moving together. */
@@ -48,7 +50,7 @@ export type Binding =
    * `grid[y]` before anything needs it as an array: `length` cells of `a` from `offset`. Reading `grid[y][x]` goes straight
    * to the flat array; what wants an array (a loop, a method, a function it is handed to) makes it a window (`ArrayDecl.slice`).
    */
-  | { kind: "row"; name: string; a: ArrayDecl; offset: NumExpr; length: number }
+  | { kind: "row"; name: string; a: ArrayDecl; offset: NumExpr; length: number; /** Rows of different lengths, of a table the script has: how many of the `length` cells this one uses (the rest are 0). */ uses?: NumExpr }
   /**
    * An array of arrays that grow — rows of different lengths, a row something pushes to: four arrays, a handle a row
    * (where the row's block is in the heap, the cells in use, its room, its size class). `of` is what the rows hold.
@@ -61,7 +63,7 @@ export type Binding =
    * `cls`: the record is an instance — `new Squad()` — and this is its class, known when the script is built, which is what a
    * method call, a getter, `instanceof` and an overridden method are settled by.
    */
-  | { kind: "record"; fields: Map<string, Binding>; truth?: VarDecl; cls?: TS.ClassDeclaration; /** An instance of a generic class: what each of its type parameters is (`new Signal<number>()`). */ typeArgs?: TypeArgs; /** A reference (B9): the row of the object table it is, and the classes it may be an instance of — what a method called on it asks among. */ ref?: { place: NumExpr; classes: readonly TS.ClassDeclaration[] } }
+  | { kind: "record"; fields: Map<string, Binding>; /** Of a row of a table: the fields a program cannot look up, and why. */ not?: ReadonlyMap<string, string>; truth?: VarDecl; cls?: TS.ClassDeclaration; /** An instance of a generic class: what each of its type parameters is (`new Signal<number>()`). */ typeArgs?: TypeArgs; /** A reference (B9): the row of the object table it is, and the classes it may be an instance of — what a method called on it asks among. */ ref?: { place: NumExpr; classes: readonly TS.ClassDeclaration[] } }
   /** A function known when the script is built (TrigScript 4, B3): a call of it is a call of its body, inlined or called as any function is. */
   | { kind: "fn"; fn: FnValue }
   /** `number | undefined`, `boolean | undefined` (B9): the value, a variable or a cell, and beside it whether there is one. */

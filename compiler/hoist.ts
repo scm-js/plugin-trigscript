@@ -1069,7 +1069,12 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     const fn = functionWritten(e);
     if (fn) { callback(fn, items); return; }
     if (holdsFunction(e)) { descend(e, items); return; }
-    if (hoistable(e) && !ofRecord(e)) { hoist(e, items); return; }
+    if (hoistable(e) && !ofRecord(e)) {
+      hoist(e, items);
+      // `let best = ITEMS[0]`: the list it is a row of too, since the variable may be given another.
+      if (ts.isVariableDeclaration(e.parent) && !(e.parent.parent.flags & ts.NodeFlags.Const) && ts.isElementAccessExpression(e) && (checker.getTypeAtLocation(e).flags & ts.TypeFlags.Object)) hoist(e.expression, items);
+      return;
+    }
     descend(e, items);
   };
   /** Whether an expression is the literal a record of the program's is made with, or one inside it: each field is a variable, given its own value (`const r = { hp: HP }; r.hp--`). */

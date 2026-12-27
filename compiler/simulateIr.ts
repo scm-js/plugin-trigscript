@@ -458,8 +458,9 @@ class ProgramRun {
       const of = this.arrays.get(a.decl.slice.of);
       if (!of) throw new Error(`The array ${a.decl.slice.of} is not one of the program's (line ${at.line}).`);
       const j = (Number(this.read(a.decl.slice.offset)) | 0) + i;
-      if (i >= 0 && i < a.decl.length && j >= 0 && j < (of.decl.dynamic ? of.cells.length : of.decl.length)) return { decl: a.decl, cells: of.cells, i: j };
-      this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a.decl.name}[${i}] is past the end of the row (its length is ${a.decl.length}): ${what}.` });
+      const length = a.decl.slice.length !== undefined ? Number(this.read(a.decl.slice.length)) | 0 : a.decl.length;
+      if (i >= 0 && i < length && j >= 0 && j < (of.decl.dynamic ? of.cells.length : of.decl.length)) return { decl: a.decl, cells: of.cells, i: j };
+      this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a.decl.name}[${i}] is past the end of the row (its length is ${length}): ${what}.` });
       return undefined;
     }
     const length = a.decl.dynamic ? a.cells.length : a.decl.length;
