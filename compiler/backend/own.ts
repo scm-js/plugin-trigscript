@@ -170,6 +170,8 @@ export function emitOwn(r: Pick<CompileResult, "ir" | "triggers" | "strings"> & 
     const arrays = new Map<string, ArrayDecl>((program.arrays ?? []).map((a) => [a.id, a]));
     // The variables and arrays every run of the program has in common: one for every player of a per-player program.
     const shared = new Set<string>(program.perPlayer ? [...[...decls.values()].filter((d) => d.shared).map((d) => d.id), ...[...arrays.values()].filter((a) => a.shared).map((a) => a.id)] : []);
+    // (Another run writes them too: they are read from their cell where they are used, not kept at the places that read them.)
+    if (slots.length > 1) for (const id of shared) { const d = decls.get(id); if (d && !d.routed) decls.set(id, { ...d, routed: true }); }
     // A program for one player runs as the first of its owners (the Python side's `slots[0]`), one for each player
     // as each of them, in the order of the slots.
     const firstRun = runs.length;
