@@ -357,6 +357,15 @@ export function usesGame(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, se
   return found;
 }
 
+/** Whether a value of a type is an action, or a list of them. */
+function givesAction(ts: typeof TS, checker: TS.TypeChecker, t: TS.Type, depth = 0): boolean {
+  if (depth > 4) return false;
+  if (t.isUnion()) return t.types.some((m) => givesAction(ts, checker, m, depth + 1));
+  if (checker.getPropertyOfType(t, "__action")) return true;
+  const item = checker.isArrayLikeType(t) ? checker.getIndexTypeOfType(t, ts.IndexKind.Number) : undefined;
+  return !!item && givesAction(ts, checker, item, depth + 1);
+}
+
 const actsMemo = new WeakMap<TS.Node, boolean>();
 
 /**
@@ -373,13 +382,7 @@ export function actsInGame(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, 
   if (hit !== undefined) return hit;
   if (seen.has(fn)) return false;
   seen.add(fn);
-  const isAction = (t: TS.Type, depth = 0): boolean => {
-    if (depth > 4) return false;
-    if (t.isUnion()) return t.types.some((m) => isAction(m, depth + 1));
-    if (checker.getPropertyOfType(t, "__action")) return true;
-    const item = checker.isArrayLikeType(t) ? checker.getIndexTypeOfType(t, ts.IndexKind.Number) : undefined;
-    return !!item && isAction(item, depth + 1);
-  };
+  const isAction = (t: TS.Type): boolean => givesAction(ts, checker, t);
   const strip = (e: TS.Expression): TS.Expression => {
     while (ts.isParenthesizedExpression(e) || ts.isVoidExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e)) e = e.expression;
     return e;
@@ -396,6 +399,8 @@ export function actsInGame(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, 
     const to = checker.getResolvedSignature(call)?.declaration;
     return to && ts.isFunctionLike(to) && (to as TS.FunctionLikeDeclaration).body && !to.getSourceFile().isDeclarationFile ? to : undefined;
   };
+  /** `print(…)`, `select(…)`: a call of the library's that gives nothing back does something in the game all the same. */
+  const shows = (call: TS.CallExpression): boolean => showsItself(ts, checker, call);
   /** Whether what nobody keeps — a statement's value, a forEach callback's — is an action, or a call of a function that lets one go. */
   const dropped = (e: TS.Expression): boolean => {
     e = strip(e);
@@ -407,9 +412,9 @@ export function actsInGame(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, 
     }
     if (ts.isConditionalExpression(e)) return dropped(e.whenTrue) || dropped(e.whenFalse);
     if (!ts.isCallExpression(e)) return false;
-    if (isAction(checker.getTypeAtLocation(e))) return true;
+    if (isAction(checker.getTypeAtLocation(e)) || shows(e)) return true;
     const to = own(e);
-    return !!to && actsInGame(ts, checker, to, seen);
+    return !!to && (actsInGame(ts, checker, to, seen) || showsBack(ts, checker, to));
   };
   /** `xs.forEach((x) => setResources(…))`: forEach throws away what its function gives. */
   const forEachArrow = (n: TS.Node): n is TS.ArrowFunction => {
@@ -429,8 +434,79 @@ export function actsInGame(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, 
     ts.forEachChild(n, look);
   };
   if ((fn as TS.FunctionLikeDeclaration).body) look(fn);
+  // A call whose value is used, `show(x) + 1`: what it shows is lost all the same.
+  const whole = (fn as TS.FunctionLikeDeclaration).body;
+  const used = (n: TS.Node): void => {
+    if (found || (n !== fn && ts.isFunctionLike(n) && !isCallbackArgument(ts, n))) return;
+    const to = ts.isCallExpression(n) ? own(n) : undefined;
+    if (to && actsInGame(ts, checker, to, seen)) { found = true; return; }
+    ts.forEachChild(n, used);
+  };
+  if (whole) used(fn);
   actsMemo.set(fn, found);
   return found;
+}
+
+/** `print(…)`, `select(…)`: a call of the library's that gives nothing back does something in the game all the same. */
+const showsItself = (ts: typeof TS, checker: TS.TypeChecker, call: TS.CallExpression): boolean =>
+  !!libraryCallName(ts, checker, call) && (checker.getTypeAtLocation(call).flags & ts.TypeFlags.Void) !== 0;
+
+/**
+ * Whether a function is an arrow that is one such call, `() => print("t")`, or one that is a call of another: it gives back
+ * what it shows, so a call of it as a statement does it (`command.run()`), and only one that throws its value away loses it.
+ */
+function showsBack(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, depth = 0): boolean {
+  let e = (fn as TS.FunctionLikeDeclaration).body as TS.Node | undefined;
+  while (e && (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e))) e = e.expression;
+  if (!e || depth > 8 || !ts.isCallExpression(e)) return false;
+  if (showsItself(ts, checker, e)) return true;
+  const to = checker.getResolvedSignature(e)?.declaration;
+  return !!to && ts.isFunctionLike(to) && !to.getSourceFile().isDeclarationFile && showsBack(ts, checker, to, depth + 1);
+}
+
+/**
+ * Whether running a call may run a function nobody can say of what it is: one its type alone names, `begin` of a table of
+ * `{ begin: () => void }`. What such a one does in the game is found when it has run (`made`), not by reading it.
+ */
+export function runsUnseen(ts: typeof TS, checker: TS.TypeChecker, call: TS.Node): boolean {
+  const seen = new Set<TS.Node>();
+  const into = (d: TS.Node | undefined): boolean => {
+    if (!d || !ts.isFunctionLike(d) || d.getSourceFile().isDeclarationFile || seen.has(d)) return false;
+    seen.add(d);
+    const body = (d as TS.FunctionLikeDeclaration).body;
+    return !body || look(body);
+  };
+  const look = (n: TS.Node): boolean => {
+    if (ts.isCallExpression(n)) {
+      if (into(checker.getResolvedSignature(n)?.declaration)) return true;
+      // (`xs.forEach(add)`, `xs.forEach(stage.begin)`: what is handed over is run too.)
+      for (const a of n.arguments) if ((ts.isIdentifier(a) || ts.isPropertyAccessExpression(a)) && into(checker.getTypeAtLocation(a).getCallSignatures()[0]?.declaration)) return true;
+    }
+    return !!ts.forEachChild(n, (c) => look(c) || undefined);
+  };
+  return look(call);
+}
+
+/** Whether an argument is a function of the script's — written there, or named — that acts in the game when it is run (`NAMES.forEach(show)`). */
+export function functionActs(ts: typeof TS, checker: TS.TypeChecker, a: TS.Expression): boolean {
+  const strip = (e: TS.Expression): TS.Expression => { while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e)) e = e.expression; return e; };
+  const x = strip(a);
+  let fn: TS.Node | undefined = ts.isArrowFunction(x) || ts.isFunctionExpression(x) ? x : undefined;
+  if (ts.isIdentifier(x)) {
+    const d = declarationOf(ts, checker, x);
+    if (d && ts.isFunctionDeclaration(d)) fn = d;
+    else if (d && ts.isVariableDeclaration(d) && d.initializer) { const i = strip(d.initializer); if (ts.isArrowFunction(i) || ts.isFunctionExpression(i)) fn = i; }
+  }
+  // One kept in a field (`xs.forEach(util.say)`), or made by a function (`const hi = greet("bob")`): the one its type says it is.
+  if (!fn && !ts.isCallExpression(x)) {
+    const d = checker.getTypeAtLocation(x).getCallSignatures()[0]?.declaration;
+    if (d && ts.isFunctionLike(d) && (d as TS.FunctionLikeDeclaration).body && !d.getSourceFile().isDeclarationFile) fn = d;
+  }
+  // (`[P1, P2].forEach(pay)`: an action the function gives back, forEach throws away.)
+  const run = ts.isCallExpression(a.parent) ? a.parent.expression : undefined;
+  const thrown = !!run && ts.isPropertyAccessExpression(run) && run.name.text === "forEach";
+  const gives = thrown && fn ? checker.getSignatureFromDeclaration(fn as TS.SignatureDeclaration) : undefined;
+  return !!fn && (actsInGame(ts, checker, fn) || showsBack(ts, checker, fn) || (!!gives && givesAction(ts, checker, checker.getReturnTypeOfSignature(gives))));
 }
 
 const keepsStateMemo = new WeakMap<TS.Node, boolean>();
@@ -890,6 +966,8 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       // So does one of a function that changes what outlives the call, a closure's variable or a field (`keepsState`), one
       // that reaches program() or trigger() (`reachesForbidden`), and one that makes an action and lets it go
       // (`actsInGame`: `function pay(p, n) { setResources(…); }`, whose action would go nowhere when the script is built).
+      // One handed such a function (`NAMES.forEach(show)`) runs it.
+      if (ts.isCallExpression(n) && n.arguments.some((x) => functionActs(ts, checker, x))) { ok = false; return; }
       if (ts.isCallExpression(n)) {
         const callee = checker.getResolvedSignature(n)?.declaration;
         if (callee && ts.isFunctionLike(callee) && (callee as TS.FunctionLikeDeclaration).body && !callee.getSourceFile().isDeclarationFile && (keepsState(ts, checker, callee) || reachesForbidden(ts, checker, callee) || actsInGame(ts, checker, callee))) { ok = false; return; }
@@ -926,8 +1004,21 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     const fn = functionWritten(e);
     if (fn) { callback(fn, items); return; }
     if (holdsFunction(e)) { descend(e, items); return; }
-    if (hoistable(e)) { hoist(e, items); return; }
+    if (hoistable(e) && !ofRecord(e)) { hoist(e, items); return; }
     descend(e, items);
+  };
+  /** Whether an expression is the literal a record of the program's is made with, or one inside it: each field is a variable, given its own value (`const r = { hp: HP }; r.hp--`). */
+  const ofRecord = (e: TS.Node): boolean => {
+    let at = e;
+    while (ts.isParenthesizedExpression(at) || ts.isAsExpression(at) || ts.isSatisfiesExpression(at)) at = at.expression;
+    if (!ts.isObjectLiteralExpression(at)) return false;
+    let p = e.parent;
+    while (ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p)) p = p.parent;
+    if (ts.isVariableDeclaration(p)) return plan.game.has(p) && ts.isIdentifier(p.name) && checker.getIndexInfosOfType(checker.getTypeAtLocation(p.name)).length === 0;
+    if (ts.isPropertyDeclaration(p)) return true;
+    if (ts.isPropertyAssignment(p)) return ofRecord(p.parent);
+    if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken) { const d = ts.isIdentifier(p.left) ? declarationOf(ts, checker, p.left) : undefined; return !!d && plan.game.has(d); }
+    return false;
   };
   /** The arrow or function expression `e` is, through parentheses and type assertions. */
   const functionWritten = (e: TS.Node): TS.ArrowFunction | TS.FunctionExpression | undefined => {

@@ -131,7 +131,12 @@ export function emitOwn(r: Pick<CompileResult, "ir" | "triggers" | "strings"> & 
   // Every program's texts known when built first: the pool is numbered once they are all in, before any is lowered.
   // (What an error needs texts for — an uncaught one said, a stack that ran out — written out before: `errors.ts`.)
   const pool = new TextPool();
-  const known = r.ir.map((p) => knownTexts(ownErrors(p), pool, textBase));
+  const known: Program[] = [];
+  for (const p of r.ir) {
+    const k = knownTexts(ownErrors(p), pool, textBase);
+    if (typeof k === "string") return k;
+    known.push(k);
+  }
   const texts = pool.finish();
   // Units as two numbers each (`units.ts`), then arrays that grow on the heap (`heap.ts`), once the texts' numbers are
   // in: those passes copy what they rewrite.

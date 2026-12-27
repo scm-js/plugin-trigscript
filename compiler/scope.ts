@@ -107,7 +107,7 @@ export type RowField =
   /** A text: `addr`, `block`, `chars` — where it is, the block of the heap it owns (0 for one of the map's table), its length. The row owns the block. */
   | { kind: "text" }
   /** A record, or an instance, inside the row: its fields' columns under its name. */
-  | { kind: "record"; shape: RowShape; cls?: TS.ClassDeclaration }
+  | { kind: "record"; shape: RowShape; cls?: TS.ClassDeclaration; /** An instance of a generic class: what its type parameters are. */ typeArgs?: TypeArgs }
   /** A number or a boolean that may be undefined (B9): its column, and `there`, whether it holds one. */
   | { kind: "maybe"; of: "number" | "boolean"; width: { bits?: 8 | 16; unsigned?: boolean } };
 

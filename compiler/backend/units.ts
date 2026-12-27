@@ -1147,6 +1147,8 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
         const made = pre.pop() as Extract<Stmt, { kind: "call" }>;
         return [...pre, { ...s, call: made.call }];
       }
+      // (The tasks of a Promise.all or a race: each a list of statements of its own.)
+      case "parallel": return [{ ...s, branches: s.branches.map(stmts) }];
       case "unitWrite": write(s, pre); return pre;
       case "unitDo": verb(s, pre); return pre;
       case "select": select(s, pre); return pre;

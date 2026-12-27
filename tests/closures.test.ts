@@ -22,6 +22,24 @@ const shown = (sim: ReturnType<typeof run>) => sim.events.map((e) => e.text);
 const js = (body: string): string[] => { const out: string[] = []; new Function("print", ts.transpile(body, { target: ts.ScriptTarget.ES2023 }))((t: string) => out.push(t)); return out; };
 const same = (body: string) => { const sim = run(body); expect(sim.faults).toEqual([]); expect(shown(sim)).toEqual(js(body)); };
 
+describe("a local function called where it was written and from a kept one", () => {
+  const TURNS = "let n = 2; const fs: (() => void)[] = []; for (let i = 0; i < n; i++) { let v = i * 10;";
+  it("writes the turn's own variable", () => {
+    same(`${TURNS} const add = (k: number) => { v += k; }; const g = () => { add(4); print(\`g\${v}\`); }; fs.push(() => { g(); }); add(2); } for (const f of fs) f(); for (const f of fs) f();`);
+  });
+  it("is one function by the time the kept one is walked", () => {
+    same(`${TURNS} const up = (k: number) => { v += k; return v; }; const two = () => up(1) + up(2); fs.push(() => { print(\`\${two()} \${two()}\`); }); print(\`\${two()} \${two()}\`); } for (const f of fs) f();`);
+  });
+  it("two blocks up", () => {
+    same(`${TURNS} const up = (k: number) => { v += k; }; for (let j = 0; j < n; j++) { let w = j; const both = (k: number) => { up(k); w += k; }; fs.push(() => { both(1); print(\`\${v} \${w}\`); }); both(2); up(3); } } for (const f of fs) f(); for (const f of fs) f();`);
+  });
+  it("reaches an array of the block around both: one made once, and one made again said", () => {
+    const setup = "const xs = [1, 2]; xs[0] = n + 5; const get = (i: number) => xs[i]; print(`${get(0)} ${get(1)}`); fs.push(() => { print(`${get(0)}`); });";
+    same(`let n = 2; const fs: (() => void)[] = []; function setup() { ${setup} } setup(); for (const f of fs) f();`);
+    expect(messages(`let n = 2; const fs: (() => void)[] = []; for (let k = 0; k < n; k++) { ${setup} } for (const f of fs) f();`).join("\n")).toMatch(/uses xs/);
+  });
+});
+
 describe("a closure over a variable of its function", () => {
   it("makeCounter: each counter its own count, kept after make returns", () => {
     same("function makeCounter() { let count = 0; return () => { count++; return count; }; } let a = makeCounter(); let b = makeCounter(); a(); a(); b(); print(`${a()} ${b()}`);");

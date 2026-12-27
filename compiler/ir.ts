@@ -602,7 +602,7 @@ export type Stmt =
   | { kind: "unitDo"; unit: UnitExpr; verb: UnitVerb; at: At; label: string }
   /** `stats(units.TerranMarine).minerals = 25`. `scaled`: the value is already what the cell stores (a fraction known when the script was built); `boolean`: the value is a truth value, stored 1 or 0. */
   | { kind: "tableWrite"; cell: TableCell; value: NumExpr | BoolExpr | TextExpr; scaled?: boolean; boolean?: boolean; at: At; label: string }
-  | { kind: "if"; cond: BoolExpr; then: Stmt[]; else?: Stmt[]; at: At; label: string }
+  | { kind: "if"; cond: BoolExpr; then: Stmt[]; else?: Stmt[]; at: At; label: string; /** A map of our own only (`compiler/backend/texts.ts`): what follows a start of this task, done to the slot that took it — `cond` its number — once a slot. */ slotOf?: number }
   /** `cond` absent means `while (true)`. */
   | { kind: "while"; cond?: BoolExpr; body: Stmt[]; at: At; label: string }
   /** `before`: statements run before the test each turn, a `continue` included — made by the emitter's rewriter for a map of our own (a test that needs a value computed first); the front end writes none. */
@@ -792,6 +792,59 @@ export function eachCall(root: unknown, visit: (c: Call) => void): void {
   for (const v of Object.values(o)) if (v && typeof v === "object") eachCall(v, visit);
 }
 
+/**
+ * What each function uses of others' variables (their arrays too), itself or in what it calls: a local function called
+ * from more than one place is one of `functions`, and reaches by name the variables of the function it is written in —
+ * those of the run that called it. So a call that hands such a run on leaves them as they are, and one that starts that
+ * other function anew keeps them (`Call.saves`).
+ */
+export function borrowed(functions: readonly FuncDecl[], arrays: readonly ArrayDecl[] = []): Map<string, Set<string>> {
+  const owner = new Map<string, string>(), under = new Map(arrays.map((a) => [a.id, [a.slice?.of, a.through?.ptr, a.through?.len, a.through?.room, a.through?.k].filter((x) => x !== undefined)]));
+  const eachArray = (x: unknown, found: (id: string) => void): void => {
+    if (!x || typeof x !== "object") return;
+    const o = x as { kind?: string; array?: string };
+    if (o.kind === "declareArray") found(o.array!);
+    for (const v of Object.values(x)) eachArray(v, found);
+  };
+  for (const f of functions) {
+    for (const d of [...f.params, ...(f.result ? [f.result.decl] : []), ...declarations(f.body)]) owner.set(d.id, f.id);
+    eachArray(f.body, (id) => owner.set(id, f.id));
+  }
+  const out = new Map<string, Set<string>>(), calls = new Map<string, Set<string>>();
+  for (const f of functions) {
+    const uses = new Set<string>(), to = new Set<string>();
+    const name = (id: string): void => { const of = owner.get(id); if (of !== undefined && of !== f.id) uses.add(id); under.get(id)?.forEach(name); };
+    // (The parameters a call sets and what another call keeps are named there too, and are not used.)
+    const walk = (x: unknown): void => {
+      if (typeof x === "string") name(x);
+      else if (Array.isArray(x)) x.forEach(walk);
+      else if (x && typeof x === "object") {
+        const c = x as Partial<Call>;
+        if (typeof c.fn === "string" && Array.isArray(c.params)) { to.add(c.fn); walk(c.params.map((p) => p.init)); if (c.result) walk(c.result.decl.id); }
+        else Object.values(x).forEach(walk);
+      }
+    };
+    walk(f.body);
+    out.set(f.id, uses);
+    calls.set(f.id, to);
+  }
+  for (let more = true; more;) {
+    more = false;
+    for (const f of functions) for (const to of calls.get(f.id)!) for (const id of out.get(to) ?? []) {
+      if (owner.get(id) !== f.id && !out.get(f.id)!.has(id)) { out.get(f.id)!.add(id); more = true; }
+    }
+  }
+  return out;
+}
+
+const ONCE: ReadonlySet<string> = new Set(["call", "textCall", "pop", "edge", "random", "randomInt"]);
+/** Whether an expression is to be worked out once, and never not at all: it does something — a call, a pop, `rose()` — or is by chance. */
+export function isOnce(x: unknown): boolean {
+  if (Array.isArray(x)) return x.some(isOnce);
+  if (!x || typeof x !== "object") return false;
+  return ONCE.has((x as { kind: string }).kind) || Object.values(x).some((v) => !!v && typeof v === "object" && isOnce(v));
+}
+
 /** Every `start` of a piece of IR, in the order of their numbers: outer ones before the ones in their bodies. */
 export function eachStart(root: unknown, visit: (s: Extract<Stmt, { kind: "start" }>) => void): void {
   if (Array.isArray(root)) { for (const x of root) eachStart(x, visit); return; }
@@ -799,6 +852,37 @@ export function eachStart(root: unknown, visit: (s: Extract<Stmt, { kind: "start
   const o = root as Record<string, unknown>;
   if (o.kind === "start" && typeof o.task === "number" && o.call && typeof o.call === "object") visit(o as Extract<Stmt, { kind: "start" }>);
   for (const v of Object.values(o)) if (v && typeof v === "object") eachStart(v, visit);
+}
+
+/**
+ * The names a task's statements use on both sides of a wait (a `sleep`, a `parallel`): what is written before the task
+ * lets the frame go and read after it wakes, which another slot of the same task must not write between. Read in the
+ * order the statements are in, a loop that waits taken whole for what its head names. The body of a task started
+ * inside is that task's own.
+ */
+export function acrossWaits(root: unknown): Set<string> {
+  const first = new Map<string, number>(), out = new Set<string>();
+  let waits = 0;
+  const name = (id: string) => {
+    const at = first.get(id);
+    if (at === undefined) first.set(id, waits);
+    else if (at !== waits) out.add(id);
+  };
+  const walk = (x: unknown): void => {
+    if (typeof x === "string") { name(x); return; }
+    if (!x || typeof x !== "object") return;
+    if (Array.isArray(x)) { x.forEach(walk); return; }
+    const o = x as Record<string, unknown>;
+    if (o.kind === "sleep" || o.kind === "parallel") waits++;
+    if (o.kind === "start" && o.call) { walk((o.call as Call).params); return; }
+    const loop = o.kind === "while" || o.kind === "do" || o.kind === "for" || o.kind === "unitLoop" || o.kind === "textLoop";
+    const before = waits;
+    for (const [k, v] of Object.entries(o)) if (k !== "kind" && k !== "at" && k !== "label" && k !== "original") walk(v);
+    if (loop && waits !== before) for (const [k, v] of Object.entries(o)) if (k !== "body" && v && typeof v === "object" && k !== "at") walk(v);
+    if (o.kind === "parallel") waits++;
+  };
+  walk(root);
+  return out;
 }
 
 export const isUnitExpr = (e: NumExpr | BoolExpr | UnitExpr | TextExpr): e is UnitExpr =>
