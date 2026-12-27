@@ -1359,7 +1359,8 @@ export type Stmt =
 	then: Stmt[];
 	else?: Stmt[];
 	at: At;
-	label: string;
+	label: string; /** A map of our own only (`compiler/backend/texts.ts`): what follows a start of this task, done to the slot that took it — `cond` its number — once a slot. */
+	slotOf?: number;
 }
 /** `cond` absent means `while (true)`. */
  | {

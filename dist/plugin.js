@@ -1194,7 +1194,7 @@ var World = class {
    * An action on units, done as `current`. True when it was one of the world's — the caller
    * logs it either way. `made`, when given, receives the units a Create Unit made.
    */
-  act(a2, current2, made) {
+  act(a2, current2, made2) {
     const owners = this.players.of(a2.player, current2);
     switch (a2.type) {
       case ActionType.CreateUnit:
@@ -1203,7 +1203,7 @@ var World = class {
         const properties = a2.type === ActionType.CreateUnitWithProperties ? this.properties(a2.target) : void 0;
         for (const owner of owners) if (owner < 12) for (let i = 0; i < Math.max(1, a2.modifier); i++) {
           const u = this.create(a2.unitId, owner, x, y, properties);
-          if (u) made?.push(u);
+          if (u) made2?.push(u);
         }
         return true;
       }
@@ -2764,10 +2764,10 @@ var ProgramRun = class {
       return nothing();
     }
     if (!ptr) {
-      const made = { decl, cells: [], room: 0 };
+      const made2 = { decl, cells: [], room: 0 };
       ptrs.cells[i] = ++this.sim.lastInner;
-      this.sim.inner.set(this.sim.lastInner, made);
-      return made;
+      this.sim.inner.set(this.sim.lastInner, made2);
+      return made2;
     }
     const held = this.sim.inner.get(ptr);
     if (!held) {
@@ -3006,9 +3006,8 @@ var ProgramRun = class {
         const find = yield* this.text(e.find);
         const from = e.from ? Math.max(0, yield* this.num(e.from)) : 0;
         this.used(t, find);
-        const chars = [...t.s];
-        const at = t.s.indexOf(find.s, chars.slice(0, from).join("").length);
-        return at < 0 || from > chars.length ? find.s === "" && from <= chars.length ? from : -1 : [...t.s.slice(0, at)].length;
+        const at = t.s.indexOf(find.s, [...t.s].slice(0, from).join("").length);
+        return at < 0 ? -1 : [...t.s.slice(0, at)].length;
       }
       case "textCode": {
         const t = yield* this.text(e.of);
@@ -3379,8 +3378,8 @@ var ProgramRun = class {
         yield* this.putText(s.target, s.value, s.at);
         return "next";
       case "storeText": {
-        const v = this.owned(yield* this.text(s.value), s.at);
         const i = yield* this.num(s.index);
+        const v = this.owned(yield* this.text(s.value), s.at);
         const cells = [s.addr, s.block, s.chars].map((id) => this.arrays.get(id));
         if (cells.some((a2) => !a2 || i < 0 || i >= a2.cells.length)) {
           this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at: s.at, message: `${cells[0]?.decl.name ?? s.addr}[${i}] is past the end of the array (its length is ${cells[0]?.cells.length ?? 0}): nothing is stored.` });
@@ -3484,8 +3483,8 @@ var ProgramRun = class {
           const fresh = [];
           for (const e of s.init ?? []) fresh.push(this.kept(yield* value(this, e), a2.decl));
           if (fresh.length) {
-            const made = this.arrays.get(s.array);
-            if (this.grow(made, fresh.length, s.at)) made.cells.push(...fresh);
+            const made2 = this.arrays.get(s.array);
+            if (this.grow(made2, fresh.length, s.at)) made2.cells.push(...fresh);
           }
           return "next";
         }
@@ -3527,9 +3526,9 @@ var ProgramRun = class {
       }
       case "store": {
         const a2 = this.arrays.get(s.array);
+        const i = yield* this.num(s.index);
         const v = a2?.decl.kind === "boolean" ? yield* this.bool(s.value) : yield* this.num(s.value);
         if (a2?.decl.dynamic) {
-          const i = yield* this.num(s.index);
           if (i === a2.cells.length) {
             if (this.grow(a2, i + 1, s.at)) a2.cells.push(this.kept(v, a2.decl));
             return "next";
@@ -3538,7 +3537,7 @@ var ProgramRun = class {
           else this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at: s.at, message: `${a2.decl.name}[${i}] is past the end of the array (its length is ${a2.cells.length}): nothing is stored.` });
           return "next";
         }
-        const c2 = yield* this.cell(s.array, s.index, s.at, "nothing is stored");
+        const c2 = yield* this.cell(s.array, { kind: "const", value: i }, s.at, "nothing is stored");
         if (c2) c2.cells[c2.i] = this.kept(v, c2.decl);
         return "next";
       }
@@ -4297,6 +4296,13 @@ var ProgramSimulation = class {
     }
     const raw = scaled ? value : value * (c2.scale ?? 1);
     this.tables.set(this.cellKey(c2), Math.min(raw, cellMax(c2.width)));
+    if (c2.name === "unit.maxHp" || c2.name === "unit.maxShields") {
+      const most = this.tableRead(c2);
+      for (const u of this.game.units) if (u.alive && u.type === c2.index) {
+        if (c2.name === "unit.maxHp") u.maxHp = Math.max(1, most);
+        else u.maxShields = most;
+      }
+    }
   }
   /** What a program did to a unit, for the log: the game's nearest action, with the unit in words. */
   unitEvent(run, type, u, at, extra = {}) {
@@ -4350,9 +4356,9 @@ var ProgramSimulation = class {
       case ActionType.PreserveTrigger:
         return;
       default: {
-        const made = [];
-        this.game.act(a2, run.player, made);
-        for (const u of made) this.reveal(u);
+        const made2 = [];
+        this.game.act(a2, run.player, made2);
+        for (const u of made2) this.reveal(u);
         const ev = { cycle: this.cycle, frame: this.frame, program: run.index, player: run.player, at, action: a2 };
         const text = programText ?? this.world.text(a2.text);
         if (text !== void 0) ev.text = text;
@@ -4554,12 +4560,12 @@ var TestSim = class {
   /** Units of a type for a player at a location's centre; they are given back. */
   place(player3, type, at, n = 1) {
     const { x, y } = this.world.game.centreOf(at);
-    const made = [];
+    const made2 = [];
     for (let i = 0; i < n; i++) {
       const u = this.world.game.create(type, player3, x, y);
-      if (u) made.push(u);
+      if (u) made2.push(u);
     }
-    return made;
+    return made2;
   }
   /** What a fight is in a test. `by`: the player the kill is counted for. */
   kill(unit, by) {
@@ -8580,6 +8586,10 @@ var UNIT_TABLE_EPD = (UNIT_TABLE_ADDRESS - 5808996) / 4;
 var ANY_PLAYERS = { slots: [0, 1, 2, 3, 4, 5, 6, 7], forces: [0, 0, 0, 0, 0, 0, 0, 0] };
 var MINIMAP_COLOR_OFFSET2 = 5774806 - 5774710;
 
+// compiler/backend/texts.ts
+var UNIT_KINDS = /* @__PURE__ */ new Set(["unitNull", "unitVar", "pick", "unitAt", "selected", "unitOrderTarget", "unitMoveTarget"]);
+var GAME_READS = new Set(["cond", "read", "running", "taskHandle", "tableRead", "input", "unitAlive", "unitSame", "unitFlag", "unitField", "unitDistance", "unitPart", "unitLoop", ...UNIT_KINDS].filter((x) => x !== "unitNull" && x !== "unitVar"));
+
 // compiler/backend/heap.ts
 var HEAP_TOP = "@heap.top";
 var HEAP_SAID = "@heap.said";
@@ -9367,7 +9377,7 @@ function createScriptEditor(monaco, host, files, active, onChange, onMark, onBre
 }
 
 // version.ts
-var VERSION5 = "4.7.0";
+var VERSION5 = "4.7.1";
 
 // compile.ts
 var TS_URL = "https://cdn.jsdelivr.net/npm/typescript@6.0.3/lib/typescript.js";
@@ -10542,25 +10552,25 @@ function movesOf(paths, from, to) {
   else for (const p of filesUnder(paths, from)) out.set(p, `${to}${p.slice(from.length)}`);
   return out;
 }
-function refuseMoves(paths, moves, t = english) {
-  if (moves.has(ENTRY_FILE)) return t("{file} is where the script starts: it stays where it is.", { file: ENTRY_FILE });
-  const stay = new Set(paths.filter((p) => !moves.has(p)));
-  for (const to of moves.values()) if (stay.has(to)) return t("There is already a {name}.", { name: to });
+function refuseMoves(paths, moves2, t = english) {
+  if (moves2.has(ENTRY_FILE)) return t("{file} is where the script starts: it stays where it is.", { file: ENTRY_FILE });
+  const stay = new Set(paths.filter((p) => !moves2.has(p)));
+  for (const to of moves2.values()) if (stay.has(to)) return t("There is already a {name}.", { name: to });
   return null;
 }
-function applyMoves(files, moves) {
+function applyMoves(files, moves2) {
   const names = new Set(Object.keys(files).map(normalizePath));
   const out = {};
   const edited = [];
   let imports = 0;
   for (const [raw, text] of Object.entries(files)) {
     const path = normalizePath(raw);
-    const now = moves.get(path) ?? path;
+    const now = moves2.get(path) ?? path;
     let next = text;
     for (const s of findSpecifiers(text).reverse()) {
       const target = resolveModule(names, path, s.text);
       if (!target) continue;
-      const targetNow = moves.get(target) ?? target;
+      const targetNow = moves2.get(target) ?? target;
       if (now === path && targetNow === target) continue;
       const spelled = respell(now, targetNow, s.text);
       if (spelled === s.text) continue;
@@ -15845,30 +15855,30 @@ ${describeMedia(path, files[path])}` : path, onClick: () => openFile(path) },
       return;
     }
   };
-  const moveFiles = (moves, undo = false) => {
-    if (!editor || moves.size === 0) return;
-    const refused = refuseMoves(Object.keys(files), moves, t);
+  const moveFiles = (moves2, undo = false) => {
+    if (!editor || moves2.size === 0) return;
+    const refused = refuseMoves(Object.keys(files), moves2, t);
     if (refused) {
       setStatus("error", refused);
       return;
     }
-    const moved = applyMoves(files, moves);
+    const moved = applyMoves(files, moves2);
     files = moved.files;
-    for (const [from2, to2] of moves) editor.rename(from2, to2);
+    for (const [from2, to2] of moves2) editor.rename(from2, to2);
     for (const path of moved.edited) editor.set(path, moved.files[path]);
-    openTabs = openTabs.map((p) => moves.get(p) ?? p);
+    openTabs = openTabs.map((p) => moves2.get(p) ?? p);
     svc.writeFiles(files);
     renderFiles();
     check();
-    const [[from, to]] = [...moves];
-    const what = moves.size === 1 ? t("{from} is now {to}", { from, to }) : t("{n} files moved", { n: moves.size });
+    const [[from, to]] = [...moves2];
+    const what = moves2.size === 1 ? t("{from} is now {to}", { from, to }) : t("{n} files moved", { n: moves2.size });
     const text = moved.imports ? t("{what}; {n, plural, one {# import} other {# imports}} rewritten.", { what, n: moved.imports }) : `${what}.`;
     log(text);
     if (undo) {
       shell.dismiss("move");
       return;
     }
-    const back = new Map([...moves].map(([a2, b]) => [b, a2]));
+    const back = new Map([...moves2].map(([a2, b]) => [b, a2]));
     shell.notify({ key: "move", kind: "info", text, timeout: NOTICE_MS * 2, actions: [{ label: t("Undo"), run: () => moveFiles(back, true) }] });
   };
   const moveTo = (from, to) => {
@@ -15895,8 +15905,8 @@ ${describeMedia(path, files[path])}` : path, onClick: () => openFile(path) },
         continue;
       }
       if (name === folder) return;
-      const moves = movesOf(Object.keys(files), folder, name);
-      const refused = refuseMoves(Object.keys(files), moves, t);
+      const moves2 = movesOf(Object.keys(files), folder, name);
+      const refused = refuseMoves(Object.keys(files), moves2, t);
       if (refused) {
         value = answer;
         message = refused;
@@ -15908,7 +15918,7 @@ ${describeMedia(path, files[path])}` : path, onClick: () => openFile(path) },
         next.add(name);
         setCollapsed(next);
       }
-      moveFiles(moves);
+      moveFiles(moves2);
       return;
     }
   };

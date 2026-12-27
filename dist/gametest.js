@@ -855,7 +855,7 @@ var World = class {
    * An action on units, done as `current`. True when it was one of the world's — the caller
    * logs it either way. `made`, when given, receives the units a Create Unit made.
    */
-  act(a2, current, made2) {
+  act(a2, current, made3) {
     const owners = this.players.of(a2.player, current);
     switch (a2.type) {
       case ActionType.CreateUnit:
@@ -864,7 +864,7 @@ var World = class {
         const properties = a2.type === ActionType.CreateUnitWithProperties ? this.properties(a2.target) : void 0;
         for (const owner of owners) if (owner < 12) for (let i = 0; i < Math.max(1, a2.modifier); i++) {
           const u = this.create(a2.unitId, owner, x, y, properties);
-          if (u) made2?.push(u);
+          if (u) made3?.push(u);
         }
         return true;
       }
@@ -2428,10 +2428,10 @@ var ProgramRun = class {
       return nothing();
     }
     if (!ptr) {
-      const made2 = { decl, cells: [], room: 0 };
+      const made3 = { decl, cells: [], room: 0 };
       ptrs.cells[i] = ++this.sim.lastInner;
-      this.sim.inner.set(this.sim.lastInner, made2);
-      return made2;
+      this.sim.inner.set(this.sim.lastInner, made3);
+      return made3;
     }
     const held = this.sim.inner.get(ptr);
     if (!held) {
@@ -2670,9 +2670,8 @@ var ProgramRun = class {
         const find = yield* this.text(e.find);
         const from = e.from ? Math.max(0, yield* this.num(e.from)) : 0;
         this.used(t, find);
-        const chars = [...t.s];
-        const at = t.s.indexOf(find.s, chars.slice(0, from).join("").length);
-        return at < 0 || from > chars.length ? find.s === "" && from <= chars.length ? from : -1 : [...t.s.slice(0, at)].length;
+        const at = t.s.indexOf(find.s, [...t.s].slice(0, from).join("").length);
+        return at < 0 ? -1 : [...t.s.slice(0, at)].length;
       }
       case "textCode": {
         const t = yield* this.text(e.of);
@@ -3043,8 +3042,8 @@ var ProgramRun = class {
         yield* this.putText(s.target, s.value, s.at);
         return "next";
       case "storeText": {
-        const v = this.owned(yield* this.text(s.value), s.at);
         const i = yield* this.num(s.index);
+        const v = this.owned(yield* this.text(s.value), s.at);
         const cells = [s.addr, s.block, s.chars].map((id) => this.arrays.get(id));
         if (cells.some((a2) => !a2 || i < 0 || i >= a2.cells.length)) {
           this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at: s.at, message: `${cells[0]?.decl.name ?? s.addr}[${i}] is past the end of the array (its length is ${cells[0]?.cells.length ?? 0}): nothing is stored.` });
@@ -3148,8 +3147,8 @@ var ProgramRun = class {
           const fresh = [];
           for (const e of s.init ?? []) fresh.push(this.kept(yield* value(this, e), a2.decl));
           if (fresh.length) {
-            const made2 = this.arrays.get(s.array);
-            if (this.grow(made2, fresh.length, s.at)) made2.cells.push(...fresh);
+            const made3 = this.arrays.get(s.array);
+            if (this.grow(made3, fresh.length, s.at)) made3.cells.push(...fresh);
           }
           return "next";
         }
@@ -3191,9 +3190,9 @@ var ProgramRun = class {
       }
       case "store": {
         const a2 = this.arrays.get(s.array);
+        const i = yield* this.num(s.index);
         const v = a2?.decl.kind === "boolean" ? yield* this.bool(s.value) : yield* this.num(s.value);
         if (a2?.decl.dynamic) {
-          const i = yield* this.num(s.index);
           if (i === a2.cells.length) {
             if (this.grow(a2, i + 1, s.at)) a2.cells.push(this.kept(v, a2.decl));
             return "next";
@@ -3202,7 +3201,7 @@ var ProgramRun = class {
           else this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at: s.at, message: `${a2.decl.name}[${i}] is past the end of the array (its length is ${a2.cells.length}): nothing is stored.` });
           return "next";
         }
-        const c2 = yield* this.cell(s.array, s.index, s.at, "nothing is stored");
+        const c2 = yield* this.cell(s.array, { kind: "const", value: i }, s.at, "nothing is stored");
         if (c2) c2.cells[c2.i] = this.kept(v, c2.decl);
         return "next";
       }
@@ -3961,6 +3960,13 @@ var ProgramSimulation = class {
     }
     const raw = scaled ? value : value * (c2.scale ?? 1);
     this.tables.set(this.cellKey(c2), Math.min(raw, cellMax(c2.width)));
+    if (c2.name === "unit.maxHp" || c2.name === "unit.maxShields") {
+      const most = this.tableRead(c2);
+      for (const u of this.game.units) if (u.alive && u.type === c2.index) {
+        if (c2.name === "unit.maxHp") u.maxHp = Math.max(1, most);
+        else u.maxShields = most;
+      }
+    }
   }
   /** What a program did to a unit, for the log: the game's nearest action, with the unit in words. */
   unitEvent(run, type, u, at, extra = {}) {
@@ -4014,9 +4020,9 @@ var ProgramSimulation = class {
       case ActionType.PreserveTrigger:
         return;
       default: {
-        const made2 = [];
-        this.game.act(a2, run.player, made2);
-        for (const u of made2) this.reveal(u);
+        const made3 = [];
+        this.game.act(a2, run.player, made3);
+        for (const u of made3) this.reveal(u);
         const ev = { cycle: this.cycle, frame: this.frame, program: run.index, player: run.player, at, action: a2 };
         const text = programText ?? this.world.text(a2.text);
         if (text !== void 0) ev.text = text;
@@ -4392,12 +4398,12 @@ var TestSim = class {
   /** Units of a type for a player at a location's centre; they are given back. */
   place(player, type, at, n = 1) {
     const { x, y } = this.world.game.centreOf(at);
-    const made2 = [];
+    const made3 = [];
     for (let i = 0; i < n; i++) {
       const u = this.world.game.create(type, player, x, y);
-      if (u) made2.push(u);
+      if (u) made3.push(u);
     }
-    return made2;
+    return made3;
   }
   /** What a fight is in a test. `by`: the player the kill is counted for. */
   kill(unit, by) {
@@ -6111,9 +6117,9 @@ var num = (v, what) => {
 function samplesOf(c2) {
   const own = inside.get(c2);
   if (!own.channels) {
-    const made2 = own.compute();
-    if (made2.length !== c2.channels || made2.some((s) => s.length !== own.frames)) throw new Error(`Internal: a clip's samples came out ${made2.map((s) => s.length).join("+")} long, not ${c2.channels} \xD7 ${own.frames}.`);
-    own.channels = made2;
+    const made3 = own.compute();
+    if (made3.length !== c2.channels || made3.some((s) => s.length !== own.frames)) throw new Error(`Internal: a clip's samples came out ${made3.map((s) => s.length).join("+")} long, not ${c2.channels} \xD7 ${own.frames}.`);
+    own.channels = made3;
     own.compute = void 0;
   }
   return own.channels;
@@ -6951,21 +6957,21 @@ function makeSamples(zones, options) {
     if (typeof v === "string") return Math.round(69 + 12 * Math.log2(hertz(v) / 440));
     throw new Error(`${what} is a key: a note's name ("C4") or its number (60), not ${JSON.stringify(v)}.`);
   };
-  const made2 = zones.map((z, k) => {
+  const made3 = zones.map((z, k) => {
     const where = `samples()' zone ${k + 1}`;
     if (!z || !isClip(z.clip)) throw new Error(`${where} has no clip: { clip, key: "C4" }.`);
     const key = keyOf3(z.key, `${where}'s key`);
     const data = { ...z, sample: k, key, lo: z.lo === void 0 ? 0 : keyOf3(z.lo, `${where}'s lo`), hi: z.hi === void 0 ? 127 : keyOf3(z.hi, `${where}'s hi`), vlo: z.vlo ?? 1, vhi: z.vhi ?? 127 };
     return data;
   });
-  checkZones(made2, made2.length);
+  checkZones(made3, made3.length);
   return Object.freeze({
     __trigscript: "samples",
     name: options?.name ?? "",
     credit: options?.credit ?? "",
-    rate: made2[0].clip.rate,
-    zones: Object.freeze(made2.map((z) => Object.freeze({ ...z }))),
-    seconds: made2.reduce((n, z) => n + z.clip.seconds, 0)
+    rate: made3[0].clip.rate,
+    zones: Object.freeze(made3.map((z) => Object.freeze({ ...z }))),
+    seconds: made3.reduce((n, z) => n + z.clip.seconds, 0)
   });
 }
 
@@ -7054,6 +7060,7 @@ function context(now, previous, width, height, x, y) {
 // compiler/runtime.ts
 var DEATHS_TABLE_ADDRESS = 5808996;
 var isRead = (v) => typeof v === "object" && v !== null && v.__trigscript === "read";
+var made2 = { n: 0 };
 var isPrint = (v) => typeof v === "object" && v !== null && v.__trigscript === "print";
 var isUnitQuery = (v) => typeof v === "object" && v !== null && v.__trigscript === "units";
 var isUnitPick = (v) => typeof v === "object" && v !== null && v.__trigscript === "pick";
@@ -7112,7 +7119,10 @@ var isCondition = (v) => typeof v === "object" && v !== null && v.__trigscript =
 var isAction = (v) => typeof v === "object" && v !== null && v.__trigscript === "action";
 var isProgramDescriptor = (v) => typeof v === "object" && v !== null && v.__trigscript === "program";
 var condition = (record) => ({ __trigscript: "condition", record });
-var action = (record) => ({ __trigscript: "action", record });
+var action = (record) => {
+  made2.n++;
+  return { __trigscript: "action", record };
+};
 function describe(v) {
   if (typeof v === "string") return JSON.stringify(v.length > 40 ? `${v.slice(0, 39)}\u2026` : v);
   if (typeof v === "number" || typeof v === "boolean" || v === null || v === void 0) return String(v);
@@ -7655,6 +7665,7 @@ function createRuntime(names, collector, options = {}) {
         } else throw new ScriptError(`print: unknown option "${key}".`);
       }
     }
+    made2.n++;
     return { __trigscript: "print", text, to, position };
   };
   rt.program = (body, options2, at) => {
@@ -7910,6 +7921,10 @@ var UNIT_TABLE_ADDRESS = 5885096;
 var UNIT_TABLE_EPD = (UNIT_TABLE_ADDRESS - 5808996) / 4;
 var ANY_PLAYERS = { slots: [0, 1, 2, 3, 4, 5, 6, 7], forces: [0, 0, 0, 0, 0, 0, 0, 0] };
 var MINIMAP_COLOR_OFFSET2 = 5774806 - 5774710;
+
+// compiler/backend/texts.ts
+var UNIT_KINDS = /* @__PURE__ */ new Set(["unitNull", "unitVar", "pick", "unitAt", "selected", "unitOrderTarget", "unitMoveTarget"]);
+var GAME_READS = new Set(["cond", "read", "running", "taskHandle", "tableRead", "input", "unitAlive", "unitSame", "unitFlag", "unitField", "unitDistance", "unitPart", "unitLoop", ...UNIT_KINDS].filter((x) => x !== "unitNull" && x !== "unitVar"));
 
 // compiler/backend/heap.ts
 var HEAP_TOP = "@heap.top";
@@ -8721,11 +8736,16 @@ var GameSim = class {
   /** What was shown, in order, with the game's colour codes taken out. `player`: only the player at this computer is seen. */
   printed(player) {
     if (player === void 0) {
-      const seen = /* @__PURE__ */ new Set();
+      const most = /* @__PURE__ */ new Map(), by = /* @__PURE__ */ new Map();
+      const again = (counts, k) => {
+        const n = (counts.get(k) ?? 0) + 1;
+        counts.set(k, n);
+        return n;
+      };
       return this.everyone().filter((l) => {
-        const k = `${l.frame}\0${l.text}`;
-        if (seen.has(k)) return false;
-        seen.add(k);
+        const k = `${l.frame}\0${l.text}`, n = again(by, `${l.player}\0${k}`);
+        if (n <= (most.get(k) ?? 0)) return false;
+        most.set(k, n);
         return true;
       }).map((l) => clean(l.text));
     }
