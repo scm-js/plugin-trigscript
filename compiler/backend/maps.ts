@@ -13,7 +13,7 @@
  * - A per-player program runs once a player, each run with variables of its own (`own.ts`): one row of the map a run,
  *   its owner that player, its ids the program's own (the run's renaming undone).
  */
-import { functionDeclarations, programDeclarations, type ArrayDecl, type At, type Program, type VarDecl } from "../ir";
+import { innerDeclarations, programDeclarations, type ArrayDecl, type At, type Program, type VarDecl } from "../ir";
 import type { GameArray, GameProgramPlaces, GameVariable, TriggerMap, VariableMap } from "../gameVariables";
 import { STRINGS, type OwnMap } from "./layout";
 import { HEAP } from "./heap";
@@ -85,7 +85,7 @@ export function ownMaps(own: Own, laid: OwnMap, ir: readonly Program[], stringsB
     const program = ir[run.program];
     const cellOf = (id: string): number | null => laid.vars.get(run.rename(id)) ?? null;
     const vars: GameVariable[] = [];
-    const seenIds = new Set<string>(), ofFunctions = new Set(functionDeclarations(program).map((d) => d.id));
+    const seenIds = new Set<string>(), ofFunctions = innerDeclarations(program);
     for (const d of programDeclarations(program)) {
       if (seenIds.has(d.id) || d.temp || d.task !== undefined) continue;
       seenIds.add(d.id);

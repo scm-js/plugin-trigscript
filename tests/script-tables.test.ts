@@ -196,6 +196,36 @@ program(() => { let z = 0; ${OWN_ROWS}
   });`));
 });
 
+describe("a row, once whatever its place does", () => {
+  const T = `const T: { cost: number; tax: number; tag?: string; sale?: boolean; spots: number[] }[] = [{ cost: 5, tax: 50, sale: true, spots: [1, 2, 3] }, { cost: 7, tax: 70, spots: [4] }, { cost: 9, tax: 90, sale: false, spots: [5, 6] }];
+const J = [[1, 2, 3], [4], [5, 6]]; const E = [[1, 2], [3, 4]];`;
+  it("handed over, spread, taken apart and walked", () => same(`${T}
+const bill = (it: { cost: number; tax: number }) => it.cost + it.tax; class Hero { constructor(public it: { cost: number }) {} }
+program(() => { let j = 0, a = 0, b = 0;
+  print(\`\${bill(T[j++])} \${j}\`); const copy = { ...T[j++] }; print(\`\${copy.cost + copy.tax} \${j}\`); j = 0; ({ cost: a, tax: b } = T[j++]); print(\`\${a + b} \${j}\`);
+  j = 0; for (const s of J[j++]) print(\`s\${s}\`); const row = J[j++]; print(\`\${row.length} \${j}\`); j = 0; print(\`\${E[j++].length} \${j}\`); print(\`\${T[j++].spots.length} \${j}\`);
+  j = 0; const h = new Hero(T[j]); j = 1; print(\`\${h.it.cost}\`); });`));
+  it("found, where its first field is a list", () => same(`const W = [{ beats: [1, 2, 3], hp: 10 }, { beats: [4], hp: 20 }];
+program(() => { let low = 5; const a = W.find((x) => x.hp < low); if (a) print("found"); else print("none"); low = 15; const b = W.findLast((x) => x.hp > low); if (b) print(\`\${b.beats[0]} \${W.length}\`); });`));
+  it("a field no row has, and one that is false where another has none", () => same(`${T}
+program(() => { let z = 0; for (let i = z; i < 3; i++) { print(\`\${T[i].tag ?? "plain"}\`); if (T[i].tag) print("tag"); if (T[i].sale ?? true) print("sale"); const sale = T[i].sale; if (sale === undefined) print("unset"); if (sale === false) print("off"); } });`));
+  it("of a function that gives it, and of a row that has no text", () => same(`const Q = [{ c: 1, d: "x" }, { c: 3, d: "y" }]; const N: { note?: string }[] = [{ note: "a" }, {}];
+program(() => { let z = 0; const pick = (n: number) => Q[n]; print(\`\${pick(1).c + z}\${pick(z).d}\`); for (const w of N) { const s = w.note; if (s) print(\`\${s}\${z}\`); else print("-"); } });`));
+  it("given to a task started in a loop", () => same(`${T}
+program(async () => { let z = 0; for (let i = z; i < 3; i++) { const it = T[i]; start(async () => { for (let k = 0; k <= i; k++) await nextFrame(); for (const s of it.spots) print(\`t\${s}\`); }); } await nextFrame(); });`));
+  it("asked again every turn of a loop, what only the game changes", () => {
+    const r = compile(`program(() => { let t = 0; setDeaths(P2, units.TerranGhost, "set", 5); while (deaths(P2, units.TerranGhost) > 0 && t < 50) { setDeaths(P2, units.TerranGhost, "subtract", 1); t++; } print(\`\${t}\`); });`);
+    expect(r.diagnostics).toEqual([]);
+    const built = buildOwnMap({ chk: scenario(), compiled: r });
+    if (isRefused(built)) throw new Error(built.refused);
+    expect(walkBuiltMap(built.chk, built.stats.players!, built.stats.entries!, FRAMES).printed.map((p) => p.text)).toEqual(["5"]);
+  });
+  it("is Local where its place is, kept in a const too", () => {
+    for (const row of ["const r = P[l]; const v = r[1];", "const r = S[l]; const v = r.p[0];", "const { p } = S[l]; const v = p[1];"])
+      expect(errors(`const P = [[1, 2], [3, 4]], S = [{ p: [1, 2] }, { p: [3, 4] }];\nprogram(() => { const l = local.camera.x > 1000 ? 1 : 0; ${row} setResources(P1, "set", v, "ore"); });`)[0]).toContain("local.camera.x");
+  });
+});
+
 describe("what a program cannot look up", () => {
   const say = (table: string, use: string) => errors(`const T = ${table};\nprogram(() => { let i = random(2);\n${use}\n});`);
   it("is said, field by field", () => {
@@ -209,6 +239,8 @@ describe("what a program cannot look up", () => {
     expect(say('[{ n: 1, t: "a" }, { n: 2, t: "b" }]', "T[i].n = 4;")[0]).toContain("only read in a program");
     expect(say('[{ n: 1, t: "a" }, { n: 2, t: "b" }]', 'T[i].t = "c";')[0]).toContain("only read in a program");
     expect(say("[{ l: [1, 2] }, { l: [3] }]", "T[i].l.push(4);").length).toBeGreaterThan(0);
+    for (const way of ["r[0] = 9", "r[0]++", "r.sort((a, b) => a - b)", "r.reverse()", "r.fill(0)", "r.push(1)", "f(r)"])
+      expect(say("[[1, 2, 3], [4], [5]]", `const f = (xs: number[]) => { xs[0] = 3; }; const r = T[i]; ${way};`)[0], way).toContain("only read in a program");
   });
   it("is asked about where it may be missing", () => {
     expect(say('[{ n: 1, t: "a" }, { n: 2 }] as { n: number; t?: string }[]', "print(T[i].t!);")).toEqual([]);

@@ -439,6 +439,8 @@ function unitPlace(ts: typeof TS, checker: TS.TypeChecker, e: TS.Expression, dep
   if (ts.isBinaryExpression(p)) {
     const k = p.operatorToken.kind;
     if (k === ts.SyntaxKind.CommaToken) return p.right === e && on(p);
+    // `let a: Action = …; a = createUnit(…)`: as the variable, the cell or the field says.
+    if (k === ts.SyntaxKind.EqualsToken && p.right === e) return wantsUnit(checker, checker.getTypeAtLocation(p.left));
     if (p.right === e && (k === ts.SyntaxKind.AmpersandAmpersandToken || k === ts.SyntaxKind.BarBarToken || k === ts.SyntaxKind.QuestionQuestionToken)) return on(p);
   }
   if (ts.isConditionalExpression(p) && p.condition !== e) return on(p);
@@ -453,13 +455,22 @@ function unitPlace(ts: typeof TS, checker: TS.TypeChecker, e: TS.Expression, dep
     const call = at.parent as TS.CallExpression;
     return ts.isPropertyAccessExpression(call.expression) && ASKING.has(call.expression.name.text);
   }
+  if (ts.isParameter(p) && p.type) return wantsUnit(checker, checker.getTypeFromTypeNode(p.type));
+  // A step of a generator, which is run when the script is built.
+  if (ts.isYieldExpression(p)) return false;
   if (ts.isVariableDeclaration(p) && p.initializer === e) {
     if (p.type) return wantsUnit(checker, checker.getTypeFromTypeNode(p.type));
     if (!ts.isIdentifier(p.name)) return true;
     // `const a = createUnit(…); return [a, setResources(…)];`: a list of actions put together from variables.
     const uses = usesOf(ts, checker, p);
     // (`const u = createUnit(…); …; return u;` makes its unit there, whoever is given it — but what a callback returns goes into a list.)
-    const returned = (x: TS.Node): boolean => (ts.isParenthesizedExpression(x.parent) ? returned(x.parent) : ts.isReturnStatement(x.parent) && !isCallbackArgument(ts, functionAround(ts, x)));
+    // (Not where the function says it gives an action.)
+    const returned = (x: TS.Node): boolean => {
+      if (ts.isParenthesizedExpression(x.parent)) return returned(x.parent);
+      if (!ts.isReturnStatement(x.parent)) return false;
+      const fn = functionAround(ts, x), type = (fn as TS.SignatureDeclaration).type;
+      return type ? wantsUnit(checker, checker.getTypeFromTypeNode(type)) : !isCallbackArgument(ts, fn) && callerWantsUnit(ts, checker, fn, depth);
+    };
     return !uses.length || uses.some((x) => returned(x) || on(x));
   }
   // `{ boss: createUnit(…) }`: as the field is used, where the record's type does not say.
@@ -475,11 +486,41 @@ function unitPlace(ts: typeof TS, checker: TS.TypeChecker, e: TS.Expression, dep
   return true;
 }
 
+/** The script's files, for what is asked of every place a function is called from. */
+export const scriptSources = new WeakMap<TS.TypeChecker, readonly TS.SourceFile[]>();
+const callersMemo = new WeakMap<TS.Node, boolean>();
+
+/**
+ * Whether anything that calls a function goes on with the unit it gives. A helper that keeps its createUnit() in a const
+ * and returns it is an action to a script that calls it for one — as a statement, in a trigger's list.
+ */
+function callerWantsUnit(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, depth: number): boolean {
+  const hit = callersMemo.get(fn);
+  if (hit !== undefined) return hit;
+  const name = (fn as TS.FunctionLikeDeclaration).name ?? (ts.isVariableDeclaration(fn.parent) ? fn.parent.name : undefined);
+  if (!name || !ts.isIdentifier(name)) return true;
+  // (One that calls itself is asked about its own call: not by that alone.)
+  callersMemo.set(fn, false);
+  const mine = (n: TS.Identifier): boolean => { const d = declarationOf(ts, checker, n); return d === fn || (!!d && d === fn.parent); };
+  const wants = (n: TS.Identifier): boolean => {
+    let at: TS.Expression = ts.isPropertyAccessExpression(n.parent) && n.parent.name === n ? n.parent : n;
+    while (ts.isParenthesizedExpression(at.parent) || ts.isNonNullExpression(at.parent)) at = at.parent;
+    if (ts.isCallExpression(at.parent) && at.parent.expression === at) return unitPlace(ts, checker, at.parent, depth + 1);
+    // Handed on: `players.filter(spawn)` asks, `players.map(spawn)` is a list of actions.
+    return ts.isCallExpression(at.parent) && ts.isPropertyAccessExpression(at.parent.expression) && ASKING.has(at.parent.expression.name.text);
+  };
+  const look = (n: TS.Node): boolean => (ts.isIdentifier(n) && n !== name && n.text === name.text && mine(n) && wants(n)) || !!ts.forEachChild(n, (c) => look(c) || undefined);
+  const out = (scriptSources.get(checker) ?? [fn.getSourceFile()]).some(look);
+  callersMemo.set(fn, out);
+  return out;
+}
+
 /** Where a field written in a record is read, in the file it is written in. */
 function fieldUses(ts: typeof TS, checker: TS.TypeChecker, field: TS.PropertyAssignment | TS.ShorthandPropertyAssignment): TS.Expression[] {
   const out: TS.Expression[] = [], name = ts.isIdentifier(field.name) || ts.isStringLiteralLike(field.name) ? field.name.text : null;
   const look = (n: TS.Node): void => {
-    if (ts.isPropertyAccessExpression(n) && n.name.text === name && checker.getSymbolAtLocation(n.name)?.declarations?.includes(field)) out.push(n);
+    // (A list's element has the fields of the first record in it, whichever one this is.)
+    if (ts.isPropertyAccessExpression(n) && n.name.text === name && (checker.getSymbolAtLocation(n.name)?.declarations?.includes(field) || madeUnit(checker, checker.getTypeAtLocation(n)))) out.push(n);
     ts.forEachChild(n, look);
   };
   if (name !== null) look(field.getSourceFile());
@@ -544,6 +585,8 @@ export function actsInGame(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, 
       return false;
     }
     if (ts.isConditionalExpression(e)) return dropped(e.whenTrue) || dropped(e.whenFalse);
+    // (`x;` of an action a function is handed.)
+    if (ts.isIdentifier(e) || ts.isPropertyAccessExpression(e)) return isAction(checker.getTypeAtLocation(e));
     if (!ts.isCallExpression(e)) return false;
     if (isAction(checker.getTypeAtLocation(e)) || shows(e)) return true;
     const to = own(e);

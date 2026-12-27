@@ -41,7 +41,7 @@ import { fixedAtan2, fixedDiv, fixedMul, fixedSin, fixedSqrt, fixedText } from "
 import { ActionType, Comparison, ConditionType, SetModifier, SWITCH_COUNT, SwitchAction, SwitchState, type ActionRecord, type ConditionRecord } from "../vendor/triggers";
 import { emptyAction, ResourceType } from "../vendor/triggers";
 import { CAST_ORDERS, GATHER_ORDERS, GATHER_WORKERS, ORDER_OF_VERB, STOP_ORDER } from "./orders";
-import { BUILD_BYTES, ERROR_CODES, FIELD_AMONG, functionDeclarations, isAmong, HEAP_CELLS, HEAP_SMALLEST, MORPH_ORDERS, NO_UNIT_TYPE, STACK_DEPTH, STACK_OVERFLOW_MESSAGE, TEXT_BYTES, TEXT_FIELD_BYTES, UNIT_FLAGS, eachStart, heapCells, isTextExpr, programDeclarations, stackDepth } from "./ir";
+import { BUILD_BYTES, ERROR_CODES, FIELD_AMONG, innerDeclarations, isAmong, HEAP_CELLS, HEAP_SMALLEST, MORPH_ORDERS, NO_UNIT_TYPE, STACK_DEPTH, STACK_OVERFLOW_MESSAGE, TEXT_BYTES, TEXT_FIELD_BYTES, UNIT_FLAGS, eachStart, heapCells, isNumExpr, isUnitExpr, isTextExpr, programDeclarations, stackDepth } from "./ir";
 import type { ActionVariable, TextExpr, ArrayDecl, At, BoolExpr, Call, EventSource, KnownFilter, NumExpr, Program, ReadSource, Stmt, TableCell, TextPart, UnitAsk, UnitExpr, UnitFilter, UnitNumField, UnitVerb, VarDecl } from "./ir";
 import { cellMax, UNIT_DIMENSIONS } from "./tables";
 import { inputsOf, keyName, matchChat, parseChatPattern, type ChatPattern, type InputSource, type MouseButton } from "./input";
@@ -273,7 +273,7 @@ class ProgramRun {
 
   constructor(sim: ProgramSimulation, index: number, program: Program, player: number, common: Common = newCommon()) {
     this.held = new Set(programDeclarations(program).filter((d) => d.held).map((d) => d.id));
-    this.ofFunctions = new Set(functionDeclarations(program).map((d) => d.id));
+    this.ofFunctions = innerDeclarations(program);
     this.sim = sim;
     this.index = index;
     this.program = program;
@@ -1234,6 +1234,8 @@ class ProgramRun {
       case "continue": return "continue";
       case "return": {
         if (s.value && ctx.fn?.result) yield* this.put(ctx.fn.result, s.value, s.at);
+        // (Nobody takes it, but what it does is done: `const act: () => void = () => createUnit(…)`.)
+        else if (s.value) yield* this.put({ id: "(let go)", kind: isUnitExpr(s.value) ? "unit" : isTextExpr(s.value) ? "text" : isNumExpr(s.value) ? "number" : "boolean" }, s.value, s.at);
         return "return";
       }
       case "sleep": {
@@ -1422,10 +1424,11 @@ class ProgramRun {
    * one that is gone), a record as an object of its fields, an array of records as a list of them. Undefined for no such name.
    */
   lookup(name: string): unknown {
-    const value = this.value(name);
+    // (The program's own, a number or a text, before any of a function it calls.)
+    const own = (entries: Iterable<readonly [string, unknown]>) => [...entries].some(([id]) => !this.ofFunctions.has(id) && (id === name || id.startsWith(`${name}#`)));
+    const value = this.value(name), text = this.textValue(name);
+    if (text !== undefined && (value === undefined || (own([...this.textVars, ...this.common.textVars]) && !own([...this.vars, ...this.common.vars])))) return text;
     if (value !== undefined) return value;
-    const text = this.textValue(name);
-    if (text !== undefined) return text;
     const list = this.list(name);
     if (list !== undefined) return [...list];
     for (const id of [...this.unitVars.keys(), ...this.common.unitVars.keys()]) if (id === name || id.startsWith(`${name}#`)) return this.unitValue(name);

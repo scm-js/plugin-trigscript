@@ -2942,7 +2942,7 @@ class Emitter {
       const outer = this.depthBase;
       this.depthBase = fn.depth;
       this.current = id;
-      this.live = f.recursive ? liveAfterCalls(body, id, (this.lent ??= borrowed([...this.scope.functions.values()]))) : new Map();
+      this.live = f.recursive ? liveAfterCalls(body, id, (this.lent ??= borrowed([...this.scope.functions.values()])), this.scope.arrays) : new Map();
       this.land(fn.entry);
       const result = f.result ? { id: f.result.decl.id, kind: f.result.kind } : undefined;
       this.frames.push({ ...(result ? { result } : {}), end: fn.exit });
@@ -4602,13 +4602,13 @@ function joinRuns(triggers: Trigger[], keep: Set<string>): void {
   for (const t of triggers) move([t.conds, t.acts, t.copy?.into]);
 }
 
-export function liveAfterCalls(body: Stmt[], fn = "", lent = new Map<string, Set<string>>()): Map<Call, Set<string>> {
+export function liveAfterCalls(body: Stmt[], fn = "", lent = new Map<string, Set<string>>(), arrays?: ReadonlyMap<string, ArrayDecl>): Map<Call, Set<string>> {
   const out = new Map<Call, Set<string>>();
   /** What is live where a `break`, a `continue`, a `return` and an error go. */
   type Flow = { brk: Set<string>; cont: Set<string>; ret: Set<string>; thr: Set<string> };
   const union = (...xs: Set<string>[]) => new Set(xs.flatMap((x) => [...x]));
   const reads = (e: unknown) => {
-    const out = e && typeof e === "object" ? readIn(e as NumExpr) : new Set<string>();
+    const out = e && typeof e === "object" ? readIn(e, undefined, arrays) : new Set<string>();
     eachCall(e, (c) => lent.get(c.fn ?? "")?.forEach((id) => out.add(id)));
     return out;
   };
@@ -4836,6 +4836,14 @@ function planTasks(root: Stmt, key: string, known: Map<string, VarDecl>, arrays:
       if (o.kind === "textBlock") own.set(o.block, `${o.block}~${k}`);
     }
     for (const id of [...kept.get(s) ?? [], ...temps.get(s) ?? []]) own.set(id, `${id}~${k}`);
+    // (A window on a row, where it begins being the task's: one for each slot, looking where the slot's own does.)
+    for (const a of [...arrays.values()]) {
+      const offset = a.slice && own.get(a.slice.offset);
+      if (!offset) continue;
+      const id = `${a.id}~${k}`, length = a.slice!.length;
+      own.set(a.id, id);
+      arrays.set(id, { ...a, id, slice: { ...a.slice!, offset, ...(length !== undefined ? { length: own.get(length) ?? length } : {}) } });
+    }
     const copied = reaching.get(s) ?? [], others = new Set([...functions.values()].filter((f) => !copied.includes(f)).flatMap((f) => f.params.map((p) => p.id)));
     for (const f of copied) for (const id of [f.id, ...f.params.map((p) => p.id), ...(f.result ? [f.result.decl.id] : []), ...declsIn(f.body).map((d) => d.id)]) if (!others.has(id)) own.set(id, `${id}~${k}`);
     return own;
@@ -4914,13 +4922,16 @@ function readsCell(x: unknown): boolean {
   return o.kind === "element" || o.kind === "length" || Object.values(o).some((v) => v && typeof v === "object" && readsCell(v));
 }
 
-/** Every variable a test reads. */
-function readIn(e: BoolExpr | NumExpr, into = new Set<string>()): Set<string> {
-  if (e.kind === "var") into.add(e.id);
-  for (const v of Object.values(e)) {
-    if (Array.isArray(v)) v.forEach((x) => x && typeof x === "object" && "kind" in x && readIn(x as BoolExpr, into));
-    else if (v && typeof v === "object" && "kind" in v) readIn(v as BoolExpr, into);
-  }
+/**
+ * Every variable a value, a test or a statement reads — in the amount of a condition and in an action's fields too, which
+ * are values of no kind of their own — and with `arrays`, where the window on a row it reads begins and how long it is.
+ */
+function readIn(e: object, into = new Set<string>(), arrays?: ReadonlyMap<string, ArrayDecl>): Set<string> {
+  const o = e as { kind?: string; id?: string; array?: string };
+  if (o.kind === "var") into.add(o.id!);
+  const window = typeof o.array === "string" ? arrays?.get(o.array)?.slice : undefined;
+  if (window) { into.add(window.offset); if (window.length !== undefined) into.add(window.length); }
+  for (const [key, v] of Object.entries(e)) if (key !== "at" && v && typeof v === "object") readIn(v as object, into, arrays);
   return into;
 }
 
@@ -4938,12 +4949,22 @@ export function moves(e: NumExpr | BoolExpr, after: unknown, functions: Map<stri
   return read.some((id) => later.has(id));
 }
 
+/** What a value or a test made of nothing but variables and constants is made of. */
+const OF_VARIABLES: ReadonlySet<string> = new Set(["const", "var", "binary", "unary", "cast", "intrinsic", "ternary", "compare", "and", "or", "not", "test"]);
+const ofVariables = (x: unknown): boolean => {
+  if (!x || typeof x !== "object") return true;
+  if (Array.isArray(x)) return x.every(ofVariables);
+  const { kind } = x as { kind?: string };
+  return (kind === undefined || OF_VARIABLES.has(kind)) && Object.entries(x).every(([key, v]) => key === "at" || ofVariables(v));
+};
+
 /** A loop's test as what can be tested once (every part of an `and` that reads nothing the loop writes) and the rest. */
 function split(cond: BoolExpr, written: Set<string>): { once: BoolExpr | null; every: BoolExpr | null } {
   const c = cond.kind === "compare" ? plain(cond) : cond;
   if (c.kind !== "and") return { once: null, every: c };
-  // (A part that reads a cell of an array is tested every turn: what the loop stores is no variable it writes.)
-  const fixed = c.items.filter((x) => !readsCell(x) && [...readIn(x)].every((id) => !written.has(id)));
+  // (Only a part made of variables and constants: what asks the game, `minerals(P1) >= 100`, a unit or a cell of an array
+  // is tested every turn, since what the loop does to those is no variable it writes.)
+  const fixed = c.items.filter((x) => ofVariables(x) && [...readIn(x)].every((id) => !written.has(id)));
   const rest = c.items.filter((x) => !fixed.includes(x));
   const all = (items: BoolExpr[]): BoolExpr | null => (items.length === 0 ? null : items.length === 1 ? items[0] : { kind: "and", items });
   return { once: all(fixed), every: all(rest) };

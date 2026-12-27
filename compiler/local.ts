@@ -65,6 +65,7 @@ export interface LocalCheck {
 export function checkLocal(program: Program): LocalCheck {
   const names = new Map(programDeclarations(program).map((d) => [d.id, d.name]));
   for (const a of program.arrays ?? []) names.set(a.id, a.name);
+  const arrays = new Map((program.arrays ?? []).map((a) => [a.id, a]));
   const functions = new Map((program.functions ?? []).map((f) => [f.id, f]));
   /** Each cell found to hold a Local value, with what it came from, in words. */
   const locals = new Map<string, string>();
@@ -82,6 +83,13 @@ export function checkLocal(program: Program): LocalCheck {
     if (id === undefined || locals.has(id)) return;
     locals.set(id, /\(from (.+)\)$/.exec(why)?.[1] ?? why);
     changed = true;
+    // (Written through a row's window: the cells are those of the array it is a window on.)
+    mark(arrays.get(id)?.slice?.of, why);
+  };
+  /** The Local cell an array's own cells or length come from: the array, or — of a row kept in a const — the one it is a row of, and which row. */
+  const localOf = (id: string): string | undefined => {
+    const s = arrays.get(id)?.slice;
+    return [id, s?.of, s?.offset, s?.length].find((x) => x !== undefined && locals.has(x));
   };
 
   /**
@@ -116,7 +124,7 @@ export function checkLocal(program: Program): LocalCheck {
       }
       case "selected": return { say: "local.selected", root: "local.selected" };
       case "var": case "textVar": case "unitVar": if (locals.has(o.id as string)) return cellOf(o.id as string); break;
-      case "element": case "textOf": case "length": case "pop": if (locals.has(o.array as string)) return cellOf(o.array as string); break;
+      case "element": case "textOf": case "length": case "pop": { const from = localOf(o.array as string); if (from) return cellOf(from); break; }
       case "built": if (locals.has(o.buffer as string)) { const root = locals.get(o.buffer as string)!; return { say: root, root }; } break;
       case "textAt": if (locals.has(o.addr as string)) return cellOf(o.addr as string); break;
       case "call": case "textCall": {

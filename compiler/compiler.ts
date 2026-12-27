@@ -20,7 +20,7 @@ import type { TriggerRecord } from "../vendor/triggers";
 import { MODULE_NAME } from "./api";
 import { isTestFile, listTests, runTests, TestRegistry, TESTING_NAMES, type TestReport, type TestRunOptions } from "./testing";
 import { DECLARATIONS_FILE, generateDeclarations } from "./declarations";
-import { isScriptClass, isScriptFunction, scriptArrow, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
+import { isScriptClass, isScriptFunction, scriptArrow, scriptSources, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
 import { locate, resolveModule, runModules, STDLIB_DIR, type LinkedFile } from "./link";
 import { isMediaFile, mediaValue } from "./media";
 import { STDLIB, stdlibImports, stdlibPath } from "./stdlib";
@@ -336,6 +336,7 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
   };
   const program = ts.createProgram([...fileNames, DECLARATIONS_FILE], compilerOptions, host);
   const checker = program.getTypeChecker();
+  scriptSources.set(checker, program.getSourceFiles().filter((f) => !f.isDeclarationFile));
   const position = (sf: TS.SourceFile, start: number, end: number) => {
     const a = sf.getLineAndCharacterOfPosition(start);
     const b = sf.getLineAndCharacterOfPosition(end);

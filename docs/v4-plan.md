@@ -7663,6 +7663,42 @@ only a column of whole numbers or booleans could be read; the rest was refused, 
 - *Where it is tested:* `tests/script-tables.test.ts` (each case as JavaScript, simulated and on a map of our own), and
   `probes/game-tables.ts` in the lifted game.
 
+### Reviewed a second time (2026-12-27)
+
+Four reviews of parts 1 to 3, each finding run on main, on the branch and on the repair: 44 held, 23 of them on main too.
+What the scripts of the reviews showed is in `tests/script-tables.test.ts`, `tests/create-unit.test.ts`,
+`probes/game-once.ts` and `probes/game-recursive.ts`.
+- *A loop's test that asks the game* was asked once: `while (minerals(P1) >= 100 && t < 50)` went on to 50, whatever was
+  spent (`split`, `backend/emit.ts`: a part of an `&&` that read no variable the loop writes was tested on the way in).
+  Only a part made of variables and constants is, now. Every version with our own build has it, 4.7.1 too.
+- *Once, and in order:* a row handed over, spread or taken apart (`bill(ITEMS[i++])`, `{ ...ITEMS[random(3)] }`), a list of
+  a row (`for (const s of J[i++])`), the row before its column (`t[i][next()]`), a unit written and given
+  (`(createUnit(…)!.hp -= 30)`), a power (`a && f() ** 2`), a unit before the amount it is given.
+- *A function that calls itself* and holds a text, `try … finally` or a loop over units keeps a copy a call where it can,
+  through other functions too, and says which of these it is where it cannot (`cannotKeep`).
+- *createUnit()* is the action where the variable, the parameter or the function's type says so, in a `yield`, and in a
+  function none of whose callers takes the unit (`callerWantsUnit`). A function handed over by its name
+  (`[P1, P2].forEach(make)`, `xs.filter(ok)`) is walked in its own file, so what it asks of the game works.
+- *Tables:* `find()` where the first column is a list; a field no row has; `??` on a boolean some rows have not, and a
+  `const` of one (false was taken for nothing); a row given to a task in a loop; a Local index through a `const`; a row
+  written to is refused in the front end, by name.
+
+**Open:**
+- *A record, a list or an instance a function gives* is made before the whole statement: behind `&&` or `?:` it is made
+  though the program does not get there, and in a loop's test once. With a `createUnit()` in the function, units are made
+  that were not asked for. On main too. Take it into a `const` under an `if`.
+- *A list written out inside a larger expression* (`` `${g()} ${[k, 5].join("/")}` ``) is worked out before what is to its left, on
+  main too.
+- *A text of a row `find()` gives, kept in a `const`* (`const n = t?.n`), is the empty text for a row not found, and so is
+  one that is empty.
+- *A callback that asks for a unit, handed to a generic function of the script's,* is refused with "This function does not
+  return a number"; `[1, 2].reduce((out, k) => [...out, displayText("w")], [createUnit(…)])` with "No overload matches" (write
+  `reduce<Action[]>`).
+- *For the release notes:* `const u = createUnit(…)` is a unit or null now, so a script that kept the action there and used
+  it later makes its unit where the `const` stands.
+- *A player out of a helper's `const`* (`const who = pick(i)`) does not count as known at the call, so the function is one
+  that is called: right, and some conditions more a frame.
+
 ## Work outside this repository
 
 - **scm-sim:** the EUD-permitting module build (A0); the trigger hooks (A1); `run(…)` with

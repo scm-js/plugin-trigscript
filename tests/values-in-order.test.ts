@@ -356,8 +356,10 @@ program(() => { ["a", "b"].forEach(util.say); print("end"); });`)).not.toBe("");
 program(() => { [6, 7].forEach((n) => pay(n)); for (const n of [1, 2]) pay(n); });`);
     expect(r.diagnostics).toEqual([]);
     expect(simulatePrograms(r.ir, 2, { strings: r.strings }).events.map((e) => e.action?.target)).toEqual([6, 7, 1, 2]);
-    expect(refused(`function pay(n: number) { return setResources(P1, "add", n, "ore"); }
-program(() => { [6, 7].forEach(pay); });`)).not.toBe("");
+    const named = compile(`function pay(n: number) { return setResources(P1, "add", n, "ore"); }
+program(() => { [6, 7].forEach(pay); });`);
+    expect(named.diagnostics).toEqual([]);
+    expect(simulatePrograms(named.ir, 2, { strings: named.strings }).events.map((e) => e.action?.target)).toEqual([6, 7]);
   });
   it("is not, where a function puts the actions it makes in a list", () => {
     expect(refused(`const kept: Action[] = []; const setup = (n: number) => { for (let i = 0; i < n; i++) kept.push(setResources(P1, "add", i, "ore")); };

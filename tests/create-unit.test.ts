@@ -132,14 +132,15 @@ describe("createUnit() as an action", () => {
     sim.run(1);
     expect(sim.game.units.map((u) => u.owner).sort()).toEqual([0, 0, 0, 0, 1, 1, 2, 3]);
   });
+  /** Whose units there are after a frame, and how many each trigger makes. */
+  const sim = (source: string) => {
+    const r = compile(source);
+    expect(r.diagnostics.map((d) => `${d.line}: ${d.message}`)).toEqual([]);
+    const s = new ProgramSimulation(r.ir, { strings: r.strings, units: [], locations: LOCATIONS });
+    s.run(1);
+    return { units: s.game.units.map((u) => u.owner).sort().join(""), triggers: r.triggers.map((t) => t.actions.filter((a) => a.type === 44).length) };
+  };
   it("stays the action in what scripts wrote before it was a unit", () => {
-    const sim = (source: string) => {
-      const r = compile(source);
-      expect(r.diagnostics.map((d) => `${d.line}: ${d.message}`)).toEqual([]);
-      const s = new ProgramSimulation(r.ir, { strings: r.strings, units: [], locations: LOCATIONS });
-      s.run(1);
-      return { units: s.game.units.map((u) => u.owner).sort().join(""), triggers: r.triggers.map((t) => t.actions.filter((a) => a.type === 44).length) };
-    };
     // A list that starts with one and takes another action; a count of the caller's; a for's start and update; a record.
     expect(sim(`const wave = (p: Player) => { const out = [createUnit(p, M, 1, A)]; out.push(displayText("wave")); return out; };
       trigger(P1, [always()], wave(P1));
@@ -150,6 +151,30 @@ describe("createUnit() as an action", () => {
     expect(sim("program(() => { let n = 0; for (createUnit(P2, M, 1, A); n < 2; n++, createUnit(P1, M, 1, A)) {} });").units).toBe("001");
     expect(sim(`program(() => { const act = { boss: createUnit(P1, M, 1, A), n: 1 }; act.boss; act.boss;
       const kit = (p: Player) => ({ army: createUnit(p, M, 3, A) }); const k = kit(P3); k.army; });`).units).toBe("00222");
+  });
+  it("is the action where the variable, the function or the parameter it goes into says so", () => {
+    expect(sim(`function set(p: Player): Action[] { let a: Action = displayText("x"); a = createUnit(p, M, 1, A); return [a]; }
+      function said(p: Player): Action { const a = createUnit(p, M, 1, A); return a; }
+      function given(x: Action = createUnit(P3, M, 1, A)): Action[] { return [x]; }
+      function* steps() { yield createUnit(P4, M, 1, A); }
+      program(() => { set(P1); said(P2); given(); for (const s of steps()) s; });`).units).toBe("0123");
+    expect(sim(`function some(k: number) { if (k > 3) return; return createUnit(P1, M, 1, A); } function twice(x: Action) { x; x; }
+      program(() => { some(1); some(5); twice(createUnit(P2, M, 1, A)); });`).units).toBe("011");
+  });
+  it("is the action where nobody who calls the function takes the unit", () => {
+    const r = compile("function spawn(p: Player) { const u = createUnit(p, M, 1, A); return u; }\nprogram(() => { spawn(P1); });");
+    expect(r.diagnostics).toEqual([]);
+    expect(JSON.stringify(r.ir)).not.toContain("unitNull");
+    expect(sim("function spawn(p: Player) { const u = createUnit(p, M, 1, A); return u; }\nprogram(() => { spawn(P1); const u = spawn(P2); if (u) u.kill(); });").units).toBe("01");
+  });
+  it("is asked of a function handed over by its name, and in a list of records", () => {
+    expect(errors(`const ok = (p: Player) => createUnit(p, M, 1, A) !== null;
+      program(() => { const n = [P1, P2].filter(ok).length; if (n) print("room"); });`)).toEqual([]);
+    expect(errors(`program(() => { const rs = [{ u: createUnit(P1, M, 1, A), n: 1 }, { u: createUnit(P2, M, 1, A), n: 2 }]; for (const r of rs) if (r.u) r.u.hp = r.n + 10; });`)).toEqual([]);
+  });
+  it("is refused, with what to write, in a function kept in a field", () => {
+    expect(errors(`const Spawner = { weak(p: Player) { const u = createUnit(p, M, 1, A); if (u) u.hp = 5; } };
+      program(() => { Spawner.weak(P1); });`)[0]).toContain("a program does not run a function kept in a field");
   });
   it("is an action, not a test, outside a program", () => {
     expect(errors("trigger(P1, [always()], [createUnit(P1, M, 1, A) ? displayText(\"a\") : displayText(\"b\")]);")).toEqual([expect.stringContaining("is an action, not a boolean")]);

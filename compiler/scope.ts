@@ -50,7 +50,7 @@ export type Binding =
    * `grid[y]` before anything needs it as an array: `length` cells of `a` from `offset`. Reading `grid[y][x]` goes straight
    * to the flat array; what wants an array (a loop, a method, a function it is handed to) makes it a window (`ArrayDecl.slice`).
    */
-  | { kind: "row"; name: string; a: ArrayDecl; offset: NumExpr; length: number; /** Rows of different lengths, of a table the script has: how many of the `length` cells this one uses (the rest are 0). */ uses?: NumExpr }
+  | { kind: "row"; name: string; a: ArrayDecl; offset: NumExpr; length: number; /** Rows of different lengths, of a table the script has: how many of the `length` cells this one uses (the rest are 0). */ uses?: NumExpr; /** Of such a table: the place it is at, and the row at another. */ of?: { index: NumExpr; again: (index: NumExpr) => Extract<Binding, { kind: "row" }> } }
   /**
    * An array of arrays that grow — rows of different lengths, a row something pushes to: four arrays, a handle a row
    * (where the row's block is in the heap, the cells in use, its room, its size class). `of` is what the rows hold.

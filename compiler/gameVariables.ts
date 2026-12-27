@@ -146,23 +146,20 @@ export function programVariables(game: VariableReader, map: VariableMap, name: s
 
   // As the simulator looks a name up: a number or a boolean, a text, an array, a unit, then a record of fields.
   const named = (id: string, n: string) => id === n || id.startsWith(`${n}#`);
-  const last = <T extends { id: string; inner?: boolean }>(xs: T[], n: string): T | undefined => {
-    let own: T | undefined, inner: T | undefined;
-    for (const x of xs) if (named(x.id, n)) { if (x.inner) inner = x; else own = x; }
-    return own ?? inner;
-  };
-  const lookup = (n: string): unknown => {
-    const plain = last(p.vars.filter((v) => v.kind === "number" || v.kind === "boolean"), n);
+  const last = <T extends { id: string }>(xs: T[], n: string): T | undefined => { let found: T | undefined; for (const x of xs) if (named(x.id, n)) found = x; return found; };
+  const lookup = (n: string): unknown => find(p.vars.filter((v) => !v.inner), n) ?? find(p.vars, n);
+  const find = (vars: typeof p.vars, n: string): unknown => {
+    const plain = last(vars.filter((v) => v.kind === "number" || v.kind === "boolean"), n);
     if (plain) return value(plain);
-    const t = last(p.vars.filter((v) => v.kind === "text"), n);
+    const t = last(vars.filter((v) => v.kind === "text"), n);
     if (t) return text(t);
     const a = last(p.arrays, n);
     if (a) return cells(a);
-    const u = last(p.vars.filter((v) => v.kind === "unit"), n);
+    const u = last(vars.filter((v) => v.kind === "unit"), n);
     if (u) return value(u);
     const field = (id: string) => (id.startsWith(`${n}.`) ? id.slice(n.length + 1).split("#")[0] : null);
     const record: Record<string, unknown> = {};
-    for (const v of p.vars) { const f = field(v.id); if (f && v.kind !== "unit" && !(v.kind !== "text" && f.includes(" ("))) record[f] = value(v); }
+    for (const v of vars) { const f = field(v.id); if (f && v.kind !== "unit" && !(v.kind !== "text" && f.includes(" ("))) record[f] = value(v); }
     if (Object.keys(record).length) return record;
     const rows: Record<string, unknown>[] = [];
     for (const arr of p.arrays) { const f = field(arr.id); if (f) cells(arr).forEach((cell, i) => { (rows[i] ??= {})[f] = cell; }); }

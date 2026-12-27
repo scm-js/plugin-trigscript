@@ -821,14 +821,20 @@ export function programDeclarations(program: Pick<Program, "body" | "functions">
   return [...declarations(program.body), ...functionDeclarations(program)];
 }
 
-/** Those of them that are the functions' it calls. */
-export function functionDeclarations(program: Pick<Program, "functions">): VarDecl[] {
+function functionDeclarations(program: Pick<Program, "functions">): VarDecl[] {
   const out: VarDecl[] = [];
   for (const f of program.functions ?? []) {
     out.push(...f.params);
     if (f.result) out.push(f.result.decl);
     out.push(...declarations(f.body));
   }
+  return out;
+}
+
+/** Those of them that are a function's, called or copied into the program: what a test calls `n` is the program's own first. */
+export function innerDeclarations(program: Pick<Program, "body" | "functions">): Set<string> {
+  const out = new Set(functionDeclarations(program).map((d) => d.id));
+  eachCall(program.body, (c) => { for (const d of [...c.params.map((p) => p.decl), ...declarations(c.body)]) out.add(d.id); });
   return out;
 }
 

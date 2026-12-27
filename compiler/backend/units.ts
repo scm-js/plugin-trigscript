@@ -858,9 +858,11 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     const f = s.field as UnitNumField;
     const top = TOPS[f];
     if (top === undefined) throw new Leave();
-    const v = plain(atMost(fix(s.value, pre) as NumExpr, top), pre, top);
-    if (isNone(u0)) return;
-    const u = held(u0, pre);
+    // (The unit first, as it is before the value is worked out: `u.hp = f()`, f giving u another unit.)
+    const [was, value] = inOrder([() => u0, () => fix(s.value, pre)], pre) as [Unit, NumExpr];
+    const v = plain(atMost(value, top), pre, top);
+    if (isNone(was)) return;
+    const u = held(was, pre);
     const e = u.e;
     let body: Stmt[];
     switch (f) {
@@ -889,10 +891,12 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     const u0 = unit(s.unit, pre);
     const v = s.verb;
     // (The amount is worked out whether or not there is a unit.)
-    const amount = v.do === "damage" || v.do === "heal" ? plain(fix(v.amount, pre) as NumExpr, pre) : null;
-    const target = v.do === "gather" || v.do === "cast" ? held(unit(v.target, pre), pre) : null;
-    if (isNone(u0)) return;
-    const u = held(u0, pre);
+    // (And after the unit it is done to, which it may change: `u.damage(f())`.)
+    const [was, more] = inOrder([() => u0, () => (v.do === "damage" || v.do === "heal" ? fix(v.amount, pre) : v.do === "gather" || v.do === "cast" ? unit(v.target, pre) : null)], pre) as [Unit, NumExpr | Unit | null];
+    const amount = v.do === "damage" || v.do === "heal" ? plain(more as NumExpr, pre) : null;
+    const target = v.do === "gather" || v.do === "cast" ? held(more as Unit, pre) : null;
+    if (isNone(was)) return;
+    const u = held(was, pre);
     const e = u.e;
     const body: Stmt[] = [];
     const is = (id: string, types: readonly number[]) => any(types.map((type) => cmp("==", ranged(V(id), 0, 0xffff), k(type))));
@@ -1163,7 +1167,8 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     if (o.kind === "and" || o.kind === "or") {
       const and = o.kind === "and";
       const parts = (o.items as BoolExpr[]).map((x) => { const own: Stmt[] = []; return { e: fixBool(x, own), own }; });
-      const from = parts.findIndex((x, i) => i > 0 && holds(x.own, WORK));
+      // (Or anything at all, after a part that calls: `++i < 3 && us[i].hp > 0` reads the unit once i is counted up.)
+      const from = parts.findIndex((x, i) => i > 0 && (holds(x.own, WORK) || (x.own.length > 0 && parts.slice(0, i).some((y) => holds(y.e, CALLS)))));
       const flat = from < 0 ? parts : parts.slice(0, from);
       flat.forEach((x) => pre.push(...x.own));
       if (from < 0) return { ...o, items: parts.map((x) => x.e) };
@@ -1178,7 +1183,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     }
     const cond = fixBool(o.cond as BoolExpr, pre), a: Stmt[] = [], b: Stmt[] = [];
     const whenTrue = fix(o.whenTrue, a), whenFalse = fix(o.whenFalse, b);
-    if (!holds(a, WORK) && !holds(b, WORK)) {
+    if (!holds(a, WORK) && !holds(b, WORK) && !(holds(cond, CALLS) && (a.length || b.length))) {
       pre.push(...a, ...b);
       return { ...o, cond, whenTrue, whenFalse };
     }
@@ -1334,10 +1339,12 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
         return [s.kind === "for" ? { ...s, cond: undefined, body: [...pre, ...leave, ...body], update } : { ...s, cond: undefined, body: [...pre, ...leave, ...body] }];
       }
       case "do": {
-        const cond = fixBool(s.cond, pre);
-        if (!pre.length) return [{ ...s, body: stmts(s.body), cond }];
+        // (What the texts' pass has the test need is there already.)
+        pre.push(...stmts(s.before ?? []));
+        const had = pre.length, cond = fixBool(s.cond, pre);
+        if (pre.length === had) return [{ ...s, ...(had ? { before: pre } : {}), body: stmts(s.body), cond }];
         // The test needs statements first: at the top of each turn but the first, where a `continue` goes too.
-        const again = fresh("again"), { cond: _, ...rest } = s;
+        const again = fresh("again"), { cond: _, before: __, ...rest } = s;
         const test = when(cmp(">=", ranged(V(again), 0, 1), k(1)), [...pre, ...when({ kind: "not", expr: cond }, [brk()])]);
         return [dec(again, k(0), 1), { ...rest, kind: "while", body: [...test, set(again, k(1)), ...stmts(s.body)] } as Stmt];
       }
