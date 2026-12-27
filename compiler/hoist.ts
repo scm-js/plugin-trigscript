@@ -327,6 +327,7 @@ export function usesGame(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, se
   const look = (n: TS.Node): void => {
     if (found) return;
     if (clockCall(ts, checker, n)) { found = true; return; }
+    if (ts.isCallExpression(n) && givesUnit(ts, checker, n)) { found = true; return; }
     if (ts.isIdentifier(n)) {
       const lib = libraryName(ts, checker, n);
       if (lib && (answeredByGame(ts, checker, n, lib) || READ_CALLS.has(lib) || READ_ARITY.has(lib) || GAME_CELL_ROOTS.has(lib))) { found = true; return; }
@@ -364,6 +365,68 @@ function givesAction(ts: typeof TS, checker: TS.TypeChecker, t: TS.Type, depth =
   if (checker.getPropertyOfType(t, "__action")) return true;
   const item = checker.isArrayLikeType(t) ? checker.getIndexTypeOfType(t, ts.IndexKind.Number) : undefined;
   return !!item && givesAction(ts, checker, item, depth + 1);
+}
+
+/** Whether a type is what `createUnit()` gives: an action, and the unit it makes or null. */
+function madeUnit(checker: TS.TypeChecker, t: TS.Type): boolean {
+  if (t.isUnion()) return t.types.some((m) => madeUnit(checker, m));
+  return t.isIntersection() && !!checker.getPropertyOfType(t, "__unit") && !!checker.getPropertyOfType(t, "__action");
+}
+
+/** Whether a type is a unit's, or a unit's or null. */
+function unitType(checker: TS.TypeChecker, t: TS.Type): boolean {
+  return t.isUnion() ? t.types.some((m) => unitType(checker, m)) : !!checker.getPropertyOfType(t, "__unit");
+}
+
+/**
+ * Whether a call gives a unit the program goes on with: `const u = createUnit(…)`, `if (createUnit(…))`,
+ * `guard(createUnit(…))`, and the same of a function of the script's that returns one. The game answers it, so it is never
+ * worked out when the script is built. As a statement, in a list of actions, handed to what takes an action or returned
+ * as it is, the call is the action it always was.
+ */
+export function givesUnit(ts: typeof TS, checker: TS.TypeChecker, call: TS.CallExpression): boolean {
+  return madeUnit(checker, checker.getTypeAtLocation(call)) && unitPlace(ts, checker, call, false);
+}
+
+function unitPlace(ts: typeof TS, checker: TS.TypeChecker, e: TS.Expression, kept: boolean): boolean {
+  const p = e.parent;
+  if (ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p) || ts.isTypeAssertionExpression(p)) return unitPlace(ts, checker, p, kept);
+  if (ts.isNonNullExpression(p)) return unitPlace(ts, checker, p, kept);
+  if (ts.isExpressionStatement(p) || ts.isVoidExpression(p)) return false;
+  if (ts.isBinaryExpression(p)) {
+    const k = p.operatorToken.kind;
+    if (k === ts.SyntaxKind.CommaToken) return p.right === e && unitPlace(ts, checker, p, kept);
+    if (p.right === e && (k === ts.SyntaxKind.AmpersandAmpersandToken || k === ts.SyntaxKind.BarBarToken || k === ts.SyntaxKind.QuestionQuestionToken)) return unitPlace(ts, checker, p, kept);
+  }
+  if (ts.isConditionalExpression(p) && p.condition !== e) return unitPlace(ts, checker, p, kept);
+  // Returned as it is, an action until the caller wants the unit; a variable's, the unit it is.
+  if (ts.isReturnStatement(p) || (ts.isArrowFunction(p) && p.body === e)) return kept;
+  if (ts.isVariableDeclaration(p) && p.initializer === e) {
+    if (p.type) return unitType(checker, checker.getTypeFromTypeNode(p.type));
+    if (!ts.isIdentifier(p.name)) return true;
+    // `const a = createUnit(…); return [a, setResources(…)];`: a list of actions put together from variables.
+    const uses = usesOf(ts, checker, p);
+    return !uses.length || uses.some((u) => unitPlace(ts, checker, u, true));
+  }
+  if (ts.isArrayLiteralExpression(p) || ts.isCallExpression(p)) {
+    if (ts.isCallExpression(p) && (p.expression === e || libraryCallName(ts, checker, p) === "disabled")) return false;
+    const wants = checker.getContextualType(e);
+    return !!wants && unitType(checker, wants);
+  }
+  return true;
+}
+
+/** Where a variable is read or written, its declaration aside, in the function or the file it is declared in. */
+function usesOf(ts: typeof TS, checker: TS.TypeChecker, decl: TS.VariableDeclaration): TS.Identifier[] {
+  const name = (decl.name as TS.Identifier).text, out: TS.Identifier[] = [];
+  let scope: TS.Node = decl;
+  while (scope.parent && !ts.isFunctionLike(scope)) scope = scope.parent;
+  const look = (n: TS.Node): void => {
+    if (ts.isIdentifier(n) && n !== decl.name && n.text === name && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && declarationOf(ts, checker, n) === decl) out.push(n);
+    ts.forEachChild(n, look);
+  };
+  look(scope);
+  return out;
 }
 
 const actsMemo = new WeakMap<TS.Node, boolean>();
@@ -947,6 +1010,8 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       if (!ok) return;
       // The cell itself is a value (its handle); an expression around it — `memory.game.frame * 2` — is the program's.
       if (n !== e && isGameCell(n)) { ok = false; return; }
+      if (ts.isCallExpression(n) && givesUnit(ts, checker, n)) { ok = false; return; }
+      if (ts.isPropertyAccessExpression(n) && madeUnit(checker, checker.getTypeAtLocation(n.expression))) { ok = false; return; }
       // `waves.forEach((w) => createUnit(P2, w.unit, w.count, at))`: nothing of the program is named, but forEach is there for
       // what its function does, and what this one does is the game's. Run when the script is built it would make actions
       // nobody receives, and the line would silently do nothing; it is the program's loop, unrolled.

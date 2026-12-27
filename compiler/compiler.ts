@@ -662,7 +662,8 @@ function checkValuesAsBooleans(ts: typeof TS, checker: TS.TypeChecker, sf: TS.So
   };
   const kindOf = (e: TS.Expression): "condition" | "action" | null => {
     const t = checker.getTypeAtLocation(e);
-    return isLibraryType(t, "Condition") ? "condition" : isLibraryType(t, "Action") ? "action" : null;
+    // (createUnit()'s is a unit too, or null: a function a program calls asks whether it was made.)
+    return isLibraryType(t, "Condition") ? "condition" : isLibraryType(t, "ActionValue") && !isLibraryType(t, "Unit") ? "action" : null;
   };
   const short = (e: TS.Expression) => {
     const text = e.getText(sf).replace(/\s+/g, " ");

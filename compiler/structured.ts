@@ -60,7 +60,7 @@ import type * as TS from "typescript";
 import { ActionFlag, ActionType, ConditionFlag, PlayerGroup } from "../vendor/triggers";
 import type { ActionRecord } from "../vendor/triggers";
 import type { HoistedThunks, ProgramPlan } from "./hoist";
-import { actsInGame, clockCall, declarationOf, functionActs, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, ON_EVENTS, scriptArrow } from "./hoist";
+import { actsInGame, clockCall, declarationOf, functionActs, givesUnit, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, ON_EVENTS, scriptArrow } from "./hoist";
 import { CAST_ORDERS, ORDER_NAMES } from "./orders";
 import { TECH_NAMES } from "../vendor/gameNames";
 import { DEAF_KEYS, KEY_NAMES, keyName, parseChatPattern, type ChatPattern, type InputSource } from "./input";
@@ -329,6 +329,8 @@ const unitRef = (v: VarDecl): UnitExpr => ({ kind: "unitVar", id: v.id });
 /** A variable as the value it holds, whatever that is. */
 const refOf = (v: VarDecl): NumExpr | BoolExpr | UnitExpr | TextExpr => (v.kind === "number" ? varRef(v) : v.kind === "unit" ? unitRef(v) : v.kind === "text" ? { kind: "textVar", id: v.id } : boolRef(v));
 const NO_UNIT: UnitExpr = { kind: "unitNull" };
+/** The actions that make units. */
+const MAKES_UNIT: ReadonlySet<number> = new Set([ActionType.CreateUnit, ActionType.CreateUnitWithProperties]);
 const ORDERS: readonly string[] = ["move", "patrol", "attack"];
 
 /** A list of the program: an array, an array of records, an array of units. */
@@ -915,7 +917,8 @@ export class Structured {
       if (!obj || obj.value === null || obj.value === undefined) return undefined;
       // A field of the unit selected (\`local.selected.hp\`) is read when the map is played, as any unit's is — and so is
       // one of a unit picked (`first(…)?.hp`), which, worked out here, was the pick's own field: undefined.
-      if (isSelected(obj.value) || isSelectionCount(obj.value) || isUnitPick(obj.value)) return undefined;
+      // (Nor of a unit made by a createUnit() kept when the script was built, which `unitExpr` has a word on.)
+      if (isSelected(obj.value) || isSelectionCount(obj.value) || isUnitPick(obj.value) || (isAction(obj.value) && MAKES_UNIT.has(obj.value.record.type))) return undefined;
       // The length of a text with name() or color() in it is the game's (`readsMark` in hoist.ts).
       if (typeof obj.value === "string" && hasTextMark(obj.value)) return undefined;
       return { value: readField(obj.value, e.name.text) };
@@ -936,6 +939,8 @@ export class Structured {
       // One that makes an action and lets it go (`function pay(p, n) { setResources(…); }`) gives back undefined here, and
       // the action would go nowhere: its body is walked as the program's.
       if (this.actsInGame(e) || e.arguments.some((a) => functionActs(ts, this.c.checker, a))) return undefined;
+      // A unit the game makes (`const u = createUnit(…)`): made where the program gets there (`unitExpr`).
+      if (givesUnit(ts, this.c.checker, e)) return undefined;
       const self = ts.isPropertyAccessExpression(e.expression) ? sub(e.expression.expression)?.value : undefined;
       const args: unknown[] = [];
       for (const a of e.arguments) {
@@ -8034,6 +8039,8 @@ export class Structured {
       if (made) { this.keyedCall(e, made, e.expression.name.text, "statement"); return; }
       const member = this.unitMember(e.expression);
       if (member) { this.unitCall(e, member); return; }
+      // (No unit, which was said: nothing more of the line.)
+      if (this.isUnitTyped(e.expression.expression)) return;
       // `ops.add(1, 2)`, `this.onDone()` (B3): a function kept in a field.
       const call = this.userCall(e);
       if (call !== undefined) { if (call) this.emit({ kind: "call", call, at: call.at, label: call.label }, e); return; }
@@ -13164,6 +13171,12 @@ export class Structured {
    * the backend does the action with the expressions' values in those fields.
    */
   private actionWithVars(e: TS.CallExpression, ident: string, def: Parameters<typeof scriptParams>[0]) {
+    const parts = this.actionParts(e, ident, def);
+    if (parts) this.emit({ kind: "action", ...parts, at: this.at(e), label: this.label(e) }, e);
+  }
+
+  /** An action's record and what the program fills in of it; null with a diagnostic. `known`: a call all of whose arguments are known is taken too. */
+  private actionParts(e: TS.CallExpression, ident: string, def: Parameters<typeof scriptParams>[0], known = false): { record: ActionRecord; variables?: ActionVariable[]; text?: TextExpr } | null {
     const params = scriptParams(def);
     const values: unknown[] = [];
     const variables: { index: number; expr: NumExpr }[] = [];
@@ -13174,12 +13187,12 @@ export class Structured {
       // A read is the program's value, not the script's: it takes the variable's place.
       if (h && !isGameValue(h.value)) { values.push(h.value); continue; }
       const p = params[i];
-      if (!p) { this.c.error(a, `${ident} takes ${params.length} argument${params.length === 1 ? "" : "s"}.`); return; }
+      if (!p) { this.c.error(a, `${ident} takes ${params.length} argument${params.length === 1 ? "" : "s"}.`); return null; }
       if (p.arg.kind === "text") {
         // The program's text: one of the map's table goes in as its id; one that was made goes through a string the build keeps for this kind of field.
         const given = this.text(a);
-        if (!given) return;
-        if (!textHasId(given, this.keptAs) && !MADE_TEXT_ACTIONS.has(def.type)) { this.c.error(a, `${ident}'s text is one the game looks up by number, and this text is made while the map is played. The objectives, a leaderboard's label and a transmission's text take a made text; print() and displayText() show one in the chat area; here it has to be a text written in the script.`); return; }
+        if (!given) return null;
+        if (!textHasId(given, this.keptAs) && !MADE_TEXT_ACTIONS.has(def.type)) { this.c.error(a, `${ident}'s text is one the game looks up by number, and this text is made while the map is played. The objectives, a leaderboard's label and a transmission's text take a made text; print() and displayText() show one in the chat area; here it has to be a text written in the script.`); return null; }
         text = given;
         values.push("");
         continue;
@@ -13187,19 +13200,19 @@ export class Structured {
       const eligible = ((p.arg.kind === "amount" || p.arg.kind === "duration") && ACTIONS_WITH_MODIFIER.has(def.type)) || (p.arg.kind === "count" && COUNT_ACTIONS.has(def.type)) || p.arg.kind === "unit" || p.arg.kind === "player" || p.arg.kind === "location";
       if (!eligible) {
         this.c.error(a, `${ident}'s ${p.name} must be known when the script is built. A player, a location, a unit type, a unit count (createUnit, killUnitAt, removeUnitAt, giveUnits) and an amount with a modifier (setResources, setDeaths, setScore, setCountdownTimer) can be a variable of the program.`);
-        return;
+        return null;
       }
       const expr = this.num(a);
-      if (!expr) return;
+      if (!expr) return null;
       variables.push({ index: i, expr });
       // The record is built with a stand-in: a unit type and a player any action takes, 0 elsewhere.
       values.push(0);
     }
-    if (!variables.length && !text) { this.notConstant(e, "A call's arguments"); return; }
+    if (!variables.length && !text && !known) { this.notConstant(e, "A call's arguments"); return null; }
     let record: ActionRecord;
     try {
       const built = (this.evaluate(e.expression)!.value as (...a: unknown[]) => unknown)(...values);
-      if (!isAction(built)) { this.c.error(e, "Expected an action."); return; }
+      if (!isAction(built)) { this.c.error(e, "Expected an action."); return null; }
       record = built.record;
     } catch (err) {
       throw new ValueError(e, err instanceof Error ? err.message : String(err));
@@ -13209,7 +13222,7 @@ export class Structured {
       if (p.arg.kind === "player" || p.arg.kind === "location") this.placing(v.expr);
       return { field: p.arg.field as keyof ActionRecord, bits: p.arg.kind === "count" ? 8 : p.arg.kind === "unit" ? 16 : 32, name: p.name, expr: v.expr, ...(p.arg.kind === "player" || p.arg.kind === "location" ? { among: FIELD_AMONG[p.arg.kind] } : {}) };
     });
-    this.emit({ kind: "action", record: { ...record }, ...(list.length ? { variables: list } : {}), ...(text ? { text } : {}), at: this.at(e), label: this.label(e) }, e);
+    return { record: { ...record }, ...(list.length ? { variables: list } : {}), ...(text ? { text } : {}) };
   }
 
   /* ── Units on the map, and the game's tables ── */
@@ -13232,8 +13245,16 @@ export class Structured {
       if (h.value === null || h.value === undefined) return NO_UNIT;
       if (isUnitPick(h.value)) return this.pick(h.value, e);
       if (isSelected(h.value)) return this.mark<UnitExpr>({ kind: "selected", index: h.value.index, at: this.at(e) }, e);
-      this.c.error(e, `Expected a unit of the game, got ${describe(h.value)}.`);
-      return null;
+      if (!isAction(h.value) || !MAKES_UNIT.has(h.value.record.type)) { this.c.error(e, `Expected a unit of the game, got ${describe(h.value)}.`); return null; }
+      // The call itself (`return createUnit(…)`); a function's of the script's is walked, below, and makes its unit there.
+      if (this.isCreateUnit(e)) return this.makeUnit(e, { record: h.value.record });
+      if (!ts.isCallExpression(e)) { this.c.error(e, "This is an action kept when the script was built, not a unit: each use of it would make another. Call createUnit() in the program, where the unit is wanted; for a list of them, say that it holds units: const squad: (Unit | null)[] = [createUnit(…), …]."); return null; }
+    }
+    if (this.isCreateUnit(e)) {
+      const callee = this.evaluate(e.expression)?.value;
+      if (!isBuilder(callee)) { this.notConstant(e, "createUnit()"); return null; }
+      const parts = this.actionParts(e, callee.ident, callee.def as Parameters<typeof scriptParams>[0], true);
+      return parts && this.makeUnit(e, parts);
     }
     const asked = this.unitAsk(e);
     if (asked === null) return null;
@@ -13294,6 +13315,26 @@ export class Structured {
     if (ts.isBinaryExpression(e) && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(e.operatorToken.kind)) { this.c.error(e, "Choose the unit with an if: let u = a; if (!u) u = b;. (Two units tested together are a condition: if (a && b).)"); return null; }
     this.c.error(e, "Expected a unit of the game.");
     return null;
+  }
+
+  /** Whether a call is `createUnit(…)` or `createUnitWithProperties(…)`. */
+  private isCreateUnit(e: TS.Expression): e is TS.CallExpression {
+    return this.isLibraryCall(e, "createUnit") || this.isLibraryCall(e, "createUnitWithProperties");
+  }
+
+  /** `const u = createUnit(…)`: the action, then the unit it made, or none. One unit for one player: of several, which would it be? */
+  private makeUnit(e: TS.CallExpression, a: { record: ActionRecord; variables?: ActionVariable[] }): UnitExpr | null {
+    const at = this.at(e), label = this.label(e), { record } = a;
+    const varies = (f: keyof ActionRecord) => a.variables?.some((v) => v.field === f);
+    if (varies("modifier") || record.modifier !== 1) { this.c.error(e, "createUnit() gives the unit it made when it makes one: write a count of 1 here, and a loop for more."); return null; }
+    if (!varies("player") && record.player > 11 && record.player !== CURRENT_PLAYER) { this.c.error(e, "createUnit() gives the unit it made for one player, and this is a group, each of whose players gets one: name the player, or loop over them."); return null; }
+    const decl = this.newVar("(the unit made)", "unit", at, { temp: true }), result = this.newVar("(createUnit result)", "unit", at, { temp: true });
+    const body: Stmt[] = [
+      { kind: "declare", decl, init: NO_UNIT, at, label },
+      { kind: "action", record: { ...record }, ...(a.variables?.length ? { variables: a.variables } : {}), made: decl.id, at, label },
+      { kind: "return", value: unitRef(decl), at, label } as Stmt,
+    ];
+    return this.mark<UnitExpr>({ kind: "call", call: { name: "createUnit", at, label, params: [], result: { decl: result, kind: "unit" }, body } }, e);
   }
 
   private pick(v: UnitPickValue, at: TS.Node, parts: AskParts = {}): UnitExpr | null {

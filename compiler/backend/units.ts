@@ -30,6 +30,8 @@ const DEATHS = 0x58a364;
 const epd = (address: number): number => (address - DEATHS) / 4;
 /** The game's unit table: where its first place is (as an EPD), how far apart the places are (in dwords), how many. */
 const UNIT_TABLE = epd(0x59cca8), STRIDE = 336 / 4, PLACES = 1700;
+/** The first place of the unit table that is free: a pointer, 0 when there is none. */
+const FIRST_FREE_UNIT = epd(0x628438);
 /** Where the current player is kept. */
 const CURRENT = epd(0x6509b0);
 /** The game's locations: 20 bytes each, from 1. */
@@ -197,6 +199,7 @@ function hasUnits(x: unknown): boolean {
   if (!x || typeof x !== "object") return false;
   const o = x as { kind?: string; decl?: { kind?: string } };
   if (typeof o.kind === "string" && (o.kind.startsWith("unit") || o.kind === "assignUnit" || o.kind === "select" || o.kind === "selected")) return true;
+  if (o.kind === "action" && (o as { made?: string }).made !== undefined) return true;
   // (A pick: a unit's, not a printed text's, whose `by` is a value.)
   if (o.kind === "pick" && typeof (o as { by?: unknown }).by === "string") return true;
   if (o.decl && o.decl.kind === "unit") return true;
@@ -1140,6 +1143,27 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
   };
   const fixBool = (e: BoolExpr, pre: Stmt[]): BoolExpr => fix(e, pre) as BoolExpr;
 
+  /**
+   * A Create Unit of one unit, and the unit it made kept in `made`. The game takes the place at the head of its free list
+   * for it: read before the action, once what the action takes is worked out (which may make a unit too), and looked at
+   * after. A unit there that lives is the one made. (That the head moved says nothing: of 90 Reavers on one spot 38 took
+   * a place and gave it back, there being no room for them.)
+   */
+  const create = (s: Extract<Stmt, { kind: "action" }>, pre: Stmt[]): void => {
+    const variables = s.variables?.map((v) => {
+      if (v.expr.kind === "const") return v;
+      const t = fresh("arg"), r = rangeOf(v.expr);
+      pre.push(dec(t, fix(v.expr, pre) as NumExpr));
+      return { ...v, expr: r ? ranged(V(t), r[0], r[1]) : V(t) };
+    });
+    const p = fresh("new"), e = ranged(V(p), 0, UNIT_TABLE + STRIDE * PLACES), into = pair(s.made!);
+    pre.push(dec(p, peek(k(FIRST_FREE_UNIT), POINTER, 2), 0x3fffffff));
+    const { made: _, ...action } = s;
+    pre.push({ ...action, ...(variables ? { variables } : {}) }, set(into.e, k(0)), set(into.k, k(0)));
+    pre.push(...when(cmp(">=", V(p), k(IN_TABLE)), [set(p, bin("-", V(p), k(DEATHS / 4))),
+      ...when(all([cmp(">=", peek(of(e, SPRITE)), k(1)), cmp(">=", bits(e, ORDER), k(0x100))]), [set(into.e, e), ...readInto(into.k, e, UID)])]));
+  };
+
   // ── statements ──
   const stmts = (list: Stmt[]): Stmt[] => list.flatMap(stmt);
   const stmt = (s: Stmt): Stmt[] => {
@@ -1188,6 +1212,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
       }
       // (The tasks of a Promise.all or a race: each a list of statements of its own.)
       case "parallel": return [{ ...s, branches: s.branches.map(stmts) }];
+      case "action": if (s.made !== undefined) { create(s, pre); return pre; } break;
       case "unitWrite": write(s, pre); return pre;
       case "unitDo": verb(s, pre); return pre;
       case "select": select(s, pre); return pre;

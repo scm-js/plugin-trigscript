@@ -3977,6 +3977,11 @@ the ledger is the list it can be written again from at 4.0.
   (`tests/events.test.ts`). A raw number is a second signature, the action's own.
 
 *Open:*
+- Step 1 of the powers round, parts 1 and 2 (2026-12-27). *Still known at build:* the player and the location of a
+  condition (`bring`, `countUnits`, `minerals(p)`), of `keyPressed(p)`, `isHuman(p)`, `stats(p)`, `underMouse(p)`,
+  `u.give(p)`, `u.order(…, l)`, `print`'s `to` and an event's filter; a filter's `type`; `const mine = unitsOf(p)` and a
+  filter kept in a variable. *createUnit()* of more than one gives nothing to keep. *A unit variable in a function that
+  calls itself* is refused by our build, as it was.
 - Step 15's leftovers (2026-10-23). *Two bench lines slower* than the Python side's: REF_FIELD_WRITE 43 → 51 ns,
   DIV_CONST_R 261 → 293. *The allowlist* is not made anew from own-build traces (`scripts/allowlist.mts`); the
   probes' traces say nothing outside it is touched, which is what the list is for. *`game-check`'s line checks*
@@ -7583,6 +7588,25 @@ order agreed. The fourth, state shared between programs, is not started: its rul
 - *Checked:* 1,328 scripts of the reviewers on main and here, none different but two that main refused and that are
   right now.
 - *Where it is tested:* `tests/ask-values.test.ts`, and `probes/game-ask-values.ts` in the lifted game.
+
+**2. createUnit() gives the unit or null.** `const u = createUnit(P2, units.TerranGhost, 1, at); if (u) u.hp = 20;`,
+`if (createUnit(…))`, `guard(createUnit(…))`, and the same of a function of the script's that returns one. As a statement,
+in a list of actions and in `trigger()` it is the action it was.
+
+- *What the build does.* The game takes the place at the head of its free list (0x628438) for a unit it makes. The head is
+  read before the action, once everything the action takes is worked out (which may make a unit too); after it, the unit in
+  that place is the one made if it lives: a sprite, an order other than Die. *Whether the head moved is not the test*:
+  90 Reavers on one spot, and the game takes a place, finds no room and gives it back.
+- *The type* is `(ActionValue & Unit) | null`, and `Action` is `ActionValue | null`, so that `const a: Action =
+  createUnit(…)` and an array of actions stand as they did. Lists of actions took null already.
+- *Which it is, a unit or an action,* is asked of where the call stands (`givesUnit`, hoist.ts): a unit where it is kept,
+  tested, handed to a parameter that takes a unit, or a field is read of it. In a list without a type it is an action, as
+  before: `const squad: (Unit | null)[] = [createUnit(…)]` says that it holds units.
+- *One unit for one player*: another count, or a group written out, is refused. A variable that holds a group gives the
+  first unit made.
+- *The simulator* has room everywhere; a test's `sim.noRoom(at)` takes it away.
+- *Where it is tested:* `tests/create-unit.test.ts`, and in the lifted game `probes/game-create-unit.ts`: 33 of 90 Reavers
+  made and 57 null, every unit given the one made.
 
 ## Work outside this repository
 

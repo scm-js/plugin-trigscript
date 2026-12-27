@@ -17,6 +17,7 @@ import { READ_ARITY } from "./runtime";
 import { ORDER_OF_VERB } from "./orders";
 import { ACTION_IDENTS, argType, CHOICE_TYPES, choiceWords, CONDITION_IDENTS, MODULE_NAME, propertyKey, scriptParams, TRIGGER_OPTION_NAMES } from "./api";
 import type { ActionDef, ArgKind, ConditionDef } from "../vendor/triggerDefs";
+import { ActionType } from "../vendor/triggers";
 import { allTables, defaultScriptNames, type NameTable, type ScriptNames } from "./names";
 import { PLAYER_COLORS, TABLE_FIELDS, type TableKind } from "./tables";
 import { LOCAL_FIELDS, MEMORY_FIELDS, MEMORY_GROUPS, type MemoryField } from "./memory";
@@ -97,8 +98,9 @@ ${kw}type GameFunction<F extends (...args: never[]) => unknown> = F & { readonly
 
 /** A condition, as returned by bring(...), deaths(...), …: give it to trigger(), or test it in an if inside program(). */
 ${kw}interface Condition { readonly __condition: true; }
-/** An action, as returned by displayText(...), setDeaths(...), …: give it to trigger(), or call it as a statement inside program(). */
-${kw}interface Action { readonly __action: true; }
+/** An action, as returned by displayText(...), setDeaths(...), …: give it to trigger(), or call it as a statement inside program(). null is none. */
+${kw}type Action = ActionValue | null;
+${kw}interface ActionValue { readonly __action: true; }
 /** A trigger, as returned by trigger(). */
 ${kw}interface Trigger { readonly __trigger: true; }
 /** A length of time, from seconds(), minutes() or frames(): what sleep() takes. */
@@ -317,15 +319,14 @@ ${kw}function trigger(players: Player | readonly Player[], conditions: Condition
  * a loop runs to completion at once, so a loop that goes on for ever needs a sleep() inside
  * it — \`while (true) { …; sleep(frames(1)); }\` is a game loop. Arithmetic: + − × / %,
  * Math.min / max / abs, clamp(). Everything the body reads from outside (constants, helpers,
- * conditions, actions) is computed when you build — the editor underlines those parts — so
+ * conditions, actions) is computed when you build, so
  * it cannot depend on the variables, except the amount of setResources / setDeaths /
  * setScore / setCountdownTimer, the unit count of createUnit / killUnitAt / removeUnitAt /
  * giveUnits and an action's player, location and unit type, which can be variables, and the text
  * of displayText() / print(), which can hold the program's numbers. The game's own values are reads:
  * minerals(P1), deaths(P1, unit), … and what the players do: keyPressed(), clicked(), mouse(), chatted().
  *
- * A map with a program in it needs StarCraft: Remastered: the programs are built into the
- * saved map by the eudplib plugin. trigger() makes ordinary triggers that play anywhere.
+ * A map with a program in it needs StarCraft: Remastered. trigger() makes ordinary triggers that play anywhere.
  */
 ${kw}function program(body: () => void, options?: ProgramOptions): void;
 /**
@@ -446,7 +447,7 @@ ${kw}const slots: { readonly Empty: Slot<0>; readonly Computer: Slot<1>; readonl
 /**
  * Units on the map, inside program() only. Each of these looks through the game's 1700 unit slots when the
  * line runs — once or a few times a second is nothing, every frame for every player adds up (the editor
- * notes it at the end of the line). The player and location can be variables, the unit type
+ * notes it there). The player and location can be variables, the unit type
  * is known when you build. A loop over units runs within the frame: no sleep() inside it.
  */
 /**
@@ -947,17 +948,19 @@ ${kw}function preserve(): Action;
 `;
 }
 
-function signature(kw: string, ident: string, def: ConditionDef | ActionDef, returns: "Condition" | "Action"): string {
+function signature(kw: string, ident: string, def: ConditionDef | ActionDef, kind: "Condition" | "Action"): string {
   const all = scriptParams(def);
+  const unit = kind === "Action" && (def.type === ActionType.CreateUnit || def.type === ActionType.CreateUnitWithProperties);
+  const returns = unit ? "(ActionValue & Unit) | null" : kind;
   const params = all.map((p) => `${p.name}${p.optional ? "?" : ""}: ${argType(p.arg.kind)}`);
   const doc = def.args.length ? `${def.name} — ${def.args.map((a) => a.label).join(", ")}` : def.name;
-  let out = `/** ${doc} */\n${kw}function ${ident}(${params.join(", ")}): ${returns};`;
+  let out = `/** ${doc}${!unit ? "" : def.type === ActionType.CreateUnit ? ". In a program, one unit for one player is a value: the unit, or null when there was no room. const u = createUnit(…); if (u) u.hp = 20;" : ". Gives the unit, as createUnit() does."} */\n${kw}function ${ident}(${params.join(", ")}): ${returns};`;
   const order = all.findIndex((p) => p.arg.kind === "order");
   if (order >= 0) {
     const raw = all.map((p, i) => `${p.name}${p.optional ? "?" : ""}: ${i === order ? "RawNumber" : argType(p.arg.kind)}`);
     out += `\n/** ${doc}: the action's own number for the order, 0 move, 1 patrol, 2 attack. */\n${kw}function ${ident}(${raw.join(", ")}): ${returns};`;
   }
-  if (returns !== "Condition" || !READ_ARITY.has(ident)) return out;
+  if (kind !== "Condition" || !READ_ARITY.has(ident)) return out;
   // Without the comparison and the amount, the quantity itself: a read, inside program().
   const read = all.filter((p) => p.arg.kind !== "comparison" && p.arg.kind !== "amount").map((p) => `${p.name}: ${argType(p.arg.kind)}`);
   return `${out}\n/** ${def.name}, as a number: what the condition compares, read inside program(). */\n${kw}function ${ident}(${read.join(", ")}): number;`;
@@ -1212,6 +1215,8 @@ export interface SimUnit {
 export interface Sim {
   /** Units for a player at a location's centre, as createUnit() makes them. They are given back. */
   place(player: Player, type: UnitType, at: Location, count?: number): SimUnit[];
+  /** No room at a location: createUnit() there makes nothing and gives null, until noRoom(at, false). In the simulator only. */
+  noRoom(at: Location, full?: boolean): this;
   /** A unit dies: what a fight is in a test. \`by\`: the player whose kill it is, and on.killed()'s killer. */
   kill(unit: SimUnit, by?: Player): this;
   /** A unit goes without dying. */

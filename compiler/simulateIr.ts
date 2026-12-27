@@ -1274,7 +1274,8 @@ class ProgramRun {
         }
         if (wrong) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at: s.at, message: noSuch(wrong.of.among === FIELD_AMONG.location ? "location" : "player", wrong.value, "the action is not done") });
         if (s.text) { const v = yield* this.text(s.text); if (!wrong) this.sim.act(this, record, s.at, this.shown(v, s.at, "this action")); this.used(v); return "next"; }
-        if (!wrong) this.sim.act(this, record, s.at);
+        const made = wrong ? [] : this.sim.act(this, record, s.at);
+        if (s.made !== undefined) this.unitVars.set(s.made, made[0] ?? null);
         return "next";
       }
       case "print": {
@@ -1867,7 +1868,8 @@ export class ProgramSimulation {
   }
 
   /** An action a program takes: the world's own kinds are applied, the rest logged. */
-  act(run: ProgramRun, a: ActionRecord, at: At, programText?: string): void {
+  /** An action done; the units a Create Unit made. */
+  act(run: ProgramRun, a: ActionRecord, at: At, programText?: string): SimUnit[] {
     if (a.type === ActionType.SetResources) {
       // Kept as well as logged, so a read of the resources sees what the program did to them; for a group, each of its players.
       const n = a.target >>> 0;
@@ -1883,19 +1885,19 @@ export class ProgramSimulation {
     switch (a.type) {
       case ActionType.SetDeaths:
         this.world.changeDeath(a.player, a.unitId, a.modifier, a.target);
-        return;
+        return [];
       case ActionType.SetSwitch: {
         const i = a.target;
-        if (i < 0 || i >= SWITCH_COUNT) return;
+        if (i < 0 || i >= SWITCH_COUNT) return [];
         switch (a.modifier) {
           case SwitchAction.Set: this.world.switches[i] = 1; break;
           case SwitchAction.Clear: this.world.switches[i] = 0; break;
           case SwitchAction.Toggle: this.world.switches[i] ^= 1; break;
           case SwitchAction.Randomize: this.world.switches[i] = this.random() < 0.5 ? 0 : 1; break;
         }
-        return;
+        return [];
       }
-      case ActionType.Comment: case ActionType.PreserveTrigger: return;
+      case ActionType.Comment: case ActionType.PreserveTrigger: return [];
       default: {
         // What is done to units is done, and said like everything else.
         const made: SimUnit[] = [];
@@ -1905,6 +1907,7 @@ export class ProgramSimulation {
         const text = programText ?? this.world.text(a.text);
         if (text !== undefined) ev.text = text;
         this.events.push(ev);
+        return made;
       }
     }
   }

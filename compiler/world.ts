@@ -183,6 +183,9 @@ export class World {
     if (unit.alive) unit.owner = to;
   }
 
+  /** Locations with no room, where a Create Unit makes nothing (a test's `noRoom`). */
+  readonly full = new Set<number>();
+
   /** A unit of a type as the game makes one: the type's hit points and shields, at a point. */
   create(type: number, owner: number, x: number, y: number, properties?: SimUnitProperties): SimUnit | null {
     const s = this.stats(type) ?? {};
@@ -323,6 +326,7 @@ export class World {
         const { x, y } = this.centreOf(a.location);
         const properties = a.type === ActionType.CreateUnitWithProperties ? this.properties(a.target) : undefined;
         // For a group, each of its players gets the units.
+        if (this.full.has(a.location)) return true;
         for (const owner of owners) if (owner < 12) for (let i = 0; i < Math.max(1, a.modifier); i++) { const u = this.create(a.unitId, owner, x, y, properties); if (u) made?.push(u); }
         return true;
       }

@@ -687,8 +687,10 @@ export type Stmt =
    * written over a string of the table the build keeps for this kind of field — the objectives, a leaderboard's label, a
    * transmission: a player has one of each at a time — and only on the computer of a player the action is for, since the
    * game reads the string again whenever it draws; past `TEXT_FIELD_BYTES` it is cut.
+   *
+   * `made`: a unit variable that takes the unit a Create Unit of one unit made, or none when the game made none.
    */
-  | { kind: "action"; record: ActionRecord; variables?: ActionVariable[]; text?: TextExpr; at: At; label: string }
+  | { kind: "action"; record: ActionRecord; variables?: ActionVariable[]; text?: TextExpr; made?: string; at: At; label: string }
   /** Centre a location on a point of the map, in pixels, its size kept. */
   /** `size`: the location takes it too, centred on the point (nothing of the old size is read). */
   /**
