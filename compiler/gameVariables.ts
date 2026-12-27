@@ -17,6 +17,8 @@ export interface GameVariable {
   text?: "id" | "made" | null;
   bits?: 8 | 16 | null;
   unsigned: boolean;
+  /** A parameter or a variable of a function that is called: the program's own of the same name is the one a test means. */
+  inner?: boolean;
   /** A per-player program's own: each cell is a row of twelve, one a player. */
   rowed: boolean;
   /** The address of each of its cells (`value`; `addr` + `len`; `ptr` + `uid`), null for one nothing in the map uses. */
@@ -144,7 +146,11 @@ export function programVariables(game: VariableReader, map: VariableMap, name: s
 
   // As the simulator looks a name up: a number or a boolean, a text, an array, a unit, then a record of fields.
   const named = (id: string, n: string) => id === n || id.startsWith(`${n}#`);
-  const last = <T extends { id: string }>(xs: T[], n: string): T | undefined => { let found: T | undefined; for (const x of xs) if (named(x.id, n)) found = x; return found; };
+  const last = <T extends { id: string; inner?: boolean }>(xs: T[], n: string): T | undefined => {
+    let own: T | undefined, inner: T | undefined;
+    for (const x of xs) if (named(x.id, n)) { if (x.inner) inner = x; else own = x; }
+    return own ?? inner;
+  };
   const lookup = (n: string): unknown => {
     const plain = last(p.vars.filter((v) => v.kind === "number" || v.kind === "boolean"), n);
     if (plain) return value(plain);

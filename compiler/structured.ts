@@ -60,7 +60,7 @@ import type * as TS from "typescript";
 import { ActionFlag, ActionType, ConditionFlag, PlayerGroup } from "../vendor/triggers";
 import type { ActionRecord } from "../vendor/triggers";
 import type { HoistedThunks, ProgramPlan } from "./hoist";
-import { actsInGame, clockCall, declarationOf, functionActs, givesUnit, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, ON_EVENTS, scriptArrow } from "./hoist";
+import { actsInGame, clockCall, declarationOf, functionActs, givesUnit, madeUnit, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, ON_EVENTS, scriptArrow } from "./hoist";
 import { CAST_ORDERS, ORDER_NAMES } from "./orders";
 import { TECH_NAMES } from "../vendor/gameNames";
 import { DEAF_KEYS, KEY_NAMES, keyName, parseChatPattern, type ChatPattern, type InputSource } from "./input";
@@ -333,8 +333,12 @@ const isFixedSize = (a: ArrayDecl): boolean => !a.dynamic && a.slice?.length ===
 /** Whether a value the script has is a record of a table: an object, not a list and nothing of the library's. */
 const isRow = (v: unknown): boolean => typeof v === "object" && v !== null && !Array.isArray(v) && !(v instanceof Map) && !(v instanceof Set) && !("__trigscript" in v);
 const NO_UNIT: UnitExpr = { kind: "unitNull" };
+/** Whether a unit is to be worked out once however often it is read: one a call gives, or that a value of the program picks. */
+const worksOnce = (u: UnitExpr): boolean => isOnce(u) || (u.kind === "pick" && u.by === "random");
 /** The actions that make units. */
 const MAKES_UNIT: ReadonlySet<number> = new Set([ActionType.CreateUnit, ActionType.CreateUnitWithProperties]);
+/** What a value known at a call is made of besides (`allKnown`). */
+const KNOWN_KINDS: ReadonlySet<string> = new Set(["const", "binary", "unary", "cast", "intrinsic", "ternary", "compare", "and", "or", "not"]);
 const ORDERS: readonly string[] = ["move", "patrol", "attack"];
 
 /** A list of the program: an array, an array of records, an array of units. */
@@ -1350,7 +1354,7 @@ export class Structured {
       this.emit({ kind: "return", at: this.at(s), label: this.label(s) }, s);
       return;
     }
-    const { fn } = ctx;
+    const { fn } = ctx, { ts } = this;
     if (fn.inFinally) { this.c.error(s, "A finally block cannot return, because it also runs when an error is thrown. Return after the try statement instead."); return; }
     if (fn.finallies?.length) { this.returnThrough(s, ctx); return; }
     if (fn.instance || (fn.kind === "void" && s.expression && this.classOfType(this.c.checker.getTypeAtLocation(s.expression)))) {
@@ -1358,7 +1362,6 @@ export class Structured {
       if (fn.instance?.list && s.expression) {
         // `return xs`: the array the call gives, one of the function's own or one it was handed; every return the same one.
         const given = this.unwrap(s.expression);
-        const { ts } = this;
         const made = ts.isArrayLiteralExpression(given) ? this.returnedArray(given, fn.instance.name) : ts.isCallExpression(given) ? this.listOf(given) ?? this.instanceCall(given, fn.instance.name) : this.bindingOf(given);
         if (!made || !Structured.LIST_KINDS.has(made.kind)) { if (made !== null) this.c.error(s.expression, "A function can return only an array it created (const xs: number[] = []; …; return xs), an array literal, or an array passed to it."); return; }
         if (fn.instance.made && fn.instance.made !== made) { this.c.error(s, "Every return of this function has to give the same array: which one a call gives is settled when the script is built. Fill one array and return it."); return; }
@@ -1381,7 +1384,9 @@ export class Structured {
       if (s.expression) {
         // An expression-bodied game function returning an action: the action runs.
         const h = this.evaluate(s.expression);
-        if (h && (isAction(h.value) || (Array.isArray(h.value) && h.value.every(isAction)))) this.hoistedStatement(this.unwrap(s.expression), h);
+        const made = this.unwrap(s.expression);
+        if (h && (isAction(h.value) || (Array.isArray(h.value) && h.value.every(isAction)))) this.hoistedStatement(made, h);
+        else if (this.isCreateUnit(made)) this.callStatement(made);
         else { this.c.error(s.expression, "This function returns nothing the game can hold: a function returns a number or a boolean."); return; }
       }
       this.emit({ kind: "return", at: this.at(s), label: this.label(s) }, s);
@@ -1396,6 +1401,14 @@ export class Structured {
       if (!value) return;
       this.emit({ kind: "return", value, at: this.at(s), label: this.label(s) }, s);
     } else if (fn.kind === "unit") {
+      // `return n > 2 ? createUnit(…) : null`: the one of the two the program gets to.
+      const chosen = this.unwrap(s.expression);
+      if (ts.isConditionalExpression(chosen) && !this.evaluate(chosen.condition)) {
+        const cond = this.bool(chosen.condition);
+        const arm = (x: TS.Expression) => this.collect(() => { const value = this.unitExpr(x); if (value) this.emit({ kind: "return", value, at: this.at(x), label: this.label(x) }, x); });
+        this.emit({ kind: "if", cond, then: arm(chosen.whenTrue), else: arm(chosen.whenFalse), at: this.at(s), label: this.label(s) }, s);
+        return;
+      }
       const value = this.unitExpr(s.expression);
       if (value) this.emit({ kind: "return", value, at: this.at(s), label: this.label(s) }, s);
     } else if (fn.kind === "text") {
@@ -2216,8 +2229,11 @@ export class Structured {
 
   /** `declare` with its initial value; a number's that fails to compile still declares the variable (as before, the cell is taken). */
   private emitDeclare(v: VarDecl, initializer: TS.Expression, at: TS.Node) {
+    const { ts } = this;
     if (v.kind === "number") {
       const value = this.num(initializer);
+      // (`const p = OWN[i];` of a parameter known at the call is known there too.)
+      if (this.attempts && value && ts.isVariableDeclaration(at) && at.parent.flags & ts.NodeFlags.Const && this.allKnown(value)) this.knownAtCall.add(v.id);
       this.emit({ kind: "declare", decl: v, init: value ?? num(0), ...(value ? {} : { failed: true }), at: this.at(at), label: this.label(at) }, at);
     } else if (v.kind === "unit") {
       const value = this.unitExpr(initializer);
@@ -8167,7 +8183,8 @@ export class Structured {
       const cell = member ? undefined : this.evaluate(e.operand)?.value;
       if (member || isTable(cell)) {
         // u.kills++, stats(units.TerranMarine).minerals--: the field read, moved by one, written back.
-        const now = this.num(e.operand);
+        if (member && worksOnce(member.unit)) member.unit = this.unitTemp(member.unit, e.operand);
+        const now = member ? this.unitField(e.operand, member) : this.num(e.operand);
         if (!now) return;
         const value = this.mark<NumExpr>({ kind: "binary", op, left: now, right: num(1), at: this.at(e), label: this.label(e) }, e);
         if (member) this.unitWrite(e, member, value);
@@ -12158,7 +12175,9 @@ export class Structured {
     if ((ts.isFunctionDeclaration(decl) || ts.isArrowFunction(decl) || ts.isFunctionExpression(decl) || ts.isMethodDeclaration(decl)) && decl.asteriskToken && !as.generator) { this.c.error(call, `${what} is a generator: a program walks one with for…of — for (const w of ${name ?? "gen"}(…)) { … }.`); return undefined; }
     // `target?.hit(3)` (B9) is the call's own type or undefined: the call itself gives its own.
     const callType = ts.isCallExpression(call) && this.optionalBase(call) ? this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(call)) : this.c.checker.getTypeAtLocation(call);
-    const kind: Kind | "text" | "void" = as.nothing ? "void" : this.kindOf(callType) ?? (this.isTextType(callType) ? "text" : "void");
+    // `wave();` of one that only returns createUnit(…): the action it was, for a group of players too.
+    const acts = !as.nothing && this.actsAsStatement(call, decl, body, callType);
+    const kind: Kind | "text" | "void" = as.nothing || acts ? "void" : this.kindOf(callType) ?? (this.isTextType(callType) ? "text" : "void");
     const line = this.line(call);
     const out: Call = { ...(name ? { name } : {}), at: this.at(call), label: this.label(call), params: [], body: [] };
     if (kind !== "void") out.result = { decl: this.newVar(`(${name ?? "function"} result)`, kind, this.at(call), { temp: true, ...(kind === "number" ? this.widthOf(callType) : {}) }), kind };
@@ -12447,7 +12466,7 @@ export class Structured {
 
     const at = this.sourceOfIn(target, (decl as { name?: TS.Node }).name ?? decl);
     // A generic function is one copy for each set of what its type parameters are, as it is one for each array.
-    const site = args ? this.siteOf(decl, args, as.closure ?? undefined, typeArgs && [...typeArgs.values()].map((t) => this.c.checker.typeToString(t)).join(",")) : undefined;
+    const site = args ? this.siteOf(decl, args, as.closure ?? undefined, [...(typeArgs ? [...typeArgs.values()].map((t) => this.c.checker.typeToString(t)) : []), ...(acts ? ["(its action)"] : [])].join(",") || undefined) : undefined;
     if (site && args) {
       if (site.fn) {
         // What its body names from outside it, for a kept function that calls it: the body is not walked again.
@@ -12616,6 +12635,29 @@ export class Structured {
    */
   private readonly knownAtCall = new Set<string>();
   private placedKnown = false;
+  /** Whether a function is called inside a loop over units somewhere in a piece of IR. */
+  private callsInUnitLoop(x: unknown, id: string): boolean {
+    if (Array.isArray(x)) return x.some((y) => this.callsInUnitLoop(y, id));
+    if (!x || typeof x !== "object") return false;
+    if ((x as { kind?: string }).kind === "unitLoop") { let found = false; eachCall((x as { body: Stmt[] }).body, (c) => { if (c.fn === id) found = true; }); if (found) return true; }
+    return Object.entries(x).some(([key, v]) => key !== "at" && !!v && typeof v === "object" && this.callsInUnitLoop(v, id));
+  }
+
+  /** Whether a value is worked out from nothing but those and what the script has: a table of the script's looked up by one, arithmetic. */
+  private allKnown(e: NumExpr): boolean {
+    let some = false;
+    const look = (x: unknown): boolean => {
+      if (Array.isArray(x)) return x.every(look);
+      if (!x || typeof x !== "object") return true;
+      const o = x as { kind?: string; id?: string; array?: string };
+      if (o.kind === "var") { some = true; return this.knownAtCall.has(o.id!); }
+      if (o.kind === "element") { if (!this.arrays.some((a) => a.id === o.array && a.shared && a.values)) return false; }
+      else if (o.kind !== undefined && !KNOWN_KINDS.has(o.kind)) return false;
+      return Object.entries(x).every(([key, v]) => key === "at" || look(v));
+    };
+    return look(e) && some;
+  }
+
   /** A value that goes where a player or a location does. */
   private placing(e: NumExpr): NumExpr {
     const known = (x: unknown): boolean => !!x && typeof x === "object" && (((x as { kind?: string }).kind === "var" && this.knownAtCall.has((x as { id: string }).id)) || Object.values(x).some(known));
@@ -12684,7 +12726,7 @@ export class Structured {
     const depth = this.inlineDepth;
     this.inlineDepth = 0;
     this.attempts++;
-    const placed = this.placedKnown;
+    const placed = this.placedKnown, functions = this.functions.length;
     this.placedKnown = false;
     let better = false;
     const watching = Scope.watch, names: NonNullable<FunctionSite["names"]> = site.names = [];
@@ -12703,9 +12745,14 @@ export class Structured {
     if (mentions(fn.body, "sleep") || mentions(fn.body, "parallel")) return "it sleeps, and the program wakes up inside it";
     if (mentions(fn.body, "start")) return "it starts a task";
     if (better) {
-      let again = false;
+      // (A call of it in a function made meanwhile, `function A(p) { G(); } function G() { A(P1); }`, is one of it too.)
+      let again = false, elsewhere = false;
       eachCall(fn.body, (c) => { if (c.fn === fn.id) again = true; });
-      if (!again) return "a player or a location it is given is known when the script is built, and written into its actions as it is costs nothing in the game";
+      for (const made of this.functions.slice(functions)) eachCall(made.body, (c) => { if (c.fn === fn.id) elsewhere = true; });
+      // One that calls itself is a copy a call where it is given nothing but what the script knows and holds what a call of
+      // itself cannot keep: a text of its own, or that call in a loop over units.
+      const cannot = again && fn.params.every((p) => this.knownAtCall.has(p.id)) && (declarations(fn.body).some((d) => d.kind === "text") || fn.result?.kind === "text" || this.callsInUnitLoop(fn.body, fn.id));
+      if (!elsewhere && (!again || cannot)) return "a player or a location it is given is known when the script is built, and written into its actions as it is costs nothing in the game";
     }
     if (mentions(fn.body, "edge")) return "rose() / once() remember what they saw, a call each";
     const idle = this.neverAwaits(decl);
@@ -13136,13 +13183,19 @@ export class Structured {
       const left = this.unwrap(e.left);
       // `u?.hp ?? 0` of a unit or none: its field while it is there and on the map, the other value when not.
       if (ts.isPropertyAccessExpression(left) && left.questionDotToken && this.isUnitTyped(left.expression)) {
-        const m = this.unitMember(left);
+        const found = this.unitMember(left);
         const other = this.num(e.right);
-        if (!m || !other) return null;
-        const value = this.unitField(left, m);
-        if (!value) return null;
+        if (!found || !other) return null;
         const at = this.at(e), label = this.label(e);
-        return this.mark<NumExpr>({ kind: "ternary", cond: { kind: "unitAlive", unit: m.unit, at, label }, whenTrue: value, whenFalse: other, at, label }, e);
+        const choice = (unit: UnitExpr): NumExpr | null => {
+          const value = this.unitField(left, { ...found, unit });
+          return value && this.mark<NumExpr>({ kind: "ternary", cond: { kind: "unitAlive", unit, at, label }, whenTrue: value, whenFalse: other, at, label }, e);
+        };
+        if (!worksOnce(found.unit)) return choice(found.unit);
+        // (`createUnit(…)?.hp ?? 0`: the unit once, for whether there is one and for its field, where the program gets to it.)
+        const u = this.newVar("(unit)", "unit", at, { temp: true }), value = choice(unitRef(u));
+        const result = this.newVar("(its field)", "number", at, { temp: true, ...this.widthOf(this.c.checker.getTypeAtLocation(e)) });
+        return value && this.mark<NumExpr>({ kind: "call", call: { at, label, params: [{ decl: u, init: found.unit, label }], result: { decl: result, kind: "number" }, body: [{ kind: "return", value, at, label } as Stmt] } }, e);
       }
       const taken = ts.isCallExpression(left) && ts.isPropertyAccessExpression(left.expression) ? left.expression.name.text : "";
       // (`rows[i].pop() ?? -1`: the row an array of arrays holds at i is the list, as `listOf` finds it.)
@@ -13517,6 +13570,9 @@ export class Structured {
       if (isUnitPick(h.value)) return this.pick(h.value, e);
       if (isSelected(h.value)) return this.mark<UnitExpr>({ kind: "selected", index: h.value.index, at: this.at(e) }, e);
       if (!isAction(h.value) || !MAKES_UNIT.has(h.value.record.type)) { this.c.error(e, `Expected a unit of the game, got ${describe(h.value)}.`); return null; }
+      // `n > 2 ? createUnit(…) : null`, which of the two known when the script is built.
+      const way = ts.isConditionalExpression(e) ? this.evaluate(e.condition) : undefined;
+      if (way && ts.isConditionalExpression(e)) return this.unitExpr(way.value ? e.whenTrue : e.whenFalse);
       // The call itself (`return createUnit(…)`); a function's of the script's is walked, below, and makes its unit there.
       if (this.isCreateUnit(e)) return this.makeUnit(e, { record: h.value.record });
       if (!ts.isCallExpression(e)) { this.c.error(e, "This is an action kept when the script was built, not a unit: each use of it would make another. Call createUnit() in the program, where the unit is wanted; for a list of them, say that it holds units: const squad: (Unit | null)[] = [createUnit(…), …]."); return null; }
@@ -13577,6 +13633,7 @@ export class Structured {
       if (!call) {
         const callee = this.evaluate(e.expression)?.value;
         if (isGameFunction(callee)) call = this.gameCall(e, callee);
+        else if (madeUnit(this.c.checker, this.c.checker.getTypeAtLocation(e))) { this.c.error(e, "A program is given the unit createUnit() makes by a function it calls by its own name: write this one as function name(…) { … }, in the program or at the top of the file, or call createUnit() here."); return null; }
         else { this.notConstant(e, "What picks the unit (the type, the owner, the location)"); return null; }
       }
       if (!call?.result || call.result.kind !== "unit") { if (call) this.c.error(e, "This function does not return a unit."); return null; }
@@ -13586,6 +13643,20 @@ export class Structured {
     if (ts.isBinaryExpression(e) && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(e.operatorToken.kind)) { this.c.error(e, "Choose the unit with an if: let u = a; if (!u) u = b;. (Two units tested together are a condition: if (a && b).)"); return null; }
     this.c.error(e, "Expected a unit of the game.");
     return null;
+  }
+
+  /** Whether a call stands as a statement and every return of the function called is a createUnit(…): nobody is given the unit, and the call is the actions. */
+  private actsAsStatement(call: TS.Expression, decl: TS.Node, body: TS.Block | TS.Expression, type: TS.Type): boolean {
+    const { ts } = this;
+    let top: TS.Node = call;
+    while (ts.isParenthesizedExpression(top.parent)) top = top.parent;
+    if (!ts.isCallExpression(call) || !ts.isExpressionStatement(top.parent) || !madeUnit(this.c.checker, type) || (decl as TS.SignatureDeclaration).type) return false;
+    const made = (e: TS.Expression | undefined): boolean => !!e && ts.isCallExpression(this.unwrap(e)) && ["createUnit", "createUnitWithProperties"].includes(libraryCallName(ts, this.c.checker, this.unwrap(e) as TS.CallExpression) ?? "");
+    if (!ts.isBlock(body)) return made(body);
+    let all = true;
+    const look = (n: TS.Node): void => { if (ts.isFunctionLike(n)) return; if (ts.isReturnStatement(n) && !made(n.expression)) all = false; ts.forEachChild(n, look); };
+    look(body);
+    return all;
   }
 
   /** Whether a call is `createUnit(…)` or `createUnitWithProperties(…)`. */
@@ -13641,6 +13712,8 @@ export class Structured {
       this.unitWrite(e, m, this.boolValue(e.right));
       return;
     }
+    // (`createUnit(…)!.hp -= 50`: the unit once, for the reading and the writing.)
+    if (op !== ts.SyntaxKind.EqualsToken && worksOnce(m.unit)) m = { ...m, unit: this.unitTemp(m.unit, e.left) };
     const rhs = this.num(e.right);
     if (!rhs) return;
     if (op === ts.SyntaxKind.EqualsToken) { this.unitWrite(e, m, rhs); return; }

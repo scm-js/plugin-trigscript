@@ -98,9 +98,9 @@ ${kw}type GameFunction<F extends (...args: never[]) => unknown> = F & { readonly
 
 /** A condition, as returned by bring(...), deaths(...), …: give it to trigger(), or test it in an if inside program(). */
 ${kw}interface Condition { readonly __condition: true; }
-/** An action, as returned by displayText(...), setDeaths(...), …: give it to trigger(), or call it as a statement inside program(). null is none. */
-${kw}type Action = ActionValue | null;
-${kw}interface ActionValue { readonly __action: true; }
+/** An action, as returned by displayText(...), setDeaths(...), …: give it to trigger(), or call it as a statement inside program(). null is no action. */
+${kw}type Action = OneAction | null;
+${kw}interface OneAction { readonly __action: true; }
 /** A trigger, as returned by trigger(). */
 ${kw}interface Trigger { readonly __trigger: true; }
 /** A length of time, from seconds(), minutes() or frames(): what sleep() takes. */
@@ -447,8 +447,8 @@ ${kw}const slots: { readonly Empty: Slot<0>; readonly Computer: Slot<1>; readonl
 /**
  * Units on the map, inside program() only. Each of these looks through the game's 1700 unit slots when the
  * line runs — once or a few times a second is nothing, every frame for every player adds up (the editor
- * notes it there). The player and location can be variables, the unit type
- * is known when you build. A loop over units runs within the frame: no sleep() inside it.
+ * notes it there). The player and the location can be variables, the unit type is known when you build. A loop
+ * over units runs within the frame: no sleep() inside it.
  */
 /**
  * What unitsAt(), unitsOf() and allUnits() give: the units of the game the filter matches, as they are when the line
@@ -951,10 +951,12 @@ ${kw}function preserve(): Action;
 function signature(kw: string, ident: string, def: ConditionDef | ActionDef, kind: "Condition" | "Action"): string {
   const all = scriptParams(def);
   const unit = kind === "Action" && (def.type === ActionType.CreateUnit || def.type === ActionType.CreateUnitWithProperties);
-  const returns = unit ? "(ActionValue & Unit) | null" : kind;
+  const returns = kind;
   const params = all.map((p) => `${p.name}${p.optional ? "?" : ""}: ${argType(p.arg.kind)}`);
   const doc = def.args.length ? `${def.name} — ${def.args.map((a) => a.label).join(", ")}` : def.name;
-  let out = `/** ${doc}${!unit ? "" : def.type === ActionType.CreateUnit ? ". In a program, one unit for one player is a value: the unit, or null when there was no room. const u = createUnit(…); if (u) u.hp = 20;" : ". Gives the unit, as createUnit() does."} */\n${kw}function ${ident}(${params.join(", ")}): ${returns};`;
+  let out = `/** ${doc}${unit ? ". Any other count: an action." : ""} */\n${kw}function ${ident}(${params.join(", ")}): ${returns};`;
+  // One unit is a value: the unit made. Of any other count which one would it be?
+  if (unit) out = `/** ${doc}. ${def.type === ActionType.CreateUnit ? "In a program, a count of 1 gives the unit, or null when there is no room: const u = createUnit(…); if (u) u.hp = 20;" : "A count of 1 gives the unit, as createUnit() does."} */\n${kw}function ${ident}(${all.map((p) => `${p.name}${p.optional ? "?" : ""}: ${p.arg.kind === "count" ? "1" : argType(p.arg.kind)}`).join(", ")}): (OneAction & Unit) | null;\n${out}`;
   const order = all.findIndex((p) => p.arg.kind === "order");
   if (order >= 0) {
     const raw = all.map((p, i) => `${p.name}${p.optional ? "?" : ""}: ${i === order ? "RawNumber" : argType(p.arg.kind)}`);

@@ -240,7 +240,12 @@ export { LowerError };
 
 /** `main.ts`, `./x/y.ts`, `x\y.ts` → `x/y.ts`. */
 /** Until 3.3 a unit type was a `Unit`: a script still saying so is told what the name is now, where TypeScript only says the two differ. */
+/** A message with the library's own names for what createUnit() gives and for an action as a script writes them. */
+const plainTypes = (message: string): string => message.replace(/\(OneAction & Unit\) \| null/g, "Unit | null").replace(/OneAction & Unit/g, "Unit").replace(/\bOneAction\b/g, "Action");
+
 function renamedUnit(message: string): string {
+  if (/^Property '\w+' does not exist on type 'OneAction'/.test(message)) return `${message.replace("'OneAction'", "'Action'")}\ncreateUnit() gives the unit it made when it makes one: write a count of 1 there, and a loop for more.`;
+  message = plainTypes(message);
   return /type 'Unit' is not assignable to (parameter of )?type 'UnitType/.test(message) || /type 'UnitType<\d+>' is not assignable to (parameter of )?type 'Unit'/.test(message)
     ? `${message}\nA unit type (units.*) is a UnitType; Unit is a unit on the map, inside program().`
     : message;
@@ -369,11 +374,14 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
   // The whole program, not just the scripts: a broken declaration file is a bug worth seeing.
   for (const d of ts.getPreEmitDiagnostics(program)) {
     if (d.category !== ts.DiagnosticCategory.Error) continue;
+    // `const out = [createUnit(…)]; out.push(displayText(…));`: a list of actions TypeScript takes for one of units, by what is first in it.
+    const said = ts.flattenDiagnosticMessageText(d.messageText, "\n");
+    if (isListOfUnitsGivenAnAction(said)) continue;
     const sf = d.file;
     const pos = sf && d.start !== undefined ? position(sf, d.start, d.start + (d.length ?? 0)) : { line: 1, column: 1, endLine: 1, endColumn: 1 };
     const file = sf ? sf.fileName : ENTRY_FILE;
     const where = sf && !scripts.has(sf.fileName) ? `${sf.fileName}: ` : "";
-    diagnostics.push({ file: scripts.has(file) ? file : ENTRY_FILE, ...pos, message: where + missingLibrary(renamedUnit(ts.flattenDiagnosticMessageText(d.messageText, "\n")), libraries), source: "typescript" });
+    diagnostics.push({ file: scripts.has(file) ? file : ENTRY_FILE, ...pos, message: where + missingLibrary(renamedUnit(said), libraries), source: "typescript" });
   }
   if (diagnostics.length) return result();
 
@@ -585,7 +593,7 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     const forTasks: TaskRef[] = [];
     for (;;) {
       const said: [TS.Node, string, "compiler" | "script" | undefined][] = [];
-      emitted = new Structured({ ts, checker, body, owner, owners, perPlayer: entry.options.perPlayer, strings: collector.strings, error: (node, message, source) => { said.push([node, message, source]); }, resolve, classBody, functionBody, boxed, refs, classes: scriptClasses(), files: scriptFiles(), unitTypes: names.unitTypes }).run();
+      emitted = new Structured({ ts, checker, body, owner, owners, perPlayer: entry.options.perPlayer, strings: collector.strings, error: (node, message, source) => { said.push([node, plainTypes(message), source]); }, resolve, classBody, functionBody, boxed, refs, classes: scriptClasses(), files: scriptFiles(), unitTypes: names.unitTypes }).run();
       if (emitted.boxes?.length || emitted.refs?.length) { for (const d of emitted.boxes ?? []) boxed.add(d); for (const c of emitted.refs ?? []) refs.add(c); if (emitted.refsForTasks) { if (!forTasks.length) before = said.map(([node, message]) => [node, message]); forTasks.push(...emitted.refsForTasks); } continue; }
       const found = said.filter(([node, message]) => !before.some((b) => b[0] === node && b[1] === message));
       if (forTasks.length && (found.length || forTasks.some((t) => t.never))) {
@@ -654,6 +662,8 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
  * `bring(…) && deaths(…)` is just `deaths(…)`. TypeScript allows both. Reported as
  * errors on every boolean position — `if`, `while`, `for`, `?:`, `!`, `&&`, `||`.
  */
+const isListOfUnitsGivenAnAction = (message: string): boolean => /is not assignable to (parameter of )?type '[^']*OneAction & Unit/.test(message) && /Type 'OneAction' is (missing the following properties from|not assignable to) type '(OneAction & )?Unit'/.test(message);
+
 function checkValuesAsBooleans(ts: typeof TS, checker: TS.TypeChecker, sf: TS.SourceFile, programs: Map<TS.Node, ProgramPlan>, error: (node: TS.Node, message: string) => void) {
   const isLibraryType = (t: TS.Type, name: string): boolean => {
     if (t.isUnion() || t.isIntersection()) return t.types.some((x) => isLibraryType(x, name));
@@ -663,8 +673,9 @@ function checkValuesAsBooleans(ts: typeof TS, checker: TS.TypeChecker, sf: TS.So
   const kindOf = (e: TS.Expression): "condition" | "action" | null => {
     const t = checker.getTypeAtLocation(e);
     // (createUnit()'s is a unit too, or null: a function a program calls asks whether it was made.)
-    return isLibraryType(t, "Condition") ? "condition" : isLibraryType(t, "ActionValue") && !isLibraryType(t, "Unit") ? "action" : null;
+    return isLibraryType(t, "Condition") ? "condition" : isLibraryType(t, "OneAction") && !(isLibraryType(t, "Unit") && inFunction(e)) ? "action" : null;
   };
+  const inFunction = (e: TS.Node): boolean => { for (let p = e.parent; p; p = p.parent) if (ts.isFunctionLike(p)) return true; return false; };
   const short = (e: TS.Expression) => {
     const text = e.getText(sf).replace(/\s+/g, " ");
     const paren = text.indexOf("(");

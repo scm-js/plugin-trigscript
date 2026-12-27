@@ -49,9 +49,26 @@ program(async () => {
   n = -1; setResources(n as Player, "add", 100, "ore"); if (first({ at: n as Location })) found += 10;
   n = 0; createUnit(P1, WRAITH, 5, n as Location); if (nearest(WRAITH, n as Location)) found += 100;
   n = 256; createUnit(P1, WRAITH, 5, n as Location); for (const u of unitsAt(n as Location)) found += 1000;
-  n = 12; if (randomUnit({ owner: n as Player })) found += 10000;
+  // (12 is none too, whose deaths would be Player 1's of the next unit type.)
+  n = 12; setDeaths(n as Player, WRAITH, "add", 5); if (randomUnit({ owner: n as Player })) found += 10000;
   await sleep(frames(100));
 }, { name: "none" });
+
+program(async () => {
+  await sleep(frames(5));
+  // What a pick looks for is worked out where the program gets to it, and after what is written before it.
+  let i = 0; while (i < 3 && !first({ owner: (i++) as Player, type: OVERLORD, at: SPOTS[1] })) { }
+  let n = 2, hit = 0; if (n === 2 && first({ owner: (n++) as Player, type: WRAITH })) hit = 1; if (n === 2 && first({ owner: (n++) as Player })) hit = 2;
+  let m = 1; const sum = m * 10 + (first({ owner: (m++) as Player, type: WRAITH }) ? m : 0);
+  let q = 0; const field = first({ owner: (q++) as Player, type: WRAITH })?.owner ?? 5; const other = q > 5 ? first({ owner: (q++) as Player })!.hp : 3;
+  await sleep(frames(100));
+}, { name: "order" });
+
+test("worked out where the program gets to it", (sim) => {
+  sim.frames(12);
+  const v = sim.program("order");
+  expect([v.i, v.n, v.hit, v.sum, v.q, v.field, v.other].join()).toBe("2,3,0,12,1,0,3");
+});
 
 test("players and places out of variables", (sim) => {
   sim.frames(10);
@@ -66,6 +83,7 @@ test("players and places out of variables", (sim) => {
 test("a number that is no player or no place does nothing", (sim) => {
   sim.frames(16);
   expect(sim.program("none").found).toBe(0);
+  expect(sim.deaths(P1, units.TerranScienceVessel)).toBe(0);
   expect([sim.count(P1, WRAITH), sim.resources(P1).ore, sim.resources(P2).ore].join()).toBe("2,3,1");
   // (The simulator says so; the game has nobody to say it to.)
   if (sim.faults.length) expect(sim).toHaveFaulted("no such player");

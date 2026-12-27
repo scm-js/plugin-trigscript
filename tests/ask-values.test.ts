@@ -53,6 +53,25 @@ describe("an action's player and location", () => {
     expect(sim.units.length).toBe(4);
     expect(sim.faults.map((f) => f.message.split(",")[0])).toEqual(["The player here is -1", "The player here is 27", "The location here is 300"]);
   });
+  it("nor is player 12, whose deaths would be the first player's of the next unit type", () => {
+    const sim = run("for (n = 12; n > 0; n -= 6) setResources(n as Player, 'add', 50, 'ore');");
+    expect(sim.faults.map((f) => f.message.split(",")[0])).toEqual(["The player here is 12"]);
+  });
+  it("known at the call are written in place, by way of a const of the function's too", () => {
+    const calls = (top: string, body: string) => compile(`${top}\nprogram(() => { ${PRE} ${body} });`).ir[0].functions?.length ?? 0;
+    const spots = "const SPOTS = [1 as Location, 2 as Location];";
+    expect(calls(`${spots} function wave(i: number, k: number) { const at = SPOTS[i]; const who = (i % 2) as Player; createUnit(who, units.TerranMarine, k, at); }`, "wave(0, n); wave(1, n); wave(0, n);")).toBe(0);
+    expect(calls(`${spots} function wave(i: number, k: number) { const at = SPOTS[i]; createUnit(P1, units.TerranMarine, k, at); }`, "wave(n, n); wave(n, 1); wave(n, n);")).toBe(1);
+  });
+  it("of a function that calls itself: written in place where a call of itself cannot keep what it holds", () => {
+    const top = `function pairs(q: Player, k: number): number { let c = 0; for (const u of unitsOf(q)) { c++; if (k > 0) c += pairs(P2, k - 1); } return c; }
+      function count(q: Player, k: number): number { let c = 0; for (const u of unitsOf(q)) c++; if (k > 0) c += count(P2, k - 1); return c; }`;
+    expect(run("n = pairs(P1, 1) * 10 + count(P1, 2);", top).value("n")).toBe(66);
+  });
+  it("of two functions that call each other", () => {
+    const top = "function A(q: Player, k: number): void { setResources(q, 'add', 1, 'ore'); if (k > 0) { B(k - 1); B(k - 2); } } function B(k: number): void { if (k < 0) return; A(P1, k); }";
+    expect(run("n = 4; A(P1, n); A(P2, n - 1); n = minerals(P1) * 100 + minerals(P2);", top).value("n")).toBe(1801);
+  });
   it("a fraction is said to be one", () => {
     expect(errors("let f: fixed = 1.5; createUnit(f as unknown as Player, units.TerranMarine, 1, l);")[0]).toContain("fraction");
   });
@@ -87,6 +106,13 @@ describe("what a loop and a pick look for", () => {
   it("a call that comes back into its function, among what is looked for", () => {
     const top = "function who(k: number): number { if (k <= 0) return 0; return first({ owner: who(k - 1) as Player })!.owner + 1; }";
     expect(run("n = who(2);", top).value("n")).toBe(2);
+  });
+  it("a function called among it has its own fractions and unsigned numbers", () => {
+    const top = "function half(k: number): Player { let x = k * 0.5; x = x * 0.7; return Math.floor(x) as Player; } function rich(k: number): Player { let gold: u32 = 4000000000; if (gold > 5) k = 1; return k as Player; }";
+    expect(run("n = 3; let m = 0; for (const u of unitsOf(half(n))) m += u.hp; for (const u of unitsOf(rich(n))) m += 100; n = m;", top).value("n")).toBe(265);
+  });
+  it("is worked out once for a field and what stands in when there is no unit", () => {
+    expect(run("const hp = first({ owner: (n++) as Player })?.hp ?? 7; const none = first({ owner: (n++) as Player, at: l, type: units.TerranMarine })?.hp ?? 7; n = n * 1000 + hp * 10 + none;").value("n")).toBe(2407);
   });
   it("a value only this computer knows is refused", () => {
     expect(errors("for (const u of unitsAt((local.mouse.x > 3 ? 1 : 2) as Location)) u.kill();").join()).toContain("Local");

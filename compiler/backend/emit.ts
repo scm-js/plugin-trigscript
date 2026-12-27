@@ -19,7 +19,7 @@
  * falls through one trigger whose conditions failed (13.4 ns); a branch is a trigger that sets its own next pointer to
  * where it goes, put back by an action at the place it went to.
  */
-import { STACK_DEPTH, acrossWaits, borrowed, eachCall, type ActionVariable, type ArrayDecl, type BoolExpr, type Call, type FuncDecl, type NumExpr, type ProgramErrors, type ReadSource, type Stmt, type TableCell, type TextPart, type VarDecl, type At } from "../ir";
+import { FIELD_AMONG, NOT_A_PLAYER, STACK_DEPTH, acrossWaits, borrowed, eachCall, type ActionVariable, type ArrayDecl, type BoolExpr, type Call, type FuncDecl, type NumExpr, type ProgramErrors, type ReadSource, type Stmt, type TableCell, type TextPart, type VarDecl, type At } from "../ir";
 import type { Range } from "../ranges";
 import { PlayerGroup, type ActionRecord, type ConditionRecord } from "../../vendor/triggers";
 import { actionDef } from "../../vendor/triggerDefs";
@@ -5247,10 +5247,12 @@ class Rewriter {
       if (!f.among) continue;
       const [lo, hi] = f.among, l = linear(f.expr);
       const r = l && !l.terms.length ? [l.c | 0, l.c | 0] : (vars[i].expr as NumExpr & { range?: readonly [number, number] }).range;
-      if (r && (r[1] < lo || r[0] > hi)) return pre;
+      const player = hi === FIELD_AMONG.player[1];
+      if (r && (r[1] < lo || r[0] > hi || (player && r[0] === NOT_A_PLAYER && r[1] === NOT_A_PLAYER))) return pre;
       const test = (op: CompareOp, value: number): BoolExpr => ({ kind: "compare", op, left: f.expr, right: { kind: "const", value }, unsigned: true, at: where.at, label: where.label });
       if (lo > 0 && !(r && r[0] >= lo)) tests.push(test(">=", lo));
       if (!(r && r[0] >= 0 && r[1] <= hi)) tests.push(test("<=", hi));
+      if (player && !(r && r[0] >= 0 && (r[1] < NOT_A_PLAYER || r[0] > NOT_A_PLAYER))) tests.push(test("!=", NOT_A_PLAYER));
     }
     if (!tests.length) return [...pre, ...this.counted(s, vars, fields, where)];
     return [...pre, { kind: "if", cond: tests.length === 1 ? tests[0] : { kind: "and", items: tests }, then: this.counted(s, vars, fields, where), ...where } as Stmt];

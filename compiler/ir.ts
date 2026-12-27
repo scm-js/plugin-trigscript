@@ -547,9 +547,13 @@ export interface ActionVariable { field: keyof ActionRecord; bits: 8 | 16 | 32; 
 /**
  * The numbers an action's player and location may be when they come from a value: a player or a group as the game counts
  * them (0 to 11 the players, 13 the current one, to 26 the groups — past them a Set Deaths writes somewhere else), and a
- * location (1 to 255; 0 is none, which the game takes for a place before its table).
+ * location (1 to 255; 0 is none, which the game takes for a place before its table). `NOT_A_PLAYER`: the one between
+ * them that is none, whose deaths would be the first player's of the next unit type.
  */
 export const FIELD_AMONG = { player: [0, 26], location: [1, 255] } as const;
+export const NOT_A_PLAYER = 12;
+/** Whether a number is one the field may hold (`ActionVariable.among`). */
+export const isAmong = (value: number, among: readonly [number, number]): boolean => value >= among[0] && value <= among[1] && !(among[1] === FIELD_AMONG.player[1] && value === NOT_A_PLAYER);
 
 export type CompareOp = "<" | "<=" | ">" | ">=" | "==" | "!=";
 
@@ -814,7 +818,12 @@ export function bodiesOf(program: Pick<Program, "body" | "functions">): Stmt[][]
 
 /** Every declaration of a program: its body's, and each called function's parameters, result and body. */
 export function programDeclarations(program: Pick<Program, "body" | "functions">): VarDecl[] {
-  const out = declarations(program.body);
+  return [...declarations(program.body), ...functionDeclarations(program)];
+}
+
+/** Those of them that are the functions' it calls. */
+export function functionDeclarations(program: Pick<Program, "functions">): VarDecl[] {
+  const out: VarDecl[] = [];
   for (const f of program.functions ?? []) {
     out.push(...f.params);
     if (f.result) out.push(f.result.decl);
@@ -959,7 +968,7 @@ export function declarations(body: Stmt[]): VarDecl[] {
       case "storeText": expr(s.index); text(s.value); break;
       case "releaseText": expr(s.index); break;
       case "textLoop": text(s.of); out.push(s.decl); s.body.forEach(stmt); break;
-      case "unitLoop": out.push(s.decl); if (s.was) out.push(s.was); s.body.forEach(stmt); break;
+      case "unitLoop": askValues(s).forEach(expr); out.push(s.decl); if (s.was) out.push(s.was); s.body.forEach(stmt); break;
       case "unitWrite": unit(s.unit); init(s.value); break;
       case "unitDo": unit(s.unit); if (s.verb.do === "damage" || s.verb.do === "heal") expr(s.verb.amount); if (s.verb.do === "gather" || s.verb.do === "cast") unit(s.verb.target); break;
       case "select": s.units.forEach(unit); break;
@@ -1004,7 +1013,7 @@ export function declarations(body: Stmt[]): VarDecl[] {
       default: break;
     }
   };
-  const unit = (u: UnitExpr): void => { if (u.kind === "call") call(u.call); else if (u.kind === "unitAt") { expr(u.ptr); expr(u.epd); expr(u.uid); } else if (u.kind === "unitOrderTarget" || u.kind === "unitMoveTarget") unit(u.unit); };
+  const unit = (u: UnitExpr): void => { if (u.kind === "call") call(u.call); else if (u.kind === "unitAt") { expr(u.ptr); expr(u.epd); expr(u.uid); } else if (u.kind === "unitOrderTarget" || u.kind === "unitMoveTarget") unit(u.unit); else if (u.kind === "pick") askValues(u).forEach(expr); };
   const expr = (e: NumExpr) => {
     switch (e.kind) {
       case "unitField": case "unitPart": unit(e.unit); break;

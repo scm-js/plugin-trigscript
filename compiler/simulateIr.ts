@@ -41,7 +41,7 @@ import { fixedAtan2, fixedDiv, fixedMul, fixedSin, fixedSqrt, fixedText } from "
 import { ActionType, Comparison, ConditionType, SetModifier, SWITCH_COUNT, SwitchAction, SwitchState, type ActionRecord, type ConditionRecord } from "../vendor/triggers";
 import { emptyAction, ResourceType } from "../vendor/triggers";
 import { CAST_ORDERS, GATHER_ORDERS, GATHER_WORKERS, ORDER_OF_VERB, STOP_ORDER } from "./orders";
-import { BUILD_BYTES, ERROR_CODES, FIELD_AMONG, HEAP_CELLS, HEAP_SMALLEST, MORPH_ORDERS, NO_UNIT_TYPE, STACK_DEPTH, STACK_OVERFLOW_MESSAGE, TEXT_BYTES, TEXT_FIELD_BYTES, UNIT_FLAGS, eachStart, heapCells, isTextExpr, programDeclarations, stackDepth } from "./ir";
+import { BUILD_BYTES, ERROR_CODES, FIELD_AMONG, functionDeclarations, isAmong, HEAP_CELLS, HEAP_SMALLEST, MORPH_ORDERS, NO_UNIT_TYPE, STACK_DEPTH, STACK_OVERFLOW_MESSAGE, TEXT_BYTES, TEXT_FIELD_BYTES, UNIT_FLAGS, eachStart, heapCells, isTextExpr, programDeclarations, stackDepth } from "./ir";
 import type { ActionVariable, TextExpr, ArrayDecl, At, BoolExpr, Call, EventSource, KnownFilter, NumExpr, Program, ReadSource, Stmt, TableCell, TextPart, UnitAsk, UnitExpr, UnitFilter, UnitNumField, UnitVerb, VarDecl } from "./ir";
 import { cellMax, UNIT_DIMENSIONS } from "./tables";
 import { inputsOf, keyName, matchChat, parseChatPattern, type ChatPattern, type InputSource, type MouseButton } from "./input";
@@ -268,9 +268,12 @@ class ProgramRun {
   private readonly common: Common;
   /** The variables the closures count (`VarDecl.held`): read by their own declare, 0 before it. */
   private readonly held: ReadonlySet<string>;
+  /** The variables of the functions it calls. */
+  private readonly ofFunctions: ReadonlySet<string>;
 
   constructor(sim: ProgramSimulation, index: number, program: Program, player: number, common: Common = newCommon()) {
     this.held = new Set(programDeclarations(program).filter((d) => d.held).map((d) => d.id));
+    this.ofFunctions = new Set(functionDeclarations(program).map((d) => d.id));
     this.sim = sim;
     this.index = index;
     this.program = program;
@@ -1271,7 +1274,7 @@ class ProgramRun {
         for (const v of s.variables ?? []) {
           const value = yield* this.amount(v.expr);
           (record as unknown as Record<string, number>)[v.field as string] = value;
-          if (v.among && (value < v.among[0] || value > v.among[1])) wrong ??= { of: v, value };
+          if (v.among && !isAmong(value, v.among)) wrong ??= { of: v, value };
         }
         if (wrong) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at: s.at, message: noSuch(wrong.of.among === FIELD_AMONG.location ? "location" : "player", wrong.value, "the action is not done") });
         if (s.text) { const v = yield* this.text(s.text); if (!wrong) this.sim.act(this, record, s.at, this.shown(v, s.at, "this action")); this.used(v); return "next"; }
@@ -1391,25 +1394,27 @@ class ProgramRun {
     }
   }
 
+  /** The last of a name among what the program declares, or else among what the functions it calls do: `n` is the program's own, whatever a parameter is called. */
+  private called<T>(entries: Iterable<readonly [string, T]>, name: string): T | undefined {
+    let own: { v: T } | undefined, theirs: { v: T } | undefined;
+    for (const [id, v] of entries) if (id === name || id.startsWith(`${name}#`)) { if (this.ofFunctions.has(id)) theirs = { v }; else own = { v }; }
+    return (own ?? theirs)?.v;
+  }
+
   /** The unit a variable holds, by its source name; null for none or a unit that is gone. */
   unitValue(name: string): SimUnit | null {
-    let found: SimUnit | null = null;
-    for (const [id, u] of [...this.unitVars, ...this.common.unitVars]) if (id === name || id.startsWith(`${name}#`)) found = u;
+    const found = this.called<SimUnit | null>([...this.unitVars, ...this.common.unitVars], name);
     return found?.alive ? found : null;
   }
 
   /** A user variable's value by its source name (the last declared with that name). */
   value(name: string): Value | undefined {
-    let found: Value | undefined;
-    for (const [id, v] of [...this.vars, ...this.common.vars]) if (id === name || id.startsWith(`${name}#`)) found = v;
-    return found;
+    return this.called<Value>([...this.vars, ...this.common.vars], name);
   }
 
   /** A text variable's characters by its source name (the last declared with that name). */
   textValue(name: string): string | undefined {
-    let found: string | undefined;
-    for (const [id, v] of [...this.textVars, ...this.common.textVars]) if (id === name || id.startsWith(`${name}#`)) found = v.s;
-    return found;
+    return this.called([...this.textVars, ...this.common.textVars], name)?.s;
   }
 
   /**

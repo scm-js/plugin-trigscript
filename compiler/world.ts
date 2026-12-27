@@ -326,7 +326,8 @@ export class World {
         const { x, y } = this.centreOf(a.location);
         const properties = a.type === ActionType.CreateUnitWithProperties ? this.properties(a.target) : undefined;
         // For a group, each of its players gets the units.
-        if (this.full.has(a.location)) return true;
+        // (No location, 0: the game takes the place before its table for one, and makes nothing there.)
+        if (this.full.has(a.location) || a.location === 0) return true;
         for (const owner of owners) if (owner < 12) for (let i = 0; i < Math.max(1, a.modifier); i++) { const u = this.create(a.unitId, owner, x, y, properties); if (u) made?.push(u); }
         return true;
       }

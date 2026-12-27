@@ -4,7 +4,7 @@
 import { test, expect, program, sleep, frames, createUnit, unitsOf, first, units, P1, P2, type Player, type Location, type Unit } from "trigscript";
 
 const HERE = 1 as Location, THERE = 2 as Location, PLACES = [HERE, THERE];
-const WRAITH = units.TerranWraith, OVERLORD = units.ZergOverlord, TANK = units.TerranSiegeTankTankMode, REAVER = units.ProtossReaver;
+const WRAITH = units.TerranWraith, OVERLORD = units.ZergOverlord, TANK = units.TerranSiegeTankTankMode, REAVER = units.ProtossReaver, SCOUT = units.ProtossScout;
 
 /** A unit of the caller's, weakened; the function's own null goes back when none was made. */
 function weak(p: Player, hp: number): Unit | null { const u = createUnit(p, OVERLORD, 1, HERE); if (!u) return null; u.hp = hp; return u; }
@@ -53,6 +53,34 @@ program(async () => {
   if (createUnit(p, WRAITH, 1, HERE)) odd++;
   await sleep(frames(100));
 }, { name: "crowd" });
+
+// Made only where the program gets to it, each time it does, and in its order.
+function scouts(): number { let n = 0; for (const u of unitsOf(P2, { type: SCOUT })) n++; return n; }
+function chain(n: number): number { if (n <= 0) return 0; if (createUnit(P2, SCOUT, 1, THERE)) return 1 + chain(n - 1); return 0; }
+program(async () => {
+  await sleep(frames(3));
+  let ready = 0, out = "", k = 0;
+  if (ready === 1 && createUnit(P2, SCOUT, 1, HERE)) k = 100;
+  out += `${scouts()} `;
+  if (createUnit(P2, SCOUT, 1, HERE) || createUnit(P2, SCOUT, 1, HERE)) k++;
+  out += `${scouts()} `;
+  while (k < 3 && createUnit(P2, SCOUT, 1, HERE)) k++;
+  out += `${scouts()} `;
+  const hp = ready ? createUnit(P2, SCOUT, 1, HERE)!.hp : 7; const field = createUnit(P2, SCOUT, 1, HERE)?.kills ?? 9;
+  createUnit(P2, SCOUT, 1, HERE)!.hp -= 50;
+  out += `${scouts()} ${hp}${field} `;
+  do { k++; if (k === 5) continue; } while (k < 6 && createUnit(P2, SCOUT, 1, HERE));
+  out += `${scouts()} ${k} `;
+  const one = (p: Player) => { const u = createUnit(p, SCOUT, 1, THERE); if (u) u.hp = 12; return u ? 1 : 0; };
+  const both = k * 10 + (one(P2) ? k : 0) + [P2, P2].filter((p) => createUnit(p, SCOUT, 1, THERE) !== null).length;
+  out += `${scouts()} ${both} ${chain(3)} ${scouts()} ${ready ? `${createUnit(P2, SCOUT, 1, HERE)!.hp}` : "none"} ${scouts()}`;
+  await sleep(frames(100));
+}, { name: "reached" });
+
+test("made where the program gets to it", (sim) => {
+  sim.frames(10);
+  expect(sim.program("reached").out).toBe("0 1 3 5 70 7 6 10 68 3 13 none 13");
+});
 
 test("the unit that was made", (sim) => {
   sim.frames(12);

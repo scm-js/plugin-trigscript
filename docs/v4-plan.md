@@ -3980,8 +3980,8 @@ the ledger is the list it can be written again from at 4.0.
 - Step 1 of the powers round, parts 1 and 2 (2026-12-27). *Still known at build:* the player and the location of a
   condition (`bring`, `countUnits`, `minerals(p)`), of `keyPressed(p)`, `isHuman(p)`, `stats(p)`, `underMouse(p)`,
   `u.give(p)`, `u.order(…, l)`, `print`'s `to` and an event's filter; a filter's `type`; `const mine = unitsOf(p)` and a
-  filter kept in a variable. *createUnit()* of more than one gives nothing to keep. *A unit variable in a function that
-  calls itself* is refused by our build, as it was.
+  filter kept in a variable. *createUnit()* of more than one gives nothing to keep, and its unit does not come out of a
+  function kept in a record or a namespace (`Spawner.one(P1)`), an async function, or a default parameter: each says so.
 - Step 1 of the powers round, part 3 (2026-12-27). *Columns not taken:* functions (`ITEMS[i].run()`), tuples
   (`[string, number][]`), lists of texts or records, a record some rows have not, texts with `name()` or `color()`.
   *Rows:* two compared (`it === ITEMS[0]`), one of two (`c ? ITEMS[a] : ITEMS[b]`), given by a getter, or `undefined` at
@@ -7577,8 +7577,8 @@ order agreed. The fourth, state shared between programs, is not started: its rul
 
 - *Actions.* Every action's player and location may be a value of the program, as an amount and a unit type could:
   `createUnit(u.owner, units.ZergZergling, 1, SPOTS[i])`. The field's variable says which numbers it may hold
-  (`ActionVariable.among`, `FIELD_AMONG`): 0 to 26 for a player, the groups and `CurrentPlayer` with them, 1 to 255 for a
-  location. With any other number the action is not done, and the simulator says so as a fault: the game would take a
+  (`ActionVariable.among`, `isAmong`): 0 to 26 for a player, the groups and `CurrentPlayer` with them, but not 12, which is
+  none and whose deaths would be Player 1's of the next unit type; 1 to 255 for a location. With any other number the action is not done, and the simulator says so as a fault: the game would take a
   player past them for an address (a Set Deaths of player 27 writes past its table), and a location of 0 for the record
   before the table. The test is left out where the value ranges know the number is one. Such a number is not stopped at 0
   as an amount is: −1 is no player, not Player 1.
@@ -7591,7 +7591,10 @@ order agreed. The fourth, state shared between programs, is not started: its rul
 - *A player known at the call is still written in place.* A function whose parameter is an action's player used to be a
   copy a call, because it had to be; it is still, when the call that tries it as one function hands it a number known
   when the script is built (`knownAtCall`, `placedKnown`): the fog library's brushes would otherwise write the player
-  into three actions a brush. One given a player the game holds, or one that calls itself, is one function.
+  into three actions a brush. A const of the function's worked out from such a parameter counts as one (`const p =
+  OWN[i]`, `allKnown`): without that a function of this kind became one called function, 2 to 5 times the work. One given
+  a player the game holds, or one that calls itself, is one function — but one that calls itself with everything known at
+  the call, and holds a text or that call in a loop over units, which a call of itself cannot keep, stays a copy a call.
 - *Checked:* 1,328 scripts of the reviewers on main and here, none different but two that main refused and that are
   right now.
 - *Where it is tested:* `tests/ask-values.test.ts`, and `probes/game-ask-values.ts` in the lifted game.
@@ -7604,16 +7607,35 @@ in a list of actions and in `trigger()` it is the action it was.
   read before the action, once everything the action takes is worked out (which may make a unit too); after it, the unit in
   that place is the one made if it lives: a sprite, an order other than Die. *Whether the head moved is not the test*:
   90 Reavers on one spot, and the game takes a place, finds no room and gives it back.
-- *The type* is `(ActionValue & Unit) | null`, and `Action` is `ActionValue | null`, so that `const a: Action =
-  createUnit(…)` and an array of actions stand as they did. Lists of actions took null already.
+- *The type* is `(OneAction & Unit) | null` for a count of 1 written out, and `Action` for any other: two signatures, so
+  that everything about more than one unit is what it was. `Action` is `OneAction | null`, for `const a: Action =
+  createUnit(…)`; the price is that an interface cannot extend `Action` any more. A list TypeScript takes for one of units
+  by what is first in it (`const out = [createUnit(…)]; out.push(displayText(…))`) is let through by the compile
+  (`isListOfUnitsGivenAnAction`); Monaco underlines the push until the list says `Action[]`.
 - *Which it is, a unit or an action,* is asked of where the call stands (`givesUnit`, hoist.ts): a unit where it is kept,
   tested, handed to a parameter that takes a unit, or a field is read of it. In a list without a type it is an action, as
-  before: `const squad: (Unit | null)[] = [createUnit(…)]` says that it holds units.
+  before: `const squad: (Unit | null)[] = [createUnit(…)]` says that it holds units. Whatever goes on with the unit runs in
+  the game: an arrow or a list's callback that tests its createUnit() was worked out when the script was built, with an
+  action for the unit, and made nothing without a word (`keepsUnit`, which `hoistable` asks of every function it meets).
+  Outside a function it is an action and nothing else: a test of it is an error.
+- *It is made where the program gets to it.* `ready && createUnit(…)` made its unit whether ready or not: the pass that
+  makes numbers of units (`backend/units.ts`) put all a unit needs before the statement. What takes a call or a walk
+  through the units is now worked out behind the `&&`, `||` or `?:` it stands after (`choice`), and what is written before
+  a call is kept as it was (`inOrder`). The same was wrong for a script's function that gives a unit, and a pick behind an
+  `&&` now costs its walk only when it is asked.
 - *One unit for one player*: another count, or a group written out, is refused. A variable that holds a group gives the
-  first unit made.
+  first unit made. As a statement, a function that only returns createUnit() is the action, for a group too.
 - *The simulator* has room everywhere; a test's `sim.noRoom(at)` takes it away.
 - *Where it is tested:* `tests/create-unit.test.ts`, and in the lifted game `probes/game-create-unit.ts`: 33 of 90 Reavers
   made and 57 null, every unit given the one made.
+
+### A shared variable in our own build
+
+`let total = shared(0)` in a program that runs for two players gave 11 in the game where the simulator said 22: each run
+adds one, waits, adds ten. A run keeps what it last gave a variable at the places that read it and freshens them at its own
+writes; another run's write never got there. Every version with our own build has it, 4.7.1 too. A shared variable of a
+program with more than one run is now read from its cell where it is used (`routed`, `backend/own.ts`); shared arrays were
+right. Found with the question of part 4. *Tested in* `tests/ownGame.test.ts` and `probes/game-shared.ts`.
 
 ### Tables looked up by a value of the program
 

@@ -86,6 +86,32 @@ describe("createUnit() as a value", () => {
     });`);
     expect(units).toEqual(["0:0:1", "0:0:2", "1:0:1", "1:0:9", "2:0:8"]);
   });
+  it("comes out of arrows, list callbacks and a choice of two, and is made each time one runs", () => {
+    const { said, units } = run(`
+      function maybe(n: number) { return n > 2 ? createUnit(P5, M, 1, A) : null; }
+      program(() => {
+        const spawn = (p: Player) => { const u = createUnit(p, M, 1, A); if (u) u.hp = 2; return u ? 1 : 0; };
+        const n = spawn(P1) + spawn(P2);
+        const got = [P3, P4].filter((p) => createUnit(p, M, 1, A) !== null).length;
+        let k = 3; const a = maybe(k), b = maybe(k - 2), c = maybe(3);
+        print(\`\${n} \${got} \${a ? 1 : 0}\${b ? 1 : 0}\${c ? 1 : 0}\`);
+      });`);
+    expect(said).toEqual(["2 2 101"]);
+    expect(units).toEqual(["0:0:2", "1:0:2", "2:0:1", "3:0:1", "4:0:1", "4:0:1"]);
+  });
+  it("is made once for its field and the write to it", () => {
+    const { said, units } = run(`program(() => {
+      const hp = createUnit(P1, M, 1, A)?.hp ?? 9; createUnit(P2, M, 1, A)!.hp += 5; createUnit(P3, M, 1, A)!.hp++;
+      print(\`\${hp}\`);
+    });`);
+    expect(said).toEqual(["1"]);
+    expect(units).toEqual(["0:0:1", "1:0:6", "2:0:2"]);
+  });
+  it("says so where a unit is asked of an action kept when the script was built", () => {
+    expect(errors("program(() => { const squad = [P1, P2].map((p) => createUnit(p, M, 1, A)); squad.forEach((u) => { if (u) u.hp = 4; }); });")).toEqual([expect.stringContaining("each use of it would make another")]);
+    expect(errors("const Spawn = { boss: (p: Player) => createUnit(p, M, 1, A) }; program(() => { const u = Spawn.boss(P1); if (u) u.hp = 4; });")).toEqual([expect.stringContaining("a function it calls by its own name")]);
+    expect(errors("const mark = (u: Unit | null = createUnit(P1, M, 1, A)) => { if (u) u.hp = 4; }; program(() => { mark(); });")).toEqual([expect.stringContaining("A default value must be known")]);
+  });
   it("makes nothing where the program does not get to it", () => {
     expect(run(`program(() => { let n = 0; if (n > 0 && createUnit(P1, M, 1, A)) print("x"); n = 1; if (n > 0 || createUnit(P1, M, 1, A)) print("y"); });`)).toEqual({ said: ["y"], units: [] });
   });
@@ -106,9 +132,31 @@ describe("createUnit() as an action", () => {
     sim.run(1);
     expect(sim.game.units.map((u) => u.owner).sort()).toEqual([0, 0, 0, 0, 1, 1, 2, 3]);
   });
+  it("stays the action in what scripts wrote before it was a unit", () => {
+    const sim = (source: string) => {
+      const r = compile(source);
+      expect(r.diagnostics.map((d) => `${d.line}: ${d.message}`)).toEqual([]);
+      const s = new ProgramSimulation(r.ir, { strings: r.strings, units: [], locations: LOCATIONS });
+      s.run(1);
+      return { units: s.game.units.map((u) => u.owner).sort().join(""), triggers: r.triggers.map((t) => t.actions.filter((a) => a.type === 44).length) };
+    };
+    // A list that starts with one and takes another action; a count of the caller's; a for's start and update; a record.
+    expect(sim(`const wave = (p: Player) => { const out = [createUnit(p, M, 1, A)]; out.push(displayText("wave")); return out; };
+      trigger(P1, [always()], wave(P1));
+      trigger(P1, [always()], [P1, P2].map((p) => createUnit(p, M, 1, A)).concat(setResources(P1, "add", 5, "ore")));`).triggers).toEqual([1, 2]);
+    expect(sim(`const spawn = (n: number) => createUnit(P2, M, n, A); function two(p: Player) { const a = createUnit(p, M, 2, A); return a; }
+      program(() => { let n = 2; spawn(n); two(P3); });`).units).toBe("1122");
+    expect(sim("const all = () => createUnit(AllPlayers, M, 1, A); program(() => { all(); });").units).toBe("0");
+    expect(sim("program(() => { let n = 0; for (createUnit(P2, M, 1, A); n < 2; n++, createUnit(P1, M, 1, A)) {} });").units).toBe("001");
+    expect(sim(`program(() => { const act = { boss: createUnit(P1, M, 1, A), n: 1 }; act.boss; act.boss;
+      const kit = (p: Player) => ({ army: createUnit(p, M, 3, A) }); const k = kit(P3); k.army; });`).units).toBe("00222");
+  });
+  it("is an action, not a test, outside a program", () => {
+    expect(errors("trigger(P1, [always()], [createUnit(P1, M, 1, A) ? displayText(\"a\") : displayText(\"b\")]);")).toEqual([expect.stringContaining("is an action, not a boolean")]);
+  });
   it("gives a unit only where it makes one, for one player", () => {
-    expect(errors("program(() => { const u = createUnit(P1, M, 2, A); if (u) u.kill(); });")).toEqual([expect.stringContaining("write a count of 1 here")]);
-    expect(errors("program(() => { let n = 2; const u = createUnit(P1, M, n, A); if (u) u.kill(); });")).toEqual([expect.stringContaining("write a count of 1 here")]);
+    expect(errors("program(() => { const u = createUnit(P1, M, 2, A); if (u) u.kill(); });")).toEqual([expect.stringContaining("write a count of 1")]);
+    expect(errors("program(() => { let n = 2; const u = createUnit(P1, M, n, A); if (u) u.kill(); });")).toEqual([expect.stringContaining("write a count of 1")]);
     expect(errors("program(() => { const u = createUnit(AllPlayers, M, 1, A); if (u) u.kill(); });")).toEqual([expect.stringContaining("this is a group")]);
     expect(errors("const kept = createUnit(P1, M, 1, A);\nprogram(() => { kept?.kill(); });")).toEqual([expect.stringContaining("each use of it would make another")]);
     expect(errors("program(() => { const u = createUnit(P1, M, 1, A); u.kill(); });")).toEqual([expect.stringContaining("possibly 'null'")]);
