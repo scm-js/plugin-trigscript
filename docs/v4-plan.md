@@ -7476,6 +7476,16 @@ JavaScript; all but the first two silently wrong on main too, in the build, the 
 - *The own build still refuses* a `start` inside a task of several slots, and an array declared in one.
 - *A record made for one instance alone* and given to it through a `const` (`const at = { x, y }; bs.push(new Boss(i, at))`)
   is refused at the `start()`, though nothing else sees it; the message says it is made elsewhere. Was right on main.
+- *A started class makes a larger map* when the code around the `start()` uses the instance too: its instances are rows of
+  a table then, and each slot of the task reads them there. One small class is about 0.6 MB of the built map, a boss with
+  a method or two 1.2 MB, and classes of one shape cost more together, since a call may be of any of them (6.6 MB for
+  the largest measured, 0.4 MB on main; one of eight nested classes 7.5 MB). `{ max: 4 }` helps.
+- *A task's local functions are a copy for each slot* too, and so is each function that calls one: `{ max: 4 }` helps there.
+- *A row handed over beside a call that moves the index* (`show(us[turn], roll())`) is the one after the call, on main too.
+- *A started task that slices a row's list*, `gr[k] = [gr[k].length, ...gr[1 - k]].slice(0, 6)`, stops the simulator
+  ("read before it was declared"), on main too.
+- *`switch (m.get(k))`* takes `case 0` for a key that was never set, and a loop's test that calls a function giving an
+  instance, `while (i < pick(1).l.length)`, calls it once, both on main too.
 - *`this` handed on in a constructor* (`this.s = new S(this)`) gives S a copy: what is written through it is lost,
   silently, on main too. `w.s.w = w` after the `new` is right.
 - *A row's array or record is a copy* (`us.push(new U(xs))`, `rows.push({ at: home })`): a later change of the one it was
@@ -7486,6 +7496,50 @@ JavaScript; all but the first two silently wrong on main too, in the build, the 
   other one; `const x = c() ? xs.find(…) : …` searches before `c()` is asked; `unshift` and `splice` of a row whose field is
   `m.get(k)` are refused in words that say nothing.
 - *Not played in Remastered.*
+
+### The branch reviewed as a whole (2026-12-26)
+
+Six reviews of everything above together, each finding run on main, on the branch and on the fix. No merge had lost
+anything; most of what was wrong came from classes that go by reference because a task has one, which ordinary scripts
+now meet.
+- *Right before and wrong or refused on the branch:* a task's local function that calls one which is not the task's (each
+  slot's copy renamed the other's parameters too: `ownNames`, `emit.ts`); a parameter that is one of the script's own texts
+  (`knownTexts` read no call's arguments); `new Boss(this)`; `while (q.length) w += q.pop()!` of texts; `find()`, `{ hp } = m`
+  and `for (const { id } of ms)` of a class by reference; a class nobody makes with the shape of one that is; a list of
+  the script's texts, or a type parameter, in a started class; a class nothing writes beside a record with its fields;
+  instances nested more than five deep (nine now).
+- *Accepted and wrong:* the seventh variable a task shares with the loop around it (a program was walked again six times
+  at most; there is no limit now, since each walk learns something), and `start(wave(++id, `${id}`))`, whose text was made
+  before the `++id`.
+- *Older:* `do … while (--left > 0)` round a recursive call; `break outer` in a function that calls itself;
+  `rs[i] = { x: rs[i].y, y: rs[i].x }`, and `rs[i] = { ...rs[i], id: 9 }`, which lost the row's texts and lists (what a row
+  gives itself is kept aside before the old one goes: `RowValues.ahead`); `gr[i] = [...gr[i], 9]`, `this.xs = this.xs.filter(…)`
+  (`refill`); `xs.push(xs.length, xs.length)`; `paths[q].length` in a loop's test, worked out once before the loop;
+  `m.get(k) === 0` of a key that was never set; a `print()` inside `NAMES.forEach(show)`; a walk of a text that the
+  loop's body changes; `s.slice(1, -1)` of one of the script's texts; and a mistake in a function that calls itself, said
+  after half a minute or never.
+- *Tested* by `tests/started-tasks.test.ts` and `tests/values-in-order.test.ts`.
+
+Then the branch with those fixes in was reviewed again, since they are changes to the same code. It found faults of its own:
+- *Of the fixes, or of the branch:* `this.pos = this.pos.add(v)` in a started method gave another task's object (`assigned` and
+  `lists`, `closures.ts`); a row literal with a call in it was worked out by the type's order, not the literal's
+  (`RowValues.acts`, `asWritten`); a `u32` cell of a row's list was signed after another part of a line; the last cell of
+  a row's list was refused by the build there; a table of one-line arrows, `run: () => print("…")`, was refused
+  (`showsBack`, `hoist.ts`); `cs[n].take(roll())` in a loop's test, or right of `&&`, took its instance ahead of the
+  statement; so did a list read through a function that gives an instance; `m.get(k)` against a known value was refused
+  when that took a callback or was past 2 147 483 647; a loop only a task it starts could end was accepted, and froze;
+  `start(new Wave(i).run())` in an unrolled loop was the first turn's instance each time (`madeHere`).
+- *Older:* the same without a `start()`; a text in a row of an array of a fixed size written over by the next;
+  `rs.push({ ...rs[rs.length - 1], id })`, whose list was empty; `const { x, y } = path[i++]`, which stepped `i` for each
+  name; a loop refused though its test calls a function that ends it; `{ hp: HP, max: HP }` that changes refused; a
+  character of one of several long texts; and lines a function shows while the script is built, lost without a word,
+  refused now.
+- *The size:* a cell's index is spread only over the bits the array's length needs (`most`, `emit.ts` and `layout.ts`), a slot has
+  its own temporaries, and the rows given back share the queue's column: 35 MB is 6.6 MB, 2.9 MB is 1.2 MB, and a
+  program that indexes its arrays is a little smaller than on main.
+- *Checked:* 1,327 scripts of the reviewers on main and here: none that main had right is wrong or refused, apart from six
+  whose actions main lost, which are done or refused now; 300 seeds of random programs; every game probe's tests in the
+  lifted game, all right but two that fail on main as well (`game-key-held.ts`, and one of `game-debug.ts` meant to).
 
 ### Two fixes tried and left out (2026-12-26)
 

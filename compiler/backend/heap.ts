@@ -486,7 +486,7 @@ export function growingArrays(program: Program, cells = HEAP_CELLS): Program {
         switch (o.kind) {
           case "length": return rewriteNum(outer(t.len, t.index));
           case "element": {
-            const i = once(rewriteNum(o.index as NumExpr), []);
+            const i = rewriteNum(o.index as NumExpr);
             const got = impure(i) ? callExpr(rowReader(h), [i]) : rowRead(h, i);
             return h.decl.kind === "boolean" ? asBool(got) : got;
           }

@@ -125,8 +125,9 @@ export interface Trigger { label: string; conds: Cond[]; acts: Act[]; next?: str
 /**
  * `from`: a variable's id, or (`@…`) a scratch cell of the graph's (`{ temp }`). `top`: the most the copied value can
  * be, when value ranges know it never below zero (a multiple of it is then worked out over only the bits it can have).
+ * `most`: a place read only when the value is at most this (a cell's index): the bits above are left out of it.
  */
-export interface Copy { from: string; into: { dword: Dword; add: Num; scale?: number }[]; top?: number }
+export interface Copy { from: string; into: { dword: Dword; add: Num; scale?: number; most?: number }[]; top?: number }
 
 /** Where the walk goes when it leaves the graph: the statement after it. */
 export const END = "@end";

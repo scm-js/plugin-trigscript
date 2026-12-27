@@ -204,3 +204,168 @@ const c = new Map<number, number>(); if (c.get(n) !== 0) print("first"); let z =
 });`)).toEqual(["a", "b", "a", "b", "end"]);
   });
 });
+
+describe("a row literal", () => {
+  it("is worked out in the order it is written, its lists, texts and records too", () => {
+    expect(lines(`type E = { p: { x: number; y: number }; k: number };
+program(() => { let n = 0; while (n < 3) n++; let seed = 1; const roll = () => { seed = seed * 3 + 1; return seed; };
+  const es: E[] = []; for (let i = 0; i < n; i++) es.push({ p: { x: i, y: roll() }, k: i });
+  es[1] = { p: { x: seed, y: roll() }, k: seed };
+  for (const e of es) print(\`\${e.p.x} \${e.p.y} \${e.k}\`); });`)).toEqual(["0 4 0", "40 121 121", "2 40 2"]);
+    expect(lines(`program(() => { let n = 0; while (n < 3) n++;
+  let total = 0; const buy = (cost: number) => { total += cost; return cost; };
+  const log: { cost: number; after: string; marks: number[] }[] = [];
+  log.push({ cost: buy(5), after: \`total \${total}\`, marks: [total, n] });
+  log.push({ after: \`total \${total}\`, marks: [total, n], cost: buy(7) });
+  for (const l of log) print(\`\${l.cost} \${l.after} \${l.marks[0]}\`);
+});`)).toEqual(["5 total 5 5", "7 total 5 5"]);
+  });
+  it("reads the row it replaces, and copies the last one", () => {
+    expect(lines(`program(() => { let i = 0; while (i < 1) i++; const qs = [{ total: 0, q: [1] }, { total: 0, q: [4, 5, 6] }]; qs[i] = { total: qs[i].q[0] + qs[i].q[2], q: [qs[i].q[1]] }; print(\`\${qs[i].total} \${qs[i].q.length} \${qs[i].q[0]}\`); });`)).toEqual(["10 1 5"]);
+    expect(lines(`program(() => { let n = 0; while (n < 3) n++;
+const f = (d: number): number => { const xs: { v: number; l: number[] }[] = [{ v: d, l: [d, 1] }]; if (d <= 0) return xs[0].l.length; const t = f(d - 1); xs[0] = { v: xs[0].l[0] + t, l: [...xs[0].l, t] }; return xs[0].v + xs[0].l.length + xs[0].l[2]; }; print(\`\${f(n)}\`); print(\`\${f(2) + f(1)}\`);
+});`)).toEqual(["48", "29"]);
+    expect(lines(`program(() => { let n = 0; while (n < 3) n++;
+const rs: { id: number; list: number[] }[] = [{ id: 1, list: [7, 8] }]; rs.push({ ...rs[rs.length - 1], id: n }); print(\`\${rs[1].id} \${rs[1].list.length}\`);
+const gr: number[][] = [[1], [4, 5]]; gr.push(gr[gr.length - 1]); print(\`\${gr[2].length}\`); gr.push([gr.length, 1], [gr.length, 2]); print(\`\${gr[3][0]} \${gr[4][0]}\`);
+});`)).toEqual(["3 2", "2", "3 3"]);
+  });
+  it("keeps a text of its own in an array of a fixed size", () => {
+    expect(lines(`program(() => { let n = 0; while (n < 3) n++;
+const top: { name: string; score: number }[] = [{ name: "none", score: 0 }, { name: "none", score: 0 }];
+top[0] = { name: \`p\${n}\`, score: 5 }; top[1] = { name: \`q\${n}\`, score: 4 }; for (const r of top) print(\`\${r.name} \${r.score}\`);
+});`)).toEqual(["p3 5", "q3 4"]);
+    expect(lines(`program(() => { let n = 0; while (n < 3) n++;
+  const t: { who: string; pts: number }[] = [{ who: "-", pts: 0 }, { who: "-", pts: 0 }, { who: "-", pts: 0 }];
+  const add = (who: string, pts: number) => { for (let i = 0; i < 3; i++) if (pts > t[i].pts) { for (let k = 2; k > i; k--) t[k] = { who: t[k - 1].who, pts: t[k - 1].pts }; t[i] = { who, pts }; return; } };
+  add(\`ann\${n}\`, 5); add(\`bob\${n}\`, 9); add(\`cat\${n}\`, 7); add(\`dan\${n}\`, 1);
+  for (const r of t) print(\`\${r.who}=\${r.pts}\`);
+});`)).toEqual(["bob3=9", "cat3=7", "ann3=5"]);
+  });
+});
+
+describe("a list in a row", () => {
+  it("is read as wide as its cells are, and from its end, after other parts of a line", () => {
+    expect(lines(`program(() => { let n = 0; while (n < 3) n++;
+const rs: { l: u32[] }[] = []; rs.push({ l: [4000000000 as u32, 5 as u32] }); print(\`\${n} \${rs[0].l[0]}\`); let i = 0; while (rs[0].l[i] > 5) i++; print(\`\${i}\`);
+});`)).toEqual(["3 4000000000", "1"]);
+    expect(lines(`program(() => { let n = 0; while (n < 3) n++; let seed = 1; const roll = () => { seed = seed * 3 + 1; return seed; };
+  const es: { id: number; bag: number[] }[] = []; for (let i = 0; i < n; i++) es.push({ id: i, bag: [seed, 4, i] });
+  for (const e of es) print(\`\${e.id} \${e.bag[e.bag.length - 1]}\`); });`)).toEqual(["0 0", "1 1", "2 2"]);
+    expect(lines(`program(() => { let n = 0; while (n < 3) n++; const hist: { id: number; path: number[]; flags: boolean[] }[] = []; for (let i = 0; i < 2; i++) hist.push({ id: i, path: [i, n + i, n], flags: [i > 0, n > 2] });
+ for (const h of hist) print(\`\${h.id}: \${h.path[h.path.length - 2]} \${h.flags[h.flags.length - 1] ? "yes" : "no"} \${h.path[h.path[0]]}\`); });`)).toEqual(["0: 3 yes 0", "1: 4 yes 4"]);
+  });
+  it("is read through a function that gives an instance, once", () => {
+    expect(lines(`program(() => { let n = 0; while (n < 3) n++;
+class A { l: number[] = []; constructor(k: number) { this.l.push(k); } } const as = [new A(1), new A(2)]; const pick = (k: number) => as[k];
+print(\`\${n + pick(n - 2).l[0]}\`);
+});`)).toEqual(["5"]);
+    expect(lines(`program(() => { let n = 0; while (n < 3) n++;
+class T { items: number[] = []; add(k: number) { this.items.push(k); return this; } }
+const t = new T(); print(\`\${n + t.add(4).add(n).items.length}\`); print(\`\${n + t.add(1).items[2]}\`); print(\`\${t.items.length}\`);
+});`)).toEqual(["5", "4", "3"]);
+    expect(lines(`class U { hist: number[] = []; hit(d: number) { this.hist.push(d); return this; } }
+program(() => { let t = 0; while (t < 1) t++; const us = [new U(), new U()]; const cur = () => us[t]; let sum = 0; for (let i = 0; i < 3; i++) sum += t + cur().hit(i).hist[i] * 2; print(\`\${sum} \${us[1].hist.length}\`); if (t === 1 && cur().hit(5).hist.length === 4) print("four"); let best = Math.max(t, new U().hit(8).hist[0]); print(\`\${best}\`); });`)).toEqual(["9 3", "four", "8"]);
+    expect(lines(`class Inv { slots: number[] = [3, 1, 2]; sorted() { const o = new Inv(); o.slots.sort((a, b) => a - b); return o; } }
+program(() => { let t = 0; while (t < 1) t++; const inv = new Inv(); print(\`\${t + inv.sorted().slots[0]} \${t * inv.sorted().slots[2]} \${inv.slots[0]}\`); const q = t > 0 ? inv.sorted().slots[1] : 0; print(\`\${q}\`); });`)).toEqual(["2 3 3", "2"]);
+  });
+});
+
+describe("which one an expression names", () => {
+  it("is worked out once: const { x, y } = path[i++], gs[i++].hurt()", () => {
+    expect(lines(`program(() => { let at = 0; const waves = [{ kind: 1, count: 4, delay: 2 }, { kind: 2, count: 6, delay: 3 }, { kind: 3, count: 8, delay: 5 }]; while (at < waves.length) { const { kind, count, delay } = waves[at++]; print(\`\${kind} \${count} \${delay}\`); } });`)).toEqual(["1 4 2", "2 6 3", "3 8 5"]);
+    expect(lines(`class G { hp = 9; id: number; constructor(id: number) { this.id = id; } hurt() { this.hp -= this.id; print(\`\${this.id}:\${this.hp}\`); } }
+program(() => { const gs = [new G(1), new G(2), new G(3)]; let i = 0; while (i < 3) gs[i++].hurt(); print(\`\${i} \${gs[2].hp}\`); });`)).toEqual(["1:8", "2:7", "3:6", "3 6"]);
+  });
+  it("is, in a loop's test and right of &&, where it stands", () => {
+    expect(lines(`class C { hp: number; constructor(x: number) { this.hp = x; } take(by: number) { this.hp -= by; return this.hp > 0; } }
+program(() => { const cs = [new C(3), new C(4), new C(1), new C(9)]; let n = 0, k = 0; const roll = () => { k++; return k; }; while (cs[n].take(roll())) n++; print(\`\${n} \${k} \${cs[0].hp} \${cs[1].hp} \${cs[2].hp}\`); });`)).toEqual(["2 3 2 2 -2"]);
+    expect(lines(`class C { hp: number; constructor(x: number) { this.hp = x; } take(by: number) { this.hp -= by; return this.hp > 0; } }
+program(() => { const cs = [new C(3), new C(4), new C(1), new C(9)]; let k = 0, n = 0; const roll = () => { k++; return k; }; for (; n < 4 && cs[n].take(roll()); n++) {} print(\`\${n} \${k}\`); n = 9; if (n < 4 && cs[n].take(roll())) print("no"); print(\`\${k}\`); do { n--; } while (n > 3 || cs[n].take(k++)); print(\`\${n} \${k}\`); });`)).toEqual(["2 3", "3", "2 5"]);
+  });
+});
+
+describe("a table of commands", () => {
+  it("shows what its functions show, one-line arrows or not", () => {
+    expect(lines(`const CMDS = [{ name: "heal", run: () => print("healed") }, { name: "pay", run: () => print("paid") }];
+program(() => {
+for (const c of CMDS) c.run();
+});`)).toEqual(["healed", "paid"]);
+    expect(lines(`const EVENTS = [{ at: 1, go: () => print("wave one") }, { at: 3, go: () => print("wave three") }];
+const hud = { say: (who: string, line: string) => print(\`\${who}: \${line}\`) };
+program(async () => {
+  for (let t = 0; t < 4; t++) { for (const e of EVENTS) if (e.at === t) e.go(); await nextFrame(); }
+  hud.say("Bob", "done");
+});`)).toEqual(["wave one", "wave three", "Bob: done"]);
+    expect(lines(`interface Stage { name: string; begin: () => void }
+const STAGES: Stage[] = [{ name: "intro", begin: () => print("welcome") }, { name: "fight", begin: () => print("go") }];
+program(() => { for (const s of STAGES) { print(s.name); s.begin(); } });`)).toEqual(["intro", "welcome", "fight", "go"]);
+    expect(lines(`const CMDS = [{ at: 1, run: () => print("one") }, { at: 2, run: () => print("two") }];
+program(() => {
+CMDS.forEach((c) => c.run());
+});`)).toEqual(["one", "two"]);
+  });
+});
+
+describe("what the script knows", () => {
+  it("is compared with a key's value as it is", () => {
+    expect(lines(`const LEVELS = [10, 20, 30];
+program(() => { let k = 0; while (k < 2) k++; const best = new Map<number, number>(); best.set(2, 30); if (best.get(k) === LEVELS.reduce((a, b) => Math.max(a, b), 0)) print("top"); print(\`\${best.get(k) !== LEVELS.filter((x) => x > 15).length} \${best.get(9) === LEVELS.find((x) => x > 15)} \${LEVELS.findIndex((x) => x > 15) === best.get(k)}\`); });`)).toEqual(["top", "true false false"]);
+    expect(lines(`program(() => { let k = 0; while (k < 2) k++; const m = new Map<number, number>(); m.set(2, -1); print(\`\${m.get(k) === -1} \${m.get(3) === 0} \${m.get(k) === [4, 5].indexOf(6)}\`); });`)).toEqual(["true false true"]);
+  });
+  it("starts a record that changes", () => {
+    expect(lines(`const START = { gold: 50 }; const NAMES = ["ann", "bob"];
+program(() => { const p = { gold: START.gold, lives: 3, name: NAMES[0] }; p.gold += 5; p.lives--; p.name = NAMES[1]; print(\`\${p.gold} \${p.lives} \${p.name}\`); });`)).toEqual(["55 2 bob"]);
+    expect(lines(`const W = 4;
+program(() => { const box = { at: { x: W, y: W * 2 }, open: false }; box.at.x++; box.open = true; print(\`\${box.at.x} \${box.at.y} \${box.open}\`); let r = { a: W }; r = { a: W + 1 }; r.a++; print(\`\${r.a}\`); });`)).toEqual(["5 8 true", "6"]);
+    expect(lines(`const HP = 7;
+program(() => { const r = { hp: HP, max: HP }; print(\`\${r.hp} \${r.max}\`); const xs = [HP, 2]; xs[0]++; print(\`\${xs[0]}\`); const cfg = { k: HP }; let t = 0; while (t < cfg.k) t++; print(\`\${t}\`); });`)).toEqual(["7 7", "8", "7"]);
+  });
+  it("is a text of any length, one of several too", () => {
+    expect(lines(`const A = "abcdefghij".repeat(120), B = "0123456789".repeat(120);
+program(() => { let level = 0; while (level < 2) { const map = level === 0 ? A : B; let c = 0; for (const ch of map) if (ch === "b" || ch === "7" || ch === "8") c++; print(\`\${c} \${map[1101]}\`); level++; } });`)).toEqual(["120 b", "240 1"]);
+  });
+});
+
+describe("a loop whose test calls a function used elsewhere", () => {
+  it("ends", () => {
+    expect(lines(`class Stack { private xs: number[] = []; get size() { return this.xs.length; } push(v: number) { this.xs.push(v); } pop() { return this.xs.pop()!; } get empty() { return this.xs.length === 0; } }
+program(() => { let n = 0; while (n < 3) n++; const s = new Stack(); while (s.size < 4) { s.push(s.size * n); } while (!s.empty) { print(\`\${s.pop()} \${s.size} \${s.empty}\`); } });`)).toEqual(["9 3 false", "6 2 false", "3 1 false", "0 0 true"]);
+    expect(lines(`program(() => { let n = 0; while (n < 3) n++; let hp = 9; const alive = () => { if (hp > 2) return true; return false; }; const hit = () => { hp -= n; return hp; }; while (alive()) { print(\`\${hit()} \${alive()}\`); } });`)).toEqual(["6 true", "3 true", "0 false"]);
+    expect(lines(`class Queue { items: number[] = []; get full() { return this.items.length >= 3; } add(v: number) { this.items.push(v); } }
+program(() => { let n = 0; while (n < 2) n++;
+  const q = new Queue(); let v = 1; const room = () => { if (q.full) return false; return v < 100; };
+  while (room()) { q.add(v * n); v++; }
+  while (!q.full) q.add(0);
+  print(\`\${q.items.length} \${q.items[2]} \${room() ? "room" : "full"}\`);
+});`)).toEqual(["3 6 full"]);
+  });
+});
+
+describe("what would be lost, or never end", () => {
+  const refused = (source: string) => compile(source).diagnostics.map((d) => d.message).join(" ");
+  it("is refused: lines a table's functions show while the script is built", () => {
+    expect(refused(`type Cmd = { at: number; run: () => void };
+const CMDS: Cmd[] = [{ at: 1, run: () => { print("one"); } }];
+program(() => { for (const c of CMDS) c.run(); print("end"); });`)).toContain("what it does would be lost");
+    expect(refused(`const util = { say: (s: string) => { print(s); } };
+program(() => { ["a", "b"].forEach(util.say); print("end"); });`)).not.toBe("");
+  });
+  it("is done, where forEach would throw away the action its function gives", () => {
+    const r = compile(`function pay(n: number) { return setResources(P1, "add", n, "ore"); }
+program(() => { [6, 7].forEach((n) => pay(n)); for (const n of [1, 2]) pay(n); });`);
+    expect(r.diagnostics).toEqual([]);
+    expect(simulatePrograms(r.ir, 2, { strings: r.strings }).events.map((e) => e.action?.target)).toEqual([6, 7, 1, 2]);
+    expect(refused(`function pay(n: number) { return setResources(P1, "add", n, "ore"); }
+program(() => { [6, 7].forEach(pay); });`)).not.toBe("");
+  });
+  it("is not, where a function puts the actions it makes in a list", () => {
+    expect(refused(`const kept: Action[] = []; const setup = (n: number) => { for (let i = 0; i < n; i++) kept.push(setResources(P1, "add", i, "ore")); };
+const add = (n: number) => { kept.push(setResources(P1, "add", n, "gas")); };
+program(() => { setup(3); [1, 2].forEach(add); print(\`\${kept.length}\`); for (const a of kept) a; });`)).toBe("");
+  });
+  it("is refused: a loop only a task it starts could end", () => {
+    expect(refused(`program(async () => { let left = 3; const guard = async () => { left--; await nextFrame(); print("gone"); };
+  while (left > 0) { start(guard()); } print("all out"); });`)).toContain("condition never changes inside it");
+  });
+});

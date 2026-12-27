@@ -33,16 +33,20 @@ export interface ClosurePool {
   fnOf: ArrayDecl;
   /** The environment a row was made in: a closure's, or the one around an environment. */
   parent: ArrayDecl;
-  /** Rows whose count reached 0, to look at again at the next wait. */
+  /**
+   * Rows whose count reached 0, to look at again at the next wait: the first `queueN` cells. From `freeN` up, the rows
+   * given back, to be made again: a row is in one or the other, never both, so the two never meet.
+   */
   queue: ArrayDecl;
   queueN: VarDecl;
-  /** Rows given back, to be made again; `next` is the highest row ever made. */
-  free: ArrayDecl;
   freeN: VarDecl;
+  /** The highest row ever made. */
   next: VarDecl;
   warned: VarDecl;
   /** `(fn, parent) → row`: a new row, its parent held. A closure (fn not 0) starts queued, with nothing holding it yet. */
   make: FuncDecl;
+  /** What of `make` is for a row's parent: left out, and the column with it, when no row of the program has one. */
+  forParent: Stmt[];
   /** `(ref)`: one reference fewer; a row of the pool that nothing holds is queued. */
   drop: FuncDecl;
   /** Every queued row that nothing holds is given back, with what it held. Filled once the program is known. */
@@ -91,8 +95,8 @@ export function makePool(m: PoolMaker, at: At): ClosurePool {
   const shared = { shared: false };
   const a = (name: string, kind: "number" | "boolean" = "number") => m.newArray(`(closures ${name})`, kind, CLOSURE_CAP, at, shared);
   const v = (name: string, kind: VarDecl["kind"] = "number") => m.newVar(`(closures ${name})`, kind, at, shared);
-  const rc = a("references"), fnOf = a("function"), parent = a("parent"), queue = a("queue"), free = a("free");
-  const queueN = v("queued count"), freeN = v("free count"), next = v("made"), warned = v("warned", "boolean");
+  const rc = a("references"), fnOf = a("function"), parent = a("parent"), queue = a("queue");
+  const queueN = v("queued count"), freeN = v("first free"), next = v("made"), warned = v("warned", "boolean");
 
   // make(fn, parent): a row from those given back, else one never made; none left, said once, and 0.
   const fn = m.newVar("(function)", "number", at), up = m.newVar("(parent)", "number", at), s = m.newVar("(row)", "number", at, { temp: true });
@@ -102,11 +106,12 @@ export function makePool(m: PoolMaker, at: At): ClosurePool {
     { kind: "store", array: queue.id, index: ref(queueN), value: row, at, label },
     { kind: "assign", target: queueN.id, value: plus(ref(queueN), num(1), at, label), at, label },
   ];
+  const forParent: Stmt[] = [{ kind: "store", array: parent.id, index: ref(s), value: ref(up), at, label }, ...hold(rc, ref(up), at, label)];
   make.body = [
     { kind: "declare", decl: s, init: num(0), at, label },
-    { kind: "if", cond: cmp(">", ref(freeN), num(0), at, label), then: [
-      { kind: "assign", target: freeN.id, value: minus(ref(freeN), num(1), at, label), at, label },
-      { kind: "assign", target: s.id, value: el(free, ref(freeN), at), at, label },
+    { kind: "if", cond: cmp("<", ref(freeN), num(CLOSURE_CAP), at, label), then: [
+      { kind: "assign", target: s.id, value: el(queue, ref(freeN), at), at, label },
+      { kind: "assign", target: freeN.id, value: plus(ref(freeN), num(1), at, label), at, label },
     ], else: [
       { kind: "if", cond: cmp("<", ref(next), num(CLOSURE_CAP - 1), at, label), then: [
         { kind: "assign", target: next.id, value: plus(ref(next), num(1), at, label), at, label },
@@ -121,8 +126,7 @@ export function makePool(m: PoolMaker, at: At): ClosurePool {
       { kind: "return", value: num(0), at, label },
     ], at, label },
     { kind: "store", array: fnOf.id, index: ref(s), value: ref(fn), at, label },
-    { kind: "store", array: parent.id, index: ref(s), value: ref(up), at, label },
-    ...hold(rc, ref(up), at, label),
+    ...forParent,
     // A closure starts with nothing holding it, queued: kept by the time of the next wait, or given back then.
     { kind: "if", cond: cmp("!=", ref(fn), num(0), at, label), then: [{ kind: "store", array: rc.id, index: ref(s), value: num(QUEUED), at, label }, ...queueRow(ref(s))],
       else: [{ kind: "store", array: rc.id, index: ref(s), value: num(0), at, label }], at, label },
@@ -138,7 +142,7 @@ export function makePool(m: PoolMaker, at: At): ClosurePool {
   ], at };
 
   const sweep: FuncDecl = { id: m.fnId("(sweep the environments)"), name: "(sweep the environments)", params: [], body: [], at };
-  return { rc, fnOf, parent, queue, queueN, free, freeN, next, warned, make, drop, sweep, cells: [], texts: [], envVars: new Set(), objects: new Map() };
+  return { rc, fnOf, parent, queue, queueN, freeN, next, warned, make, forParent, drop, sweep, cells: [], texts: [], envVars: new Set(), objects: new Map() };
 }
 
 /** One reference more: `rc[x] += 1` for a row of the pool (0 and numbers of plain functions are left alone; rc[0] is never read). */
@@ -242,11 +246,32 @@ export function countReferences(program: Pick<Program, "body">, functions: FuncD
   };
   // The parameters of a call that waits live as long as it does, whatever the caller does meanwhile (`await run(units[0])`):
   // declared in its body, they are variables as any other. (A task's are held for its slot, below.)
+  // One the task's body assigns (`this.pos = this.pos.plus(v)`, the instance taken apart into its parameters) is a variable of its own.
+  const assigned = (c: Call): void => {
+    const given = new Set<string>();
+    const look = (x: unknown): void => {
+      if (!x || typeof x !== "object") return;
+      const o = x as Record<string, unknown>;
+      if (o.kind === "assign") given.add(o.target as string);
+      for (const v of Object.values(o)) if (v && typeof v === "object") look(v);
+    };
+    look(c.body);
+    const first: Stmt[] = [];
+    c.params = c.params.map((p) => {
+      if (!vars.has(p.decl.id) || !given.has(p.decl.id)) return p;
+      const as = m.newVar(p.decl.name, "number", c.at, { temp: true });
+      if (p.decl.task !== undefined) as.task = p.decl.task;
+      decls.set(as.id, as); vars.add(as.id); params.add(as.id); params.delete(p.decl.id);
+      first.push({ kind: "declare", decl: p.decl, init: ref(as), at: c.at, label: p.label });
+      return { ...p, decl: as };
+    });
+    c.body.unshift(...first);
+  };
   const settle = (root: unknown): void => {
     if (!root || typeof root !== "object") return;
     if (Array.isArray(root)) { root.forEach(settle); return; }
     const o = root as Record<string, unknown>;
-    if (o.kind === "start") { const c = o.call as Call; settle(c.params); settle(c.body); return; }
+    if (o.kind === "start") { const c = o.call as Call; assigned(c); settle(c.params); settle(c.body); return; }
     if (isCall(o)) {
       const c = o as unknown as Call;
       if (!c.fn && c.params.some((p) => vars.has(p.decl.id)) && parks(c.body)) {
@@ -261,14 +286,18 @@ export function countReferences(program: Pick<Program, "body">, functions: FuncD
   // (A variable of the front end's own — the row a method that waits was called on — only when it is read on both sides of a wait.)
   const crossing = acrossWaitsIn(program.body);
   eachStart(program.body, (st) => acrossWaitsIn(st.call.body).forEach((id) => crossing.add(id)));
-  const lists = (root: unknown): void => {
+  // (`waited`: something waits after the constructor a list is in: the instance's fields, declared in its body, live on after it.)
+  const lists = (root: unknown, waited = false): void => {
     if (!root || typeof root !== "object") return;
     if (Array.isArray(root)) {
       // A list of statements (a `call` and a `pop` stand as statements too).
-      if (root.length && root.every((x) => x && typeof x === "object" && typeof (x as { kind?: unknown }).kind === "string" && (isStmtKind((x as { kind: string }).kind) || (x as { kind: string }).kind === "call" || (x as { kind: string }).kind === "pop"))) {
-        root.forEach((st, i) => { if ((st as Stmt).kind === "declare" && parks(root.slice(i + 1))) acrossWaits.add((st as Stmt & { kind: "declare" }).decl.id); });
-      }
-      for (const x of root) lists(x);
+      const stmts = root.length > 0 && root.every((x) => x && typeof x === "object" && typeof (x as { kind?: unknown }).kind === "string" && (isStmtKind((x as { kind: string }).kind) || (x as { kind: string }).kind === "call" || (x as { kind: string }).kind === "pop"));
+      root.forEach((st, i) => {
+        const after = stmts && (waited || parks(root.slice(i + 1)));
+        if (after && (st as Stmt).kind === "declare") acrossWaits.add((st as Stmt & { kind: "declare" }).decl.id);
+        const made = after && (st as Stmt).kind === "call" ? (st as Stmt & { kind: "call" }).call : undefined;
+        if (made && !made.fn && made.name?.startsWith("new ")) { lists(made.params); lists(made.body, true); } else lists(st);
+      });
       return;
     }
     for (const v of Object.values(root as Record<string, unknown>)) if (v && typeof v === "object") lists(v);
@@ -418,7 +447,7 @@ export function countReferences(program: Pick<Program, "body">, functions: FuncD
     }
   };
   const start: Stmt[] = [
-    ...[pool.queueN, pool.freeN, pool.next].map((v): Stmt => ({ kind: "declare", decl: v, init: num(0), at: pool.make.at, label: "(closures)" })),
+    ...[pool.queueN, pool.freeN, pool.next].map((v): Stmt => ({ kind: "declare", decl: v, init: num(v === pool.freeN ? CLOSURE_CAP : 0), at: pool.make.at, label: "(closures)" })),
     { kind: "declare", decl: pool.warned, init: { kind: "const", value: false }, at: pool.make.at, label: "(closures)" },
   ];
   program.body.splice(0, program.body.length, ...start, ...rewrite(program.body, true));
@@ -429,9 +458,13 @@ export function countReferences(program: Pick<Program, "body">, functions: FuncD
   const at = pool.sweep.at, label = "(closures)";
   const s = m.newVar("(row)", "number", at, { temp: true }), count = m.newVar("(count)", "number", at, { temp: true });
   const row = ref(s);
+  // (Only instances kept by reference, no closure and no environment: no row has a parent.)
+  const parented = (x: unknown): boolean => !!x && typeof x === "object" && ((isCall(x as Record<string, unknown>) && (x as Call).fn === pool.make.id && !((x as Call).params[1].init.kind === "const" && ((x as Call).params[1].init as { value: unknown }).value === 0)) || Object.values(x).some(parented));
+  const parents = parented([program.body, functions.filter((f) => !own.has(f.id))]);
+  if (!parents) pool.make.body = pool.make.body.filter((x) => !pool.forParent.includes(x));
   /** What a row lets go of as it goes: an environment's or a closure's parent and kept variables; an object's own fields, by its class. */
   const ofEnvironment = (): Stmt[] => [
-    ...release(pool, el(pool.parent, row, at), at, label, m),
+    ...(parents ? release(pool, el(pool.parent, row, at), at, label, m) : []),
     ...pool.cells.filter((a) => arrays.has(a.id)).flatMap((a): Stmt[] => [...release(pool, el(a, row, at), at, label, m), { kind: "store", array: a.id, index: row, value: num(0), at, label }]),
     ...pool.texts.map((t): Stmt => ({ kind: "releaseText", block: t.block.id, index: row, at, label })),
   ];
@@ -457,8 +490,8 @@ export function countReferences(program: Pick<Program, "body">, functions: FuncD
     { kind: "if", cond: cmp("==", ref(count), num(QUEUED), at, label), then: [
       { kind: "store", array: pool.rc.id, index: row, value: num(0), at, label },
       ...rowGoes(),
-      { kind: "store", array: pool.free.id, index: ref(pool.freeN), value: row, at, label },
-      { kind: "assign", target: pool.freeN.id, value: plus(ref(pool.freeN), num(1), at, label), at, label },
+      { kind: "assign", target: pool.freeN.id, value: minus(ref(pool.freeN), num(1), at, label), at, label },
+      { kind: "store", array: pool.queue.id, index: ref(pool.freeN), value: row, at, label },
     ], else: [
       // Held again since it was queued: out of the queue, its count as it is.
       { kind: "store", array: pool.rc.id, index: row, value: minus(ref(count), num(QUEUED), at, label), at, label },

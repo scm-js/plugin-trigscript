@@ -232,3 +232,48 @@ await wave(take(), \`wave \${left}\`);
   go(mode); print(mode); });`)).toEqual(["idle", "idle3", "run"]);
   });
 });
+
+describe("a class-typed field a task replaces", () => {
+  it("is that task's instance's, however many are started", () => {
+    expect(lines(`class Vec { constructor(public x: number) {} add(o: Vec) { return new Vec(this.x + o.x); } }
+class Ball { pos = new Vec(0); vel = new Vec(1); async roll() { this.pos = this.pos.add(this.vel); await nextFrame(); print(\`ball \${this.pos.x}\`); } }
+program(async () => { const a = new Ball(), b = new Ball(); b.vel.x = 10; start(a.roll()); start(b.roll()); for (let i = 0; i < 6; i++) await nextFrame(); });`)).toEqual(["ball 1", "ball 10"]);
+    expect(lines(`class Item { constructor(public name: string, public price: number) {} }
+class Shop { item = new Item("sword", 10); sold = 0;
+  async restock(name: string, price: number) { await nextFrame(); this.item = new Item(name, price); this.sold++; await nextFrame(); await nextFrame(); print(\`\${this.item.name} \${this.item.price} \${this.sold}\`); } }
+program(async () => {
+  const west = new Shop(), east = new Shop();
+  start(west.restock("axe", 20)); start(east.restock("bow", 30));
+  for (let i = 0; i < 8; i++) await nextFrame();
+});`)).toEqual(["axe 20 1", "bow 30 1"]);
+    expect(lines(`class V2 { constructor(public x: number) {} plus(o: V2) { return new V2(this.x + o.x); } }
+class Ball { pos = new V2(0); vel: V2; hits = 0; constructor(v: number) { this.vel = new V2(v); } async fly(n: number) { for (let i = 0; i < n; i++) { this.pos = this.pos.plus(this.vel); await nextFrame(); if (this.pos.x > 5) { this.vel = new V2(-this.vel.x); this.hits++; } } print(\`\${this.pos.x} \${this.hits}\`); } }
+program(async () => { for (let i = 1; i <= 2; i++) start(new Ball(i).fly(8)); const b = new Ball(3); await b.fly(4); print(\`main \${b.pos.x}\`); });`)).toEqual(["0 1", "main 0", "4 1", "-4 1"]);
+  });
+  it("is, when the constructor makes it, or the task replaces what it was handed", () => {
+    expect(lines(`class V2 { constructor(public x: number) {} plus(o: V2) { return new V2(this.x + o.x); } }
+class Shot { pos: V2; constructor(x: number) { this.pos = new V2(x); } async fly() { for (let i = 0; i < 3; i++) { this.pos = this.pos.plus(new V2(1)); await nextFrame(); } print(\`\${this.pos.x}\`); } }
+program(async () => { start(new Shot(10).fly()); start(new Shot(20).fly()); });`)).toEqual(["13", "23"]);
+    expect(lines(`class Node2 { constructor(public v: number, public depth: number) {} next() { return new Node2(this.v * 2, this.depth + 1); } }
+program(async () => { async function go(at: Node2, name: string) { while (at.depth < 3) { at = at.next(); await nextFrame(); } print(\`\${name} \${at.v}\`); }
+ start(go(new Node2(1, 0), "a")); start(go(new Node2(10, 1), "b")); for (let i = 0; i < 6; i++) await nextFrame(); start(go(new Node2(100, 0), "c")); for (let i = 0; i < 6; i++) await nextFrame(); print("end"); });`)).toEqual(["b 40", "a 8", "c 800", "end"]);
+  });
+  it("is, across a wait, of an instance whose class has a constructor or a base", () => {
+    expect(lines(`class V2 { constructor(public x: number) {} plus(o: V2) { return new V2(this.x + o.x); } }
+class Body { pos: V2; constructor(x: number) { this.pos = new V2(x); } }
+class Ball extends Body { constructor(x: number, public v: number) { super(x); } step() { this.pos = this.pos.plus(new V2(this.v)); } }
+program(async () => { const a = new Ball(0, 1), b = new Ball(0, 10); for (let i = 0; i < 3; i++) { a.step(); await nextFrame(); b.step(); await nextFrame(); } print(\`\${a.pos.x} \${b.pos.x}\`); });`)).toEqual(["3 30"]);
+    expect(lines(`class Node { next: Node | null = null; constructor(public v: number) {} }
+class Q { head: Node | null = null; size: number; constructor(n: number) { this.size = 0; for (let i = 0; i < n; i++) { const x = new Node(i); x.next = this.head; this.head = x; this.size++; } } pop() { const h = this.head; if (!h) return -1; this.head = h.next; this.size--; return h.v; } }
+program(async () => { const q = new Q(4); await nextFrame(); const r = new Q(2); await nextFrame(); print(\`\${q.pop()} \${q.pop()} \${r.pop()}\`); await nextFrame(); const z = new Node(99); await nextFrame(); print(\`\${q.pop()} \${q.pop()} \${q.pop()} \${r.pop()} \${z.v}\`); });`)).toEqual(["3 2 1", "1 0 -1 0 99"]);
+  });
+});
+
+describe("an instance made in an unrolled loop", () => {
+  it("is each turn's own, handed to a start() or not", () => {
+    expect(lines(`class Creep { hp: number; constructor(public lane: number, hp: number) { this.hp = hp; } async march() { for (let i = 0; i < 2; i++) { await nextFrame(); this.hp -= this.lane; } print(\`lane \${this.lane} hp \${this.hp}\`); } }
+program(async () => { for (const lane of [1, 2, 3]) start(new Creep(lane, 10 * lane).march()); await nextFrame(); print("all out"); });`)).toEqual(["all out", "lane 1 hp 8", "lane 2 hp 16", "lane 3 hp 24"]);
+    expect(lines(`class Row { constructor(public id: number) {} show() { print(\`row \${this.id}\`); } }
+program(() => { for (const n of [1, 2, 3]) new Row(n).show(); });`)).toEqual(["row 1", "row 2", "row 3"]);
+  });
+});

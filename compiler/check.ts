@@ -21,7 +21,7 @@ export function checkProgram(program: Program): { errors: ProgramDiagnostic[]; h
   const hints: LineHint[] = [];
   // The program's body, then the body of every function that is called: each is checked as the statements it is.
   for (const body of bodiesOf(program)) {
-    WINDOWS = new Map((program.arrays ?? []).flatMap((a) => (a.slice ? [[a.id, a.slice.of] as const] : [])));
+    WINDOWS = new Map((program.arrays ?? []).flatMap((a) => (a.slice ? [[a.id, a.slice.of] as const] : a.through ? [[a.id, a.through.ptr] as const] : [])));
     checkSleeps(body, errors, functions);
     checkDivisions(body, errors);
     checkWidths(body, errors, decls, new Map((program.arrays ?? []).map((a) => [a.id, a])));
@@ -86,7 +86,8 @@ function expressions(body: Stmt[], visit: (e: NumExpr | BoolExpr) => void, pick?
       case "for": if (s.cond) expr(s.cond); s.update.forEach(stmt); s.body.forEach(stmt); break;
       case "unrolled": s.iterations.forEach((i) => i.forEach(stmt)); break;
       case "parallel": s.branches.forEach((b) => b.forEach(stmt)); break;
-      case "start": call(s.call); break;
+      // (A started task runs once this has let the frame go: nothing it assigns is assigned here, `assigned`.)
+      case "start": if (calls) s.call.params.forEach((p) => any(p.init)); else call(s.call); break;
       case "cancel": expr(s.task); break;
       case "switch": expr(s.value); s.cases.forEach((c) => c.body.forEach(stmt)); break;
       case "return": if (s.value) any(s.value); break;
@@ -288,13 +289,13 @@ function unitReads(u: UnitExpr, into: Set<string>): void {
 }
 
 /** The variables an expression reads, by id — and `THE_GAME` when it reads a value of the game or tests a condition. */
-function reads(e: NumExpr | BoolExpr, into = new Set<string>()): Set<string> {
+function reads(e: NumExpr | BoolExpr, into = new Set<string>(), functions?: Map<string, FuncDecl>, followed = new Set<string>()): Set<string> {
   // A text reads the variables it is made from; a list of texts the script has never changes.
-  const texts: TextMap = { num: (x) => { reads(x, into); return x; }, bool: (x) => { reads(x, into); return x; }, call: (c) => { reads({ kind: "call", call: c }, into); return c; }, text: (t) => { if (t.kind === "textVar") into.add(t.id); if (t.kind === "textAt") into.add(whole(t.addr)); return mapText(t, texts); } };
+  const texts: TextMap = { num: (x) => { reads(x, into, functions, followed); return x; }, bool: (x) => { reads(x, into, functions, followed); return x; }, call: (c) => { reads({ kind: "call", call: c }, into, functions, followed); return c; }, text: (t) => { if (t.kind === "textVar") into.add(t.id); if (t.kind === "textAt") into.add(whole(t.addr)); return mapText(t, texts); } };
   if (mapTextOperands(e, texts)) return into;
   switch (e.kind) {
     case "var": into.add(e.id); break;
-    case "element": into.add(whole(e.array)); reads(e.index, into); break;
+    case "element": into.add(whole(e.array)); reads(e.index, into, functions, followed); break;
     case "length": case "pop": into.add(whole(e.array)); break;
     case "read": case "cond": case "tableRead": into.add(THE_GAME); break;
     // What the players did is as it was when the frame began: nothing a loop does within the frame changes it.
@@ -302,20 +303,29 @@ function reads(e: NumExpr | BoolExpr, into = new Set<string>()): Set<string> {
     case "unitField": case "unitAlive": case "unitFlag": into.add(THE_GAME); unitReads(e.unit, into); break;
     case "unitSame": for (const u of [e.left, e.right]) unitReads(u, into); break;
     case "unitDistance": into.add(THE_GAME); for (const u of [e.from, e.to]) unitReads(u, into); break;
-    case "randomInt": reads(e.bound, into); break;
-    case "unary": case "cast": reads(e.expr, into); break;
-    case "binary": case "compare": reads(e.left, into); reads(e.right, into); break;
-    case "ternary": reads(e.cond, into); reads(e.whenTrue, into); reads(e.whenFalse, into); break;
-    case "intrinsic": e.args.forEach((a) => reads(a, into)); break;
-    case "and": case "or": e.items.forEach((i) => reads(i, into)); break;
-    case "not": reads(e.expr, into); break;
-    case "test": reads(e.expr, into); break;
-    case "edge": reads(e.cond, into); break;
+    case "randomInt": reads(e.bound, into, functions, followed); break;
+    case "unary": case "cast": reads(e.expr, into, functions, followed); break;
+    case "binary": case "compare": reads(e.left, into, functions, followed); reads(e.right, into, functions, followed); break;
+    case "ternary": reads(e.cond, into, functions, followed); reads(e.whenTrue, into, functions, followed); reads(e.whenFalse, into, functions, followed); break;
+    case "intrinsic": e.args.forEach((a) => reads(a, into, functions, followed)); break;
+    case "and": case "or": e.items.forEach((i) => reads(i, into, functions, followed)); break;
+    case "not": reads(e.expr, into, functions, followed); break;
+    case "test": reads(e.expr, into, functions, followed); break;
+    case "edge": reads(e.cond, into, functions, followed); break;
     // A call reads what it is handed and what its body reads: `while (xs.some((x) => x > 0))` reads xs.
-    case "call":
-      for (const p of e.call.params) { if (isTextExpr(p.init)) texts.text!(p.init); else if (p.init.kind !== "unitVar" && p.init.kind !== "unitNull") reads(p.init as NumExpr | BoolExpr, into); }
-      expressions(e.call.body, (inner) => { if (inner.kind !== "call") reads(inner, into); });
+    case "call": {
+      for (const p of e.call.params) { if (isTextExpr(p.init)) texts.text!(p.init); else if (p.init.kind !== "unitVar" && p.init.kind !== "unitNull") reads(p.init as NumExpr | BoolExpr, into, functions, followed); }
+      // (Of a called function, what is not its own.)
+      const f = functions?.get(e.call.fn ?? "");
+      if (f && !followed.has(f.id)) {
+        followed.add(f.id);
+        const its = new Set<string>(), own = new Set([...declarations(f.body), ...f.params].map((d) => d.id));
+        expressions(f.body, (inner) => { reads(inner, its, functions, followed); });
+        for (const id of its) if (!own.has(id)) into.add(id);
+      }
+      expressions(e.call.body, (inner) => { if (inner.kind !== "call") reads(inner, into, functions, followed); });
       break;
+    }
     default: break;
   }
   return into;
@@ -388,7 +398,7 @@ function checkSleeps(body: Stmt[], out: ProgramDiagnostic[], functions: Map<stri
   const stmt = (s: Stmt) => {
     switch (s.kind) {
       case "while": case "for": case "do": {
-        let moves = s.cond ? [...reads(s.cond)].some((id) => assigned(s.kind === "for" ? [...s.body, ...s.update] : s.body, functions).has(id)) : false;
+        let moves = s.cond ? [...reads(s.cond, undefined, functions)].some((id) => assigned(s.kind === "for" ? [...s.body, ...s.update] : s.body, functions).has(id)) : false;
         // A call in the condition that changes what is outside it may change what the condition finds: `while (move(0, 1, 0)) {}`.
         if (s.cond && !moves) eachCall(s.cond, (c) => {
           const fn = c.fn ? functions.get(c.fn) : undefined;

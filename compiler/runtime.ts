@@ -72,6 +72,8 @@ export const isRead = (v: unknown): v is ReadValue => typeof v === "object" && v
 
 /** What `print(text, { to, position })` returns: a program's statement, never a trigger's action. */
 export interface PrintValue { readonly __trigscript: "print"; readonly text: string; readonly to: number; readonly position: "chat" | "center" }
+/** How many actions and prints the script's own code has made while it was worked out: how a call of the script's that made some and gave nothing back is found. */
+export const made = { n: 0 };
 export const isPrint = (v: unknown): v is PrintValue => typeof v === "object" && v !== null && (v as PrintValue).__trigscript === "print";
 
 /**
@@ -252,7 +254,7 @@ export const isGameFunction = (v: unknown): v is GameFunctionValue => typeof v =
 export const isBuilder = (v: unknown): v is BuilderFunction => typeof v === "function" && (v as BuilderFunction).__trigscript === "builder";
 
 const condition = (record: ConditionRecord): ConditionValue => ({ __trigscript: "condition", record });
-const action = (record: ActionRecord): ActionValue => ({ __trigscript: "action", record });
+const action = (record: ActionRecord): ActionValue => { made.n++; return { __trigscript: "action", record }; };
 
 function describe(v: unknown): string {
   if (typeof v === "string") return JSON.stringify(v.length > 40 ? `${v.slice(0, 39)}…` : v);
@@ -779,6 +781,7 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
         } else throw new ScriptError(`print: unknown option "${key}".`);
       }
     }
+    made.n++;
     return { __trigscript: "print", text, to, position };
   };
 

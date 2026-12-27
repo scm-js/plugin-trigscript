@@ -885,10 +885,10 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
       }
       case "template": return writeParts(t.parts);
       case "textSlice": {
-        const known = knownOf(choice(t.of));
-        if (known !== undefined && enc.encode(known).length > TEXT_BYTES) {
-          const x = keptText(known);
-          return { pre: [], body: [set(SE, x.e), set(SN, x.n), set(SC, x.c), set(LO, t.start ? num(t.start) : k(0)), set(HI, t.end ? num(t.end) : x.c), slice()] };
+        // (Of a known text longer than a made one holds, or of several with such a one among them: read where it is kept.)
+        if (choice(t.of)?.texts.some((s) => enc.encode(s).length > TEXT_BYTES)) {
+          const pre: Stmt[] = [], x = looked(t.of, pre)!;
+          return { pre, body: [set(SE, x.e), set(SN, x.n), set(SC, x.c), set(LO, t.start ? num(t.start) : k(0)), set(HI, t.end ? num(t.end) : x.c), slice()] };
         }
         const src = source(t.of);
         return src ? { pre: src.pre, body: writeSlice(src.m, t.start ? num(t.start) : k(0), t.end ? num(t.end) : undefined) } : null;
@@ -1376,7 +1376,10 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
     // (One that only keeps a value and gives it, the front end's `twice`: the variable it is kept in.)
     const [first, last] = call && !call.fn && !call.params.length && call.body.length === 2 ? call.body : [];
     if (first?.kind === "declare" && last?.kind === "return" && last.value?.kind === "var" && last.value.id === first.decl.id) { pre.push(...stmts([first])); return last.value; }
-    if (call?.result) { pre.push(walk({ kind: "call", call, at: call.at, label: call.label }) as Stmt); return resultOf(call); }
+    // (One that is a single `return` of a number stays a value: the emitter puts what it gives in its place.)
+    const does = (call?.fn ? (program.functions ?? []).find((f) => f.id === call.fn)?.body : call?.body)?.filter((x) => x.kind !== "remark");
+    const plain = call?.result?.kind === "number" && does?.length === 1 && does[0].kind === "return";
+    if (call?.result && !plain) { pre.push(walk({ kind: "call", call, at: call.at, label: call.label }) as Stmt); return resultOf(call); }
     const id = fresh("part");
     switch (kindOf(e)) {
       case "number": pre.push(dec(id, num(e as NumExpr))); return V(id);
@@ -1686,7 +1689,11 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
         // Each character made into the loop's variable — the byte that starts it and those after it — then the body.
         // (The walk's own reader: the body may read texts with the run time's.)
         const m = madeVars.get(s.decl.id);
-        let src = m ? source(s.of) : null;
+        let src: { pre: Stmt[]; m: Made } | null = null;
+        if (m && choice(s.of)?.texts.some((x) => enc.encode(x).length > TEXT_BYTES)) {
+          const pre: Stmt[] = [], x = looked(s.of, pre)!, kept: Made = { e: fresh("e"), n: fresh("n"), c: "", block: "" };
+          src = { pre: [...pre, dec(kept.e, x.e), dec(kept.n, x.n)], m: kept };
+        } else if (m) src = source(s.of);
         if (!m || !src) break;
         const does = effects(s.body);
         if ((madeOf(s.of) || s.of.kind === "textAt") && ([...effects(s.of).reads].some((id) => does.writes.has(id)) || does.waits)) {

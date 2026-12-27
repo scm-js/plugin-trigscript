@@ -223,6 +223,11 @@ function expandCopies(graph: Graph): { graph: Graph; routed: Set<string> } {
   const routed = new Set<string>();
   type T = Graph["triggers"][number];
   const chunks = <X,>(xs: X[]) => Array.from({ length: Math.ceil(xs.length / 64) || 1 }, (_, k) => xs.slice(64 * k, 64 * k + 64));
+  /** How many bits of the value a copy's places take between them. */
+  const bitsOf = (copy: NonNullable<T["copy"]>, places: { most?: number }[]) => {
+    const bits = (n: number | undefined) => (n === undefined ? 32 : Math.max(1, 32 - Math.clz32(n)));
+    return Math.min(bits(copy.top), Math.max(...places.map((p) => bits(p.most))));
+  };
   /** A copy as triggers from `label` on, the last going on to `after` (`falls`: by falling through to what follows). */
   const expand = (copy: NonNullable<T["copy"]>, label: string, after: string): T[] => {
     const made: T[] = [];
@@ -245,9 +250,8 @@ function expandCopies(graph: Graph): { graph: Graph; routed: Set<string> } {
     }));
     if (!scaled.length) return made;
     chunks(scaled).forEach((part, k) => made.push({ label: bits(k), conds: [], acts: part.map((p) => ({ dword: p.dword, modifier: "set", value: p.add })) }));
-    // (Only the bits the value can have, when its range is known never below zero.)
-    const bits32 = copy.top === undefined ? 32 : Math.max(1, 32 - Math.clz32(copy.top));
-    for (let bit = 0; bit < bits32; bit++) chunks(scaled).forEach((part, k) => made.push({
+    // (Only the bits the value can have, when its range is known never below zero, and those a place takes.)
+    for (let bit = 0; bit < bitsOf(copy, scaled); bit++) chunks(scaled.filter((p) => bit < bitsOf(copy, [p]))).forEach((part, k) => made.push({
       label: `${label}.bit${bit}.${k}`,
       conds: [{ dword: from, compare: "atLeast", value: 1, mask: 2 ** bit }],
       acts: part.map((p) => ({ dword: p.dword, modifier: "add", value: u((p.scale ?? 1) * 2 ** bit) })),
@@ -258,8 +262,7 @@ function expandCopies(graph: Graph): { graph: Graph; routed: Set<string> } {
   /** How many triggers a copy is. */
   const size = (copy: NonNullable<T["copy"]>) => {
     const plain = copy.into.filter((p) => (p.scale ?? 1) === 1).length, scaled = copy.into.filter((p) => (p.scale ?? 1) !== 1);
-    const bits32 = copy.top === undefined ? 32 : Math.max(1, 32 - Math.clz32(copy.top));
-    return plain + (scaled.length ? Math.ceil(scaled.length / 64) * (1 + bits32) : 0);
+    return plain + (scaled.length ? Math.ceil(scaled.length / 64) * (1 + bitsOf(copy, scaled)) : 0);
   };
   // The same copy written after several writes of its variable — the same places, from the same cell — is laid out
   // once, after the graph, and entered from each: the place it goes back to set first, as a function's return. Each

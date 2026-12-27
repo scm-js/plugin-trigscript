@@ -1070,7 +1070,8 @@ interface WriteAct { into: Place; modifier: "set" | "add"; value: Num; reads?: R
  * What an action's or a condition's number holds: the variable times `scale`, plus `add` (wrapping) — plus, with
  * `base`, the EPD of that array's first cell (a condition's player field reading a cell at an index).
  */
-interface Read { id: string; scale: number; add: number; base?: string }
+/** `most`: a place of a cell's index, which is only gone through when the index is at most this (the array's last): what the variable has above its bits is not read. */
+interface Read { id: string; scale: number; add: number; base?: string; most?: number }
 /**
  * A cell of an array at an index the emitter lowers: of a list known when the map is built, read a bit at a time where
  * it is; or (`jump`) of an EUDVArray, the walk sent into the cell, which writes its value out through eudplib's getter.
@@ -1137,7 +1138,7 @@ type StartStmt = Extract<Stmt, { kind: "start" }>;
  * A place of a variable: a dword that holds it times `scale` plus `add` (wrapping) — known (its cell, a home, a
  * condition's number) or the number of an action of an expanded write, found when the triggers are cut.
  */
-interface Place { dword?: Dword; act?: WriteAct; scale: number; add: number; base?: string; synced?: boolean }
+interface Place { dword?: Dword; act?: WriteAct; scale: number; add: number; base?: string; synced?: boolean; most?: number }
 
 /**
  * The byte a printed text's template fills where nothing goes: 0x0D, a carriage return, which StarCraft draws as
@@ -1478,7 +1479,7 @@ class Emitter {
     const index = this.pin(t.index, "cx");
     const one = (compare: Compare, value: number): Cond[] => {
       const c: Cond = { dword: { element: t.array.id }, compare, value };
-      this.condPlayers.set(c, { id: index, scale: VARRAY_STRIDE_EPD, add: 0, base: t.array.id });
+      this.condPlayers.set(c, { id: index, scale: VARRAY_STRIDE_EPD, add: 0, base: t.array.id, ...(t.guard ? {} : { most: Math.max(1, t.array.length) - 1 }) });
       return [c];
     };
     switch (op) {
@@ -3864,12 +3865,14 @@ class Emitter {
       const guard = t.guard ? this.alone(t.guard, "cg") : index;
       this.jump({ kind: "compare", op: ">=", left: { kind: "var", id: guard }, right: { kind: "const", value: t.limit ?? a.length }, unsigned: true, at: at!, label: "" } as BoolExpr, true, out, at);
     }
+    // (A window's index is tested against its own length, not the array's: its places take every bit.)
+    const most = t.guard ? {} : { most: Math.max(1, a.length) - 1 };
     const point: Act = { dword: { element: a.id }, modifier: "set", value: { epd: { temp } } };
     const back: Act = { dword: { element: a.id }, modifier: "set", value: { label: after } };
-    this.actPlaces.set(point, { dest: { id: index, scale: VARRAY_STRIDE_EPD, add: -1, base: a.id } });
-    this.actPlaces.set(back, { dest: { id: index, scale: VARRAY_STRIDE_EPD, add: -86, base: a.id } });
+    this.actPlaces.set(point, { dest: { id: index, scale: VARRAY_STRIDE_EPD, add: -1, base: a.id, ...most } });
+    this.actPlaces.set(back, { dest: { id: index, scale: VARRAY_STRIDE_EPD, add: -86, base: a.id, ...most } });
     this.push({ label: jump, conds: [], items: [{ act: { dword: { temp }, modifier: "set", value: 0 } }, { act: point }, { act: back }], next: after, keep: true, at });
-    this.jumpReads.set(jump, { id: index, scale: 72, add: 0, base: `addr:${a.id}` });
+    this.jumpReads.set(jump, { id: index, scale: 72, add: 0, base: `addr:${a.id}`, ...most });
     if (!t.safe) {
       this.land(out);
       this.push({ conds: [], items: [{ act: { dword: { temp }, modifier: "set", value: 0 } }], next: after, at });
@@ -3910,6 +3913,7 @@ class Emitter {
     const stride = VARRAY_STRIDE_EPD;
     this.region(st.array);
     const index = this.pin(st.index, "si");
+    const most = st.guard ? {} : { most: Math.max(1, st.array.length) - 1 };
     // A map of our own: the cell itself plus a constant or a variable — `xs[i] += 1`, `hp[i] -= damage` — is that added
     // to the cell where it is: one action, the cell not read.
     const same = (a: Linear, b: Linear) => u(a.c) === u(b.c) && a.terms.length === b.terms.length && a.terms.every((t) => b.terms.some((x) => x.id === t.id && u(x.k) === u(t.k)));
@@ -3928,7 +3932,7 @@ class Emitter {
       }
       const from = by ? this.pin({ c: 0, terms: [{ id: by.id, k: 1 }] }, "sv") : null;
       const act: Act = { dword: { element: st.array.id }, modifier: "add", value: from ? 0 : rest.c };
-      this.actPlaces.set(act, { dest: { id: index, scale: stride, add: 0, base: st.array.id }, ...(from ? { value: { id: from, scale: by.k, add: rest.c } } : {}) });
+      this.actPlaces.set(act, { dest: { id: index, scale: stride, add: 0, base: st.array.id, ...most }, ...(from ? { value: { id: from, scale: by.k, add: rest.c } } : {}) });
       if (st.safe) { this.push({ conds: [], items: [{ act }] }); return; }
       const g = st.guard ? this.alone(st.guard, "sg") : index;
       this.push({ conds: [{ dword: this.home(g, 0), compare: "atMost", value: (st.limit ?? st.array.length) - 1 }], items: [{ act }] });
@@ -3949,7 +3953,7 @@ class Emitter {
     if (value.terms.length === 1 && value.terms[0].k === 1) { from = this.pin({ c: 0, terms: value.terms }, "sv"); plus = value.c; }
     else if (value.terms.length) from = this.pin(value, "sv");
     const act: Act = { dword: { element: st.array.id }, modifier: "set", value: from ? 0 : value.c };
-    this.actPlaces.set(act, { dest: { id: index, scale: stride, add: 0, base: st.array.id }, ...(from ? { value: { id: from, scale: 1, add: plus } } : {}) });
+    this.actPlaces.set(act, { dest: { id: index, scale: stride, add: 0, base: st.array.id, ...most }, ...(from ? { value: { id: from, scale: 1, add: plus } } : {}) });
     // (A window's guard is its own index against its own length. One the value ranges know is inside tests nothing,
     // and the writes after it go in its trigger.)
     if (st.safe) { this.push({ conds: [], items: [{ act }] }); return; }
@@ -4123,13 +4127,13 @@ class Emitter {
         coldConds.set(p.label, of.set(r.id, [...(of.get(r.id) ?? []), { dword: { at: p.label, field: { cond: k } }, scale: r.scale, add: r.add }]));
       } else if (r) this.placesOf(r.id).push({ dword: { at: p.label, field: { cond: k } }, scale: r.scale, add: r.add });
       const q = this.condPlayers.get(c);
-      if (q) this.placesOf(q.id).push({ dword: { at: p.label, field: { cond: k, part: "player" } }, scale: q.scale, add: q.add, base: q.base });
+      if (q) this.placesOf(q.id).push({ dword: { at: p.label, field: { cond: k, part: "player" } }, scale: q.scale, add: q.add, base: q.base, ...(q.most !== undefined ? { most: q.most } : {}) });
     });
     // A store's destination and number are places of its index and value: its trigger keeps its label (it has a
     // condition), its actions follow the puts-back that land there. A jump's next pointer is a place of its index.
     const pinned = new Set<string>();
     for (const [label, r] of this.jumpReads) {
-      this.placesOf(r.id).push({ dword: { at: label, field: "next" }, scale: r.scale, add: r.add, base: r.base });
+      this.placesOf(r.id).push({ dword: { at: label, field: "next" }, scale: r.scale, add: r.add, base: r.base, ...(r.most !== undefined ? { most: r.most } : {}) });
       pinned.add(r.id);
     }
     for (const p of this.protos) {
@@ -4139,7 +4143,7 @@ class Emitter {
         const ap = this.actPlaces.get(it.act);
         if (ap) {
           for (const [part, r] of Object.entries(ap) as [ActPart, Read][]) {
-            this.placesOf(r.id).push({ dword: { at: p.label, field: { act: k, part } }, scale: r.scale, add: r.add, ...(r.base ? { base: r.base } : {}) });
+            this.placesOf(r.id).push({ dword: { at: p.label, field: { act: k, part } }, scale: r.scale, add: r.add, ...(r.base ? { base: r.base } : {}), ...(r.most !== undefined ? { most: r.most } : {}) });
             pinned.add(r.id);
           }
         }
@@ -4231,6 +4235,18 @@ class Emitter {
     const to = (l: string): string => {
       const r = resolve(l);
       return entry.get(r) ?? r;
+    };
+    // What a place needs of its variable, when only the lowest bits matter: a cell's index above the array's last is never
+    // gone through, whatever its places say. (Not where a write adds to the places as they are — `i++` — which has to
+    // find the whole number in each; and a number written into a place of another variable needs what that place does.)
+    const added = new Set<string>();
+    for (const [target, ws] of this.writes) if (ws.some((w) => w.value.terms.some((t) => t.id === target))) added.add(target);
+    for (const p of this.protos) for (const it of p.items) if ("bump" in it) added.add(it.bump.target);
+    const most = (id: string, p: Place): { most?: number } => {
+      if (added.has(id) && !copied.has(id)) return {};
+      const w = p.act && writeOf.get(p.act);
+      if (!w) return p.most !== undefined ? { most: p.most } : {};
+      return w.value.terms.length === 1 && w.value.terms[0].k === 1 && !w.value.c ? most(w.target, p.act!.into) : {};
     };
     const cellOf = new Map<Place, string>();
     for (const [id, ps] of this.places) cellOf.set(ps[0], id);
@@ -4393,8 +4409,8 @@ class Emitter {
     for (const { t, k, w } of later) t.acts[k].dword = dwordOf(w.into);
     // A routed variable's refreshes: the numbers and the conditions' places about to be read.
     for (const { t, places } of refreshes) for (const pl of places) {
-      if ("into" in pl) t.copy!.into.push({ dword: at.get(pl)!, add: num(pl.reads!.add, pl.reads!.base), ...(pl.reads!.scale !== 1 ? { scale: pl.reads!.scale } : {}) });
-      else t.copy!.into.push({ dword: dwordOf(pl), add: num(pl.add, pl.base), ...(pl.scale !== 1 ? { scale: pl.scale } : {}) });
+      if ("into" in pl) t.copy!.into.push({ dword: at.get(pl)!, add: num(pl.reads!.add, pl.reads!.base), ...(pl.reads!.scale !== 1 ? { scale: pl.reads!.scale, ...most(t.copy!.from, { act: pl, scale: 1, add: 0 }) } : {}) });
+      else t.copy!.into.push({ dword: dwordOf(pl), add: num(pl.add, pl.base), ...(pl.scale !== 1 ? { scale: pl.scale, ...most(t.copy!.from, pl) } : {}) });
     }
     // A scratch cell into every place of what reads it (a variable of the emitter's own: its home too); into a routed
     // variable's cell alone, which its places are refreshed from where they are read.
@@ -4451,11 +4467,11 @@ class Emitter {
         delete t.copy;
         continue;
       }
-      for (const p of routed.has(target) ? ps.slice(0, 1) : ps) t.copy!.into.push({ dword: dwordOf(p), add: num(p.add, p.base), ...(p.scale !== 1 ? { scale: p.scale } : {}) });
+      for (const p of routed.has(target) ? ps.slice(0, 1) : ps) t.copy!.into.push({ dword: dwordOf(p), add: num(p.add, p.base), ...(p.scale !== 1 ? { scale: p.scale, ...most(target, p) } : {}) });
     }
     // A copied variable's copies: every place but its cell.
     for (const { t, id } of copies) for (const p of this.placesOf(id).slice(1)) {
-      t.copy!.into.push({ dword: dwordOf(p), add: num(p.add, p.base), ...(p.scale !== 1 ? { scale: p.scale } : {}) });
+      t.copy!.into.push({ dword: dwordOf(p), add: num(p.add, p.base), ...(p.scale !== 1 ? { scale: p.scale, ...most(id, p) } : {}) });
     }
     // Every way out of the graph passes one trigger at its end, where the branches that went there are put back.
     const exit = `${this.key}.end`;
@@ -4776,6 +4792,19 @@ function planTasks(root: Stmt, key: string, known: Map<string, VarDecl>, arrays:
     const call = (st as StartStmt).call, declared = new Set(declsIn(call).map((d) => d.id));
     return [st, [...acrossWaits(call.body)].filter((id) => (id.startsWith("@text.") ? declared.has(id) : /^@t.+\.\d+$/.test(id)))];
   }));
+  // What is worked out in one step of a task's body and named nowhere else — the rewriters' and the front end's
+  // temporaries: a slot's own too. One for every slot does as well, but each write of it would fill the places that read it
+  // in every slot's body: sixteen times sixteen.
+  const only = new Map<string, Stmt | null>(), bodies = new Map([...many].map((st) => [(st as StartStmt).call.body, st]));
+  const mention = (x: unknown, task: Stmt | null): void => {
+    if (typeof x === "string") only.set(x, only.has(x) && only.get(x) !== task ? null : task);
+    else if (x && typeof x === "object") for (const v of Object.values(x)) mention(v, bodies.get(v as Stmt[]) ?? task);
+  };
+  mention([root, [...functions.values()], [...arrays.values()]], null);
+  const temps = new Map([...many].map((st) => {
+    const plain = new Set(declsIn((st as StartStmt).call.body).filter((d) => (d.kind === "number" || d.kind === "boolean") && !d.shared && !d.global).map((d) => d.id));
+    return [st, [...only].filter(([id, of]) => of === st && (plain.has(id) || (!id.startsWith("@text.") && /^@t.+\.\d+$/.test(id)))).map(([id]) => id)];
+  }));
   // The functions a task calls that name its variables (one written inside it, `const hit = () => { left--; }`, called
   // twice), themselves or through another: a slot's own too, with all they declare.
   const reaching = new Map([...many].map((st) => {
@@ -4804,7 +4833,7 @@ function planTasks(root: Stmt, key: string, known: Map<string, VarDecl>, arrays:
       own.set(o.decl.id, `${o.decl.id}~${k}`);
       if (o.kind === "textBlock") own.set(o.block, `${o.block}~${k}`);
     }
-    for (const id of kept.get(s) ?? []) own.set(id, `${id}~${k}`);
+    for (const id of [...kept.get(s) ?? [], ...temps.get(s) ?? []]) own.set(id, `${id}~${k}`);
     const copied = reaching.get(s) ?? [], others = new Set([...functions.values()].filter((f) => !copied.includes(f)).flatMap((f) => f.params.map((p) => p.id)));
     for (const f of copied) for (const id of [f.id, ...f.params.map((p) => p.id), ...(f.result ? [f.result.decl.id] : []), ...declsIn(f.body).map((d) => d.id)]) if (!others.has(id)) own.set(id, `${id}~${k}`);
     return own;
