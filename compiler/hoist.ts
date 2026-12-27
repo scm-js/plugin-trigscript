@@ -334,6 +334,7 @@ export function usesGame(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, se
       const lib = libraryName(ts, checker, n);
       if (lib && (answeredByGame(ts, checker, n, lib) || READ_CALLS.has(lib) || READ_ARITY.has(lib) || GAME_CELL_ROOTS.has(lib))) { found = true; return; }
       const decl = declarationOf(ts, checker, n);
+      if (isTopShared(ts, checker, decl)) { found = true; return; }
       const other = decl && decl !== fn && (isScriptFunction(ts, decl) ? decl : scriptArrow(ts, decl) ?? (classMember(ts, decl) ? decl : undefined));
       if (other && usesGame(ts, checker, other, seen)) { found = true; return; }
       return;
@@ -416,6 +417,19 @@ function unitType(checker: TS.TypeChecker, t: TS.Type): boolean {
 export function givesUnit(ts: typeof TS, checker: TS.TypeChecker, call: TS.CallExpression): boolean {
   return madeUnit(checker, checker.getTypeAtLocation(call)) && unitPlace(ts, checker, call);
 }
+
+/**
+ * Whether a declaration is a variable every program of the script shares: `let total = shared(0)` at the top of a file.
+ * It holds its value while the map is played, so a program's reading and writing it are the game's, wherever the file is.
+ */
+export function isTopShared(ts: typeof TS, checker: TS.TypeChecker, decl: TS.Node | undefined): decl is TS.VariableDeclaration & { name: TS.Identifier; initializer: TS.CallExpression } {
+  if (!decl || !ts.isVariableDeclaration(decl) || !ts.isIdentifier(decl.name) || !decl.initializer) return false;
+  if (!ts.isVariableStatement(decl.parent.parent) || !ts.isSourceFile(decl.parent.parent.parent)) return false;
+  return ts.isCallExpression(decl.initializer) && libraryCallName(ts, checker, decl.initializer) === "shared";
+}
+
+/** Whether a node has a name of its own (`{ score: 1 }`, a parameter, a method): what stands there is no use of a variable. */
+const isNamed = (n: TS.Node): n is TS.Node & { name: TS.Node } => "name" in n && !!n.name;
 
 /** The function a node stands in; the file, in none. */
 function functionAround(ts: typeof TS, node: TS.Node): TS.Node {
@@ -1020,7 +1034,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     return found;
   };
   const memo = new Map<TS.Node, boolean>();
-  const isGameDecl = (decl: TS.Declaration) => plan.game.has(owningDeclaration(ts, decl));
+  const isGameDecl = (decl: TS.Declaration) => plan.game.has(owningDeclaration(ts, decl)) || isTopShared(ts, checker, decl);
   /**
    * Whether a text carries name() or color() — written in (`${name(P2)}`), or a constant made with one: when the script
    * is built it holds a mark in their place (`runtime.ts#textMark`), not the name or the colour code the game fills in.
@@ -1103,7 +1117,8 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       if (lib && answeredByGame(ts, checker, n, lib)) { ok = false; return; }
       if (lib && FORBIDDEN_INSIDE.has(lib) && ts.isCallExpression(p.parent) && p.parent.expression === p && property) { ok = false; return; }
       if (lib && FORBIDDEN_INSIDE.has(lib) && ts.isCallExpression(p) && p.expression === n) { ok = false; return; }
-      if (property) return;
+      // (`state.total` through a namespace import too.)
+      if (property) { if (isTopShared(ts, checker, declarationOf(ts, checker, n))) ok = false; return; }
       const decl = declarationOf(ts, checker, n);
       if (decl && isGameDecl(decl)) { ok = false; return; }
       // A class of the script's own: inside a program, `new C()` is an instance of the program's, whatever its arguments.
@@ -1678,6 +1693,18 @@ export function transformer(ts: typeof TS, checker: TS.TypeChecker, ctx: Transfo
         ], true);
         return [visited, f.createExpressionStatement(f.createCallExpression(f.createIdentifier("__fn"), undefined, [f.createIdentifier(node.name!.text), descriptor]))];
       }
+      // `let total = shared(0)` at the top of a file: what it starts as, handed to the run with where it stands.
+      if (isTopShared(ts, checker, node)) {
+        const call = node.initializer;
+        return f.updateVariableDeclaration(node, node.name, undefined, undefined, f.updateCallExpression(call, call.expression, undefined, [...pad(call.arguments.slice(0, 1).map((a) => ts.visitNode(a, visit) as TS.Expression), 1), at(node), f.createNumericLiteral(node.getStart(sf)), f.createStringLiteral(node.name.text)]));
+      }
+      // Used where the script is built, a test's body included: it has no value there, and `score.value` says so (`rt.shared`).
+      if (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) return node;
+      if (ts.isShorthandPropertyAssignment(node) && isTopShared(ts, checker, declarationOf(ts, checker, node.name))) return f.createPropertyAssignment(node.name, f.createPropertyAccessExpression(node.name, "value"));
+      if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.name) && isTopShared(ts, checker, declarationOf(ts, checker, node.name))) return f.createPropertyAccessExpression(node, "value");
+      if (ts.isIdentifier(node) && !ts.isImportSpecifier(node.parent) && !ts.isExportSpecifier(node.parent) && !ts.isImportClause(node.parent)
+        && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) && !(isNamed(node.parent) && node.parent.name === node)
+        && isTopShared(ts, checker, declarationOf(ts, checker, node))) return f.createPropertyAccessExpression(node, "value");
       if (ts.isVariableStatement(node) && atTop(ts, node)) {
         const arrows = node.declarationList.declarations.map((d) => [d, scriptArrow(ts, d)] as const).filter(([, a]) => a && ctx.planForFunction?.(a));
         if (arrows.length) {

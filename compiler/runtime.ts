@@ -222,6 +222,8 @@ export class Collector {
   readonly classes = new Map<string, { hoisted: () => HoistedThunks }>();
   /** The functions at the top of the script's files, by where they are: what their bodies compute when the script is built. */
   readonly functions = new Map<string, { hoisted: () => HoistedThunks }>();
+  /** What each shared() variable at the top of a file starts as, by where its declaration stands. */
+  readonly shared = new Map<string, unknown>();
   readonly strings: ScriptString[] = [];
   /** The clips the script plays, as the files the map's archive gets, by their names there (`sound.ts`). */
   readonly sounds = new Map<string, ClipFile>();
@@ -479,7 +481,13 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
   rt.sync = () => { throw new ScriptError("sync() sends a player's value to every computer inside a program: const x = await sync(P1, local.camera.x), inside program(async () => { … })."); };
   rt.rose = () => { throw new ScriptError("rose() is true on the cycle its condition becomes true: use it inside program(), in an if."); };
   rt.once = () => { throw new ScriptError("once() is true the first time its condition holds: use it inside program(), in an if."); };
-  rt.shared = () => { throw new ScriptError("shared() marks a variable every player of a per-player program shares: let total = shared(0), inside program()."); };
+  // (`at`, `pos` and `name`: added to a declaration at the top of a file by hoist.ts#transformer, which has every use of it read `value`.)
+  rt.shared = (start: unknown, at?: [number, number], pos?: number, name = "") => {
+    if (!at || pos === undefined) throw new ScriptError("shared() goes on a declaration, at the top of a file or in a program: let total = shared(0).");
+    collector.shared.set(`${at[0]}:${pos}`, Array.isArray(start) ? [...start] : start);
+    const none = (): never => { throw new ScriptError(`${name} is shared(): it has its value while the map is played, and none when the script is built. Use it in a program; a test reads it with sim.program("…").${name}.`); };
+    return Object.freeze({ get value(): never { return none(); }, set value(_v: unknown) { none(); } });
+  };
   /** A number that may be below zero, as a program's can. */
   const signed = (v: unknown, what: string) => {
     if (typeof v !== "number" || !Number.isFinite(v)) throw new ScriptError(`${what}: expected a number, got ${describe(v)}.`);

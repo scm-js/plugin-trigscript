@@ -276,7 +276,7 @@ ${kw}interface ProgramOptions {
    * the game, P1 or not. AllPlayers, a force (players.Force1) or a list of players: the program
    * runs once for each of them at the same time, CurrentPlayer is that player, and every variable
    * is per player — each player has
-   * their own copy (a variable declared with shared() is one cell they all share).
+   * their own copy (a variable declared with shared() is one they all share).
    */
   owner?: Player | readonly Player[];
   /** What the program is called: in the Explorer's list, and by a test — sim.program("waves"). */
@@ -392,7 +392,17 @@ ${kw}function start(task: Promise<unknown> | (() => Promise<unknown>), options?:
 ${kw}function rose(condition: Condition | boolean): boolean;
 /** True the first time its condition holds, never again. Inside program(), in an if. */
 ${kw}function once(condition: Condition | boolean): boolean;
-/** In a program that runs for several players, a variable they all share instead of one per player: \`let total = shared(0)\`. */
+/**
+ * A variable that is shared, holding a number, true or false, or a list of them. At the top of a file it is every program's:
+ * \`let score = shared(0)\`, and any program reads and writes it. In a program that runs for several players it is
+ * one for all of them instead of one each.
+ *
+ * It starts once, as the game starts, at a value known when the script is built; a loop around the declaration does not
+ * put it back. Programs run in the order they are written, each one's players in slot order: a write is seen at once by
+ * what runs later in the frame, and by what ran before it on the next frame. A shared list has a fixed number of places:
+ * \`shared([0, 0, 0])\`, not one to push() to. For a number with a fraction say so: \`let speed: fixed = shared(1.5)\`.
+ * In a test: \`sim.program("waves").score\`, of any program that uses it.
+ */
 ${kw}function shared(initial: number): number;
 ${kw}function shared(initial: boolean): boolean;
 ${kw}function shared(initial: number[]): number[];

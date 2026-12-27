@@ -91,9 +91,11 @@ export type Stmt =
 
 export interface Param { name: string; kind: "number" | "boolean" }
 export interface Func { name: string; params: Param[]; locals: string[]; returns: "number" | "boolean" | "void"; body: Stmt[]; recursive: boolean }
-export interface Decl { name: string; kind: "number" | "boolean" | "text" | "fixed" | "growing" | "record" | "read"; init: number | boolean | string | number[] }
-export interface ProgramTree { decls: Decl[]; functions: Func[]; body: Stmt[] }
-export interface Generated { seed: number; programs: ProgramTree[]; frames: number }
+export interface Decl { name: string; kind: "number" | "boolean" | "text" | "fixed" | "growing" | "record" | "read"; init: number | boolean | string | number[]; /** `shared(…)`: one for both of the program's runs, or for every program at the top of the file. */ shared?: boolean }
+/** `both`: owned by Players 1 and 2, a run each. */
+export interface ProgramTree { decls: Decl[]; functions: Func[]; body: Stmt[]; both?: boolean }
+/** `shared`: what the programs share, at the top of the file. */
+export interface Generated { seed: number; programs: ProgramTree[]; frames: number; shared?: Decl[] }
 
 const UNITS = ["TerranMarine", "ZergZergling", "ProtossZealot"];
 const WORDS = ["ab", "Marine", "x", "zzz", "Mf", "k9"];
@@ -116,7 +118,7 @@ interface Scope {
 }
 
 /** One program of the seed: `label` tells its lines apart from the other programs' of a batch. */
-export function randomProgram(r: Rng, label: string): ProgramTree {
+export function randomProgram(r: Rng, label: string, common?: Decl[]): ProgramTree {
   let names = 0;
   const fresh = (p: string) => `${p}${names++}`;
   const decls: Decl[] = [];
@@ -133,6 +135,12 @@ export function randomProgram(r: Rng, label: string): ProgramTree {
   for (let i = 0, n = r.int(3); i < n; i++) { const d = fresh("xs"); const len = r.pick([2, 4, 8]); decls.push({ name: d, kind: "fixed", init: Array.from({ length: len }, () => r.pick(EDGES)) }); scope.fixed.push({ name: d, mask: len - 1 }); }
   for (let i = 0, n = r.int(3); i < n; i++) { const d = fresh("ys"); decls.push({ name: d, kind: "growing", init: r.chance(0.5) ? [] : [r.pick(EDGES), r.pick(EDGES)] }); scope.growing.push(d); }
   for (let i = 0, n = r.int(2); i < n; i++) { const d = fresh("p"); decls.push({ name: d, kind: "record", init: [r.pick(EDGES), r.pick(EDGES)] }); scope.records.push(d); }
+
+  // What the programs share, and some of the program's own shared by its two runs.
+  if (common) {
+    for (const d of decls) if ((d.kind === "number" || d.kind === "boolean" || d.kind === "fixed") && r.chance(0.4)) d.shared = true;
+    for (const d of common) if (r.chance(0.8)) { if (d.kind === "fixed") scope.fixed.push({ name: d.name, mask: (d.init as number[]).length - 1 }); else (d.kind === "number" ? scope.nums : scope.bools).push(d.name); }
+  }
 
   const num = (s: Scope, depth: number): NExpr => {
     const leaf = depth <= 0 || r.chance(0.3);
@@ -339,12 +347,20 @@ export function randomProgram(r: Rng, label: string): ProgramTree {
     body.push(printed(scope));
     if (f < frames - 1) body.push({ k: "sleep", n: 1 + r.int(2) });
   }
-  return { decls, functions, body };
+  return { decls, functions, body, ...(common ? { both: r.chance(0.5) } : {}) };
 }
 
-/** `programs` programs of one seed, in one script (one compile, one map, their lines told apart by `p<index>`). */
-export function randomScript(seed: number, programs = 3, frames = 12): Generated {
+/** `programs` programs of one seed, in one script (one compile, one map, their lines told apart by `p<index>`). `shared`: with variables they share, and some of them run for two players. */
+export function randomScript(seed: number, programs = 3, frames = 12, shared = false): Generated {
   const r = rng(seed * 7919 + 17);
+  if (shared) {
+    const common: Decl[] = [
+      ...Array.from({ length: 1 + r.int(3) }, (_, i): Decl => ({ name: `sn${i}`, kind: "number", init: r.pick(EDGES), shared: true })),
+      ...Array.from({ length: r.int(3) }, (_, i): Decl => ({ name: `sb${i}`, kind: "boolean", init: r.chance(0.5), shared: true })),
+      ...Array.from({ length: r.int(3) }, (_, i): Decl => ({ name: `sx${i}`, kind: "fixed", init: Array.from({ length: r.pick([2, 4, 8]) }, () => r.pick(EDGES)), shared: true })),
+    ];
+    return { seed, shared: common, programs: Array.from({ length: programs }, (_, i) => randomProgram(r, `s${seed}p${i}`, common)), frames };
+  }
   return { seed, programs: Array.from({ length: programs }, (_, i) => randomProgram(r, `s${seed}p${i}`)), frames };
 }
 
@@ -454,6 +470,7 @@ function rs(s: Stmt, m: Mode, ind: string): string {
 }
 
 function renderDecl(d: Decl, m: Mode): string {
+  if (d.shared) { const v = Array.isArray(d.init) ? `[${d.init.join(", ")}]` : String(d.init); return `let ${d.name} = ${m === "ts" ? `shared(${v})` : v};\n`; }
   switch (d.kind) {
     case "number": return `let ${d.name} = ${d.init as number < 0 ? `(${d.init})` : d.init};\n`;
     case "read": return m === "ts" ? `const ${d.name} = i32(deaths(P1, units.ProtossArchon));\n` : `const ${d.name} = 0;\n`;
@@ -472,11 +489,13 @@ function renderFunc(f: Func, m: Mode): string {
 }
 export function renderProgram(p: ProgramTree, m: Mode): string {
   const head = m === "ts" ? "program(() => {\n" : "function* () {\n";
-  return `${head}${p.decls.map((d) => "  " + renderDecl(d, m)).join("")}${p.functions.map((f) => renderFunc(f, m)).join("")}${p.body.map((s) => rs(s, m, "  ")).join("")}${m === "ts" ? "});\n" : "}"}`;
+  // (As JavaScript a shared one is outside what each run of the program is.)
+  if (m === "js" && p.decls.some((d) => d.shared)) return `(() => {\n${p.decls.filter((d) => d.shared).map((d) => renderDecl(d, m)).join("")}return ${renderProgram({ ...p, decls: p.decls.filter((d) => !d.shared) }, m)};\n})()`;
+  return `${head}${p.decls.map((d) => "  " + renderDecl(d, m)).join("")}${p.functions.map((f) => renderFunc(f, m)).join("")}${p.body.map((s) => rs(s, m, "  ")).join("")}${m === "ts" ? (p.both ? "}, { owner: [P1, P2] });\n" : "});\n") : "}"}`;
 }
 /** The script as TrigScript: `programs` programs, each with a program of its own. */
 export function renderScript(g: Generated): string {
-  return g.programs.map((p) => renderProgram(p, "ts")).join("\n");
+  return (g.shared ?? []).map((d) => renderDecl(d, "ts")).join("") + g.programs.map((p) => renderProgram(p, "ts")).join("\n");
 }
 
 // ── run as JavaScript ──
@@ -501,8 +520,8 @@ export function runJs(g: Generated): string[] {
   let cycle = 0;
   const print = (t: string) => out.push(`${cycle}:${t}`);
   // (One function holds every program, so the deaths table and the switches are the game's: one for all of them.)
-  const all = new Function("__print", `${PRELUDE}\nreturn [${g.programs.map((p) => renderProgram(p, "js")).join(",\n")}];`)(print) as (() => Generator<number>)[];
-  const runs = all.map((mk) => ({ gen: mk(), wake: 0, done: false }));
+  const all = new Function("__print", `${PRELUDE}\n${(g.shared ?? []).map((d) => renderDecl(d, "js")).join("")}return [${g.programs.map((p) => renderProgram(p, "js")).join(",\n")}];`)(print) as (() => Generator<number>)[];
+  const runs = all.flatMap((mk, i) => Array.from({ length: g.programs[i].both ? 2 : 1 }, () => ({ gen: mk(), wake: 0, done: false })));
   for (cycle = 0; cycle < g.frames; cycle++) {
     for (const run of runs) {
       if (run.done || run.wake > cycle) continue;

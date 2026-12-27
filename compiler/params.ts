@@ -96,6 +96,9 @@ export function settleCopies(program: Program, functions: FuncDecl[], copies: Re
     w.add(strand);
   };
   for (const a of program.arrays) if (a.shared) shared.add(a.id);
+  for (const { decl } of program.sharedVars ?? []) shared.add(decl.id);
+  /** Those another program may write while this one waits. */
+  const across = new Set([...program.arrays.filter((a) => a.across).map((a) => a.id), ...(program.sharedVars ?? []).filter((s) => s.decl.across).map((s) => s.decl.id)]);
   const walk = (x: unknown, strand: Strand, inside?: string): void => {
     if (Array.isArray(x)) {
       x.forEach((s, i) => {
@@ -134,7 +137,7 @@ export function settleCopies(program: Program, functions: FuncDecl[], copies: Re
     let root = mine;
     while (!root.task && root.parent) waiting.add((root = root.parent));
     const slots = root.task && ![...waiting].some((s) => s.own.has(id));
-    return (program.perPlayer && shared.has(id) && assigned.has(id)) || [...(writers.get(id) ?? [])].some((s) => slots || !waiting.has(s));
+    return across.has(id) || (program.perPlayer && shared.has(id) && assigned.has(id)) || [...(writers.get(id) ?? [])].some((s) => slots || !waiting.has(s));
   };
   /** Whether a task started in `x` reads it: on a later frame, whatever has been written by then. */
   const startReads = (x: unknown, id: string, within = false): boolean => {

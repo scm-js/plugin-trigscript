@@ -21,6 +21,7 @@
  */
 import { FIELD_AMONG, NOT_A_PLAYER, STACK_DEPTH, acrossWaits, borrowed, eachCall, type ActionVariable, type ArrayDecl, type BoolExpr, type Call, type FuncDecl, type NumExpr, type ProgramErrors, type ReadSource, type Stmt, type TableCell, type TextPart, type VarDecl, type At } from "../ir";
 import type { Range } from "../ranges";
+import { startCell } from "../numbers";
 import { PlayerGroup, type ActionRecord, type ConditionRecord } from "../../vendor/triggers";
 import { actionDef } from "../../vendor/triggerDefs";
 import { OVERFLOW_FN, errorLine } from "./errors";
@@ -3802,7 +3803,7 @@ class Emitter {
   /** A map of our own's regions of cell triggers for its arrays, by id: one for each array a statement reaches. */
   regions = new Map<string, Region>();
   region(a: ArrayDecl): void {
-    if (!this.regions.has(a.id)) this.regions.set(a.id, { id: a.id, cells: Math.max(1, a.length), ...(a.values ? { values: a.values.map(u) } : {}) });
+    if (!this.regions.has(a.id)) this.regions.set(a.id, { id: a.id, cells: Math.max(1, a.length), ...(a.values ? { values: a.values.map(u) } : a.start ? { values: a.start.map((v) => u(startCell(a, v))) } : {}) });
   }
 
   /** A sum as one variable: itself when it is one, else a variable of the emitter's own it is written into. */

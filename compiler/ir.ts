@@ -83,6 +83,8 @@ export interface VarDecl {
   scoped?: boolean;
   /** `shared(…)`: one cell for every player of a per-player program. */
   shared: boolean;
+  /** `let total = shared(0)` at the top of a file: one cell for every program that names it, whose writes this one does not see. */
+  across?: boolean;
   /** A `u8` / `u16` annotation; unset for the full 32 bits. */
   bits?: 8 | 16;
   /** A `u32`: the 32 bits read as 0 … 4 294 967 295. Unset, a number is signed (a `u8` / `u16` never goes below zero either way). */
@@ -111,6 +113,10 @@ export interface ArrayDecl {
   kind: "number" | "boolean";
   length: number;
   shared: boolean;
+  /** A shared one declared at the top of a file: the same cells for every program that names it. */
+  across?: boolean;
+  /** A shared one's cells as the game starts, in the script's numbers (0 or 1 a boolean): there before anything runs, never put back. */
+  start?: number[];
   bits?: 8 | 16;
   unsigned?: boolean;
   /** Its cells are `fixed` numbers (16.16), as a variable's are; `values` are then the raw cells. */
@@ -765,6 +771,8 @@ export type Stmt =
    */
   | { kind: "watch"; fields: { dword: number; mask?: number; compare: "atLeast" | "exactly" }[]; handler: Stmt[]; gate?: boolean; at: At; label: string };
 
+export interface SharedVar { decl: VarDecl; start: number | boolean }
+
 export interface Program {
   name?: string;
   owner: number;
@@ -777,6 +785,12 @@ export interface Program {
   always?: boolean;
   /** Every array of the program, those of inlined functions included: what a backend allocates before anything runs. */
   arrays: ArrayDecl[];
+  /**
+   * The shared variables of the program (`shared(…)`), those at the top of a file it names among them, and what each holds
+   * as the game starts, in the script's numbers. No statement declares one: it is there before the first program runs, and
+   * a loop around its declaration does not put it back. (The variables of an error in flight are declared, and not here.)
+   */
+  sharedVars?: SharedVar[];
   /** The functions that are called rather than inlined; absent when there is none. */
   functions?: FuncDecl[];
   /** Present when the program throws or catches anything (B4): where an error in flight is kept. */
@@ -817,8 +831,8 @@ export function bodiesOf(program: Pick<Program, "body" | "functions">): Stmt[][]
 }
 
 /** Every declaration of a program: its body's, and each called function's parameters, result and body. */
-export function programDeclarations(program: Pick<Program, "body" | "functions">): VarDecl[] {
-  return [...declarations(program.body), ...functionDeclarations(program)];
+export function programDeclarations(program: Pick<Program, "body" | "functions" | "sharedVars">): VarDecl[] {
+  return [...(program.sharedVars ?? []).map((s) => s.decl), ...declarations(program.body), ...functionDeclarations(program)];
 }
 
 function functionDeclarations(program: Pick<Program, "functions">): VarDecl[] {

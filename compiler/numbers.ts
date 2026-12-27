@@ -65,6 +65,12 @@ export function fixedRaw(value: number): number {
   return Math.round(value * FIXED_ONE) | 0;
 }
 
+/** What a shared variable or a cell of a shared list starts as (`Program.sharedVars`, `ArrayDecl.start`), as the 32 bits its cell holds. */
+export function startCell(decl: Pick<VarDecl, "fixed" | "bits">, start: number | boolean): number {
+  if (decl.bits) return Math.min(Math.max(Number(start), 0), 2 ** decl.bits - 1);
+  return decl.fixed ? fixedRaw(Number(start)) : Number(start) | 0;
+}
+
 /** The cells of the sine table: sin(2π i / 4 096) as fixed numbers. */
 export function sinTable(): number[] {
   return Array.from({ length: SIN_STEPS }, (_, i) => fixedRaw(Math.sin((2 * Math.PI * i) / SIN_STEPS)));
@@ -102,6 +108,8 @@ export function typeNumbers(program: Program): ProgramDiagnostic[] {
   const functions = new Map((program.functions ?? []).map((f) => [f.id, f]));
   /** An array is typed as a variable is, and found never below zero the same way: by everything ever stored into a cell of it. */
   const arrays = new Map(program.arrays.map((a) => [a.id, a]));
+  /** Those another program writes too: any number may be in one. */
+  const across = new Set([...decls.values(), ...arrays.values()].filter((d) => d.across).map((d) => d.id));
   for (const a of program.arrays) if (a.values && !a.unsigned && a.values.every((v) => v >= 0)) never.add(a.id);
   const mixed = (at: At, what: string) => errors.push({ at, message: `${what} mixes a number, which is signed, with a u32. Say which is meant: u32(x) reads a number's 32 bits from 0 up, i32(x) a u32's as a signed number.` });
   const mixedFixed = (at: At, what: string) => errors.push({ at, message: `${what} mixes a fixed number, one with a fraction, with a u32. Say which is meant: i32(x) reads the u32 as a signed whole number, which mixes with a fixed one.` });
@@ -393,6 +401,8 @@ export function typeNumbers(program: Program): ProgramDiagnostic[] {
     const [out, t] = num(value);
     if (decl && t === "fixed" && !decl.fixed) {
       if (decl.unsigned) errors.push({ at, message: `${decl.name} is a u32, which holds whole numbers, and this is a fixed number, one with a fraction. Round it (Math.floor(x), Math.round(x)), or declare ${decl.name} without the u32.` });
+      // (The other programs that name it are read by themselves: what it holds has to be said where it is declared.)
+      else if (across.has(decl.id)) errors.push({ at, message: `${decl.name} is shared by the programs and starts as a whole number, and this is a fixed number, one with a fraction. Declare it so — let ${decl.name}: fixed = shared(…) — or round this (Math.floor(x), Math.round(x)).` });
       else if (!settled) { decl.fixed = true; grew = true; madeFixed.set(decl.id, at); }
     }
     if (decl?.fixed) {
@@ -523,7 +533,10 @@ export function typeNumbers(program: Program): ProgramDiagnostic[] {
     everything();
     if (!grew) break;
   }
-  for (const [id] of stores) never.add(id);
+  // (What a shared one starts as is a store like any other.)
+  for (const { decl, start } of program.sharedVars ?? []) if (typeof start === "number" && !decl.unsigned) stores.push([decl.id, { kind: "const", value: start }]);
+  for (const a of program.arrays) if (a.start && a.kind === "number" && !a.unsigned) stores.push([a.id, { kind: "const", value: Math.min(...a.start) }]);
+  for (const [id] of stores) if (!across.has(id)) never.add(id);
   for (let changed = true; changed;) {
     changed = false;
     for (const [id, value] of stores) if (never.has(id) && !(counted.has(value) && !spoiled.has(id)) && !nonNegative(value)) { never.delete(id); changed = true; }

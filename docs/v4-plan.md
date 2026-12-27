@@ -4573,7 +4573,8 @@ first trigger is kept when it goes elsewhere than the one after it; `tests/emitt
 
 *Open:* `let total = shared(0)` in a per-player program is set to 0 again by each run's declaration, so a count the
 runs add to in the same frame ends at 1, not the number of runs — in both builds and the simulator alike. Whether a
-`shared` declaration should set its value once, at the first run, is a question of the language.
+`shared` declaration should set its value once, at the first run, is a question of the language. (Settled with step 1 of the
+powers round, 2026-12-27: once, as the game starts.)
 
 ### Texts known when built on our own backend (2026-10-20)
 
@@ -7571,7 +7572,7 @@ Their last reviews still found new silent wrong answers, so neither is here.
 ## Step 1 of the powers round (2026-12-27)
 
 The four things map makers were refused most in the four trial maps (`trigscript-step1-handoff`, 2026-12-26), in the
-order agreed. The fourth, state shared between programs, is not started: its rules are the user's to confirm first.
+order agreed.
 
 ### Players and locations out of variables
 
@@ -7633,9 +7634,9 @@ in a list of actions and in `trigger()` it is the action it was.
 
 `let total = shared(0)` in a program that runs for two players gave 11 in the game where the simulator said 22: each run
 adds one, waits, adds ten. A run keeps what it last gave a variable at the places that read it and freshens them at its own
-writes; another run's write never got there. Every version with our own build has it, 4.7.1 too. A shared variable of a
-program with more than one run is now read from its cell where it is used (`routed`, `backend/own.ts`); shared arrays were
-right. Found with the question of part 4. *Tested in* `tests/ownGame.test.ts` and `probes/game-shared.ts`.
+writes; another run's write never got there. Every version with our own build has it, 4.7.1 too. Found with the question of
+part 4, which took it further: a shared variable is a cell of its own (*State shared between programs*). Shared arrays were
+right but for those that grow, whose place and length are variables: those are refused now.
 
 ### Tables looked up by a value of the program
 
@@ -7698,6 +7699,44 @@ What the scripts of the reviews showed is in `tests/script-tables.test.ts`, `tes
   it later makes its unit where the `const` stands.
 - *A player out of a helper's `const`* (`const who = pick(i)`) does not count as known at the call, so the function is one
   that is called: right, and some conditions more a frame.
+
+### State shared between programs (2026-12-27)
+
+`let score = shared(0)` at the top of a file is one variable for every program. The rules, as the user settled them:
+
+- *It starts once, as the game starts,* at a value known when the script is built. Neither a loop around the declaration nor
+  another player's run puts it back; this goes for `shared()` in a program too, which used to be set again by each run.
+- *A plain `let` at the top of a file* stays worked out when the script is built. A program that writes one is told to
+  declare it `shared()`.
+- *Order:* the programs in the order they are written, each one's players in slot order. A write is seen at once by what runs
+  later in the frame, by what ran before it on the next.
+- *What can be shared:* numbers, booleans and lists of them with a fixed number of places. No records, texts or units.
+
+How it is built:
+
+- *One declaration, one variable* (`sharedIn`, `sharedAtTop`, `declareShared` in `structured.ts`): however often a function
+  that holds it is copied in, and under one id in every program for one at the top of a file. The body has no statement for
+  it (`Program.sharedVars`, `ArrayDecl.start`; `docs/ir.md`).
+- *Its kind is its declaration's.* The passes look at a program at a time, so what one stores must not change what another
+  reads: a fraction stored into a whole one is an error that says to write `: fixed`, no range and no "never below zero" is
+  worked out for it, a value only one computer knows is not stored into it at all, and a copy of it a call would do without
+  is kept (`params.ts`).
+- *In a map of our own* it is a region of one cell with its start in the map's data (`backend/shared.ts`), as the last pass
+  before the emitter. In a program that runs once, one of the program's own stays a variable, set as the program starts.
+- *When the script is built* it has no value: the transformer makes every use there `score.value`, which says so. Without
+  that, `if (score)` would have been true of whatever stood for it.
+- *A file is a scope of its own* with or without an import line (`moduleDetection`, and a block around it where it is run,
+  `link.ts`): `score` is also a function of the library's, and `let score` was refused in the one case and stopped the run
+  in the other.
+- *Where it is tested:* `tests/shared.test.ts`; `probes/game-shared.ts` in the lifted game; and random programs that share
+  variables, some of them run for two players, in `tests/random-scripts.test.ts` and `scripts/random-scripts.mts --shared`
+  (400 seeds as JavaScript, in the simulator and from the map's bytes; 120 of them in the lifted game).
+
+**Open:**
+- `for (const [i, v] of list.entries())` and `list = [3, 4]` of a list of the program are refused, for a shared one as for
+  any other.
+- *For the release notes:* `shared(n)` with a value of the program, and `push()` to a shared list, are refused; a shared
+  variable is no longer put back by each player's run or each turn of a loop.
 
 ## Work outside this repository
 

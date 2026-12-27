@@ -77,6 +77,8 @@ export function checkLocal(program: Program): LocalCheck {
   let changed = false;
   let report = false;
   const errors = new Map<string, ProgramDiagnostic>();
+  /** Those the other programs read as well (`shared()` at the top of a file). */
+  const across = new Map([...program.arrays, ...(program.sharedVars ?? []).map((s) => s.decl)].filter((d) => d.across).map((d) => [d.id, d.name]));
   const fail = (at: At, message: string) => { if (report) errors.set(`${at.file}:${at.line}:${at.column}:${message}`, { at, message }); };
   /** A cell found Local: it keeps where its value came from in the end (`n (from local.mouse.x)` keeps `local.mouse.x`). */
   const mark = (id: string | undefined, why: string) => {
@@ -212,6 +214,9 @@ export function checkLocal(program: Program): LocalCheck {
       const note = o ? ctx.note : why ? LEFT_EARLY.loop : undefined;
       return { ...ctx, under: why, ...(note ? { note } : { note: undefined }), breaks: s, breaksLocal: why !== null, continues: s, continuesLocal: why !== null };
     };
+    // (Another program would act on it without a word: each of them is looked at by itself.)
+    if (s.kind === "store" && across.has(s.array)) { sink(`Writing ${across.get(s.array)}, which every program shares,`, s.value, s.index); return; }
+    if ((s.kind === "assign" || s.kind === "assignBool") && across.has(s.target)) { sink(`Writing ${across.get(s.target)}, which every program shares,`, s.value); return; }
     switch (s.kind) {
       case "declare": { const o = by(s.init); if (o) mark(s.decl.id, o); return; }
       case "assign": case "assignBool": case "assignUnit": case "assignText": { const o = by(s.value); if (o) mark(s.target, o); return; }

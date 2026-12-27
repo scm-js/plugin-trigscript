@@ -37,6 +37,7 @@
  * the next frame finds. A key, a click and a typed line last that one frame, as they do in the
  * game; the mouse stays where it was put.
  */
+import { startCell } from "./numbers";
 import { fixedAtan2, fixedDiv, fixedMul, fixedSin, fixedSqrt, fixedText } from "./fixedMath";
 import { ActionType, Comparison, ConditionType, SetModifier, SWITCH_COUNT, SwitchAction, SwitchState, type ActionRecord, type ConditionRecord } from "../vendor/triggers";
 import { emptyAction, ResourceType } from "../vendor/triggers";
@@ -213,15 +214,21 @@ interface Common {
   arrays: Map<string, Held>;
 }
 const newCommon = (): Common => ({ ids: new Set(), vars: new Map(), unitVars: new Map(), textVars: new Map(), arrays: new Map() });
+/** A shared variable's or cell's value as the game starts. */
+const startValue = (decl: VarDecl | ArrayDecl, start: number | boolean): Value => { const v = startCell(decl, start); return decl.kind === "boolean" ? v !== 0 : decl.unsigned ? v >>> 0 : v; };
 
 /** A run's variables of one kind: its own, but for the ids that are `shared`, which are the program's. */
 class Cells<V> extends Map<string, V> {
+  private readonly allIds: ReadonlySet<string>;
+  private readonly all: Map<string, V>;
   private readonly ids: ReadonlySet<string>;
   private readonly common: Map<string, V>;
-  constructor(ids: ReadonlySet<string>, common: Map<string, V>) { super(); this.ids = ids; this.common = common; }
-  override get(id: string): V | undefined { return this.ids.has(id) ? this.common.get(id) : super.get(id); }
-  override has(id: string): boolean { return this.ids.has(id) ? this.common.has(id) : super.has(id); }
-  override set(id: string, value: V): this { if (this.ids.has(id)) this.common.set(id, value); else super.set(id, value); return this; }
+  /** `all`: what every program of the script shares. */
+  constructor(allIds: ReadonlySet<string>, all: Map<string, V>, ids: ReadonlySet<string>, common: Map<string, V>) { super(); this.allIds = allIds; this.all = all; this.ids = ids; this.common = common; }
+  private of(id: string): Map<string, V> | undefined { return this.allIds.has(id) ? this.all : this.ids.has(id) ? this.common : undefined; }
+  override get(id: string): V | undefined { const m = this.of(id); return m ? m.get(id) : super.get(id); }
+  override has(id: string): boolean { const m = this.of(id); return m ? m.has(id) : super.has(id); }
+  override set(id: string, value: V): this { const m = this.of(id); if (m) m.set(id, value); else super.set(id, value); return this; }
 }
 
 class ProgramRun {
@@ -266,12 +273,15 @@ class ProgramRun {
   /** The player this run is: who Current Player is while it runs. */
   readonly player: number;
   private readonly common: Common;
+  private readonly across: Common;
+  /** Those of the variables every program shares that this one names. */
+  private readonly ofAll = new Set<string>();
   /** The variables the closures count (`VarDecl.held`): read by their own declare, 0 before it. */
   private readonly held: ReadonlySet<string>;
   /** The variables of the functions it calls. */
   private readonly ofFunctions: ReadonlySet<string>;
 
-  constructor(sim: ProgramSimulation, index: number, program: Program, player: number, common: Common = newCommon()) {
+  constructor(sim: ProgramSimulation, index: number, program: Program, player: number, common: Common = newCommon(), across: Common = newCommon()) {
     this.held = new Set(programDeclarations(program).filter((d) => d.held).map((d) => d.id));
     this.ofFunctions = innerDeclarations(program);
     this.sim = sim;
@@ -279,15 +289,26 @@ class ProgramRun {
     this.program = program;
     this.player = player;
     this.common = common;
-    this.vars = new Cells(common.ids, common.vars);
-    this.unitVars = new Cells(common.ids, common.unitVars);
-    this.textVars = new Cells(common.ids, common.textVars);
+    this.across = across;
+    this.vars = new Cells(across.ids, across.vars, common.ids, common.vars);
+    this.unitVars = new Cells(across.ids, across.unitVars, common.ids, common.unitVars);
+    this.textVars = new Cells(across.ids, across.textVars, common.ids, common.textVars);
     (this.arrays as unknown as { run: ProgramRun }).run = this;
     for (const decl of program.arrays ?? []) {
       // A shared array is the same cells for every player's run; any other is this run's own.
-      const held = (decl.shared ? common.arrays.get(decl.id) : undefined) ?? { decl, room: 0, cells: decl.values ? [...decl.values] : decl.dynamic ? [] : new Array<Value>(decl.length).fill(decl.kind === "number" ? 0 : false) };
-      if (decl.shared) common.arrays.set(decl.id, held);
+      const cells = decl.across ? across.arrays : common.arrays;
+      const held = (decl.shared ? cells.get(decl.id) : undefined) ?? { decl, room: 0, cells: decl.start ? decl.start.map((v) => startValue(decl, v)) : decl.values ? [...decl.values] : decl.dynamic ? [] : new Array<Value>(decl.length).fill(decl.kind === "number" ? 0 : false) };
+      if (decl.shared) cells.set(decl.id, held);
       this.arrays.set(decl.id, held);
+    }
+    // What the runs share is there before the first of them runs, at what it starts as.
+    for (const { decl, start } of program.sharedVars ?? []) {
+      const of = decl.across ? across : common;
+      of.ids.add(decl.id);
+      if (decl.bits) this.bits.set(decl.id, decl.bits);
+      if (decl.unsigned) this.unsigned.add(decl.id);
+      if (!of.vars.has(decl.id)) of.vars.set(decl.id, startValue(decl, start));
+      if (decl.across) this.ofAll.add(decl.id);
     }
     this.body = this.run();
     const decls = programDeclarations(this.program);
@@ -1409,9 +1430,14 @@ class ProgramRun {
     return found?.alive ? found : null;
   }
 
+  /** Every number and boolean the program names: what every program shares, then what its runs do, then its own. */
+  private everyVar(): (readonly [string, Value])[] {
+    return [...[...this.across.vars].filter(([id]) => this.ofAll.has(id)), ...this.common.vars, ...this.vars];
+  }
+
   /** A user variable's value by its source name (the last declared with that name). */
   value(name: string): Value | undefined {
-    return this.called<Value>([...this.vars, ...this.common.vars], name);
+    return this.called<Value>(this.everyVar(), name);
   }
 
   /** A text variable's characters by its source name (the last declared with that name). */
@@ -1427,7 +1453,7 @@ class ProgramRun {
     // (The program's own, a number or a text, before any of a function it calls.)
     const own = (entries: Iterable<readonly [string, unknown]>) => [...entries].some(([id]) => !this.ofFunctions.has(id) && (id === name || id.startsWith(`${name}#`)));
     const value = this.value(name), text = this.textValue(name);
-    if (text !== undefined && (value === undefined || (own([...this.textVars, ...this.common.textVars]) && !own([...this.vars, ...this.common.vars])))) return text;
+    if (text !== undefined && (value === undefined || (own([...this.textVars, ...this.common.textVars]) && !own(this.everyVar())))) return text;
     if (value !== undefined) return value;
     const list = this.list(name);
     if (list !== undefined) return [...list];
@@ -1435,7 +1461,7 @@ class ProgramRun {
     // A record is a variable a field (`pos.x`), a list of records an array a field (`rows.a`).
     const field = (id: string) => (id.startsWith(`${name}.`) ? id.slice(name.length + 1).split("#")[0] : null);
     const record: Record<string, unknown> = {};
-    for (const [id, v] of [...this.vars, ...this.common.vars]) { const f = field(id); if (f && !f.includes(" (")) record[f] = v; }
+    for (const [id, v] of this.everyVar()) { const f = field(id); if (f && !f.includes(" (")) record[f] = v; }
     for (const [id, v] of [...this.textVars, ...this.common.textVars]) { const f = field(id); if (f) record[f] = v.s; }
     if (Object.keys(record).length) return record;
     const rows: Record<string, unknown>[] = [];
@@ -1559,10 +1585,11 @@ export class ProgramSimulation {
     this.current = { events: new Set(), lines: new Map() };
     // A program runs once a frame for each of its owners who is in the game, each run with its own variables; one that
     // is not per player runs as the first of them, and one given no owner as Player 1, in the game or not. Without the map's player settings there is the one player and one run.
+    const across = newCommon();
     this.runs = programs.flatMap((p, i) => {
       const common = newCommon();
       const slots = this.ownersOf(p);
-      return (p.perPlayer ? slots : slots.slice(0, 1)).map((slot) => new ProgramRun(this, i, p, slot, common));
+      return (p.perPlayer ? slots : slots.slice(0, 1)).map((slot) => new ProgramRun(this, i, p, slot, common, across));
     });
   }
 

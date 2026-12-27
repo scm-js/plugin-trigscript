@@ -174,10 +174,11 @@ program(() => {
 
 program(() => {
   const mine: number[] = [];
-  const all: number[] = shared([]);
+  const all = shared([0, 0, 0, 0, 0, 0, 0, 0]);
+  let used = shared(0);
   sleep(seconds(42));
-  mine.push(1); all.push(1);
+  mine.push(1); all[used] = 1; used++;
   sleep(seconds(2));
   // Every player shows this on a screen of their own; yours is the one you see.
-  displayText(`N: ${name(CurrentPlayer)}: mine ${mine.length}, all ${all.length} (expect mine 1, all 2)`);
+  displayText(`N: ${name(CurrentPlayer)}: mine ${mine.length}, all ${all.filter((x) => x === 1).length} (expect mine 1, all 2)`);
 }, { owner: AllPlayers });

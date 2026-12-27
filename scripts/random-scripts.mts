@@ -5,6 +5,7 @@
  * played in the lifted game, their lines held against the simulator's frame by frame.
  *
  *   npx tsx scripts/random-scripts.mts [--seeds=1..200] [--programs=3] [--frames=12] [--game [--batch=8]]
+ *   … --shared            programs that share variables, some of them run for two players
  *   npx tsx scripts/random-scripts.mts --show=SEED            the script as TrigScript
  *   npx tsx scripts/random-scripts.mts --reduce=SEED          the smallest script that still fails the same way
  *
@@ -22,7 +23,8 @@ const root = resolve(import.meta.dirname, "..");
 const args = process.argv.slice(2);
 const flag = (n: string) => { const f = args.find((a) => a === `--${n}` || a.startsWith(`--${n}=`)); return f === undefined ? undefined : f.includes("=") ? f.slice(f.indexOf("=") + 1) : ""; };
 const programs = Number(flag("programs") ?? 3), frames = Number(flag("frames") ?? 12);
-const make = (seed: number) => randomScript(seed, programs, frames);
+const sharing = flag("shared") !== undefined;
+const make = (seed: number) => randomScript(seed, programs, frames, sharing);
 
 if (flag("show") !== undefined) {
   process.stdout.write(renderScript(make(Number(flag("show")))));
@@ -67,7 +69,7 @@ if (flag("game") === undefined) process.exit(failed.length ? 1 : 0);
 const sim = resolve(process.env.SCM_SIM_DIR ?? join(root, "..", "scm-sim"));
 if (!existsSync(join(sim, "scripts", "exact-eud.ts"))) { console.error(`no scm-sim checkout with scripts/exact-eud.ts at ${sim} (set SCM_SIM_DIR)`); process.exit(2); }
 // (The lifted game is 1.16.1, whose string table names only its first 64 KB: a few programs to a map.)
-const batch = Number(flag("batch") ?? 3);
+const batch = sharing ? 1 : Number(flag("batch") ?? 3); // (Shared variables are the file's: a map a seed.)
 const dir = mkdtempSync(join(tmpdir(), "trigscript-random-"));
 const gameFailed: string[] = [];
 let gameLines = 0;
@@ -135,10 +137,13 @@ try {
     const group = seeds.slice(i, i + batch).filter((s) => !failed.includes(s));
     if (!group.length) continue;
     // One script of the group's programs: each program's lines carry its seed.
-    const g: Generated = { seed: group[0], frames, programs: group.flatMap((s) => make(s).programs) };
+    const g: Generated = { seed: group[0], frames, programs: group.flatMap((s) => make(s).programs), ...(sharing ? { shared: make(group[0]).shared } : {}) };
     const r = compileRandom(g);
     if (r.diagnostics.length) { gameFailed.push(`seeds ${group.join(",")}: ${r.diagnostics[0].message}`); continue; }
-    const want = throughTheRing(simLines(r, frames).lines);
+    // (The screen looked at is Player 1's.)
+    let ran: ReturnType<typeof simLines>["sim"];
+    try { ran = simLines(r, frames, !!g.shared).sim; } catch (err) { console.log(`seeds ${group.join(",")} left out: ${err instanceof Error ? err.message : err}`); continue; }
+    const want = throughTheRing(ran.events.filter((e) => e.text !== undefined && (!g.shared || e.player === 0)).map((e) => `${e.cycle}:${e.text}`));
     const src = join(dir, `random-${group[0]}.ts`);
     writeFileSync(src, renderScript(g));
     const map = join(dir, `random-${group[0]}.scx`);

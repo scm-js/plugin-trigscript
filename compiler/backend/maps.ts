@@ -83,7 +83,8 @@ export function ownMaps(own: Own, laid: OwnMap, ir: readonly Program[], stringsB
   const heapRegion = laid.regions.get(HEAP);
   const programs: GameProgramPlaces[] = own.runs.map((run) => {
     const program = ir[run.program];
-    const cellOf = (id: string): number | null => laid.vars.get(run.rename(id)) ?? null;
+    // (A variable the programs share is a cell of its own: `shared.ts`.)
+    const cellOf = (id: string): number | null => { const id0 = run.rename(id), cell = laid.vars.get(id0) ?? laid.regions.get(id0); return cell === undefined ? null : laid.vars.has(id0) ? cell : cell + CELL_VALUE; };
     const vars: GameVariable[] = [];
     const seenIds = new Set<string>(), ofFunctions = innerDeclarations(program);
     for (const d of programDeclarations(program)) {

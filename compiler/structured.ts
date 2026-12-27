@@ -60,7 +60,7 @@ import type * as TS from "typescript";
 import { ActionFlag, ActionType, ConditionFlag, PlayerGroup } from "../vendor/triggers";
 import type { ActionRecord } from "../vendor/triggers";
 import type { HoistedThunks, ProgramPlan } from "./hoist";
-import { actsInGame, keepsUnit, clockCall, declarationOf, functionActs, givesUnit, madeUnit, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, ON_EVENTS, scriptArrow } from "./hoist";
+import { actsInGame, isTopShared, keepsUnit, clockCall, declarationOf, functionActs, givesUnit, madeUnit, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, ON_EVENTS, scriptArrow } from "./hoist";
 import { CAST_ORDERS, ORDER_NAMES } from "./orders";
 import { TECH_NAMES } from "../vendor/gameNames";
 import { DEAF_KEYS, KEY_NAMES, keyName, parseChatPattern, type ChatPattern, type InputSource } from "./input";
@@ -75,7 +75,7 @@ import { CLOSURE_CAP, countReferences, FN_BASE, makePool, type ClosurePool, type
 import { HANDLE_PARTS, Scope, TEXT_PARTS, THIS, UNIT_PARTS, type Binding, type FnValue, type Place, type RowField, type RowShape, type TypeArgs } from "./scope";
 import { ACTIONS_WITH_MODIFIER, LowerError } from "./lower";
 import { FIXED_MAX, FIXED_MIN, fixedRaw } from "./numbers";
-import { ERROR_CODES, FIELD_AMONG, FIRST_ERROR_CLASS, I32_MAX, I32_MIN, TASK_MAX, TEXT_BYTES, U32_MAX, UNIT_FLAGS, UNIT_NUM_FIELDS, UNIT_WRITABLE, declarations, eachCall, eachStart, isOnce, programDeclarations, textHasId, type ActionVariable, type ArithOp, type ArrayDecl, type At, type BoolExpr, type Call, type CompareOp, type EventSource, type FuncDecl, type KnownFilter, type NumExpr, type Program, type Stmt, type TextExpr, type TextPart, type UnitAsk, type UnitExpr, type UnitFlag, type UnitNumField, type UnitVerb, type VarDecl } from "./ir";
+import { ERROR_CODES, FIELD_AMONG, FIRST_ERROR_CLASS, I32_MAX, I32_MIN, TASK_MAX, TEXT_BYTES, U32_MAX, UNIT_FLAGS, UNIT_NUM_FIELDS, UNIT_WRITABLE, declarations, eachCall, eachStart, isOnce, programDeclarations, textHasId, type ActionVariable, type ArithOp, type ArrayDecl, type At, type BoolExpr, type Call, type CompareOp, type EventSource, type FuncDecl, type KnownFilter, type NumExpr, type Program, type Stmt, type TextExpr, type TextPart, type UnitAsk, type UnitExpr, type UnitFlag, type UnitNumField, type UnitVerb, type SharedVar, type VarDecl } from "./ir";
 
 /** Where the numbers that say which class a row of the object table is start (B9), in the pool's function column: apart from functions', for whoever reads the column. */
 const OBJECT_TAG = 1 << 22;
@@ -125,6 +125,8 @@ export interface StructuredContext {
   classBody?(cls: TS.ClassDeclaration): Body | undefined;
   /** The body of a function at the top of one of the script's files (`hoist.ts#planFunction`); undefined when there is none. */
   functionBody?(fn: TS.FunctionDeclaration | TS.ArrowFunction | TS.FunctionExpression): Body | undefined;
+  /** The variables at the top of a file that every program shares: what each is, once for all of the programs, and what it starts as. */
+  shared?: { made: Map<TS.Node, Binding>; start(decl: TS.VariableDeclaration): unknown };
   /** Closures over locals: the declarations a walk before found kept functions using, kept in environments this walk. */
   boxed?: ReadonlySet<TS.Node>;
   /** References (B9): the classes a walk before found the program keeping by reference, whose instances are rows of the object table this walk. */
@@ -337,6 +339,9 @@ const NO_UNIT: UnitExpr = { kind: "unitNull" };
 const worksOnce = (u: UnitExpr): boolean => isOnce(u) || (u.kind === "pick" && u.by === "random");
 /** The actions that make units. */
 const MAKES_UNIT: ReadonlySet<number> = new Set([ActionType.CreateUnit, ActionType.CreateUnitWithProperties]);
+const NOT_ASSIGNED = "Only the program's let variables can be assigned.";
+/** What each shared variable starts as: kept here, since those at the top of a file are made once for every program. */
+const SHARED_STARTS = new WeakMap<VarDecl, number | boolean>();
 /** What a value known at a call is made of besides (`allKnown`). */
 const KNOWN_KINDS: ReadonlySet<string> = new Set(["const", "binary", "unary", "cast", "intrinsic", "ternary", "compare", "and", "or", "not"]);
 const ORDERS: readonly string[] = ["move", "patrol", "attack"];
@@ -682,6 +687,7 @@ export class Structured {
     this.settleFunctions(program);
     this.checkReached(program);
     this.checkTasks(program);
+    if (this.sharedVars.length) program.sharedVars = this.sharedVars;
     this.finishErrors(program);
     markViewWrites(program, this.views);
     const boxes = [...this.boxesFound].filter((d) => !this.boxed.has(d));
@@ -784,7 +790,7 @@ export class Structured {
     const { ts } = this;
     let decl: TS.Node | undefined = declarationOf(ts, this.c.checker, id);
     while (decl && (ts.isBindingElement(decl) || ts.isArrayBindingPattern(decl) || ts.isObjectBindingPattern(decl))) decl = decl.parent;
-    return decl && this.body.plan.game.has(decl) ? decl : undefined;
+    return decl && (this.body.plan.game.has(decl) || isTopShared(ts, this.c.checker, decl)) ? decl : undefined;
   }
 
   /** What an identifier, or a field of a record (`p.lives`, `p["lives"]`), is bound to. */
@@ -815,10 +821,15 @@ export class Structured {
       const raw = declarationOf(ts, this.c.checker, e);
       if (raw && ts.isBindingElement(raw)) { const own = this.scope.lookup(raw); if (own) return own; }
       const decl = this.gameDeclaration(e);
-      return decl ? this.scope.lookup(decl) : undefined;
+      return decl ? this.scope.lookup(decl) ?? this.sharedAtTop(decl) : undefined;
     }
     // `this` inside a method, a getter, a constructor: the instance it was called on.
     if (e.kind === ts.SyntaxKind.ThisKeyword) return this.scope.lookup(THIS);
+    if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.name) && ts.isIdentifier(e.expression)) {
+      // `state.total`, `state` a namespace import.
+      const top = this.sharedAtTop(declarationOf(ts, this.c.checker, e.name));
+      if (top) return top;
+    }
     if (ts.isPropertyAccessExpression(e) && (ts.isIdentifier(e.name) || ts.isPrivateIdentifier(e.name))) {
       // `Squad.count`: a static field, which is a variable of the program's.
       const cls = this.classOf(e.expression);
@@ -868,7 +879,92 @@ export class Structured {
     return undefined;
   }
 
-  /** Whether a call is of a function of the script's own that goes on with a unit it makes (`keepsUnit` in hoist.ts). */
+  /** The shared variables and lists of this program by where they are declared: one each, however often the declaration is walked. */
+  private readonly sharedHere = new Map<TS.Node, Binding>();
+  private readonly sharedVars: SharedVar[] = [];
+
+  /** `let total = shared(0)` at the top of a file: the one variable, or list, every program has it as. */
+  private sharedAtTop(decl: TS.Node | undefined): Binding | undefined {
+    const { ts, checker, shared } = this.c;
+    if (!shared || !isTopShared(ts, checker, decl)) return undefined;
+    let b = shared.made.get(decl);
+    if (!b) shared.made.set(decl, (b = this.declareShared(decl.name, decl.initializer, { value: shared.start(decl) }, true) ?? this.sharedStandIn(decl.name)));
+    if (!this.sharedHere.has(decl)) { this.sharedHere.set(decl, b); this.addShared(b); }
+    return b;
+  }
+
+  /** `let total = shared(0)` in a program. */
+  private sharedIn(d: TS.VariableDeclaration, init: TS.CallExpression): Binding {
+    const known = this.sharedHere.get(d);
+    if (known) return known;
+    const name = (d.name as TS.Identifier).text;
+    const h = init.arguments.length === 1 ? this.evaluate(init.arguments[0]) : undefined;
+    let b: Binding | null = null;
+    if (init.arguments.length !== 1) this.c.error(init, "shared() takes the value to start with: shared(0), shared(false), shared([0, 0, 0]).");
+    else if (!h) this.c.error(init, `${name} is shared: it starts once, as the game starts, so what it starts as must be known when the script is built. Start it at a number and assign the rest: let ${name} = shared(0); ${name} = …`);
+    else b = this.declareShared(d.name as TS.Identifier, init, h, false);
+    b ??= this.sharedStandIn(d.name as TS.Identifier);
+    this.sharedHere.set(d, b);
+    this.addShared(b);
+    return b;
+  }
+
+  /** What a shared() that was refused is from there on, so that what uses it is not refused as well. */
+  private sharedStandIn(at: TS.Identifier): Binding {
+    const list = this.c.checker.getIndexTypeOfType(this.c.checker.getTypeAtLocation(at), this.ts.IndexKind.Number);
+    const type = this.c.checker.getBaseTypeOfLiteralType(list ?? this.c.checker.getTypeAtLocation(at));
+    const kind = type.flags & this.ts.TypeFlags.BooleanLike ? "boolean" as const : "number" as const;
+    const base = { id: `${at.text}#${this.nextId++}`, name: at.text, kind, shared: true, at: this.at(at) };
+    if (list) return { kind: "array", a: { ...base, length: 1, start: [0] } };
+    SHARED_STARTS.set(base, kind === "boolean" ? false : 0);
+    return { kind: "var", v: base };
+  }
+
+  private addShared(b: Binding): void {
+    if (b.kind === "array") this.arrays.push(b.a);
+    if (b.kind === "var") this.sharedVars.push({ decl: b.v, start: SHARED_STARTS.get(b.v)! });
+  }
+
+  /** The variable or the list a `shared(…)` declares, which starts as `h`. `top`: at the top of a file. */
+  private declareShared(at: TS.Identifier, init: TS.CallExpression, h: Hoisted, top: boolean): Binding | null {
+    const { ts } = this;
+    const name = at.text, type = this.c.checker.getTypeAtLocation(at), sf = at.getSourceFile(), place = sf.getLineAndCharacterOfPosition(at.getStart(sf));
+    const where: At = { file: sf.fileName, line: place.line + 1, column: place.character + 1 };
+    const id = !top ? {} : { id: `${name}#shared${(this.c.shared?.made.size ?? 0) + 1}`, across: true };
+    const wrong = (): null => { this.c.error(init, `shared() holds a number, a boolean, or a list of them with a fixed number of places: shared(0), shared(false), shared([0, 0, 0]). ${name} would start as ${describe(h.value)}.`); return null; };
+    const fits = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && (Number.isInteger(v) ? v >= I32_MIN && v <= U32_MAX : v >= FIXED_MIN && v <= FIXED_MAX);
+    if (Array.isArray(h.value)) {
+      const list = h.value as unknown[], bool = list.every((v) => typeof v === "boolean");
+      if (!list.length) { this.c.error(init, `${name} is shared, and a shared list has a fixed number of places: write them all, shared([0, 0, 0]), or shared(Array(8).fill(0)).`); return null; }
+      if (list.length > MAX_ARRAY) { this.c.error(init, `A shared list has 1 to ${MAX_ARRAY} places (got ${list.length}).`); return null; }
+      if (!bool && !list.every(fits)) return wrong();
+      const element = this.c.checker.getIndexTypeOfType(type, ts.IndexKind.Number);
+      const fraction = !bool && list.some((v) => !Number.isInteger(v));
+      const width = bool || !element ? {} : this.widthOf(element);
+      return { kind: "array", a: { id: `${name}#${this.nextId++}`, name, kind: bool ? "boolean" : "number", length: list.length, shared: true, start: list.map(Number), ...width, ...(fraction ? { fixed: true } : {}), at: where, ...id } };
+    }
+    if (typeof h.value !== "boolean" && !fits(h.value)) return wrong();
+    const kind = typeof h.value === "boolean" ? "boolean" as const : "number" as const;
+    const width = kind === "number" ? this.widthOf(type) : {};
+    const v: VarDecl = { id: `${name}#${this.nextId++}`, name, kind, shared: true, ...width, ...(kind === "number" && !Number.isInteger(h.value) ? { fixed: true } : {}), at: where, ...id };
+    SHARED_STARTS.set(v, h.value as number | boolean);
+    return { kind: "var", v };
+  }
+
+
+  /** Why a name is not one a program assigns: at the top of a file it is worked out when the script is built, unless it is shared(). */
+  private notAssigned(target: TS.Expression): string {
+    const { ts } = this;
+    let root = this.unwrap(target);
+    while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) root = this.unwrap(root.expression);
+    const decl = ts.isIdentifier(root) ? declarationOf(ts, this.c.checker, root) : undefined;
+    const top = !!decl && ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) && ts.isVariableStatement(decl.parent.parent) && ts.isSourceFile(decl.parent.parent.parent);
+    if (!top) return NOT_ASSIGNED;
+    const name = (root as TS.Identifier).text, start = decl.initializer ? decl.initializer.getText() : "0";
+    return `${name} is worked out when the script is built, and a program cannot change it. To have every program share it while the map is played, write let ${name} = shared(${start.length > 30 ? "…" : start}).`;
+  }
+
+  /** Whether a call of a function of the script's own that goes on with a unit it makes (`keepsUnit` in hoist.ts). */
   private goesOnWithUnit(call: TS.CallExpression): boolean {
     const fn = this.c.checker.getResolvedSignature(call)?.declaration;
     return !!fn && this.ts.isFunctionLike(fn) && !fn.getSourceFile().isDeclarationFile && keepsUnit(this.ts, this.c.checker, fn);
@@ -908,6 +1004,7 @@ export class Structured {
       else break;
     }
     if (depth > 32) return undefined;
+    if (ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.expression) && ts.isIdentifier(e.name) && isTopShared(ts, this.c.checker, declarationOf(ts, this.c.checker, e.name))) return undefined;
     const sub = (x: TS.Expression) => this.evaluate(x, depth + 1);
     // (A value of the game's — a read, a table, a pick, an input — and a condition of the game, which is a record here
     // and true or false only when the map is played: nothing is worked out of either.)
@@ -2115,6 +2212,8 @@ export class Structured {
         if (made) this.scope.bind(d, made);
         continue;
       }
+      // `let total = shared(0)`: one cell for every player of a per-player program, there as the game starts.
+      if (ts.isCallExpression(init) && this.isLibraryCall(init, "shared")) { this.scope.bind(d, this.sharedIn(d, init)); continue; }
       const type = this.c.checker.getTypeAtLocation(d.name);
       // `const row = grid[y]`: the row as it is now — where it starts is taken once, so moving `y` afterwards does not move `row`.
       if (ts.isPropertyAccessExpression(init)) {
@@ -2219,7 +2318,6 @@ export class Structured {
         continue;
       }
       if (this.isTextType(type)) {
-        if (ts.isCallExpression(init) && this.isLibraryCall(init, "shared")) { this.c.error(init, "shared() holds a number or a boolean."); continue; }
         const v = this.declareText(d.name.text, d.initializer, this.textKept(d.initializer, (left) => ts.isIdentifier(left) && declarationOf(ts, this.c.checker, left) === d), this.sourceOf(d.name), d);
         this.scope.bind(d, { kind: "var", v });
         continue;
@@ -2242,12 +2340,8 @@ export class Structured {
       // `const there = bring(…)` is (the script hoists that one itself; `&&` of two is the program's).
       if (!kind) { const conds = this.conditionsOf(init); if (conds) { this.scope.bind(d, { kind: "value", value: conds }); continue; } }
       if (!kind) { this.c.error(d, `Variables hold numbers, booleans, texts, units of the game or records of them ({ lives: 3 }); ${d.name.text} is ${this.c.checker.typeToString(type)}.`); continue; }
-      // `let total = shared(0)`: one cell for every player of a per-player program, initialised with the argument.
-      const shared = ts.isCallExpression(init) && this.isLibraryCall(init, "shared") ? init : null;
-      if (shared && shared.arguments.length !== 1) { this.c.error(init, "shared() takes the initial value: shared(0) or shared(false)."); continue; }
-      if (shared && kind === "unit") { this.c.error(init, "shared() holds a number or a boolean."); continue; }
-      const initializer = shared ? shared.arguments[0] : d.initializer;
-      const v = this.newVar(d.name.text, kind, this.sourceOf(d.name), { shared: !!shared, ...(kind === "number" ? this.widthOf(type) : {}) });
+      const initializer = d.initializer;
+      const v = this.newVar(d.name.text, kind, this.sourceOf(d.name), { ...(kind === "number" ? this.widthOf(type) : {}) });
       this.emitDeclare(v, initializer, d);
       // Bound after the initialiser: `let x = x` is the checker's error, not a self-reference here.
       this.scope.bind(d, { kind: "var", v });
@@ -3652,6 +3746,7 @@ export class Structured {
   /** An array something pushes to, pops from or sets the length of grows. One met through a parameter is found here; a list computed when the script was built cannot. */
   private grows(a: ArrayDecl, at: TS.Node): boolean {
     if (this.onlyRead(a, at)) return false;
+    if (a.start) { this.c.error(at, `${a.name} is shared, and a shared list has a fixed number of places: give it all of them where it starts, shared([0, 0, 0]), and count the ones in use in a shared number.`); return false; }
     if (a.slice) { this.c.error(at, `${a.name} is a row of a nested array, which is stored as one flat array with ${a.length} cells in every row. A row cannot grow or shrink; push whole rows to the outer array instead.`); return false; }
     if (a.values) { this.c.error(at, `${a.name} was computed when the script was built and is only read in a program; declare it with let inside the program to change it.`); return false; }
     a.dynamic = true;
@@ -5588,16 +5683,14 @@ export class Structured {
       this.c.error(at, `An array of a program holds numbers or booleans; ${name} is ${this.c.checker.typeToString(type)}.`);
       return null;
     }
-    const shared = ts.isCallExpression(this.unwrap(initializer)) && this.isLibraryCall(this.unwrap(initializer) as TS.CallExpression, "shared") ? (this.unwrap(initializer) as TS.CallExpression) : null;
-    if (shared && shared.arguments.length !== 1) { this.c.error(initializer, "shared() takes the initial value: shared([0, 0, 0])."); return null; }
-    const init = this.unwrap(shared ? shared.arguments[0] : initializer);
+    const init = this.unwrap(initializer);
     const width = kind === "number" ? this.widthOf(element) : {};
     const grows = this.body.plan.grows.has(at);
     const make = (length: number) => {
       // Written empty, it can only be one that grows — pushed to here, or by a function it is handed to.
       const dynamic = grows || length === 0;
       if (length < (dynamic ? 0 : 1) || length > MAX_ARRAY) { this.c.error(init, dynamic ? `An array of a program starts with at most ${MAX_ARRAY} cells (got ${length}).` : `An array of a program has 1 to ${MAX_ARRAY} cells (got ${length}); one that starts empty is one something pushes to.`); return null; }
-      const a = this.newArray(name, kind, length, this.sourceOf(at), { shared: !!shared, ...width });
+      const a = this.newArray(name, kind, length, this.sourceOf(at), width);
       if (dynamic) a.dynamic = true;
       return a;
     };
@@ -5618,7 +5711,7 @@ export class Structured {
       return a;
     }
     const one = (e: TS.Expression): NumExpr | BoolExpr | null => (kind === "number" ? this.num(e) : this.boolValue(e));
-    if (ts.isArrayLiteralExpression(init) && init.elements.some((x) => ts.isSpreadElement(x))) return this.spreadArray(name, init, kind, width, !!shared, at);
+    if (ts.isArrayLiteralExpression(init) && init.elements.some((x) => ts.isSpreadElement(x))) return this.spreadArray(name, init, kind, width, at);
     if (ts.isArrayLiteralExpression(init)) {
       if (init.elements.some((x) => ts.isOmittedExpression(x))) { this.c.error(init, "An array of a program is written out value by value: [a, b, 0]."); return null; }
       const values: (NumExpr | BoolExpr)[] = [];
@@ -5648,7 +5741,7 @@ export class Structured {
    * `[...xs, v, ...ys]`: the cells copied one by one. Of fixed arrays it is a fixed array, every value read before any is
    * stored; with one that grows among them it grows, filled by pushes and a loop an array.
    */
-  private spreadArray(name: string, init: TS.ArrayLiteralExpression, kind: "number" | "boolean", width: { bits?: 8 | 16; unsigned?: boolean }, shared: boolean, where: TS.Node): ArrayDecl | null {
+  private spreadArray(name: string, init: TS.ArrayLiteralExpression, kind: "number" | "boolean", width: { bits?: 8 | 16; unsigned?: boolean }, where: TS.Node): ArrayDecl | null {
     const { ts } = this;
     const at = this.at(where);
     const label = this.label(where);
@@ -5676,7 +5769,7 @@ export class Structured {
     const length = parts.reduce((n, p) => n + ("a" in p ? p.a.length : 1), 0);
     if (length > MAX_ARRAY) { this.c.error(init, `An array of a program starts with at most ${MAX_ARRAY} cells (got ${length}).`); return null; }
     if (!grows && length < 1) { this.c.error(init, `${name} would be empty, and nothing pushes to it.`); return null; }
-    const made = this.newArray(name, kind, grows ? 0 : length, this.sourceOf(where), { shared, ...width });
+    const made = this.newArray(name, kind, grows ? 0 : length, this.sourceOf(where), width);
     if (!grows) {
       const values = parts.flatMap((p): (NumExpr | BoolExpr)[] => ("a" in p ? Array.from({ length: p.a.length }, (_, k) => ({ kind: "element" as const, array: p.a.id, index: num(k), at })) : [p.value]));
       this.emit({ kind: "declareArray", array: made.id, init: values, at, label }, where);
@@ -8219,7 +8312,7 @@ export class Structured {
           if (wanted && this.needRef(wanted)) this.c.error(e.left, "This variable is given another instance: its class is kept by reference.");
           else if (b?.kind === "record") this.c.error(e.left, "A record is assigned field by field: p.lives = 3.");
           else if ((ts.isPropertyAccessExpression(this.unwrap(e.left)) || ts.isElementAccessExpression(this.unwrap(e.left))) && this.evaluate(e.left)) this.c.error(e.left, "This object is computed when the script is built. Declare it with let inside the program to make it a record of variables.");
-          else this.c.error(e.left, "Only the program's let variables can be assigned.");
+          else this.c.error(e.left, this.notAssigned(e.left));
           return;
         }
         if (target.kind === "unit") {
@@ -8287,7 +8380,7 @@ export class Structured {
         return;
       }
       const target = this.varOf(e.operand);
-      if (!target || target.kind !== "number") { this.c.error(e, "++ / -- apply to number variables."); return; }
+      if (!target || target.kind !== "number") { const why = !target && this.notAssigned(e.operand); this.c.error(e, why && why !== NOT_ASSIGNED ? why : "++ / -- apply to number variables."); return; }
       const value = this.mark<NumExpr>({ kind: "binary", op: e.operator === ts.SyntaxKind.PlusPlusToken ? "+" : "-", left: varRef(target), right: num(1), at: this.at(e), label: this.label(e) }, e);
       this.emit({ kind: "assign", target: target.id, value, at: this.at(e), label: this.label(e) }, e);
       return;

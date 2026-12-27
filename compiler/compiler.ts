@@ -33,11 +33,11 @@ import type { MapPlayers } from "./backend/emit";
 import { emitOwn } from "./backend/own";
 import { markRecursion, settleRecursion } from "./recursion";
 import { inputPlan, numberSyncSlots, type InputPlan } from "./input";
-import { declarations, programDeclarations, type Program } from "./ir";
+import { declarations, programDeclarations, type Program, type VarDecl } from "./ir";
 import { LowerError, PLAYER_SLOTS } from "./lower";
 import { allTables, type ScriptNames } from "./names";
 import { Collector, createRuntime, type GameFunctionValue, type ProgramDescriptor, type ScriptString } from "./runtime";
-import { newBody, Structured, type Body, type TaskRef } from "./structured";
+import { newBody, Structured, type Body, type StructuredContext, type TaskRef } from "./structured";
 import { english, type Translate } from "../i18n";
 import type { ClipFile } from "./sound";
 
@@ -90,6 +90,8 @@ export interface VariableInfo {
   program: number;
   /** One value for every player of a per-player program (`shared(…)`); otherwise a per-player program has one per player. */
   shared: boolean;
+  /** Declared with `shared(…)` at the top of a file: one value for every program that uses it, each of which lists it. */
+  across?: boolean;
   /** Where the variable is declared. */
   at: { file: string; line: number; column: number };
   /** A `u8` (8) or `u16` (16) variable; unset for the full 32 bits. */
@@ -115,7 +117,8 @@ export function describeVariable(v: Pick<VariableInfo, "kind" | "bits" | "unsign
  * What a hover says of a program's variable, under TypeScript's own `let n: number`: Monaco's hover (`monaco.ts`) and
  * the language service's (`language.ts`) both say this.
  */
-export function variableNote(v: Pick<VariableInfo, "name" | "kind" | "bits" | "unsigned" | "fixed" | "shared">, tr: Translate = english): string {
+export function variableNote(v: Pick<VariableInfo, "name" | "kind" | "bits" | "unsigned" | "fixed" | "shared" | "across">, tr: Translate = english): string {
+  if (v.across) return tr("**{name}** is a variable of the game: {what}, one value shared by every program. It starts once, as the game starts, and lives in the game while the map is played.", { name: v.name, what: describeVariable(v, tr) });
   return v.shared
     ? tr("**{name}** is a variable of the program: {what}, one value shared by every player the program runs for. It lives in the game while the map is played.", { name: v.name, what: describeVariable(v, tr) })
     : tr("**{name}** is a variable of the program: {what}. It lives in the game while the map is played.", { name: v.name, what: describeVariable(v, tr) });
@@ -270,6 +273,8 @@ export function scriptCompilerOptions(ts: typeof TS, libraries: ScriptLibraries 
   return {
     target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, moduleResolution: ts.ModuleResolutionKind.Bundler,
     strict: true, types: [], sourceMap: true, noLib: false,
+    // A file is a scope of its own with or without an import line, as it is run: its `let score` is not the library's.
+    moduleDetection: ts.ModuleDetectionKind.Force,
     paths: { [`${MODULE_NAME}/*`]: [`./${STDLIB_DIR}/*`], ...Object.fromEntries(Object.keys(libraries).flatMap((id) => [[`${id}/*`, [`./${LIBRARY_DIR}/${id}/*`]], [id, [`./${LIBRARY_DIR}/${id}/index`]]])) },
     // JSX (in a .tsx file) is a text the game shows: elements are calls of __jsx, which the structured compiler lowers in a program.
     jsx: ts.JsxEmit.React, jsxFactory: "__jsx", jsxFragmentFactory: "__fragment",
@@ -321,9 +326,10 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
   const compilerOptions = scriptCompilerOptions(ts, libraries);
   const outputs = new Map<string, string>();
   const host: TS.CompilerHost = {
-    getSourceFile: (name) => {
+    // (`options`: what makes a file with no import line a module, `moduleDetection`.)
+    getSourceFile: (name, options) => {
       const text = texts.get(name);
-      return text === undefined ? undefined : ts.createSourceFile(name, text, ts.ScriptTarget.ES2022, true, name.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+      return text === undefined ? undefined : ts.createSourceFile(name, text, options, true, name.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
     },
     getDefaultLibFileName: () => LIB_FILE,
     writeFile: (name, text) => { outputs.set(name, text); },
@@ -559,6 +565,9 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     return classList;
   };
 
+  // The variables at the top of a file that the programs share: made by the first program that names one.
+  const shared: NonNullable<StructuredContext["shared"]> = { made: new Map(), start: (d) => collector.shared.get(`${fileIndex(d.getSourceFile())}:${d.getStart(d.getSourceFile())}`) };
+
   const scriptFiles = () => fileNames.filter((name) => !isTestFile(name)).map((name) => program.getSourceFile(name)).filter((sf) => !!sf);
 
   const triggers: TriggerRecord[] = [];
@@ -594,7 +603,7 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     const forTasks: TaskRef[] = [];
     for (;;) {
       const said: [TS.Node, string, "compiler" | "script" | undefined][] = [];
-      emitted = new Structured({ ts, checker, body, owner, owners, perPlayer: entry.options.perPlayer, strings: collector.strings, error: (node, message, source) => { said.push([node, plainTypes(message), source]); }, resolve, classBody, functionBody, boxed, refs, classes: scriptClasses(), files: scriptFiles(), unitTypes: names.unitTypes }).run();
+      emitted = new Structured({ ts, checker, body, owner, owners, perPlayer: entry.options.perPlayer, strings: collector.strings, error: (node, message, source) => { said.push([node, plainTypes(message), source]); }, resolve, classBody, functionBody, shared, boxed, refs, classes: scriptClasses(), files: scriptFiles(), unitTypes: names.unitTypes }).run();
       if (emitted.boxes?.length || emitted.refs?.length) { for (const d of emitted.boxes ?? []) boxed.add(d); for (const c of emitted.refs ?? []) refs.add(c); if (emitted.refsForTasks) { if (!forTasks.length) before = said.map(([node, message]) => [node, message]); forTasks.push(...emitted.refsForTasks); } continue; }
       const found = said.filter(([node, message]) => !before.some((b) => b[0] === node && b[1] === message));
       if (forTasks.length && (found.length || forTasks.some((t) => t.never))) {
@@ -623,7 +632,7 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     const index = programs.length;
     ir.push(emitted.program);
     programs.push({ ...(emitted.program.name ? { name: emitted.program.name } : {}), owner, owners, perPlayer: entry.options.perPlayer, ...(always ? { always } : {}), source: at });
-    for (const d of programDeclarations(emitted.program)) if (!d.temp) variables.push({ name: d.name, kind: d.kind, program: index, shared: d.shared, at: d.at, ...(d.bits ? { bits: d.bits } : {}), ...(d.unsigned ? { unsigned: true } : {}), ...(d.fixed ? { fixed: true } : {}) });
+    for (const d of inSource(emitted.program)) if (!d.temp) variables.push({ name: d.name, kind: d.kind, program: index, shared: d.shared, ...(d.across ? { across: true } : {}), at: d.at, ...(d.bits ? { bits: d.bits } : {}), ...(d.unsigned ? { unsigned: true } : {}), ...(d.fixed ? { fixed: true } : {}) });
     // What would freeze the game or cannot be built is a fault of the script, said where it is.
     const check = checkProgram(emitted.program);
     // What only one computer knows, kept from what changes the game (B5).
@@ -655,6 +664,16 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     }
   }
   return result({ ir, input, triggers, sources, strings: collector.strings, sounds: [...collector.sounds.values()], variables, programs, buildTime, hints, tests, ...(registry.empty ? {} : { modules: [...linked] }), ...(ownRefusal !== undefined ? { ownRefusal } : {}) });
+}
+
+/** A program's declarations with the shared ones where they are written; those at the top of a file come first. */
+function inSource(program: Program): VarDecl[] {
+  const shared = (program.sharedVars ?? []).map((s) => s.decl), all = programDeclarations(program).slice(shared.length);
+  for (const d of shared) {
+    const after = d.across ? 0 : all.findIndex((x) => x.at.file === d.at.file && (x.at.line - d.at.line || x.at.column - d.at.column) > 0);
+    all.splice(after < 0 ? all.length : after + (d.across ? shared.indexOf(d) : 0), 0, d);
+  }
+  return all;
 }
 
 /**

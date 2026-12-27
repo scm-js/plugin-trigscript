@@ -20,6 +20,7 @@ import { HEAP_GLOBALS, growingArrays, heldVariables, isHeapGlobal, loopScoped } 
 import { EVENT_GLOBALS, UNIT_GLOBALS, eventSources, isEventGlobal, unitValues } from "./units";
 import { INPUT_GLOBALS, hasInput, inputValues, isInputGlobal, ownInputPlan, type OwnInputPlan, type OwnMap } from "./input";
 import { ownErrors } from "./errors";
+import { sharedCells } from "./shared";
 
 export interface OwnRun {
   /** The program's index among the script's. */
@@ -151,9 +152,10 @@ export function emitOwn(r: Pick<CompileResult, "ir" | "triggers" | "strings"> & 
   const reader = known.findIndex(hasInput);
   const programs = known.map((p, k) => loopScoped(growingArrays(heldVariables(withInput(unitValues(p, { sources, pass: k === passer }, input?.carrier), k)), options.heapCells)));
   function withInput(p: Program, k: number): Program { return input && (hasInput(p) || k === reader) ? inputValues(p, input, k === reader) : p; }
-  for (const [k, program] of programs.entries()) {
-    const slots = ownerSlots(program, players);
+  for (const [k, before] of programs.entries()) {
+    const slots = ownerSlots(before, players);
     if (typeof slots === "string") return slots;
+    const program = sharedCells(before, !!before.perPlayer && slots.length > 1);
     const decls = new Map<string, VarDecl>();
     const collect = (x: unknown): void => {
       if (Array.isArray(x)) x.forEach(collect);
@@ -170,8 +172,8 @@ export function emitOwn(r: Pick<CompileResult, "ir" | "triggers" | "strings"> & 
     const arrays = new Map<string, ArrayDecl>((program.arrays ?? []).map((a) => [a.id, a]));
     // The variables and arrays every run of the program has in common: one for every player of a per-player program.
     const shared = new Set<string>(program.perPlayer ? [...[...decls.values()].filter((d) => d.shared).map((d) => d.id), ...[...arrays.values()].filter((a) => a.shared).map((a) => a.id)] : []);
-    // (Another run writes them too: they are read from their cell where they are used, not kept at the places that read them.)
-    if (slots.length > 1) for (const id of shared) { const d = decls.get(id); if (d && !d.routed) decls.set(id, { ...d, routed: true }); }
+    // (And those every program has in common, under one name in all of them.)
+    const across = new Set([...arrays.values()].filter((a) => a.across).map((a) => a.id));
     // A program for one player runs as the first of its owners (the Python side's `slots[0]`), one for each player
     // as each of them, in the order of the slots.
     const firstRun = runs.length;
@@ -180,7 +182,7 @@ export function emitOwn(r: Pick<CompileResult, "ir" | "triggers" | "strings"> & 
       // (The first run keeps the emitter's names; each other one's are its own, but for what its program shares.)
       const graph = emitBody(program.body, decls, n ? `own${n}` : "own", functions, arrays, options.stackDepth, player, players, program.errors, runs.length === firstRun ? program.pass : undefined, runs.length === firstRun ? program.after : undefined);
       if (typeof graph === "string") return graph;
-      const name = (id: string) => (!n || isHeapGlobal(id) || id === NOW || isEventGlobal(id) || isInputGlobal(id) || UNIT_GLOBALS.some((d) => d.id === id) ? id : shared.has(id) ? (k ? `${id}#p${k}` : id) : `${id}#${n}`);
+      const name = (id: string) => (!n || isHeapGlobal(id) || id === NOW || isEventGlobal(id) || isInputGlobal(id) || UNIT_GLOBALS.some((d) => d.id === id) || across.has(id) ? id : shared.has(id) ? (k ? `${id}#p${k}` : id) : `${id}#${n}`);
       const g = n ? renamed(graph, `#${n}`, name) : graph;
       // An action of the game's names its text and its sound file by the script's strings: given here, for the layout.
       const of = (i: number) => (i ? r.strings[i - 1] : undefined);

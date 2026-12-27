@@ -45,6 +45,8 @@ export function resolveModule(files: ReadonlySet<string>, from: string, spec: st
 }
 
 const SOURCE_URL_PREFIX = "trigscript://";
+/** Lines above a file's first where it runs: V8 wraps a Function body as `function anonymous(…\n) {\n<body>`, and the body opens a block. */
+const LINES_ABOVE = 3;
 
 /** Where the standard library's modules sit among a script's files: "trigscript/fog" is `__trigscript__/fog.ts` (`stdlib.ts`). */
 export const STDLIB_DIR = "__trigscript__";
@@ -98,8 +100,8 @@ export function runModules(files: ReadonlyMap<string, LinkedFile>, entry: string
       }
       return load(target);
     };
-    // `new Function` puts the body two lines down; the sourceURL names the frame for the stack.
-    const body = `${linked.js}\n//# sourceURL=${SOURCE_URL_PREFIX}${file}`;
+    // In a block of its own: a name the file declares (`let score = …`) may be one the library has. The sourceURL names the frame for the stack.
+    const body = `${/^\s*["']use strict["']/.test(linked.js) ? '"use strict";' : ""}{\n${linked.js}\n}\n//# sourceURL=${SOURCE_URL_PREFIX}${file}`;
     const fn = new Function("exports", "require", "module", "__filename", ...globals, body) as (...args: unknown[]) => void;
     fn(module.exports, require, module, file, ...globals.map((g) => library[g]));
     return module.exports;
@@ -138,7 +140,7 @@ export function here(files: ReadonlyMap<string, LinkedFile>): { file: string; li
           if (!name || !name.startsWith(SOURCE_URL_PREFIX)) continue;
           const file = name.slice(SOURCE_URL_PREFIX.length), linked = files.get(file);
           if (!linked) continue;
-          const line = (site.getLineNumber() ?? 1) - 2, column = site.getColumnNumber() ?? 1;
+          const line = (site.getLineNumber() ?? 1) - LINES_ABOVE, column = site.getColumnNumber() ?? 1;
           let seen = placed.get(linked);
           if (!seen) { seen = new Map(); placed.set(linked, seen); }
           const key = line * 65536 + column;
@@ -166,8 +168,7 @@ export function locate(err: unknown, files: ReadonlyMap<string, LinkedFile>): Ru
     const file = m[1];
     const linked = files.get(file);
     if (!linked) continue;
-    // V8 wraps a Function body as `function anonymous(…\n) {\n<body>`: the body starts on line 3.
-    const line = Number(m[2]) - 2;
+    const line = Number(m[2]) - LINES_ABOVE;
     const column = Number(m[3]);
     const original = linked.map ? mapPosition(linked.map, line, column) : null;
     return original ? { message, file, line: original.line, column: original.column } : { message, file, line: Math.max(1, line), column };

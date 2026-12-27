@@ -207,6 +207,7 @@ describe("a map of our own, programs, owners and players", () => {
       else if (x && typeof x === "object") for (const [k, v] of Object.entries(x)) k === "var" && typeof v === "string" ? out.add(v) : walk(v);
     };
     walk(g.triggers);
+    for (const c of g.cells ?? []) out.add(c.id);
     return out;
   };
 
@@ -219,8 +220,8 @@ describe("a map of our own, programs, owners and players", () => {
 
   it("reads a shared variable from its cell in every run, as another run writes it too", () => {
     const places = (owner: string) => runsOf(script(`program(async () => {\n  let total = shared(0);\n  await sleep(frames(2));\n  total += 1;\n  await sleep(frames(2));\n  if (total > 1) print("two");\n}, { owner: ${owner} });`))
-      .map((r) => r.graph.triggers.some((t) => t.copy?.from.startsWith("total#")));
-    // (For one player what a place was last given is what it holds: nothing is read again.)
+      .map((r) => (r.graph.cells ?? []).some((g) => g.id.startsWith("total#")));
+    // (For one player what a place was last given is what it holds: a variable like any other.)
     expect([places("[P1]"), places("[P1, P2]")]).toEqual([[false], [true, true]]);
   });
   it("gives each run variables of its own, but for the shared ones, which are its program's", () => {

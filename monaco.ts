@@ -62,6 +62,8 @@ function configure(monaco: MonacoApi) {
     target: ts.ScriptTarget.ESNext,
     module: ts.ModuleKind.ESNext,
     moduleResolution: BUNDLER_RESOLUTION as unknown as Monaco.typescript.ModuleResolutionKind,
+    // (`ModuleDetectionKind.Force`, as the compiler has it: a file is a scope of its own, with an import line or without.)
+    moduleDetection: 3,
     lib: ["lib.es2023.d.ts"],
     noEmit: true,
     types: [],
