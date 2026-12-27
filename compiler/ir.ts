@@ -203,12 +203,38 @@ export type ReadSource =
   | { source: "player"; fact: "race" | "slot" | "left"; player: number }
   | { source: "supply"; of: "used" | "max" | "provided"; race: RaceId | null; player: number };
 
+/** A unit filter every part of which is known when the script is built (`UnitFilter`): what `unitsOf()` and the rest give. */
+export interface KnownFilter { type?: number; owner?: number; at?: number }
+
 /**
- * Which units a loop or a pick looks at, every part known when the script is built: a unit type
- * (230 Men, 231 Buildings, 232 Factories are the trigger classes), an owner (a slot, or 13 for the
- * current player) and a location the unit's centre is inside (1-based). An absent part matches all.
+ * Which units a loop or a pick looks at: a unit type (230 Men, 231 Buildings, 232 Factories are the trigger classes),
+ * known when the script is built, an owner (a slot, or 13 for the current player) and a location the unit's centre is
+ * inside (1-based). An absent part matches all. The owner may be a value of the program, and so may the location, which
+ * is then `place` (`at` is where a statement stands to whatever walks the IR, and is passed over): each worked out
+ * once, when the loop or the pick starts, in the order the parts stand in the filter. A number that is no player or no
+ * location matches no unit; a `place` of 0 or 64, Anywhere, is everywhere.
  */
-export interface UnitFilter { type?: number; owner?: number; at?: number }
+export interface UnitFilter { type?: number; owner?: number | NumExpr; at?: number; place?: NumExpr }
+
+/** What a loop over units or a pick asks by: its filter, and the location a pick is near. */
+export interface UnitAsk { filter: UnitFilter; near?: number | NumExpr }
+
+/** The parts of a loop's or a pick's asking that are values of the program, in the order they are worked out. */
+export function askValues(a: UnitAsk): NumExpr[] {
+  const out: NumExpr[] = [];
+  if (typeof a.near === "object") out.push(a.near);
+  for (const key of Object.keys(a.filter) as (keyof UnitFilter)[]) { const v = a.filter[key]; if (typeof v === "object") out.push(v); }
+  return out;
+}
+
+/** The same loop or pick with each of those (`askValues`) what `f` makes of it. */
+export function mapAsk<T extends UnitAsk>(a: T, f: (e: NumExpr) => NumExpr): T {
+  if (!askValues(a).length) return a;
+  const out = { ...a };
+  if (typeof a.near === "object") out.near = f(a.near);
+  out.filter = Object.fromEntries(Object.entries(a.filter).map(([key, v]) => [key, typeof v === "object" ? f(v as NumExpr) : v])) as UnitFilter;
+  return out;
+}
 
 /**
  * Where the units of an events pass loop come from (`unitLoop.source`): the ones that came onto the map, died, died in a
@@ -244,7 +270,7 @@ export type UnitExpr =
    * `mouse` in place of `near`: nearest to that player's mouse (a slot, or 13 for the current
    * player), and no farther from it than `within` pixels.
    */
-  | { kind: "pick"; by: "first" | "nearest" | "random"; filter: UnitFilter; near?: number; mouse?: number; within?: number; at: At; label: string }
+  | { kind: "pick"; by: "first" | "nearest" | "random"; filter: UnitFilter; near?: number | NumExpr; mouse?: number; within?: number; at: At; label: string }
   /**
    * The unit three numbers name — what `unitPart` gave of one, kept in cells of the program (an array of units is three
    * arrays of numbers). None when `ptr` is 0; like any kept unit it is re-checked before use.
@@ -510,8 +536,19 @@ export type TextPart =
    */
   | { kind: "pick"; by: NumExpr; cases: { when: NumExpr; upTo?: NumExpr; text: string }[] };
 
-/** A field of an action filled in by the program: `bits` 8 is a unit count (done once per unit), 16 a unit type, 32 an amount. */
-export interface ActionVariable { field: keyof ActionRecord; bits: 8 | 16 | 32; name: string; expr: NumExpr }
+/**
+ * A field of an action filled in by the program: `bits` 8 is a unit count (done once per unit), 16 a unit type, 32 an
+ * amount, a player or a location. `among`: the lowest and highest number the field may hold (`FIELD_AMONG`) — the game
+ * would read or write what is no player or no location past them, so with any other value the action is not done.
+ */
+export interface ActionVariable { field: keyof ActionRecord; bits: 8 | 16 | 32; name: string; expr: NumExpr; among?: readonly [number, number] }
+
+/**
+ * The numbers an action's player and location may be when they come from a value: a player or a group as the game counts
+ * them (0 to 11 the players, 13 the current one, to 26 the groups — past them a Set Deaths writes somewhere else), and a
+ * location (1 to 255; 0 is none, which the game takes for a place before its table).
+ */
+export const FIELD_AMONG = { player: [0, 26], location: [1, 255] } as const;
 
 export type CompareOp = "<" | "<=" | ">" | ">=" | "==" | "!=";
 

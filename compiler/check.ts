@@ -8,7 +8,7 @@
  * moves would freeze the game. A loop with no `sleep()` on some path around it, whose
  * condition does not mention a variable the body assigns, is an error naming the loop.
  */
-import { bodiesOf, declarations, eachCall, isTextExpr, isUnitExpr, mapText, mapTextOperands, mapTextParts, programDeclarations, type ArrayDecl, type At, type BoolExpr, type Call, type FuncDecl, type NumExpr, type Program, type Stmt, type TextExpr, type TextMap, type UnitExpr, type VarDecl } from "./ir";
+import { askValues, bodiesOf, declarations, eachCall, isTextExpr, isUnitExpr, mapText, mapTextOperands, mapTextParts, programDeclarations, type ArrayDecl, type At, type BoolExpr, type Call, type FuncDecl, type NumExpr, type Program, type Stmt, type TextExpr, type TextMap, type UnitExpr, type VarDecl } from "./ir";
 import type { LineHint } from "./compiler";
 
 export interface ProgramDiagnostic { at: At; message: string }
@@ -35,7 +35,7 @@ export function checkProgram(program: Program): { errors: ProgramDiagnostic[]; h
 
 /** Every expression of a statement list, calls' bodies included. */
 function expressions(body: Stmt[], visit: (e: NumExpr | BoolExpr) => void, pick?: (u: UnitExpr & { kind: "pick" }) => void, calls?: (c: Call) => void) {
-  const unit = (u: UnitExpr): void => { if (u.kind === "call") call(u.call); else if (u.kind === "pick") pick?.(u); else if (u.kind === "unitAt") { expr(u.ptr); expr(u.epd); expr(u.uid); } else if (u.kind === "unitOrderTarget" || u.kind === "unitMoveTarget") unit(u.unit); };
+  const unit = (u: UnitExpr): void => { if (u.kind === "call") call(u.call); else if (u.kind === "pick") { pick?.(u); askValues(u).forEach(expr); } else if (u.kind === "unitAt") { expr(u.ptr); expr(u.epd); expr(u.uid); } else if (u.kind === "unitOrderTarget" || u.kind === "unitMoveTarget") unit(u.unit); };
   const any = (e: NumExpr | BoolExpr | UnitExpr | TextExpr) => (isTextExpr(e) ? text(e) : isUnitExpr(e) ? unit(e) : expr(e));
   const looks: TextMap = { num: (e) => { expr(e); return e; }, bool: (e) => { expr(e); return e; }, call: (c) => { call(c); return c; } };
   const text = (t: TextExpr) => { mapText(t, looks); };
@@ -75,7 +75,7 @@ function expressions(body: Stmt[], visit: (e: NumExpr | BoolExpr) => void, pick?
       case "storeText": expr(s.index); text(s.value); break;
       case "releaseText": expr(s.index); break;
       case "textLoop": text(s.of); s.body.forEach(stmt); break;
-      case "unitLoop": s.body.forEach(stmt); break;
+      case "unitLoop": askValues(s).forEach(expr); s.body.forEach(stmt); break;
       case "unitWrite": unit(s.unit); expr(s.value); break;
       case "unitDo": unit(s.unit); if (s.verb.do === "damage" || s.verb.do === "heal") expr(s.verb.amount); if (s.verb.do === "gather" || s.verb.do === "cast") unit(s.verb.target); break;
       case "select": s.units.forEach(unit); break;

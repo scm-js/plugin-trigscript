@@ -221,7 +221,7 @@ export function checkLocal(program: Program): LocalCheck {
         return;
       }
       case "unitLoop": {
-        const inner = loop(null);
+        const inner = loop(s.filter);
         if (inner.under) mark(s.decl.id, inner.under);
         walk(s.body, inner);
         return;

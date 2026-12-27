@@ -41,8 +41,8 @@ import { fixedAtan2, fixedDiv, fixedMul, fixedSin, fixedSqrt, fixedText } from "
 import { ActionType, Comparison, ConditionType, SetModifier, SWITCH_COUNT, SwitchAction, SwitchState, type ActionRecord, type ConditionRecord } from "../vendor/triggers";
 import { emptyAction, ResourceType } from "../vendor/triggers";
 import { CAST_ORDERS, GATHER_ORDERS, GATHER_WORKERS, ORDER_OF_VERB, STOP_ORDER } from "./orders";
-import { BUILD_BYTES, ERROR_CODES, HEAP_CELLS, HEAP_SMALLEST, MORPH_ORDERS, NO_UNIT_TYPE, STACK_DEPTH, STACK_OVERFLOW_MESSAGE, TEXT_BYTES, TEXT_FIELD_BYTES, UNIT_FLAGS, eachStart, heapCells, isTextExpr, programDeclarations, stackDepth } from "./ir";
-import type { TextExpr, ArrayDecl, At, BoolExpr, Call, EventSource, NumExpr, Program, ReadSource, Stmt, TableCell, TextPart, UnitExpr, UnitFilter, UnitNumField, UnitVerb, VarDecl } from "./ir";
+import { BUILD_BYTES, ERROR_CODES, FIELD_AMONG, HEAP_CELLS, HEAP_SMALLEST, MORPH_ORDERS, NO_UNIT_TYPE, STACK_DEPTH, STACK_OVERFLOW_MESSAGE, TEXT_BYTES, TEXT_FIELD_BYTES, UNIT_FLAGS, eachStart, heapCells, isTextExpr, programDeclarations, stackDepth } from "./ir";
+import type { ActionVariable, TextExpr, ArrayDecl, At, BoolExpr, Call, EventSource, KnownFilter, NumExpr, Program, ReadSource, Stmt, TableCell, TextPart, UnitAsk, UnitExpr, UnitFilter, UnitNumField, UnitVerb, VarDecl } from "./ir";
 import { cellMax, UNIT_DIMENSIONS } from "./tables";
 import { inputsOf, keyName, matchChat, parseChatPattern, type ChatPattern, type InputSource, type MouseButton } from "./input";
 import { Simulation, type SimulationOptions } from "./simulate";
@@ -59,6 +59,9 @@ export const FRAMES_PER_SECOND = 24;
 /** What Elapsed Time and the countdown count: a game second is sixteen frames (the slice 2 probe: 21 after 336 frames), not the twenty-four of a second at Fastest. */
 export const FRAMES_PER_GAME_SECOND = 16;
 const U32 = 0x1_0000_0000;
+/** The words for a player or a location out of a value that is none of the game's (`FIELD_AMONG`), and what comes of it. */
+const noSuch = (what: "player" | "location", value: number, then: string): string =>
+  `The ${what} here is ${(value | 0).toLocaleString("en-US")}, and there is no such ${what} (${what === "player" ? "P1 is 0, P12 is 11, CurrentPlayer is 13" : "locations go from 1 to 255"}): ${then}.`;
 /** Frames with no message before a held key counts as let go; the backend's input has the same number (`compiler/backend/input.ts`). */
 const HELD_GRACE = 2;
 
@@ -526,7 +529,10 @@ class ProgramRun {
     switch (e.kind) {
       case "unitNull": return null;
       case "unitVar": return this.unitVars.get(e.id) ?? null;
-      case "pick": return this.sim.pick(e.by, e.filter, e.near, e.mouse, e.within);
+      case "pick": {
+        const f = yield* this.asked(e, e.at);
+        return f && this.sim.pick(e.by, f.filter, f.near, e.mouse, e.within);
+      }
       // A kept unit is its place in the table, from 1, and the place's uniqueness byte: a unit made since in that place is another.
       case "unitAt": { const ptr = (yield* this.num(e.ptr)) >>> 0; yield* this.num(e.epd); const uid = (yield* this.num(e.uid)) >>> 0; return ptr >= 1 ? this.sim.game.at(ptr - 1, uid) : null; }
       case "call": { yield* this.call(e.call); return e.call.result ? this.unitVars.get(e.call.result.decl.id) ?? null : null; }
@@ -534,6 +540,29 @@ class ProgramRun {
       case "unitOrderTarget": return (yield* this.living(e.unit))?.orderTarget ?? null;
       case "unitMoveTarget": return (yield* this.living(e.unit))?.moveTarget ?? null;
     }
+  }
+
+  /**
+   * What a loop over units or a pick asks by, its values worked out in order; null when one is no player or no location,
+   * which matches no unit.
+   */
+  private *asked(a: UnitAsk, at: At): Gen<{ filter: KnownFilter; near?: number } | null> {
+    let none = false;
+    const wrong = (what: "player" | "location", value: number) => {
+      if (!none) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: noSuch(what, value, "no unit matches") });
+      none = true;
+    };
+    const near = typeof a.near === "object" ? yield* this.amount(a.near) : a.near;
+    if (typeof a.near === "object" && (near! < 1 || near! > 255)) wrong("location", near!);
+    const filter: KnownFilter = {};
+    for (const key of Object.keys(a.filter) as (keyof UnitFilter)[]) {
+      const v = a.filter[key], to = key === "place" ? "at" : key;
+      if (typeof v !== "object") { filter[to] = v; continue; }
+      const n = yield* this.amount(v);
+      if (to === "owner" ? n > 11 && n !== 13 : n > 255) wrong(to === "owner" ? "player" : "location", n);
+      if (to === "owner" || (n !== 0 && n !== 64)) filter[to] = n;
+    }
+    return none ? null : { filter, ...(near !== undefined ? { near } : {}) };
   }
 
   /** The unit, when there is one and it is still on the map. */
@@ -1054,13 +1083,15 @@ class ProgramRun {
         return flow === "return" ? flow : "next";
       }
       case "unitLoop": {
+        const f = yield* this.asked(s, s.at);
+        if (!f) return "next";
         this.declare(s.decl);
         // The units as they are when the loop starts, in table order; one that dies on the way is passed over. Those of
         // the frame's events pass (`on.created` / `on.died`): the ones that came on, and the ones that died, read as they died.
         const dead = s.source === "died" || s.source === "killed";
         if (dead) this.asDied.add(s.decl.id);
         if (s.was) this.declare(s.was);
-        for (const { u, was } of s.source ? this.sim.eventUnits(s.source, s.filter, s.event) : this.sim.matching(s.filter).map((u) => ({ u, was: 0 }))) {
+        for (const { u, was } of s.source ? this.sim.eventUnits(s.source, f.filter, s.event) : this.sim.matching(f.filter).map((u) => ({ u, was: 0 }))) {
           if (!dead && !u.alive) continue;
           this.unitVars.set(s.decl.id, u);
           if (s.was) this.store(s.was.id, was);
@@ -1235,9 +1266,15 @@ class ProgramRun {
       case "action": {
         const record: ActionRecord = { ...s.record };
         // A unit count is that many units (the game does the action once for each), whatever a byte could hold.
-        for (const v of s.variables ?? []) (record as unknown as Record<string, number>)[v.field as string] = yield* this.amount(v.expr);
-        if (s.text) { const v = yield* this.text(s.text); this.sim.act(this, record, s.at, this.shown(v, s.at, "this action")); this.used(v); return "next"; }
-        this.sim.act(this, record, s.at);
+        let wrong: { of: ActionVariable; value: number } | undefined;
+        for (const v of s.variables ?? []) {
+          const value = yield* this.amount(v.expr);
+          (record as unknown as Record<string, number>)[v.field as string] = value;
+          if (v.among && (value < v.among[0] || value > v.among[1])) wrong ??= { of: v, value };
+        }
+        if (wrong) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at: s.at, message: noSuch(wrong.of.among === FIELD_AMONG.location ? "location" : "player", wrong.value, "the action is not done") });
+        if (s.text) { const v = yield* this.text(s.text); if (!wrong) this.sim.act(this, record, s.at, this.shown(v, s.at, "this action")); this.used(v); return "next"; }
+        if (!wrong) this.sim.act(this, record, s.at);
         return "next";
       }
       case "print": {
@@ -1685,12 +1722,12 @@ export class ProgramSimulation {
   /* ── units and tables ── */
 
   /** The living units a filter matches, in the order a program's loop comes to them (the players' lists: `World.listed`). */
-  matching(f: UnitFilter): SimUnit[] {
+  matching(f: KnownFilter): SimUnit[] {
     return this.game.listed(f.owner === undefined ? undefined : this.slotsOf(f.owner), f.type, f.at);
   }
 
   /** One of the matching units: the first, the nearest to a location's centre by |dx| + |dy| (the first of equals), or one at random. */
-  pick(by: "first" | "nearest" | "random", f: UnitFilter, near?: number, mouse?: number, within?: number): SimUnit | null {
+  pick(by: "first" | "nearest" | "random", f: KnownFilter, near?: number, mouse?: number, within?: number): SimUnit | null {
     const all = this.matching(f);
     if (all.length === 0) return null;
     if (by === "first") return all[0];
@@ -1905,7 +1942,7 @@ export class ProgramSimulation {
    * the type it was): the units that came on, took up an order or turned into another type and are still here, or the
    * ones that died, as they died.
    */
-  eventUnits(source: EventSource, f: UnitFilter, event: { order?: number; by?: number } = {}): { u: SimUnit; was: number }[] {
+  eventUnits(source: EventSource, f: KnownFilter, event: { order?: number; by?: number } = {}): { u: SimUnit; was: number }[] {
     const owners = f.owner === undefined ? undefined : this.slotsOf(f.owner);
     const by = event.by === undefined ? undefined : this.slotsOf(event.by);
     const dead = source === "died" || source === "killed";

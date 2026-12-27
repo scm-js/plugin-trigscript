@@ -24,7 +24,7 @@
  *   that nothing views; any read of one also gives 0, past its ends. A `u8` / `u16` array is its bits' range.
  * - **A statement kind the pass does not know** leaves the whole program without ranges.
  */
-import { eachCall, isTextExpr, mapText, mapTextOperands, mapTextParts, programDeclarations, UNIT_FLAGS, type ArrayDecl, type BoolExpr, type Call, type NumExpr, type Program, type Stmt, type TextExpr, type TextMap, type TextPart, type UnitExpr, type VarDecl } from "./ir";
+import { askValues, eachCall, isTextExpr, mapText, mapTextOperands, mapTextParts, programDeclarations, UNIT_FLAGS, type ArrayDecl, type BoolExpr, type Call, type NumExpr, type Program, type Stmt, type TextExpr, type TextMap, type TextPart, type UnitExpr, type VarDecl } from "./ir";
 
 /** Lowest and highest, both inclusive, of the signed reading. */
 export type Range = readonly [number, number];
@@ -339,6 +339,7 @@ export function rangeNumbers(program: Program): void {
 
   function unit(u: UnitExpr, facts: Facts): void {
     if (u.kind === "unitAt") { num(u.ptr, facts); num(u.epd, facts); num(u.uid, facts); }
+    else if (u.kind === "pick") for (const e of askValues(u)) num(e, facts);
     else if (u.kind === "call") call(u.call, new Map());
     else if (u.kind === "unitOrderTarget" || u.kind === "unitMoveTarget") unit(u.unit, facts);
   }
@@ -429,6 +430,7 @@ export function rangeNumbers(program: Program): void {
       case "pop": return;
       case "setLength": num(s.value, facts); return;
       case "unitLoop": {
+        for (const e of askValues(s)) num(e, facts);
         if (s.was) store(s.was.id, ANY);
         const f = loop([s.body], facts);
         if (s.was) f.delete(s.was.id);

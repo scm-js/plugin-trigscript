@@ -17,7 +17,7 @@
  * What it does not take — a unit an event gives (step 11), a pick near the mouse and the selection read (step 12) —
  * it leaves as it was, for the emitter to refuse in a script's words.
  */
-import { MORPH_ORDERS, NO_UNIT_TYPE } from "../ir";
+import { mapAsk, type UnitAsk, MORPH_ORDERS, NO_UNIT_TYPE } from "../ir";
 import type { ArrayDecl, At, BoolExpr, Call, CompareOp, FuncDecl, NumExpr, Program, Stmt, UnitExpr, UnitFilter, UnitFlag, UnitNumField, VarDecl } from "../ir";
 import type { ActionRecord, ConditionRecord } from "../../vendor/triggers";
 import { CAST_ORDERS, GATHER_ORDERS, GATHER_WORKERS, STOP_ORDER } from "../orders";
@@ -347,12 +347,37 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
   const held = (u: Unit, pre: Stmt[]): Unit => (u.e.kind === "var" || u.e.kind === "const" ? u : { ...u, e: plain(u.e, pre) });
 
   // ── the unit table walked ──
+  const rangeOf = (e: NumExpr) => (e as NumExpr & { range?: readonly [number, number] }).range;
+  /**
+   * What a loop or a pick asks by, each value of the program in it kept in a variable of its own as the walk starts: the
+   * body may write the one it came from, and a pick at random walks twice.
+   */
+  const settled = <T extends UnitAsk>(a: T, pre: Stmt[]): T => mapAsk(a, (e) => {
+    if (e.kind === "const") return e;
+    const t = fresh("ask"), r = rangeOf(e);
+    pre.push(dec(t, fix(e, pre) as NumExpr));
+    return r ? ranged(V(t), r[0], r[1]) : V(t);
+  });
   /** A location's four sides, read where the game keeps them, as a filter and a pick compare positions with them. */
-  const sides = (location: number, pre: Stmt[]): NumExpr[] => {
-    const base = MRGN + 5 * (location - 1);
+  const sides = (location: number | NumExpr, pre: Stmt[], everywhere = true): NumExpr[] => {
+    // (One from a value — `everywhere`: a filter's, where 0 and 64 are the whole map; a pick near one takes 64 as the
+    // location it is, and 0 as none. A number that is no location: a box no unit is inside.)
+    if (typeof location === "object" && location.kind === "const") {
+      const n = location.value >>> 0;
+      if (everywhere && (n === 0 || n === 64)) return [k(0), k(0), k(0xffff), k(0xffff)];
+      if (n < 1 || n > 255) return [k(0xffff), k(0xffff), k(0), k(0)];
+      location = n;
+    }
+    const from = typeof location === "object" ? location : null;
     return [0, 1, 2, 3].map((i) => {
       const t = fresh("side");
-      pre.push(dec(t, peek(k(base + i))));
+      if (from) {
+        pre.push(dec(t, k(i < 2 ? 0xffff : 0)));
+        const at = fresh("la");
+        const there: Stmt[] = [dec(at, bin("+", bin("*", ranged(from, 0, 255), k(5)), k(MRGN - 5 + i))), set(t, peek(V(at)))];
+        const whole: Stmt[] = [set(t, k(i < 2 ? 0 : 0xffff))];
+        pre.push(...when(cmp("<=", from, k(255)), everywhere ? when(any([cmp("==", from, k(0)), cmp("==", from, k(64))]), whole, there) : when(cmp(">=", from, k(1)), there)));
+      } else pre.push(dec(t, peek(k(MRGN + 5 * ((location as number) - 1) + i))));
       // (A side reaching past the map's edge is below zero, where no unit is: it is 0. Past 65 535, no unit is either.)
       if (i < 2) pre.push(...when(cmp(">=", V(t), k(0x80000000)), [set(t, k(0))]));
       pre.push(...when(cmp(">", V(t), k(0xffff)), [set(t, k(0xffff))]));
@@ -360,7 +385,16 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     });
   };
   /** The player a filter's owner is: a slot, or the current player (the program's owner, or read where the game keeps it). */
-  const playerOf = (p: number, pre: Stmt[]): NumExpr => {
+  const playerOf = (p: number | NumExpr, pre: Stmt[]): NumExpr => {
+    if (typeof p === "object") {
+      // (A value: 13 the current player, and one that is no player nobody's — 255, which no unit's owner is.)
+      if (p.kind === "const") return p.value === 13 ? playerOf(13, pre) : k(p.value >= 0 && p.value <= 11 ? p.value : 255);
+      const of = p, r = rangeOf(of);
+      if (r && r[0] >= 0 && r[1] <= 11) return of;
+      const t = fresh("ow");
+      pre.push(dec(t, k(255), 255), ...when(cmp("<=", of, k(11)), [set(t, of)]), ...when(cmp("==", of, k(13)), [set(t, playerOf(13, pre))]));
+      return ranged(V(t), 0, 255);
+    }
     if (p !== 13) return k(p);
     if (owner !== undefined) return k(owner);
     const t = fresh("cp");
@@ -400,7 +434,8 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     const Q = `@u.q${n}`, LIM = `@u.lo${n}`, SKIP = `@u.skip${n}`;
     const q = ranged(V(Q), UNIT_TABLE - STRIDE, UNIT_TABLE + STRIDE * (PLACES - 1));
     const who = filter.owner !== undefined ? playerOf(filter.owner, pre) : undefined;
-    const box = filter.at ? sides(filter.at, pre) : undefined;
+    const place = filter.place ?? filter.at;
+    const box = place ? sides(place, pre) : undefined;
     // What the filter asks of a unit, read where it is: a sprite, an order other than Die, the owner, the type, inside
     // the location — one trigger.
     const living = (q: NumExpr) => cmp(">=", bits(q, ORDER), k(0x100));
@@ -489,7 +524,8 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     const I = fresh("ei"), E = fresh("ee");
     const e = V(E);
     const who = s.filter.owner !== undefined ? playerOf(s.filter.owner, pre) : undefined;
-    const box = s.filter.at ? sides(s.filter.at, pre) : undefined;
+    const place = s.filter.place ?? s.filter.at;
+    const box = place ? sides(place, pre) : undefined;
     const by = s.event?.by !== undefined ? playerOf(s.event.by, pre) : undefined;
     const asks: BoolExpr[] = [];
     if (source !== "died" && source !== "killed") asks.push(cmp(">=", peek(of(e, SPRITE)), k(1)), cmp(">=", bits(e, ORDER), k(0x100)));
@@ -590,7 +626,8 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
   };
 
   /** A pick: the first unit the filter matches, the nearest to a location's centre, or one drawn at random. */
-  const pick = (p: Extract<UnitExpr, { kind: "pick" }>, pre: Stmt[]): Unit => {
+  const pick = (asked: Extract<UnitExpr, { kind: "pick" }>, pre: Stmt[]): Unit => {
+    const p = settled(asked, pre);
     // (Kept in its cell alone: written at each unit found, the walk's address would otherwise be read into every place.)
     const R = fresh("pick");
     pre.push(dec(R, k(0), undefined, "routed"));
@@ -608,10 +645,12 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
         const who = playerOf(p.mouse, pre);
         pre.push(dec(cx, { kind: "element", array: MOUSE_CELLS.x, index: who, at: here } as NumExpr, 0xffff, "everywhere"), dec(cy, { kind: "element", array: MOUSE_CELLS.y, index: who, at: here } as NumExpr, 0xffff, "everywhere"));
       } else {
-        const [l, t, r, b] = sides(p.near!, pre);
+        const [l, t, r, b] = sides(p.near!, pre, false);
         pre.push(dec(cx, bin(">>>", bin("+", l, r), k(1)), 0xffff, "everywhere"), dec(cy, bin(">>>", bin("+", t, b), k(1)), 0xffff, "everywhere"));
       }
       pre.push(dec(least, k(p.within !== undefined ? Math.min(0x20000, p.within + 1) : 0x20000), 0x20000, "everywhere"));
+      // (Near a location from a value that is none: no unit is near enough.)
+      if (typeof p.near === "object") pre.push(...when(any([cmp("<", p.near, k(1)), cmp(">", p.near, k(255))]), [set(least, k(0))]));
       // A unit nearer than the nearest so far (by |dx| + |dy|) is inside the box |dx|, |dy| < that: four conditions on
       // its position, read through the current player, ask it of each unit; only one inside is measured. The box is
       // the whole map until the first.
@@ -1131,7 +1170,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
       case "unitLoop": {
         if (s.source) return [...pre, ...eventLoop(s)];
         const killed = mayKill(s.body);
-        const out = scan(s.filter, pre, (q) => {
+        const out = scan(settled(s, pre).filter, pre, (q) => {
           turns.set(s.decl.id, { q, killed });
           try {
             return stmts(s.body);

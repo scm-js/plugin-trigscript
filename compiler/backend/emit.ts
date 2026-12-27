@@ -19,7 +19,7 @@
  * falls through one trigger whose conditions failed (13.4 ns); a branch is a trigger that sets its own next pointer to
  * where it goes, put back by an action at the place it went to.
  */
-import { STACK_DEPTH, acrossWaits, borrowed, eachCall, type ArrayDecl, type BoolExpr, type Call, type FuncDecl, type NumExpr, type ProgramErrors, type ReadSource, type Stmt, type TableCell, type TextPart, type VarDecl, type At } from "../ir";
+import { STACK_DEPTH, acrossWaits, borrowed, eachCall, type ActionVariable, type ArrayDecl, type BoolExpr, type Call, type FuncDecl, type NumExpr, type ProgramErrors, type ReadSource, type Stmt, type TableCell, type TextPart, type VarDecl, type At } from "../ir";
 import type { Range } from "../ranges";
 import { PlayerGroup, type ActionRecord, type ConditionRecord } from "../../vendor/triggers";
 import { actionDef } from "../../vendor/triggerDefs";
@@ -5221,7 +5221,9 @@ class Rewriter {
    * emitter's own first. A unit type stopped at 228, as the Python side's: past the table an action reads what is not
    * a unit. A unit count is that many units, 0 or below none: the action done 255 at a time while more are left, then
    * once with the rest — each half only where the count's range reaches it. A unit type and a count both from values
-   * share their dword, through one variable of the emitter's own: the type plus the count times 2^24.
+   * share their dword, through one variable of the emitter's own: the type plus the count times 2^24. A player or a
+   * location is tested first (`ActionVariable.among`) unless the value ranges know it is one: with any other number the
+   * values are worked out and the action is not done.
    */
   action(s: Extract<Stmt, { kind: "action" }>, where: { at: At; label: string }): Stmt[] {
     const pre: Stmt[] = [];
@@ -5234,12 +5236,30 @@ class Rewriter {
       s = { ...s, text: { ...s.text, parts: parts.map((p) => (p.kind === "number" || p.kind === "char" ? { ...p, expr: exprs[i++] } : p)) } };
       if (!s.variables?.length) return [...pre, s];
     }
-    const one = (x: NumExpr) => (linear(x)?.terms.length ?? 2) <= 1;
     const vars = s.variables!;
     const exprs = this.each(vars.map((v) => (v.field === "unitId" ? this.top(settled(v.expr), 228, where) : settled(v.expr))), pre, where, (x) => this.single(x, pre, where));
-    let fields = vars.map((v, i) => ({ ...v, expr: exprs[i] }));
+    const fields = vars.map((v, i) => ({ ...v, expr: exprs[i] }));
+    // (A player or a location that may be none of the game's: the action is done only when it is one.)
+    const tests: BoolExpr[] = [];
+    for (const [i, f] of fields.entries()) {
+      if (!f.among) continue;
+      const [lo, hi] = f.among, l = linear(f.expr);
+      const r = l && !l.terms.length ? [l.c | 0, l.c | 0] : (vars[i].expr as NumExpr & { range?: readonly [number, number] }).range;
+      if (r && (r[1] < lo || r[0] > hi)) return pre;
+      const test = (op: CompareOp, value: number): BoolExpr => ({ kind: "compare", op, left: f.expr, right: { kind: "const", value }, unsigned: true, at: where.at, label: where.label });
+      if (lo > 0 && !(r && r[0] >= lo)) tests.push(test(">=", lo));
+      if (!(r && r[0] >= 0 && r[1] <= hi)) tests.push(test("<=", hi));
+    }
+    if (!tests.length) return [...pre, ...this.counted(s, vars, fields, where)];
+    return [...pre, { kind: "if", cond: tests.length === 1 ? tests[0] : { kind: "and", items: tests }, then: this.counted(s, vars, fields, where), ...where } as Stmt];
+  }
+
+  /** The action once its fields are worked out: once, or as many times as its count from a value asks (`action`). */
+  counted(s: Extract<Stmt, { kind: "action" }>, vars: ActionVariable[], fields: ActionVariable[], where: { at: At; label: string }): Stmt[] {
+    const one = (x: NumExpr) => (linear(x)?.terms.length ?? 2) <= 1;
+    const pre: Stmt[] = [];
     const k = fields.findIndex((v) => v.field === "modifier");
-    if (k < 0) return [...pre, { ...s, variables: fields }];
+    if (k < 0) return [{ ...s, variables: fields }];
     const range = (vars[k].expr as NumExpr & { range?: readonly [number, number] }).range;
     const many = !range || range[1] > 255, none = !range || range[0] < 1;
     let count = fields[k].expr;

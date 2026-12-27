@@ -66,7 +66,7 @@ import { TECH_NAMES } from "../vendor/gameNames";
 import { DEAF_KEYS, KEY_NAMES, keyName, parseChatPattern, type ChatPattern, type InputSource } from "./input";
 import { scriptParams } from "./api";
 import { brandOfType, runsUnseen, wholeArithmetic, wholeQuotient } from "./hoist";
-import { hasTextMark, isAction, isBuilder, isChat, isCondition, isDuration, isGameFunction, isGameValue, isInput, isMouse, isPrint, isRead, isReader, isTable, isTrigger, isUnitPick, isUnitQuery, made, playerColor, READ_ARITY, ScriptError, textParts, type ConditionValue, type GameFunctionValue, type InputValue, type ReadValue, type ScriptString, type TableValue, type UnitPickValue, isSelected, isSelectionCount, SELECTION_ADDRESS } from "./runtime";
+import { hasTextMark, isAction, isBuilder, isChat, isCondition, isDuration, isGameFunction, isGameValue, isInput, isMouse, isPrint, isRead, isReader, isTable, isTrigger, isUnitPick, isUnitQuery, made, playerColor, READ_ARITY, ScriptError, textParts, type ConditionValue, type GameFunctionValue, type InputValue, type ReadValue, type ScriptString, type TableValue, type UnitPickValue, type UnitQueryValue, isSelected, isSelectionCount, SELECTION_ADDRESS } from "./runtime";
 import { cellMax } from "./tables";
 import { markViewWrites, type View } from "./views";
 import { DEFAULT_COLOR, EMPTY_CELL, EMPTY_COLOR, FILLED_CELL, JSX_ELEMENTS, TEXT_COLORS, colorCode } from "./jsx";
@@ -75,7 +75,7 @@ import { CLOSURE_CAP, countReferences, FN_BASE, makePool, type ClosurePool, type
 import { HANDLE_PARTS, Scope, TEXT_PARTS, THIS, UNIT_PARTS, type Binding, type FnValue, type Place, type RowField, type RowShape, type TypeArgs } from "./scope";
 import { ACTIONS_WITH_MODIFIER, LowerError } from "./lower";
 import { FIXED_MAX, FIXED_MIN, fixedRaw } from "./numbers";
-import { ERROR_CODES, FIRST_ERROR_CLASS, I32_MAX, I32_MIN, TASK_MAX, TEXT_BYTES, U32_MAX, UNIT_FLAGS, UNIT_NUM_FIELDS, UNIT_WRITABLE, declarations, eachCall, eachStart, isOnce, programDeclarations, textHasId, type ActionVariable, type ArithOp, type ArrayDecl, type At, type BoolExpr, type Call, type CompareOp, type EventSource, type FuncDecl, type NumExpr, type Program, type Stmt, type TextExpr, type TextPart, type UnitExpr, type UnitFlag, type UnitNumField, type UnitVerb, type VarDecl } from "./ir";
+import { ERROR_CODES, FIELD_AMONG, FIRST_ERROR_CLASS, I32_MAX, I32_MIN, TASK_MAX, TEXT_BYTES, U32_MAX, UNIT_FLAGS, UNIT_NUM_FIELDS, UNIT_WRITABLE, declarations, eachCall, eachStart, isOnce, programDeclarations, textHasId, type ActionVariable, type ArithOp, type ArrayDecl, type At, type BoolExpr, type Call, type CompareOp, type EventSource, type FuncDecl, type KnownFilter, type NumExpr, type Program, type Stmt, type TextExpr, type TextPart, type UnitAsk, type UnitExpr, type UnitFlag, type UnitNumField, type UnitVerb, type VarDecl } from "./ir";
 
 /** Where the numbers that say which class a row of the object table is start (B9), in the pool's function column: apart from functions', for whoever reads the column. */
 const OBJECT_TAG = 1 << 22;
@@ -337,8 +337,21 @@ type Grid = Extract<Binding, { kind: "grid" }>;
 type Row = Extract<Binding, { kind: "row" }>;
 type Lists = Extract<Binding, { kind: "lists" }>;
 /** What a method that takes a function runs over: a list of the program, the units of the game (`unitsOf(…)`), or a list the script has. */
-type Over = List | Grid | Lists | { kind: "query"; name: string; filter: Extract<Stmt, { kind: "unitLoop" }>["filter"] } | { kind: "values"; name: string; items: unknown[] };
+type Over = List | Grid | Lists | { kind: "query"; name: string; filter: KnownFilter; values: AskParts } | { kind: "values"; name: string; items: unknown[] };
 /** The methods that give a list: a new one, or (`sort`, `reverse`) the one they were called on. */
+/**
+ * The parts of a unit query that are values of the program — `unitsOf(p)`, `{ at: spots[i] }` — as they are written, in
+ * the order they are: worked out where the loop or the pick is made (`UnitFilter`).
+ */
+type AskParts = Partial<Record<"owner" | "at" | "near", TS.Expression>>;
+/** What the arguments of each query are; `pick` for the ones that find one unit. */
+const UNIT_QUERIES: Record<string, { args: ("owner" | "at" | "near" | "filter" | "known")[]; pick: boolean }> = {
+  unitsAt: { args: ["at", "filter"], pick: false }, unitsOf: { args: ["owner", "filter"], pick: false }, allUnits: { args: ["filter"], pick: false },
+  first: { args: ["filter"], pick: true }, randomUnit: { args: ["filter"], pick: true }, nearest: { args: ["known", "near", "filter"], pick: true }, underMouse: { args: ["known", "filter"], pick: true },
+};
+/** What a value of the program stands as while the query is checked: a player and a location any query takes. */
+const ASK_STAND_IN = { owner: 0, at: 1, near: 1 } as const;
+
 const LIST_MAKERS = new Set(["map", "filter", "sort", "reverse"]);
 /** The methods that take a function and give a value. */
 const SEARCHES = new Set(["some", "every", "find", "findLast", "findIndex", "findLastIndex", "reduce"]);
@@ -4483,10 +4496,97 @@ export class Structured {
     if (b?.kind === "value" && Array.isArray(b.value)) return { kind: "values", name: expr.getText(this.body.sf).replace(/\s+/g, " ").slice(0, 40), items: b.value as unknown[] };
     if (b) return undefined;
     const h = this.evaluate(expr);
-    if (!h) return undefined;
-    if (isUnitQuery(h.value)) return { kind: "query", name: `${h.value.ident}(…)`, filter: { ...h.value.filter } };
+    if (!h) {
+      const asked = this.unitAsk(expr);
+      // (Said already what was wrong with it: a query of nothing, so that the caller says no more.)
+      if (asked === null) return { kind: "query", name: "", filter: {}, values: {} };
+      return asked && isUnitQuery(asked.value) ? this.queryOver(asked.value, asked.parts) : undefined;
+    }
+    if (isUnitQuery(h.value)) return this.queryOver(h.value, {});
     if (Array.isArray(h.value)) return { kind: "values", name: expr.getText(this.body.sf).replace(/\s+/g, " ").slice(0, 40), items: h.value as unknown[] };
     return undefined;
+  }
+
+  private queryOver(v: UnitQueryValue, values: AskParts): Extract<Over, { kind: "query" }> {
+    return { kind: "query", name: `${v.ident}(…)`, filter: { ...v.filter }, values };
+  }
+
+  /** The query of the game's units a call is, by its name in `UNIT_QUERIES`: whatever its arguments are. */
+  private unitQueryName(expr: TS.Expression): string | null {
+    const e = this.unwrap(expr);
+    const name = this.ts.isCallExpression(e) ? libraryCallName(this.ts, this.c.checker, e) : null;
+    return name !== null && Object.hasOwn(UNIT_QUERIES, name) ? name : null;
+  }
+
+  /**
+   * A query of the game's units with values of the program among its parts: the query as it is with a stand-in for each,
+   * so that everything known is checked as it always is, and the parts themselves. Null, with a diagnostic, when a part
+   * that must be known is not; undefined when this is no such query.
+   */
+  private unitAsk(expr: TS.Expression): { value: UnitQueryValue | UnitPickValue; parts: AskParts } | null | undefined {
+    const { ts } = this;
+    const name = this.unitQueryName(expr);
+    if (name === null) return undefined;
+    const e = this.unwrap(expr) as TS.CallExpression;
+    const fn = this.evaluate(e.expression)?.value;
+    if (typeof fn !== "function") return undefined;
+    const parts: AskParts = {};
+    /** A part's value when it is known, or its stand-in, the part kept. */
+    const part = (key: keyof AskParts, x: TS.Expression): unknown => {
+      const h = this.evaluate(x);
+      if (h && !isGameValue(h.value)) return h.value;
+      parts[key] = x;
+      return ASK_STAND_IN[key];
+    };
+    const known = (x: TS.Expression, what: string): { value: unknown } | null => {
+      const h = this.evaluate(x);
+      if (h && !isGameValue(h.value)) return h;
+      this.notConstant(x, what);
+      return null;
+    };
+    const args: unknown[] = [];
+    for (const [i, a] of e.arguments.entries()) {
+      const is = UNIT_QUERIES[name].args[i] ?? "known";
+      if (ts.isSpreadElement(a)) { this.notConstant(a.expression, `${name}()'s arguments`); return null; }
+      if (is === "known") { const h = known(a, `${name}()'s ${name === "nearest" ? "unit type" : name === "underMouse" ? "player" : "arguments"}`); if (!h) return null; args.push(h.value); continue; }
+      if (is !== "filter") { args.push(part(is, a)); continue; }
+      const h = this.evaluate(a);
+      if (h) { args.push(h.value); continue; }
+      const inner = this.unitAsk(a);
+      if (inner === null) return null;
+      if (inner) { Object.assign(parts, inner.parts); args.push(inner.value); continue; }
+      const given = this.unwrap(a);
+      if (!ts.isObjectLiteralExpression(given)) { this.notConstant(a, "A unit filter kept in a variable"); return null; }
+      const filter: Record<string, unknown> = {};
+      for (const p of given.properties) {
+        const key = p.name && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) ? p.name.text : null;
+        const value = ts.isPropertyAssignment(p) ? p.initializer : ts.isShorthandPropertyAssignment(p) ? p.name : null;
+        if (key === null || !value) { this.c.error(p, "A unit filter with a value of the program in it is written out, part by part: { type: units.TerranMarine, owner: p }."); return null; }
+        if (key === "owner" || key === "at") { filter[key] = part(key, value); continue; }
+        const h = known(value, key === "type" ? "A unit filter's type" : `A unit filter's ${key}`);
+        if (!h) return null;
+        filter[key] = h.value;
+      }
+      args.push(filter);
+    }
+    let value: unknown;
+    try { value = (fn as (...a: unknown[]) => unknown)(...args); } catch (err) { throw new ValueError(e, err instanceof Error ? err.message : String(err)); }
+    return isUnitQuery(value) || isUnitPick(value) ? { value, parts } : undefined;
+  }
+
+  /** What a loop or a pick asks by, the program's values among its parts worked out here. Null, with a diagnostic, when one is no number. */
+  private askOf(filter: KnownFilter, parts: AskParts, near?: number): UnitAsk | null {
+    const out: UnitAsk = { filter: { ...filter }, ...(near !== undefined ? { near } : {}) };
+    for (const [key, x] of Object.entries(parts) as [keyof AskParts, TS.Expression][]) {
+      const v = this.num(x);
+      if (!v) return null;
+      this.placing(v);
+      if (key === "near") { out.near = v; continue; }
+      // (The filter's parts stand in the order they are written, which is the order they are worked out in.)
+      delete out.filter[key];
+      out.filter[key === "at" ? "place" : key] = v;
+    }
+    return out;
   }
 
   private overName(over: Over): string {
@@ -4502,6 +4602,7 @@ export class Structured {
     if (ts.isCallExpression(receiver) && (this.makesList(receiver) || this.copiesList(receiver))) return true;
     if (this.isProgramLiteral(receiver)) return true;
     const h = this.evaluate(receiver);
+    if (!h) { const query = this.unitQueryName(receiver); return query !== null && !UNIT_QUERIES[query].pick; }
     return !!h && (isUnitQuery(h.value) || Array.isArray(h.value));
   }
 
@@ -4665,9 +4766,11 @@ export class Structured {
       return;
     }
     if (over.kind === "query") {
+      const ask = this.askOf(over.filter, over.values);
+      if (!ask) return;
       const v = this.newVar(itemName, "unit", at, { temp: true });
       const body = this.collect(() => turn({ kind: "var", v }, undefined));
-      this.emit({ kind: "unitLoop", decl: v, filter: { ...over.filter }, body, at, label }, e);
+      this.emit({ kind: "unitLoop", decl: v, filter: ask.filter, body, at, label }, e);
       return;
     }
     if (over.kind === "lists") {
@@ -7943,6 +8046,11 @@ export class Structured {
     if (this.isLibraryCall(e, "select")) { this.selectStatement(e); return; }
     if (this.isLibraryCall(e, "centerLocation")) { this.centerLocation(e); return; }
     if (this.isLibraryCall(e, "keyPressed") || this.isLibraryCall(e, "keyHeld") || this.isLibraryCall(e, "clicked") || this.isLibraryCall(e, "mouse") || this.isLibraryCall(e, "chatted")) { this.c.error(e, "This asks what a player did and does nothing on its own: test it in an if, or keep it in a const."); return; }
+    const query = this.unitQueryName(e);
+    if (query !== null) {
+      this.c.error(e, UNIT_QUERIES[query].pick ? `${query}() finds a unit and does nothing on its own: const u = ${query}(…); if (u) u.kill();` : `${query}() names units and does nothing on its own: for (const u of ${query}(…)) { … }`);
+      return;
+    }
     const callee = this.evaluate(e.expression)?.value;
     if (isGameFunction(callee)) { const call = this.gameCall(e, callee); if (call) this.emit({ kind: "call", call, at: call.at, label: call.label }, e); return; }
     if (isReader(callee) || (isBuilder(callee) && callee.kind === "condition" && READ_ARITY.get(callee.ident) === e.arguments.length)) { this.c.error(e, "This reads a value and does nothing on its own: assign it to a variable, or compare it in an if."); return; }
@@ -8370,15 +8478,24 @@ export class Structured {
       this.emit({ kind: "for", cond: { kind: "compare", op: "<", left: varRef(i), right: { kind: "length", array: a.id, at }, at, label }, update: [{ kind: "assign", target: i.id, value: { kind: "binary", op: "+", left: varRef(i), right: num(1), at, label }, at, label }], body, at, label }, s);
       return;
     }
-    const h = this.evaluate(s.expression);
-    if (!h) { this.notConstant(s.expression, "What a for…of loop runs over"); return; }
+    let h = this.evaluate(s.expression);
+    let parts: AskParts = {};
+    if (!h) {
+      const asked = this.unitAsk(s.expression);
+      if (asked === null) return;
+      if (!asked) { this.notConstant(s.expression, "What a for…of loop runs over"); return; }
+      h = { value: asked.value };
+      parts = asked.parts;
+    }
     if (isUnitQuery(h.value)) {
+      const ask = this.askOf(h.value.filter, parts);
+      if (!ask) return;
       // The units of the game: a loop the game runs, the variable the unit of the turn.
       const v = this.newVar(decl.name.text, "unit", this.sourceOf(decl.name));
       const scope = new Scope(this.scope);
       scope.bind(decl, { kind: "var", v });
       const body = this.collect(() => this.block([s.statement], { fn: ctx.fn, canBreak: true, canContinue: true }, scope));
-      this.emit({ kind: "unitLoop", decl: v, filter: { ...h.value.filter }, body, at: this.at(s), label: this.label(s) }, s);
+      this.emit({ kind: "unitLoop", decl: v, filter: ask.filter, body, at: this.at(s), label: this.label(s) }, s);
       return;
     }
     let items: unknown[];
@@ -12125,6 +12242,7 @@ export class Structured {
     }
     if (site) site.walking = (site.walking ?? 0) + 1;
     this.walkingBodies.set(decl, (this.walkingBodies.get(decl) ?? 0) + 1);
+    for (const p of out.params) if (p.init.kind === "var" && this.knownAtCall.has(p.init.id)) this.knownAtCall.add(p.decl.id);
     try {
       out.body = this.walkFunction(body, kind, target, scope, () => { patterns.forEach((take) => take()); as.first?.(scope); }, as.instance);
       const idle = this.neverAwaits(decl);
@@ -12237,6 +12355,20 @@ export class Structured {
     return site;
   }
 
+  /**
+   * The parameters, of the functions being tried as called ones, whose argument is known when the script is built at the
+   * call that tries it; and whether one of them came to be an action's player or location, or a unit query's. A function
+   * like that is a copy a call, the number in place: as a variable it would be written into the action each time.
+   */
+  private readonly knownAtCall = new Set<string>();
+  private placedKnown = false;
+  /** A value that goes where a player or a location does. */
+  private placing(e: NumExpr): NumExpr {
+    const known = (x: unknown): boolean => !!x && typeof x === "object" && (((x as { kind?: string }).kind === "var" && this.knownAtCall.has((x as { id: string }).id)) || Object.values(x).some(known));
+    if (this.attempts && known(e)) this.placedKnown = true;
+    return e;
+  }
+
   /** `out` as a call of `fn`: the function's parameters, each with this call's argument. */
   private calls(out: Call, fn: FuncDecl, args: CallArgument[]): Call {
     out.fn = fn.id;
@@ -12272,6 +12404,7 @@ export class Structured {
       if (!k) return `${p.name.getText(target.sf)} is not a number, a boolean, a unit or a text`;
       const v = this.newVar(p.name.getText(target.sf), k, this.sourceOfIn(target, p.name), k === "number" ? this.widthOf(type) : k === "text" ? { text: "made" } : {});
       fn.params.push(v);
+      if (a.init.kind === "const" || (a.init.kind === "var" && this.knownAtCall.has(a.init.id))) this.knownAtCall.add(v.id);
       scope.bind(p, { kind: "var", v });
     }
     // A method's instance came last among what the call hands over: by reference (B9), a parameter of its own, its row.
@@ -12297,12 +12430,17 @@ export class Structured {
     const depth = this.inlineDepth;
     this.inlineDepth = 0;
     this.attempts++;
+    const placed = this.placedKnown;
+    this.placedKnown = false;
+    let better = false;
     const watching = Scope.watch, names: NonNullable<FunctionSite["names"]> = site.names = [];
     Scope.watch = (b, found, d) => { if (found.serial < scope.serial) names.push([b, found, d]); watching?.(b, found, d); };
     try {
       fn.body = this.walkFunction(body, kind, target, scope, () => patterns.forEach((take) => take()));
     } finally {
       Scope.watch = watching;
+      better = this.placedKnown;
+      this.placedKnown = placed;
       this.attempts--;
       this.inlineDepth = depth;
       (this.c as { error: StructuredContext["error"] }).error = error;
@@ -12310,6 +12448,11 @@ export class Structured {
     if (caught.length) return `with its parameters as variables of the game it does not compile — ${caught[0].replace(/\.$/, "")}`;
     if (mentions(fn.body, "sleep") || mentions(fn.body, "parallel")) return "it sleeps, and the program wakes up inside it";
     if (mentions(fn.body, "start")) return "it starts a task";
+    if (better) {
+      let again = false;
+      eachCall(fn.body, (c) => { if (c.fn === fn.id) again = true; });
+      if (!again) return "a player or a location it is given is known when the script is built, and written into its actions as it is costs nothing in the game";
+    }
     if (mentions(fn.body, "edge")) return "rose() / once() remember what they saw, a call each";
     const idle = this.neverAwaits(decl);
     if (idle) {
@@ -13041,15 +13184,15 @@ export class Structured {
         values.push("");
         continue;
       }
-      const eligible = ((p.arg.kind === "amount" || p.arg.kind === "duration") && ACTIONS_WITH_MODIFIER.has(def.type)) || (p.arg.kind === "count" && COUNT_ACTIONS.has(def.type)) || p.arg.kind === "unit";
+      const eligible = ((p.arg.kind === "amount" || p.arg.kind === "duration") && ACTIONS_WITH_MODIFIER.has(def.type)) || (p.arg.kind === "count" && COUNT_ACTIONS.has(def.type)) || p.arg.kind === "unit" || p.arg.kind === "player" || p.arg.kind === "location";
       if (!eligible) {
-        this.c.error(a, `${ident}'s ${p.name} must be known when the script is built. An amount with a modifier (setResources, setDeaths, setScore, setCountdownTimer), a unit count (createUnit, killUnitAt, removeUnitAt, giveUnits) and a unit type can be a variable of the program.`);
+        this.c.error(a, `${ident}'s ${p.name} must be known when the script is built. A player, a location, a unit type, a unit count (createUnit, killUnitAt, removeUnitAt, giveUnits) and an amount with a modifier (setResources, setDeaths, setScore, setCountdownTimer) can be a variable of the program.`);
         return;
       }
       const expr = this.num(a);
       if (!expr) return;
       variables.push({ index: i, expr });
-      // The record is built with a stand-in: a unit type any action takes, 0 elsewhere.
+      // The record is built with a stand-in: a unit type and a player any action takes, 0 elsewhere.
       values.push(0);
     }
     if (!variables.length && !text) { this.notConstant(e, "A call's arguments"); return; }
@@ -13063,7 +13206,8 @@ export class Structured {
     }
     const list: ActionVariable[] = variables.map((v) => {
       const p = params[v.index];
-      return { field: p.arg.field as keyof ActionRecord, bits: p.arg.kind === "count" ? 8 : p.arg.kind === "unit" ? 16 : 32, name: p.name, expr: v.expr };
+      if (p.arg.kind === "player" || p.arg.kind === "location") this.placing(v.expr);
+      return { field: p.arg.field as keyof ActionRecord, bits: p.arg.kind === "count" ? 8 : p.arg.kind === "unit" ? 16 : 32, name: p.name, expr: v.expr, ...(p.arg.kind === "player" || p.arg.kind === "location" ? { among: FIELD_AMONG[p.arg.kind] } : {}) };
     });
     this.emit({ kind: "action", record: { ...record }, ...(list.length ? { variables: list } : {}), ...(text ? { text } : {}), at: this.at(e), label: this.label(e) }, e);
   }
@@ -13091,6 +13235,9 @@ export class Structured {
       this.c.error(e, `Expected a unit of the game, got ${describe(h.value)}.`);
       return null;
     }
+    const asked = this.unitAsk(e);
+    if (asked === null) return null;
+    if (asked && isUnitPick(asked.value)) return this.pick(asked.value, e, asked.parts);
     const got = ts.isCallExpression(e) ? this.methodCall(e) : this.getterCall(e);
     if (got !== undefined) {
       if (got && got.result?.kind !== "unit") { this.c.error(e, `${got.name ?? "This"} does not give a unit.`); return null; }
@@ -13149,8 +13296,9 @@ export class Structured {
     return null;
   }
 
-  private pick(v: UnitPickValue, at: TS.Node): UnitExpr {
-    return this.mark<UnitExpr>({ kind: "pick", by: v.by, filter: { ...v.filter }, ...(v.near !== undefined ? { near: v.near } : {}), ...(v.mouse !== undefined ? { mouse: v.mouse, within: v.within ?? 48 } : {}), at: this.at(at), label: this.label(at) }, at);
+  private pick(v: UnitPickValue, at: TS.Node, parts: AskParts = {}): UnitExpr | null {
+    const ask = this.askOf(v.filter, parts, v.near);
+    return ask && this.mark<UnitExpr>({ kind: "pick", by: v.by, ...ask, ...(v.mouse !== undefined ? { mouse: v.mouse, within: v.within ?? 48 } : {}), at: this.at(at), label: this.label(at) }, at);
   }
 
   /** `u.hp` as a number. */

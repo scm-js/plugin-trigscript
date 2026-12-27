@@ -21,7 +21,7 @@
  *
  * A function off every cycle is left exactly as it was, and so is the program's body: only what recurses pays.
  */
-import { STACK_DEPTH, UNIT_FLAGS, declarations, eachCall, borrowed, isTextExpr, mapText, mapTextOperands, mapTextParts, textHasId, type TextExpr, type TextMap, type At, type BoolExpr, type Call, type FuncDecl, type NumExpr, type Program, type Stmt, type UnitExpr, type VarDecl } from "./ir";
+import { askValues, mapAsk, STACK_DEPTH, UNIT_FLAGS, declarations, eachCall, borrowed, isTextExpr, mapText, mapTextOperands, mapTextParts, textHasId, type TextExpr, type TextMap, type At, type BoolExpr, type Call, type FuncDecl, type NumExpr, type Program, type Stmt, type UnitExpr, type VarDecl } from "./ir";
 import type { ProgramDiagnostic } from "./check";
 
 type Kind = "number" | "boolean" | "unit";
@@ -407,6 +407,10 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
           const [ptr, epd, uid] = operands([e.ptr, e.epd, e.uid].map((x) => ({ e: x, kind: "number" as const })), pre, w) as NumExpr[];
           return { ...e, ptr, epd, uid };
         }
+        case "pick": {
+          const values = operands(askValues(e).map((x) => ({ e: x, kind: "number" as const })), pre, w) as NumExpr[];
+          return mapAsk(e, () => values.shift()!);
+        }
         default: return e;
       }
     };
@@ -521,10 +525,14 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
             errors.push({ at: s.at, message: `${f.name} calls itself, and this loop over a text holds such a call: the loop's place in the text is not something a call can keep. Walk it by place — for (let i = 0; i < s.length; i++) — which a call keeps as it keeps any number.` });
             s.body = body(s.body, returns);
             break;
-          case "unitLoop":
+          case "unitLoop": {
+            const values = operands(askValues(s).map((x) => ({ e: x, kind: "number" as const })), pre, w) as NumExpr[];
+            s.filter = mapAsk(s, () => values.shift()!).filter;
+            if (!risky(s.body)) { s.body = body(s.body, returns); break; }
             errors.push({ at: s.at, message: `${f.name} calls itself, and this loop over units holds such a call: the loop's place among the game's units is not something a call can keep. Collect what the loop finds into an array first, and make the calls from a loop over that array.` });
             s.body = body(s.body, returns);
             break;
+          }
           case "call": settleCall(s.call, pre, w); break;
           default: break;
         }

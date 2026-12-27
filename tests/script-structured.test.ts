@@ -525,7 +525,7 @@ describe("structured: diagnostics", () => {
     // Dividing by a variable is fine now.
     expect(msgs.some((m) => m.startsWith("4:"))).toBe(false);
     expect(msgs).toContain("5:The power is known when the script is built: a ** 2, Math.pow(a, 3). For one the game works out, multiply in a loop.");
-    expect(msgs).toContain("6:wait's milliseconds must be known when the script is built. An amount with a modifier (setResources, setDeaths, setScore, setCountdownTimer), a unit count (createUnit, killUnitAt, removeUnitAt, giveUnits) and a unit type can be a variable of the program.");
+    expect(msgs).toContain("6:wait's milliseconds must be known when the script is built. A player, a location, a unit type, a unit count (createUnit, killUnitAt, removeUnitAt, giveUnits) and an amount with a modifier (setResources, setDeaths, setScore, setCountdownTimer) can be a variable of the program.");
     expect(msgs.some((m) => m.startsWith("7:Variables hold numbers, booleans, texts, units of the game or records of them ({ lives: 3 }); s is symbol"))).toBe(true);
     expect(msgs.some((m) => m.startsWith("8:f calls itself on every path through it"))).toBe(true);
     expect(msgs).toContain("10:A condition's amount is known when the script is built. To compare with a variable of the program, read the value and compare it yourself: bring(…) >= x, without the comparison and the amount inside the call.");
@@ -1106,7 +1106,7 @@ describe("structured: actions with a variable amount", () => {
     expect(eventsOf(sim, ActionType.KillUnitAt).map((a) => a.modifier)).toEqual([7]);
     expect(value(sim, "n")).toBe(6);
     expect(value(sim, "big")).toBe(300);
-    expect(compile(program("let n = 0; moveLocation(P1, units.AnyUnit, locations.Anywhere, n);")).diagnostics[0].message).toMatch(/^moveLocation's \w+ must be known/);
+    expect(compile(program("let n = 0; wait(n);")).diagnostics[0].message).toMatch(/^wait's \w+ must be known/);
     expect(compile(program('let a = 0; let b = 0; setResources(P1, "add", a, b);')).diagnostics[0].message).toMatch(/must be known when the script is built/);
   });
 });

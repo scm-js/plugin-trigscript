@@ -22,7 +22,7 @@ import { ACTION_FIELDS, CONDITION_FIELDS } from "./record";
 import { hyperTriggers, negateCondition, PLAYER_SLOTS } from "./lower";
 import { allTables, type NameTable, type ScriptNames } from "./names";
 import { NO_UNIT_TYPE } from "./ir";
-import type { RaceId, ReadSource, TableCell, TextPart, UnitFilter } from "./ir";
+import type { RaceId, ReadSource, TableCell, TextPart, KnownFilter } from "./ir";
 import { DEAF_KEYS, keyName, KEY_NAMES, LAST_SLOT, MOUSE_BUTTONS, parseChatPattern, type ChatPattern, type InputSource, type MouseButton } from "./input";
 import { JSX_FRAGMENT, TEXT_COLORS, builtText, jsxAtBuild } from "./jsx";
 import type { HoistedThunks } from "./hoist";
@@ -80,11 +80,11 @@ export const isPrint = (v: unknown): v is PrintValue => typeof v === "object" &&
  * What `unitsAt(…)`, `unitsOf(…)` and `allUnits(…)` return when the script is built: which units a
  * `for…of` inside program() runs over. The units themselves exist only in the game.
  */
-export interface UnitQueryValue { readonly __trigscript: "units"; readonly filter: UnitFilter; readonly ident: string }
+export interface UnitQueryValue { readonly __trigscript: "units"; readonly filter: KnownFilter; readonly ident: string }
 export const isUnitQuery = (v: unknown): v is UnitQueryValue => typeof v === "object" && v !== null && (v as UnitQueryValue).__trigscript === "units";
 
 /** What `first(…)`, `nearest(…)` and `randomUnit(…)` return when the script is built: how the game is to pick one unit. */
-export interface UnitPickValue { readonly __trigscript: "pick"; readonly by: "first" | "nearest" | "random"; readonly filter: UnitFilter; readonly near?: number; readonly mouse?: number; readonly within?: number; readonly ident: string }
+export interface UnitPickValue { readonly __trigscript: "pick"; readonly by: "first" | "nearest" | "random"; readonly filter: KnownFilter; readonly near?: number; readonly mouse?: number; readonly within?: number; readonly ident: string }
 export const isUnitPick = (v: unknown): v is UnitPickValue => typeof v === "object" && v !== null && (v as UnitPickValue).__trigscript === "pick";
 /** `local.selected` (B5): the unit in a slot of this computer's selection. */
 export interface SelectedValue { readonly __trigscript: "selected"; readonly index: number; readonly ident: string }
@@ -534,8 +534,8 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
 
   /* ── Units on the map ── */
   const onlyInProgram = (ident: string, how: string): never => { throw new ScriptError(`${ident}() is about the units in the game, which exist while it runs: ${how}, inside program().`); };
-  const filterOf = (ident: string, v: unknown, given: UnitFilter): UnitFilter => {
-    const out: UnitFilter = { ...given };
+  const filterOf = (ident: string, v: unknown, given: KnownFilter): KnownFilter => {
+    const out: KnownFilter = { ...given };
     // `first(unitsAt(locations.Base, { owner: P1 }))`: the set's own filter.
     if (isUnitQuery(v)) v = v.filter;
     if (v !== undefined && v !== null) {
@@ -558,11 +558,11 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
     if (out.at !== undefined && out.at > 255) throw new ScriptError(`${ident}: at is one of locations.*.`);
     return out;
   };
-  const query = (ident: string, filter: UnitFilter): UnitQueryValue => ({
+  const query = (ident: string, filter: KnownFilter): UnitQueryValue => ({
     __trigscript: "units", filter, ident,
     [Symbol.iterator]: () => onlyInProgram(ident, `write for (const u of ${ident}(…)) { … }`),
   } as UnitQueryValue);
-  const pick = (ident: string, by: UnitPickValue["by"], filter: UnitFilter, near?: number): UnitPickValue => {
+  const pick = (ident: string, by: UnitPickValue["by"], filter: KnownFilter, near?: number): UnitPickValue => {
     const fail = (): never => onlyInProgram(ident, `write const u = ${ident}(…); if (u) { … }`);
     return { __trigscript: "pick", by, filter, ident, ...(near !== undefined ? { near } : {}), valueOf: fail, toString: fail } as UnitPickValue;
   };

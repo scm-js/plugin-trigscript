@@ -41,7 +41,7 @@
  *   pass adds to the program (`__sin`), and `atan2` one of 1 025 (`__atan`), both between their cells, so that both
  *   backends read the same values and are as close as a fixed number can be.
  */
-import { I32_MAX, UNIT_FLAGS, isTextExpr, mapText, mapTextOperands, programDeclarations, type At, type BoolExpr, type Call, type NumExpr, type Program, type Stmt, type TextExpr, type TextMap, type TextPart, type UnitExpr, type VarDecl } from "./ir";
+import { FIELD_AMONG, mapAsk, I32_MAX, UNIT_FLAGS, isTextExpr, mapText, mapTextOperands, programDeclarations, type At, type BoolExpr, type Call, type NumExpr, type Program, type Stmt, type TextExpr, type TextMap, type TextPart, type UnitExpr, type VarDecl } from "./ir";
 import type { ProgramDiagnostic } from "./check";
 import { divisionByThresholds } from "./thresholds";
 
@@ -381,7 +381,7 @@ export function typeNumbers(program: Program): ProgramDiagnostic[] {
   };
   const texts: TextMap = { num: (e) => num(e)[0], bool: (e) => bool(e), call: (c) => { call(c); return c; }, text };
 
-  const unit = (u: UnitExpr): void => { if (u.kind === "call") call(u.call); else if (u.kind === "unitAt") { u.ptr = num(u.ptr)[0]; u.epd = num(u.epd)[0]; u.uid = num(u.uid)[0]; } else if (u.kind === "unitOrderTarget" || u.kind === "unitMoveTarget") unit(u.unit); };
+  const unit = (u: UnitExpr): void => { if (u.kind === "call") call(u.call); else if (u.kind === "unitAt") { u.ptr = num(u.ptr)[0]; u.epd = num(u.epd)[0]; u.uid = num(u.uid)[0]; } else if (u.kind === "pick") Object.assign(u, mapAsk(u, (e) => whole(e, u.at, "A unit filter's player or location"))); else if (u.kind === "unitOrderTarget" || u.kind === "unitMoveTarget") unit(u.unit); };
 
   /**
    * A value stored into a variable: a `u8` / `u16` takes nothing below zero, anything else keeps the 32 bits as they are.
@@ -464,7 +464,7 @@ export function typeNumbers(program: Program): ProgramDiagnostic[] {
       case "storeText": s.index = whole(s.index, s.at, "An index"); s.value = text(s.value); break;
       case "releaseText": s.index = whole(s.index, s.at, "An index"); break;
       case "textLoop": s.of = text(s.of); s.body.forEach(stmt); break;
-      case "unitLoop": s.body.forEach(stmt); break;
+      case "unitLoop": s.filter = mapAsk(s, (e) => whole(e, s.at, "A unit filter's player or location")).filter; s.body.forEach(stmt); break;
       case "unitWrite":
         unit(s.unit);
         s.value = FLAGS.has(s.field) ? bool(s.value as BoolExpr) : floor(s.value as NumExpr, s.at);
@@ -498,7 +498,8 @@ export function typeNumbers(program: Program): ProgramDiagnostic[] {
       case "cancel": s.task = whole(s.task, s.at); break;
       case "switch": s.value = whole(s.value, s.at, "A switch's value"); s.cases.forEach((c) => c.body.forEach(stmt)); break;
       case "return": if (s.value && result) s.value = valueFor(result, s.value, s.at); break;
-      case "action": for (const v of s.variables ?? []) v.expr = floor(v.expr, s.at); if (s.text) s.text = text(s.text); break;
+      // (A player or a location below zero is none, and the action is not done: stopped at 0 it would be Player 1.)
+      case "action": for (const v of s.variables ?? []) v.expr = v.among ? whole(v.expr, s.at, `The ${v.among === FIELD_AMONG.location ? "location" : "player"}`) : floor(v.expr, s.at); if (s.text) s.text = text(s.text); break;
       case "syncSend": s.value = floor(s.value, s.at); break;
       case "centerLocation": s.x = floor(s.x, s.at); s.y = floor(s.y, s.at); if (s.size) s.size = { width: floor(s.size.width, s.at), height: floor(s.size.height, s.at) }; break;
       case "print": case "buildText": shown(s.parts); break;

@@ -251,7 +251,10 @@ ${kw}interface Unit {
    */
   distanceTo(other: Unit): number;
 }
-/** Which units a loop or a pick looks at; a part left out matches all. units.Men, units.Buildings and units.Factories work as a type. */
+/**
+ * Which units a loop or a pick looks at; a part left out matches all. units.Men, units.Buildings and units.Factories
+ * work as a type.
+ */
 ${kw}interface UnitFilter {
   type?: UnitType;
   owner?: Player;
@@ -317,8 +320,8 @@ ${kw}function trigger(players: Player | readonly Player[], conditions: Condition
  * conditions, actions) is computed when you build — the editor underlines those parts — so
  * it cannot depend on the variables, except the amount of setResources / setDeaths /
  * setScore / setCountdownTimer, the unit count of createUnit / killUnitAt / removeUnitAt /
- * giveUnits and an action's unit type, which can be variables, and the text of displayText() /
- * print(), which can hold numbers of the program. The game's own values are reads:
+ * giveUnits and an action's player, location and unit type, which can be variables, and the text
+ * of displayText() / print(), which can hold the program's numbers. The game's own values are reads:
  * minerals(P1), deaths(P1, unit), … and what the players do: keyPressed(), clicked(), mouse(), chatted().
  *
  * A map with a program in it needs StarCraft: Remastered: the programs are built into the
@@ -443,8 +446,8 @@ ${kw}const slots: { readonly Empty: Slot<0>; readonly Computer: Slot<1>; readonl
 /**
  * Units on the map, inside program() only. Each of these looks through the game's 1700 unit slots when the
  * line runs — once or a few times a second is nothing, every frame for every player adds up (the editor
- * notes it at the end of the line). What to look for is known when you build. A loop over units runs
- * within the frame: no sleep() inside it.
+ * notes it at the end of the line). The player and location can be variables, the unit type
+ * is known when you build. A loop over units runs within the frame: no sleep() inside it.
  */
 /**
  * What unitsAt(), unitsOf() and allUnits() give: the units of the game the filter matches, as they are when the line

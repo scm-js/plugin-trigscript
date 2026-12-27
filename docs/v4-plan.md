@@ -7556,6 +7556,34 @@ Their last reviews still found new silent wrong answers, so neither is here.
   type with one field more for no change, refused tables that hold a list nobody writes, and took 20 s to compile 40
   classes. The two items above it was for stay open.
 
+## Step 1 of the powers round (2026-12-27)
+
+The four things map makers were refused most in the four trial maps (`trigscript-step1-handoff`, 2026-12-26), in the
+order agreed. The fourth, state shared between programs, is not started: its rules are the user's to confirm first.
+
+### Players and locations out of variables
+
+- *Actions.* Every action's player and location may be a value of the program, as an amount and a unit type could:
+  `createUnit(u.owner, units.ZergZergling, 1, SPOTS[i])`. The field's variable says which numbers it may hold
+  (`ActionVariable.among`, `FIELD_AMONG`): 0 to 26 for a player, the groups and `CurrentPlayer` with them, 1 to 255 for a
+  location. With any other number the action is not done, and the simulator says so as a fault: the game would take a
+  player past them for an address (a Set Deaths of player 27 writes past its table), and a location of 0 for the record
+  before the table. The test is left out where the value ranges know the number is one. Such a number is not stopped at 0
+  as an amount is: −1 is no player, not Player 1.
+- *What a loop and a pick look for.* `unitsOf(p)`, `unitsAt(l)`, `{ owner: p, at: l }` in any query, and the place
+  `nearest()` measures from. Each is worked out once, as the loop starts: the body may write the variable. 13 is the
+  current player, a filter's location of 0 or 64 is everywhere, as the constants are; a group, or a number that is no
+  player or location, matches no unit and is a fault in the simulator. In the IR the location out of a value is
+  `UnitFilter.place`, not `at`: every walk over the IR passes a key called `at` over, as the place in the source, and a
+  Local value in it went unnoticed until a test asked.
+- *A player known at the call is still written in place.* A function whose parameter is an action's player used to be a
+  copy a call, because it had to be; it is still, when the call that tries it as one function hands it a number known
+  when the script is built (`knownAtCall`, `placedKnown`): the fog library's brushes would otherwise write the player
+  into three actions a brush. One given a player the game holds, or one that calls itself, is one function.
+- *Checked:* 1,328 scripts of the reviewers on main and here, none different but two that main refused and that are
+  right now.
+- *Where it is tested:* `tests/ask-values.test.ts`, and `probes/game-ask-values.ts` in the lifted game.
+
 ## Work outside this repository
 
 - **scm-sim:** the EUD-permitting module build (A0); the trigger hooks (A1); `run(…)` with

@@ -88,11 +88,24 @@ describe("functions: called or inlined", () => {
     expect(hint(r, /^inlined ×2$/)?.note).toContain("sleeps");
   });
 
-  it("a parameter that reaches a field only the script can fill keeps the function inlined", () => {
+  it("a player known at the call is written into the action in place, so such a function stays inlined", () => {
     const r = compile("function pay(p: Player, n: number) { setResources(p, 'add', n, 'ore'); } let k = 5; pay(P1, k); pay(P2, k);");
     expect(functions(r)).toEqual([]);
-    expect(hint(r, /^inlined ×2$/)?.note).toMatch(/does not compile/);
+    expect(hint(r, /^inlined ×2$/)?.note).toMatch(/a player or a location it is given is known/);
     expect(simulate(r).events.map((e) => e.action.player)).toEqual([0, 1]);
+    // Handed on to a function of its own, too; and one given a player the game holds is called.
+    expect(functions(compile("function pay(p: Player, n: number) { setResources(p, 'add', n, 'ore'); } function both(p: Player) { pay(p, k); pay(p, 2); } let k = 5; both(P1); both(P2);"))).toEqual([]);
+    const held = compile("function pay(p: Player, n: number) { setResources(p, 'add', n, 'ore'); } let k = 5; let p: Player = P1; pay(p, k); p = P2; pay(p, k);");
+    expect(functions(held).map((f) => f.name)).toEqual(["pay"]);
+    expect(simulate(held).events.map((e) => e.action.player)).toEqual([0, 1]);
+    // One that calls itself has to be one function.
+    const again = compile("function pay(p: Player, n: number) { if (n <= 0) return; setResources(p, 'add', n, 'ore'); pay(p, n - 1); } let k = 2; pay(P2, k);");
+    expect(simulate(again).events.map((e) => e.action.player)).toEqual([1, 1]);
+  });
+  it("a parameter that reaches a field only the script can fill keeps the function inlined", () => {
+    const r = compile("function clear(t: UnitType) { for (const u of allUnits({ type: t })) u.kill(); } clear(units.TerranMarine); clear(units.ZergZergling);");
+    expect(functions(r)).toEqual([]);
+    expect(hint(r, /^inlined ×2$/)?.note).toMatch(/does not compile/);
   });
 
   it("an argument only the script has — a list — keeps that call inlined; a text is a value the game has, since 3.9", () => {
