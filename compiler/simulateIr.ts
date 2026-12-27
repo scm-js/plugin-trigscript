@@ -1430,9 +1430,14 @@ class ProgramRun {
     return found?.alive ? found : null;
   }
 
+  /** What every program shares, in the order this one uses it: two files may each have a `score`. */
+  private shareds(): (readonly [string, Value])[] {
+    return [...this.ofAll].map((id) => [id, this.across.vars.get(id)!] as const);
+  }
+
   /** Every number and boolean the program names: what every program shares, then what its runs do, then its own. */
   private everyVar(): (readonly [string, Value])[] {
-    return [...[...this.across.vars].filter(([id]) => this.ofAll.has(id)), ...this.common.vars, ...this.vars];
+    return [...this.shareds(), ...this.common.vars, ...this.vars];
   }
 
   /** A user variable's value by its source name (the last declared with that name). */
@@ -1453,9 +1458,9 @@ class ProgramRun {
     // (The program's own, a number or a text, before any of a function it calls.)
     const own = (entries: Iterable<readonly [string, unknown]>) => [...entries].some(([id]) => !this.ofFunctions.has(id) && (id === name || id.startsWith(`${name}#`)));
     const value = this.value(name), text = this.textValue(name);
-    if (text !== undefined && (value === undefined || (own([...this.textVars, ...this.common.textVars]) && !own(this.everyVar())))) return text;
-    if (value !== undefined) return value;
+    if (text !== undefined && (value === undefined || (own([...this.textVars, ...this.common.textVars]) && !own([...this.common.vars, ...this.vars])))) return text;
     const list = this.list(name);
+    if (value !== undefined && (list === undefined || own([...this.common.vars, ...this.vars]))) return value;
     if (list !== undefined) return [...list];
     for (const id of [...this.unitVars.keys(), ...this.common.unitVars.keys()]) if (id === name || id.startsWith(`${name}#`)) return this.unitValue(name);
     // A record is a variable a field (`pos.x`), a list of records an array a field (`rows.a`).

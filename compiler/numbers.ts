@@ -544,6 +544,11 @@ export function typeNumbers(program: Program): ProgramDiagnostic[] {
   settled = true;
   errors.length = 0;
   everything();
+  // (A shared one that a fraction stored made fixed starts as one too.)
+  for (const [d, starts] of [...(program.sharedVars ?? []).map((s) => [s.decl, [s.start]] as const), ...program.arrays.map((a) => [a, a.start ?? []] as const)]) {
+    const out = d.fixed ? starts.find((v) => typeof v === "number" && (v < FIXED_MIN || v > FIXED_MAX)) : undefined;
+    if (out !== undefined) errors.push({ at: d.at, message: `${d.name} is given a number with a fraction, which makes it a fixed number, and a fixed number holds −32 768 … 32 767.99998, not the ${out} it starts as.` });
+  }
   return errors;
 }
 

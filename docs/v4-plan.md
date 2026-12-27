@@ -7725,16 +7725,37 @@ How it is built:
   before the emitter. In a program that runs once, one of the program's own stays a variable, set as the program starts.
 - *When the script is built* it has no value: the transformer makes every use there `score.value`, which says so. Without
   that, `if (score)` would have been true of whatever stood for it.
-- *A file is a scope of its own* with or without an import line (`moduleDetection`, and a block around it where it is run,
-  `link.ts`): `score` is also a function of the library's, and `let score` was refused in the one case and stopped the run
-  in the other.
+- *A file is a scope of its own* with or without an import line (`filesAreModules`, and a function around it where it is
+  run, `link.ts`): `score` is also a function of the library's, and `let score` was refused in the one case and stopped the
+  run in the other. Only where a file with no import or export line declares types, and nothing is shared, do such files
+  stay one scope: the others have the types from it, as they had before. With something shared they are told to export them.
 - *Where it is tested:* `tests/shared.test.ts`; `probes/game-shared.ts` in the lifted game; and random programs that share
   variables, some of them run for two players, in `tests/random-scripts.test.ts` and `scripts/random-scripts.mts --shared`
   (400 seeds as JavaScript, in the simulator and from the map's bytes; 120 of them in the lifted game).
 
+Reviewed twice (2026-12-27), each finding run on main, on the branch and on the repair. What held, and is right now:
+
+- *A shared variable is no statement, and three passes looked for one:* a function that waits was handed the variable itself
+  and not its value then (`settleCopies`), a `for` counting with one believed its own test after something else had moved it
+  on (`ranges.ts`, which counts the places that store), and a start out of range of the declared type was let through
+  (`badStart`). **A pass that finds variables by their `declare` must look at `program.sharedVars` too.**
+- *Through a namespace import* `state["score"]` and `game.state.score` are the variable (`sharedNamed`); taking it out in a
+  pattern is an error, and a function that uses one is to be imported by its name.
+- *One declaration started at two values* (`shared(from)` in a function called with 10 and with 100) is an error; it kept
+  the first one compiled.
+- *A boolean after `ready = false; while (!ready) await …`* is what it is declared to be; TypeScript takes it for `never`
+  from there on (`keepNarrowed`).
+- *Found by the random programs, in every version with our own build, 4.7.1 too:* `s = 7 + a * b` in a loop, `s` read after
+  it, was `a * b` alone when that is zero or below, and so for `/` and `%`. A product or a quotient worked out in the one
+  field that reads it started from the constant, and one below zero is counted down from −1 (`fromConst`,
+  `backend/emit.ts`; `tests/sums-below-zero.test.ts`).
+- *In a test*, `sim.program("a").score` is the program's own `score` first, and of two files' the one the game's side gives.
+
 **Open:**
 - `for (const [i, v] of list.entries())` and `list = [3, 4]` of a list of the program are refused, for a shared one as for
   any other.
+- `ready = false; await sleep(…); if (ready === true)` is TypeScript's own error (it has `ready` false there): `if (ready)`.
+- A function that uses a shared variable is not called through a namespace import (`state.up()`): it is refused, by name.
 - *For the release notes:* `shared(n)` with a value of the program, and `push()` to a shared list, are refused; a shared
   variable is no longer put back by each player's run or each turn of a loop.
 

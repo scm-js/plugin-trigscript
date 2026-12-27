@@ -131,6 +131,8 @@ export function rangeNumbers(program: Program): void {
       for (const v of Object.values(o)) if (v && typeof v === "object") scan(v);
     };
     scan(program);
+    // (What a shared one starts as is a store too, and no statement.)
+    for (const { decl } of program.sharedVars ?? []) site(decl.id);
   }
   const declOf = new Map(programDeclarations(program).map((d) => [d.id, d]));
   /**

@@ -19,6 +19,8 @@ export interface GameVariable {
   unsigned: boolean;
   /** A parameter or a variable of a function that is called: the program's own of the same name is the one a test means. */
   inner?: boolean;
+  /** A number or a boolean every program shares (`shared()` at the top of a file). */
+  across?: boolean;
   /** A per-player program's own: each cell is a row of twelve, one a player. */
   rowed: boolean;
   /** The address of each of its cells (`value`; `addr` + `len`; `ptr` + `uid`), null for one nothing in the map uses. */
@@ -147,7 +149,8 @@ export function programVariables(game: VariableReader, map: VariableMap, name: s
   // As the simulator looks a name up: a number or a boolean, a text, an array, a unit, then a record of fields.
   const named = (id: string, n: string) => id === n || id.startsWith(`${n}#`);
   const last = <T extends { id: string }>(xs: T[], n: string): T | undefined => { let found: T | undefined; for (const x of xs) if (named(x.id, n)) found = x; return found; };
-  const lookup = (n: string): unknown => find(p.vars.filter((v) => !v.inner), n) ?? find(p.vars, n);
+  // (The program's own first, then what every program shares, then those of the functions it calls.)
+  const lookup = (n: string): unknown => find(p.vars.filter((v) => !v.inner && !v.across), n) ?? find(p.vars.filter((v) => !v.inner), n) ?? find(p.vars, n);
   const find = (vars: typeof p.vars, n: string): unknown => {
     const plain = last(vars.filter((v) => v.kind === "number" || v.kind === "boolean"), n);
     if (plain) return value(plain);

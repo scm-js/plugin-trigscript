@@ -4453,8 +4453,10 @@ class Emitter {
       // (A map of our own only: a cell trigger of its own adds its number in, where the Python side's reads may set it.
       // Not when a masked write works the scratch cell — `&`, `|`, `^` by a constant: a `set 0` under a mask would
       // become a set of the constant under it, and put the constant's bits there: `(v & 0xffff) − 1025` came out as
-      // v's low half under −1025's high half, step 12's Open list.)
-      const fromConst = (p: Place) => p.scale === 1 && !p.base && !tested.get(t.copy!.from.slice(1))?.length && !routedInto.get(t.copy!.from.slice(1))?.length && !(scratch.get(t.copy!.from.slice(1)) ?? []).some((a) => a.mask !== undefined);
+      // v's low half under −1025's high half, step 12's Open list. Nor when one of its starts is another than 0, or it is
+      // counted down: a product or a quotient below zero is taken from −1, which the constant is not in — `7 + a / b`
+      // came out as `a / b` — and a subtraction stops at 0.)
+      const fromConst = (p: Place) => p.scale === 1 && !p.base && !tested.get(t.copy!.from.slice(1))?.length && !routedInto.get(t.copy!.from.slice(1))?.length && !(scratch.get(t.copy!.from.slice(1)) ?? []).some((a) => a.mask !== undefined || ("temp" in a.dword && (a.modifier === "subtract" || (a.modifier === "set" && a.value !== 0))));
       const lonePlace = !apart && ps.length === 1 && ps[0].dword && plainPlace(ps[0]) ? ps[0]
         : !apart && ps.length === 2 && (this.own.has(target) || !!this.scope.decls.get(target)?.scoped) && (plainPlace(ps[1]) || fromConst(ps[1])) && ps[0].dword && !cellsRead.has(JSON.stringify(ps[0].dword)) ? ps[1]
         : undefined;

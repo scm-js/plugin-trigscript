@@ -90,7 +90,7 @@ export function ownMaps(own: Own, laid: OwnMap, ir: readonly Program[], stringsB
     for (const d of programDeclarations(program)) {
       if (seenIds.has(d.id) || d.temp || d.task !== undefined) continue;
       seenIds.add(d.id);
-      vars.push({ ...variableRow(d, cellOf, textBase), ...(ofFunctions.has(d.id) ? { inner: true } : {}) });
+      vars.push({ ...variableRow(d, cellOf, textBase), ...(ofFunctions.has(d.id) ? { inner: true } : {}), ...(d.across ? { across: true } : {}) });
     }
     const arrays: GameArray[] = [];
     for (const a of program.arrays ?? []) {

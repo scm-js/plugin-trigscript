@@ -20,7 +20,7 @@ import type { TriggerRecord } from "../vendor/triggers";
 import { MODULE_NAME } from "./api";
 import { isTestFile, listTests, runTests, TestRegistry, TESTING_NAMES, type TestReport, type TestRunOptions } from "./testing";
 import { DECLARATIONS_FILE, generateDeclarations } from "./declarations";
-import { isScriptClass, isScriptFunction, scriptArrow, scriptSources, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
+import { isScriptClass, isScriptFunction, scriptArrow, scriptSources, sharedField, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
 import { locate, resolveModule, runModules, STDLIB_DIR, type LinkedFile } from "./link";
 import { isMediaFile, mediaValue } from "./media";
 import { STDLIB, stdlibImports, stdlibPath } from "./stdlib";
@@ -269,16 +269,30 @@ function missingLibrary(message: string, libraries: ScriptLibraries): string {
  * (`language.ts`) gives it too, so a hover and an error agree. "trigscript/fog" is the standard library's module and
  * "stamps/patrol" a library's (`libraries`, by id), among the files by the bundler's rules.
  */
-export function scriptCompilerOptions(ts: typeof TS, libraries: ScriptLibraries = {}): TS.CompilerOptions {
+export function scriptCompilerOptions(ts: typeof TS, libraries: ScriptLibraries = {}, scripts: Iterable<string> = []): TS.CompilerOptions {
   return {
     target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, moduleResolution: ts.ModuleResolutionKind.Bundler,
     strict: true, types: [], sourceMap: true, noLib: false,
     // A file is a scope of its own with or without an import line, as it is run: its `let score` is not the library's.
-    moduleDetection: ts.ModuleDetectionKind.Force,
+    ...(filesAreModules(scripts) ? { moduleDetection: ts.ModuleDetectionKind.Force } : {}),
     paths: { [`${MODULE_NAME}/*`]: [`./${STDLIB_DIR}/*`], ...Object.fromEntries(Object.keys(libraries).flatMap((id) => [[`${id}/*`, [`./${LIBRARY_DIR}/${id}/*`]], [id, [`./${LIBRARY_DIR}/${id}/index`]]])) },
     // JSX (in a .tsx file) is a text the game shows: elements are calls of __jsx, which the structured compiler lowers in a program.
     jsx: ts.JsxEmit.React, jsxFactory: "__jsx", jsxFragmentFactory: "__fragment",
   };
+}
+
+/**
+ * Whether every file of a script is a module of its own, by the files' texts. Not when a file with no import or export
+ * line declares types: the other files have them from it, as they always had. Yes even so when one has a
+ * `let score = shared(0)` at its top, which is a name of that file's and no other's.
+ */
+export function filesAreModules(scripts: Iterable<string>): boolean {
+  let types = false;
+  for (const text of scripts) {
+    if (/^(?:export +)?let\b[^;\n]*=\s*[(\s]*(?:\w+\.)?shared\s*\(/m.test(text)) return true;
+    if (/^(?:declare +)?(?:interface|type|const +enum) +\w/m.test(text) && !/^(?:import|export)\b/m.test(text)) types = true;
+  }
+  return !types;
 }
 
 /** The other plugins' libraries a script may import: by a valid id, never the standard library's own name. */
@@ -287,6 +301,30 @@ export const usableLibraries = (libraries: ScriptLibraries = {}): ScriptLibrarie
 
 export function normalizePath(path: string): string {
   return path.replace(/\\/g, "/").replace(/^(\.\/)+/, "").replace(/\/+/g, "/");
+}
+
+/**
+ * A boolean TypeScript believes can have no value: after `ready = false; while (!ready) await sleep(frames(1));` it has
+ * `ready` false for ever, and `never` from there on. Another program or a task sets it, so what it holds is what it is
+ * declared to hold. The same goes for `const r = ready` there. Anything else that is `never` stays that.
+ */
+function keepNarrowed(ts: typeof TS, checker: TS.TypeChecker): void {
+  const typeAt = checker.getTypeAtLocation.bind(checker);
+  const declared = (node: TS.Node, depth = 0): TS.Type | undefined => {
+    if (depth > 8) return undefined;
+    if (ts.isParenthesizedExpression(node)) return declared(node.expression, depth + 1);
+    if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken || node.operatorToken.kind === ts.SyntaxKind.BarBarToken)) return declared(node.left, depth + 1) ?? declared(node.right, depth + 1);
+    if (!ts.isIdentifier(node)) return undefined;
+    const symbol = checker.getSymbolAtLocation(node), type = symbol && checker.getTypeOfSymbol(symbol);
+    if (!type) return undefined;
+    if (!(type.flags & ts.TypeFlags.Never)) return type.flags & ts.TypeFlags.BooleanLike ? type : undefined;
+    const d = symbol.valueDeclaration;
+    return d && ts.isVariableDeclaration(d) && !d.type && d.initializer ? declared(d.initializer, depth + 1) : undefined;
+  };
+  checker.getTypeAtLocation = (node) => {
+    const type = typeAt(node);
+    return type.flags & ts.TypeFlags.Never ? declared(node) ?? type : type;
+  };
 }
 
 /** Compile a script against a map's names. Never throws for script errors — read `diagnostics`. */
@@ -323,7 +361,7 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
   const texts = new Map<string, string>([...scripts, [DECLARATIONS_FILE, generateDeclarations(names)], [LIB_FILE, options.lib]]);
 
   /* ── Check ── */
-  const compilerOptions = scriptCompilerOptions(ts, libraries);
+  const compilerOptions = scriptCompilerOptions(ts, libraries, scripts.values());
   const outputs = new Map<string, string>();
   const host: TS.CompilerHost = {
     // (`options`: what makes a file with no import line a module, `moduleDetection`.)
@@ -342,6 +380,7 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
   };
   const program = ts.createProgram([...fileNames, DECLARATIONS_FILE], compilerOptions, host);
   const checker = program.getTypeChecker();
+  keepNarrowed(ts, checker);
   scriptSources.set(checker, program.getSourceFiles().filter((f) => !f.isDeclarationFile));
   const position = (sf: TS.SourceFile, start: number, end: number) => {
     const a = sf.getLineAndCharacterOfPosition(start);
@@ -378,6 +417,27 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     };
     visit(sf);
   }
+  /** Where a name TypeScript cannot find is declared, when that is another file of the script, which does not export it. */
+  const declaredElsewhere = (message: string, from: string): string => {
+    const name = /'(\w+)'/.exec(message)?.[1];
+    for (const path of name ? fileNames : []) {
+      const sf = program.getSourceFile(path);
+      if (path === from || !scripts.has(path) || !sf?.statements.some((s) => (ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s) || ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s) || ts.isEnumDeclaration(s) ? [s.name] : ts.isVariableStatement(s) ? s.declarationList.declarations.map((x) => x.name) : []).some((n) => !!n && ts.isIdentifier(n) && n.text === name))) continue;
+      return `\n${name} is declared in ${path}: write export before it there, and import it here.`;
+    }
+    return "";
+  };
+  // `const { score } = state;` of a namespace import: a copy of what the variable is when the script is built, which is nothing.
+  for (const path of fileNames) {
+    const look = (n: TS.Node): void => {
+      if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent) && !n.dotDotDotToken) {
+        const key = n.propertyName ?? n.name, name = ts.isIdentifier(key) || ts.isStringLiteralLike(key) ? key.text : undefined;
+        if (name && sharedField(ts, checker, n.parent, name)) nodeError(n, `${name} is shared by every program, and taking it out of its file like this has no value to take: read it as state.${name}, state being the name the file is imported as, or import it by name (import { ${name} } from …).`);
+      }
+      ts.forEachChild(n, look);
+    };
+    if (scripts.has(path)) look(program.getSourceFile(path)!);
+  }
   // The whole program, not just the scripts: a broken declaration file is a bug worth seeing.
   for (const d of ts.getPreEmitDiagnostics(program)) {
     if (d.category !== ts.DiagnosticCategory.Error) continue;
@@ -388,7 +448,7 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     const pos = sf && d.start !== undefined ? position(sf, d.start, d.start + (d.length ?? 0)) : { line: 1, column: 1, endLine: 1, endColumn: 1 };
     const file = sf ? sf.fileName : ENTRY_FILE;
     const where = sf && !scripts.has(sf.fileName) ? `${sf.fileName}: ` : "";
-    diagnostics.push({ file: scripts.has(file) ? file : ENTRY_FILE, ...pos, message: where + missingLibrary(renamedUnit(said), libraries), source: "typescript" });
+    diagnostics.push({ file: scripts.has(file) ? file : ENTRY_FILE, ...pos, message: where + missingLibrary(renamedUnit(said), libraries) + (d.code === 2304 ? declaredElsewhere(said, file) : ""), source: "typescript" });
   }
   if (diagnostics.length) return result();
 
