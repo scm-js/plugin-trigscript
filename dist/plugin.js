@@ -1063,6 +1063,8 @@ var World = class {
   setOwner(unit, to) {
     if (unit.alive) unit.owner = to;
   }
+  /** Locations with no room, where a Create Unit makes nothing (a test's `noRoom`). */
+  full = /* @__PURE__ */ new Set();
   /** A unit of a type as the game makes one: the type's hit points and shields, at a point. */
   create(type, owner, x, y, properties) {
     const s = this.stats(type) ?? {};
@@ -1201,6 +1203,7 @@ var World = class {
       case ActionType.CreateUnitWithProperties: {
         const { x, y } = this.centreOf(a2.location);
         const properties = a2.type === ActionType.CreateUnitWithProperties ? this.properties(a2.target) : void 0;
+        if (this.full.has(a2.location) || a2.location === 0) return true;
         for (const owner of owners) if (owner < 12) for (let i = 0; i < Math.max(1, a2.modifier); i++) {
           const u = this.create(a2.unitId, owner, x, y, properties);
           if (u) made2?.push(u);
@@ -1479,65 +1482,6 @@ function simulate(triggers, cycles, options = {}) {
   return new Simulation(triggers, options).run(cycles);
 }
 
-// compiler/fixedMath.ts
-var U32 = 0x100000000n;
-var magnitude = (v) => BigInt(v < 0 ? -v : v);
-var signedCell = (m, negative) => Number(BigInt.asIntN(32, (negative ? U32 - m % U32 : m) % U32));
-function fixedMul(a2, b) {
-  return signedCell(magnitude(a2) * magnitude(b) >> 16n, a2 < 0 !== b < 0);
-}
-function fixedDiv(a2, b) {
-  if (b === 0) return 0;
-  return signedCell((magnitude(a2) << 16n) / magnitude(b), a2 < 0 !== b < 0);
-}
-function isqrt(n) {
-  if (n < 2n) return n;
-  let x = BigInt(Math.floor(Math.sqrt(Number(n))));
-  while (x * x > n) x--;
-  while ((x + 1n) * (x + 1n) <= n) x++;
-  return x;
-}
-function fixedSqrt(v, whole2 = false) {
-  if (whole2) return v >>> 0 >= 2 ** 30 ? 2147483647 : signedCell(isqrt(BigInt(v >>> 0) << 32n), false);
-  if (v <= 0) return 0;
-  return signedCell(isqrt(BigInt(v) << 16n), false);
-}
-var FIXED_PI = Math.round(Math.PI * 65536);
-var FIXED_HALF_PI = Math.round(Math.PI / 2 * 65536);
-function between(a2, b, f, bits) {
-  const d = b - a2;
-  const part = Math.floor(Math.abs(d) * f / 2 ** bits);
-  return (d < 0 ? a2 - part : a2 + part) | 0;
-}
-function fixedAtan2(y, x, table2) {
-  const ax = magnitude(x), ay = magnitude(y);
-  if (ax === 0n && ay === 0n) return 0;
-  const read = (small, large) => {
-    const r = Number((small << 16n) / large);
-    return between(table2[r >> 6] ?? 0, table2[(r >> 6) + 1] ?? 0, r & 63, 6);
-  };
-  let t = ay <= ax ? read(ay, ax) : FIXED_HALF_PI - read(ax, ay);
-  if (x < 0) t = FIXED_PI - t;
-  if (y < 0) t = -t;
-  return t | 0;
-}
-function fixedSin(x, scale, table2, cos = false) {
-  const at = fixedMul(x, scale);
-  const i = (at >>> 16) + (cos ? 1024 : 0) & 4095;
-  return between(table2[i] ?? 0, table2[i + 1 & 4095] ?? 0, at & 65535, 16);
-}
-function fixedText(v) {
-  const m = Math.abs(v);
-  let whole2 = Math.floor(m / 65536);
-  let places = Math.floor((m % 65536 * 1e4 + 32768) / 65536);
-  if (places === 1e4) {
-    whole2++;
-    places = 0;
-  }
-  const sign = v < 0 && (whole2 || places) ? "-" : "";
-  return sign + String(whole2) + (places ? "." + String(places).padStart(4, "0").replace(/0+$/, "") : "");
-}
-
 // compiler/ir.ts
 var BUILD_BYTES = 2047;
 var HEAP_CELLS = 16384;
@@ -1554,6 +1498,15 @@ var STACK_DEPTH_MAX = 65536;
 var STACK_CELLS_MAX = 1 << 20;
 function stackDepth(value) {
   return typeof value === "number" && Number.isFinite(value) ? Math.min(STACK_DEPTH_MAX, Math.max(STACK_DEPTH_MIN, Math.floor(value))) : STACK_DEPTH;
+}
+function askValues(a2) {
+  const out = [];
+  if (typeof a2.near === "object") out.push(a2.near);
+  for (const key2 of Object.keys(a2.filter)) {
+    const v = a2.filter[key2];
+    if (typeof v === "object") out.push(v);
+  }
+  return out;
 }
 var MORPH_ORDERS = [42, 43, 45];
 var NO_UNIT_TYPE = 228;
@@ -1603,18 +1556,31 @@ function mapTextOperands(e, f) {
       return void 0;
   }
 }
+var FIELD_AMONG = { player: [0, 26], location: [1, 255] };
+var NOT_A_PLAYER = 12;
+var isAmong = (value, among) => value >= among[0] && value <= among[1] && !(among[1] === FIELD_AMONG.player[1] && value === NOT_A_PLAYER);
 var ERROR_CODES = { Error: 1, RangeError: 2, TypeError: 3 };
 var STACK_OVERFLOW_MESSAGE = "Maximum call stack size exceeded";
 function bodiesOf(program) {
   return [program.body, ...(program.functions ?? []).map((f) => f.body)];
 }
 function programDeclarations(program) {
-  const out = declarations(program.body);
+  return [...(program.sharedVars ?? []).map((s) => s.decl), ...declarations(program.body), ...functionDeclarations(program)];
+}
+function functionDeclarations(program) {
+  const out = [];
   for (const f of program.functions ?? []) {
     out.push(...f.params);
     if (f.result) out.push(f.result.decl);
     out.push(...declarations(f.body));
   }
+  return out;
+}
+function innerDeclarations(program) {
+  const out = new Set(functionDeclarations(program).map((d) => d.id));
+  eachCall(program.body, (c2) => {
+    for (const d of [...c2.params.map((p) => p.decl), ...declarations(c2.body)]) out.add(d.id);
+  });
   return out;
 }
 function eachCall(root, visit) {
@@ -1723,6 +1689,7 @@ function declarations(body2) {
         s.body.forEach(stmt);
         break;
       case "unitLoop":
+        askValues(s).forEach(expr);
         out.push(s.decl);
         if (s.was) out.push(s.was);
         s.body.forEach(stmt);
@@ -1869,6 +1836,7 @@ function declarations(body2) {
       expr(u.epd);
       expr(u.uid);
     } else if (u.kind === "unitOrderTarget" || u.kind === "unitMoveTarget") unit(u.unit);
+    else if (u.kind === "pick") askValues(u).forEach(expr);
   };
   const expr = (e) => {
     switch (e.kind) {
@@ -1977,6 +1945,78 @@ function declarations(body2) {
   body2.forEach(stmt);
   return out;
 }
+
+// compiler/fixedMath.ts
+var U32 = 0x100000000n;
+var magnitude = (v) => BigInt(v < 0 ? -v : v);
+var signedCell = (m, negative) => Number(BigInt.asIntN(32, (negative ? U32 - m % U32 : m) % U32));
+function fixedMul(a2, b) {
+  return signedCell(magnitude(a2) * magnitude(b) >> 16n, a2 < 0 !== b < 0);
+}
+function fixedDiv(a2, b) {
+  if (b === 0) return 0;
+  return signedCell((magnitude(a2) << 16n) / magnitude(b), a2 < 0 !== b < 0);
+}
+function isqrt(n) {
+  if (n < 2n) return n;
+  let x = BigInt(Math.floor(Math.sqrt(Number(n))));
+  while (x * x > n) x--;
+  while ((x + 1n) * (x + 1n) <= n) x++;
+  return x;
+}
+function fixedSqrt(v, whole2 = false) {
+  if (whole2) return v >>> 0 >= 2 ** 30 ? 2147483647 : signedCell(isqrt(BigInt(v >>> 0) << 32n), false);
+  if (v <= 0) return 0;
+  return signedCell(isqrt(BigInt(v) << 16n), false);
+}
+var FIXED_PI = Math.round(Math.PI * 65536);
+var FIXED_HALF_PI = Math.round(Math.PI / 2 * 65536);
+function between(a2, b, f, bits) {
+  const d = b - a2;
+  const part = Math.floor(Math.abs(d) * f / 2 ** bits);
+  return (d < 0 ? a2 - part : a2 + part) | 0;
+}
+function fixedAtan2(y, x, table2) {
+  const ax = magnitude(x), ay = magnitude(y);
+  if (ax === 0n && ay === 0n) return 0;
+  const read = (small, large) => {
+    const r = Number((small << 16n) / large);
+    return between(table2[r >> 6] ?? 0, table2[(r >> 6) + 1] ?? 0, r & 63, 6);
+  };
+  let t = ay <= ax ? read(ay, ax) : FIXED_HALF_PI - read(ax, ay);
+  if (x < 0) t = FIXED_PI - t;
+  if (y < 0) t = -t;
+  return t | 0;
+}
+function fixedSin(x, scale, table2, cos = false) {
+  const at = fixedMul(x, scale);
+  const i = (at >>> 16) + (cos ? 1024 : 0) & 4095;
+  return between(table2[i] ?? 0, table2[i + 1 & 4095] ?? 0, at & 65535, 16);
+}
+function fixedText(v) {
+  const m = Math.abs(v);
+  let whole2 = Math.floor(m / 65536);
+  let places = Math.floor((m % 65536 * 1e4 + 32768) / 65536);
+  if (places === 1e4) {
+    whole2++;
+    places = 0;
+  }
+  const sign = v < 0 && (whole2 || places) ? "-" : "";
+  return sign + String(whole2) + (places ? "." + String(places).padStart(4, "0").replace(/0+$/, "") : "");
+}
+
+// compiler/numbers.ts
+var FIXED_ONE = 65536;
+var SIN_STEPS = 4096;
+var SIN_SCALE = fixedRaw(SIN_STEPS / (2 * Math.PI));
+function fixedRaw(value) {
+  return Math.round(value * FIXED_ONE) | 0;
+}
+function startCell(decl, start) {
+  if (decl.bits) return Math.min(Math.max(Number(start), 0), 2 ** decl.bits - 1);
+  return decl.fixed ? fixedRaw(Number(start)) : Number(start) | 0;
+}
+var FLAGS = new Set(UNIT_FLAGS);
 
 // compiler/tables.ts
 var UNIT_FLAGS2 = 6701184;
@@ -2168,9 +2208,12 @@ function inputsOf(programs) {
   let at = null;
   const unit = (u) => {
     if (u.kind === "call") call(u.call);
-    else if (u.kind === "pick" && u.mouse !== void 0) {
-      mouse = true;
-      at ??= u.at;
+    else if (u.kind === "pick") {
+      if (u.mouse !== void 0) {
+        mouse = true;
+        at ??= u.at;
+      }
+      askValues(u).forEach(expr);
     } else if (u.kind === "unitAt") {
       expr(u.ptr);
       expr(u.epd);
@@ -2300,6 +2343,7 @@ function inputsOf(programs) {
         s.body.forEach(stmt);
         break;
       case "unitLoop":
+        askValues(s).forEach(expr);
         s.body.forEach(stmt);
         break;
       case "unitWrite":
@@ -2424,6 +2468,7 @@ var FOG_SIZE = 256;
 var FRAMES_PER_SECOND = 24;
 var FRAMES_PER_GAME_SECOND = 16;
 var U322 = 4294967296;
+var noSuch = (what, value, then) => `The ${what} here is ${(value | 0).toLocaleString("en-US")}, and there is no such ${what} (${what === "player" ? "P1 is 0, P12 is 11, CurrentPlayer is 13" : "locations go from 1 to 255"}): ${then}.`;
 var HELD_GRACE = 2;
 var SLOT_COLOR_CODES = [8, 14, 15, 16, 17, 21, 22, 23];
 var UNIT_FIELD_MAX = { hp: 16777215, shields: 16777215, energy: 255, kills: 255, cooldown: 255, resources: 65535, stim: 255, ensnare: 255, plague: 255, lockdown: 255, maelstrom: 255, irradiate: 255, stasis: 255, buildTime: 65535, rank: 255, matrix: 255 };
@@ -2460,22 +2505,37 @@ function compareTexts(a2, b) {
   return x.length - y.length;
 }
 var newCommon = () => ({ ids: /* @__PURE__ */ new Set(), vars: /* @__PURE__ */ new Map(), unitVars: /* @__PURE__ */ new Map(), textVars: /* @__PURE__ */ new Map(), arrays: /* @__PURE__ */ new Map() });
+var startValue = (decl, start) => {
+  const v = startCell(decl, start);
+  return decl.kind === "boolean" ? v !== 0 : decl.unsigned ? v >>> 0 : v;
+};
 var Cells = class extends Map {
+  allIds;
+  all;
   ids;
   common;
-  constructor(ids, common) {
+  /** `all`: what every program of the script shares. */
+  constructor(allIds, all, ids, common) {
     super();
+    this.allIds = allIds;
+    this.all = all;
     this.ids = ids;
     this.common = common;
   }
+  of(id) {
+    return this.allIds.has(id) ? this.all : this.ids.has(id) ? this.common : void 0;
+  }
   get(id) {
-    return this.ids.has(id) ? this.common.get(id) : super.get(id);
+    const m = this.of(id);
+    return m ? m.get(id) : super.get(id);
   }
   has(id) {
-    return this.ids.has(id) ? this.common.has(id) : super.has(id);
+    const m = this.of(id);
+    return m ? m.has(id) : super.has(id);
   }
   set(id, value) {
-    if (this.ids.has(id)) this.common.set(id, value);
+    const m = this.of(id);
+    if (m) m.set(id, value);
     else super.set(id, value);
     return this;
   }
@@ -2525,23 +2585,39 @@ var ProgramRun = class {
   /** The player this run is: who Current Player is while it runs. */
   player;
   common;
+  across;
+  /** Those of the variables every program shares that this one names. */
+  ofAll = /* @__PURE__ */ new Set();
   /** The variables the closures count (`VarDecl.held`): read by their own declare, 0 before it. */
   held;
-  constructor(sim, index, program, player3, common = newCommon()) {
+  /** The variables of the functions it calls. */
+  ofFunctions;
+  constructor(sim, index, program, player3, common = newCommon(), across = newCommon()) {
     this.held = new Set(programDeclarations(program).filter((d) => d.held).map((d) => d.id));
+    this.ofFunctions = innerDeclarations(program);
     this.sim = sim;
     this.index = index;
     this.program = program;
     this.player = player3;
     this.common = common;
-    this.vars = new Cells(common.ids, common.vars);
-    this.unitVars = new Cells(common.ids, common.unitVars);
-    this.textVars = new Cells(common.ids, common.textVars);
+    this.across = across;
+    this.vars = new Cells(across.ids, across.vars, common.ids, common.vars);
+    this.unitVars = new Cells(across.ids, across.unitVars, common.ids, common.unitVars);
+    this.textVars = new Cells(across.ids, across.textVars, common.ids, common.textVars);
     this.arrays.run = this;
     for (const decl of program.arrays ?? []) {
-      const held = (decl.shared ? common.arrays.get(decl.id) : void 0) ?? { decl, room: 0, cells: decl.values ? [...decl.values] : decl.dynamic ? [] : new Array(decl.length).fill(decl.kind === "number" ? 0 : false) };
-      if (decl.shared) common.arrays.set(decl.id, held);
+      const cells = decl.across ? across.arrays : common.arrays;
+      const held = (decl.shared ? cells.get(decl.id) : void 0) ?? { decl, room: 0, cells: decl.start ? decl.start.map((v) => startValue(decl, v)) : decl.values ? [...decl.values] : decl.dynamic ? [] : new Array(decl.length).fill(decl.kind === "number" ? 0 : false) };
+      if (decl.shared) cells.set(decl.id, held);
       this.arrays.set(decl.id, held);
+    }
+    for (const { decl, start } of program.sharedVars ?? []) {
+      const of = decl.across ? across : common;
+      of.ids.add(decl.id);
+      if (decl.bits) this.bits.set(decl.id, decl.bits);
+      if (decl.unsigned) this.unsigned.add(decl.id);
+      if (!of.vars.has(decl.id)) of.vars.set(decl.id, startValue(decl, start));
+      if (decl.across) this.ofAll.add(decl.id);
     }
     this.body = this.run();
     const decls = programDeclarations(this.program);
@@ -2719,8 +2795,9 @@ var ProgramRun = class {
       const of = this.arrays.get(a2.decl.slice.of);
       if (!of) throw new Error(`The array ${a2.decl.slice.of} is not one of the program's (line ${at.line}).`);
       const j = (Number(this.read(a2.decl.slice.offset)) | 0) + i;
-      if (i >= 0 && i < a2.decl.length && j >= 0 && j < (of.decl.dynamic ? of.cells.length : of.decl.length)) return { decl: a2.decl, cells: of.cells, i: j };
-      this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a2.decl.name}[${i}] is past the end of the row (its length is ${a2.decl.length}): ${what}.` });
+      const length2 = a2.decl.slice.length !== void 0 ? Number(this.read(a2.decl.slice.length)) | 0 : a2.decl.length;
+      if (i >= 0 && i < length2 && j >= 0 && j < (of.decl.dynamic ? of.cells.length : of.decl.length)) return { decl: a2.decl, cells: of.cells, i: j };
+      this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a2.decl.name}[${i}] is past the end of the row (its length is ${length2}): ${what}.` });
       return void 0;
     }
     const length = a2.decl.dynamic ? a2.cells.length : a2.decl.length;
@@ -2799,8 +2876,10 @@ var ProgramRun = class {
         return null;
       case "unitVar":
         return this.unitVars.get(e.id) ?? null;
-      case "pick":
-        return this.sim.pick(e.by, e.filter, e.near, e.mouse, e.within);
+      case "pick": {
+        const f = yield* this.asked(e, e.at);
+        return f && this.sim.pick(e.by, f.filter, f.near, e.mouse, e.within);
+      }
       // A kept unit is its place in the table, from 1, and the place's uniqueness byte: a unit made since in that place is another.
       case "unitAt": {
         const ptr = (yield* this.num(e.ptr)) >>> 0;
@@ -2819,6 +2898,31 @@ var ProgramRun = class {
       case "unitMoveTarget":
         return (yield* this.living(e.unit))?.moveTarget ?? null;
     }
+  }
+  /**
+   * What a loop over units or a pick asks by, its values worked out in order; null when one is no player or no location,
+   * which matches no unit.
+   */
+  *asked(a2, at) {
+    let none = false;
+    const wrong = (what, value) => {
+      if (!none) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: noSuch(what, value, "no unit matches") });
+      none = true;
+    };
+    const near = typeof a2.near === "object" ? yield* this.amount(a2.near) : a2.near;
+    if (typeof a2.near === "object" && (near < 1 || near > 255)) wrong("location", near);
+    const filter = {};
+    for (const key2 of Object.keys(a2.filter)) {
+      const v = a2.filter[key2], to = key2 === "place" ? "at" : key2;
+      if (typeof v !== "object") {
+        filter[to] = v;
+        continue;
+      }
+      const n = yield* this.amount(v);
+      if (to === "owner" ? n > 11 && n !== 13 : n > 255) wrong(to === "owner" ? "player" : "location", n);
+      if (to === "owner" || n !== 0 && n !== 64) filter[to] = n;
+    }
+    return none ? null : { filter, ...near !== void 0 ? { near } : {} };
   }
   /** The unit, when there is one and it is still on the map. */
   *living(e) {
@@ -3424,11 +3528,13 @@ var ProgramRun = class {
         return flow === "return" ? flow : "next";
       }
       case "unitLoop": {
+        const f = yield* this.asked(s, s.at);
+        if (!f) return "next";
         this.declare(s.decl);
         const dead = s.source === "died" || s.source === "killed";
         if (dead) this.asDied.add(s.decl.id);
         if (s.was) this.declare(s.was);
-        for (const { u, was } of s.source ? this.sim.eventUnits(s.source, s.filter, s.event) : this.sim.matching(s.filter).map((u2) => ({ u: u2, was: 0 }))) {
+        for (const { u, was } of s.source ? this.sim.eventUnits(s.source, f.filter, s.event) : this.sim.matching(f.filter).map((u2) => ({ u: u2, was: 0 }))) {
           if (!dead && !u.alive) continue;
           this.unitVars.set(s.decl.id, u);
           if (s.was) this.store(s.was.id, was);
@@ -3600,6 +3706,7 @@ var ProgramRun = class {
         return "continue";
       case "return": {
         if (s.value && ctx.fn?.result) yield* this.put(ctx.fn.result, s.value, s.at);
+        else if (s.value) yield* this.put({ id: "(let go)", kind: isUnitExpr(s.value) ? "unit" : isTextExpr(s.value) ? "text" : isNumExpr(s.value) ? "number" : "boolean" }, s.value, s.at);
         return "return";
       }
       case "sleep": {
@@ -3639,14 +3746,21 @@ var ProgramRun = class {
       }
       case "action": {
         const record = { ...s.record };
-        for (const v of s.variables ?? []) record[v.field] = yield* this.amount(v.expr);
+        let wrong;
+        for (const v of s.variables ?? []) {
+          const value = yield* this.amount(v.expr);
+          record[v.field] = value;
+          if (v.among && !isAmong(value, v.among)) wrong ??= { of: v, value };
+        }
+        if (wrong) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at: s.at, message: noSuch(wrong.of.among === FIELD_AMONG.location ? "location" : "player", wrong.value, "the action is not done") });
         if (s.text) {
           const v = yield* this.text(s.text);
-          this.sim.act(this, record, s.at, this.shown(v, s.at, "this action"));
+          if (!wrong) this.sim.act(this, record, s.at, this.shown(v, s.at, "this action"));
           this.used(v);
           return "next";
         }
-        this.sim.act(this, record, s.at);
+        const made2 = wrong ? [] : this.sim.act(this, record, s.at);
+        if (s.made !== void 0) this.unitVars.set(s.made, made2[0] ?? null);
         return "next";
       }
       case "print": {
@@ -3778,39 +3892,51 @@ var ProgramRun = class {
         throw new Error(`the simulator does not run a ${s.kind}`);
     }
   }
+  /** The last of a name among what the program declares, or else among what the functions it calls do: `n` is the program's own, whatever a parameter is called. */
+  called(entries, name) {
+    let own, theirs;
+    for (const [id, v] of entries) if (id === name || id.startsWith(`${name}#`)) {
+      if (this.ofFunctions.has(id)) theirs = { v };
+      else own = { v };
+    }
+    return (own ?? theirs)?.v;
+  }
   /** The unit a variable holds, by its source name; null for none or a unit that is gone. */
   unitValue(name) {
-    let found = null;
-    for (const [id, u] of [...this.unitVars, ...this.common.unitVars]) if (id === name || id.startsWith(`${name}#`)) found = u;
+    const found = this.called([...this.unitVars, ...this.common.unitVars], name);
     return found?.alive ? found : null;
+  }
+  /** What every program shares, in the order this one uses it: two files may each have a `score`. */
+  shareds() {
+    return [...this.ofAll].map((id) => [id, this.across.vars.get(id)]);
+  }
+  /** Every number and boolean the program names: what every program shares, then what its runs do, then its own. */
+  everyVar() {
+    return [...this.shareds(), ...this.common.vars, ...this.vars];
   }
   /** A user variable's value by its source name (the last declared with that name). */
   value(name) {
-    let found;
-    for (const [id, v] of [...this.vars, ...this.common.vars]) if (id === name || id.startsWith(`${name}#`)) found = v;
-    return found;
+    return this.called(this.everyVar(), name);
   }
   /** A text variable's characters by its source name (the last declared with that name). */
   textValue(name) {
-    let found;
-    for (const [id, v] of [...this.textVars, ...this.common.textVars]) if (id === name || id.startsWith(`${name}#`)) found = v.s;
-    return found;
+    return this.called([...this.textVars, ...this.common.textVars], name)?.s;
   }
   /**
    * What the source calls `name`, whatever it is: a number, a boolean, a text, an array's cells, a unit (null for none or
    * one that is gone), a record as an object of its fields, an array of records as a list of them. Undefined for no such name.
    */
   lookup(name) {
-    const value = this.value(name);
-    if (value !== void 0) return value;
-    const text = this.textValue(name);
-    if (text !== void 0) return text;
+    const own = (entries) => [...entries].some(([id]) => !this.ofFunctions.has(id) && (id === name || id.startsWith(`${name}#`)));
+    const value = this.value(name), text = this.textValue(name);
+    if (text !== void 0 && (value === void 0 || own([...this.textVars, ...this.common.textVars]) && !own([...this.common.vars, ...this.vars]))) return text;
     const list = this.list(name);
+    if (value !== void 0 && (list === void 0 || own([...this.common.vars, ...this.vars]))) return value;
     if (list !== void 0) return [...list];
     for (const id of [...this.unitVars.keys(), ...this.common.unitVars.keys()]) if (id === name || id.startsWith(`${name}#`)) return this.unitValue(name);
     const field = (id) => id.startsWith(`${name}.`) ? id.slice(name.length + 1).split("#")[0] : null;
     const record = {};
-    for (const [id, v] of [...this.vars, ...this.common.vars]) {
+    for (const [id, v] of this.everyVar()) {
       const f = field(id);
       if (f && !f.includes(" (")) record[f] = v;
     }
@@ -3956,10 +4082,11 @@ var ProgramSimulation = class {
     for (const s of inputsOf(programs).sources) if (s.source === "chat" && !this.chats.some((c2) => c2.pattern === s.pattern)) this.chats.push(parseChatPattern(s.pattern));
     this.heldKeys = inputsOf(programs).sources.some((s) => s.source === "key" && s.held);
     this.current = { events: /* @__PURE__ */ new Set(), lines: /* @__PURE__ */ new Map() };
+    const across = newCommon();
     this.runs = programs.flatMap((p, i) => {
       const common = newCommon();
       const slots = this.ownersOf(p);
-      return (p.perPlayer ? slots : slots.slice(0, 1)).map((slot) => new ProgramRun(this, i, p, slot, common));
+      return (p.perPlayer ? slots : slots.slice(0, 1)).map((slot) => new ProgramRun(this, i, p, slot, common, across));
     });
   }
   /** The simulated player: the only one without the map's player settings, else the one a key, a click and a log default to. */
@@ -4317,6 +4444,7 @@ var ProgramSimulation = class {
     this.events.push({ cycle: this.cycle, frame: this.frame, program: run.index, player: run.player, at, action: { ...emptyAction(), type: ActionType.DisplayText, player: to }, text });
   }
   /** An action a program takes: the world's own kinds are applied, the rest logged. */
+  /** An action done; the units a Create Unit made. */
   act(run, a2, at, programText) {
     if (a2.type === ActionType.SetResources) {
       const n = a2.target >>> 0;
@@ -4332,10 +4460,10 @@ var ProgramSimulation = class {
     switch (a2.type) {
       case ActionType.SetDeaths:
         this.world.changeDeath(a2.player, a2.unitId, a2.modifier, a2.target);
-        return;
+        return [];
       case ActionType.SetSwitch: {
         const i = a2.target;
-        if (i < 0 || i >= SWITCH_COUNT) return;
+        if (i < 0 || i >= SWITCH_COUNT) return [];
         switch (a2.modifier) {
           case SwitchAction.Set:
             this.world.switches[i] = 1;
@@ -4350,11 +4478,11 @@ var ProgramSimulation = class {
             this.world.switches[i] = this.random() < 0.5 ? 0 : 1;
             break;
         }
-        return;
+        return [];
       }
       case ActionType.Comment:
       case ActionType.PreserveTrigger:
-        return;
+        return [];
       default: {
         const made2 = [];
         this.game.act(a2, run.player, made2);
@@ -4363,6 +4491,7 @@ var ProgramSimulation = class {
         const text = programText ?? this.world.text(a2.text);
         if (text !== void 0) ev.text = text;
         this.events.push(ev);
+        return made2;
       }
     }
   }
@@ -4566,6 +4695,11 @@ var TestSim = class {
       if (u) made2.push(u);
     }
     return made2;
+  }
+  /** No room at a location: a Create Unit there makes nothing. */
+  noRoom(at, full = true) {
+    this.world.game.full[full ? "add" : "delete"](at);
+    return this;
   }
   /** What a fight is in a test. `by`: the player the kill is counted for. */
   kill(unit, by) {
@@ -6793,8 +6927,9 @@ ${kw}type GameFunction<F extends (...args: never[]) => unknown> = F & { readonly
 
 /** A condition, as returned by bring(...), deaths(...), \u2026: give it to trigger(), or test it in an if inside program(). */
 ${kw}interface Condition { readonly __condition: true; }
-/** An action, as returned by displayText(...), setDeaths(...), \u2026: give it to trigger(), or call it as a statement inside program(). */
-${kw}interface Action { readonly __action: true; }
+/** An action, as returned by displayText(...), setDeaths(...), \u2026: give it to trigger(), or call it as a statement inside program(). null is no action. */
+${kw}type Action = OneAction | null;
+${kw}interface OneAction { readonly __action: true; }
 /** A trigger, as returned by trigger(). */
 ${kw}interface Trigger { readonly __trigger: true; }
 /** A length of time, from seconds(), minutes() or frames(): what sleep() takes. */
@@ -6947,7 +7082,10 @@ ${kw}interface Unit {
    */
   distanceTo(other: Unit): number;
 }
-/** Which units a loop or a pick looks at; a part left out matches all. units.Men, units.Buildings and units.Factories work as a type. */
+/**
+ * Which units a loop or a pick looks at; a part left out matches all. units.Men, units.Buildings and units.Factories
+ * work as a type.
+ */
 ${kw}interface UnitFilter {
   type?: UnitType;
   owner?: Player;
@@ -6967,7 +7105,7 @@ ${kw}interface ProgramOptions {
    * the game, P1 or not. AllPlayers, a force (players.Force1) or a list of players: the program
    * runs once for each of them at the same time, CurrentPlayer is that player, and every variable
    * is per player \u2014 each player has
-   * their own copy (a variable declared with shared() is one cell they all share).
+   * their own copy (a variable declared with shared() is one they all share).
    */
   owner?: Player | readonly Player[];
   /** What the program is called: in the Explorer's list, and by a test \u2014 sim.program("waves"). */
@@ -7007,15 +7145,14 @@ ${kw}function trigger(players: Player | readonly Player[], conditions: Condition
  * a loop runs to completion at once, so a loop that goes on for ever needs a sleep() inside
  * it \u2014 \`while (true) { \u2026; sleep(frames(1)); }\` is a game loop. Arithmetic: + \u2212 \xD7 / %,
  * Math.min / max / abs, clamp(). Everything the body reads from outside (constants, helpers,
- * conditions, actions) is computed when you build \u2014 the editor underlines those parts \u2014 so
+ * conditions, actions) is computed when you build, so
  * it cannot depend on the variables, except the amount of setResources / setDeaths /
  * setScore / setCountdownTimer, the unit count of createUnit / killUnitAt / removeUnitAt /
- * giveUnits and an action's unit type, which can be variables, and the text of displayText() /
- * print(), which can hold numbers of the program. The game's own values are reads:
+ * giveUnits and an action's player, location and unit type, which can be variables, and the text
+ * of displayText() / print(), which can hold the program's numbers. The game's own values are reads:
  * minerals(P1), deaths(P1, unit), \u2026 and what the players do: keyPressed(), clicked(), mouse(), chatted().
  *
- * A map with a program in it needs StarCraft: Remastered: the programs are built into the
- * saved map by the eudplib plugin. trigger() makes ordinary triggers that play anywhere.
+ * A map with a program in it needs StarCraft: Remastered. trigger() makes ordinary triggers that play anywhere.
  */
 ${kw}function program(body: () => void, options?: ProgramOptions): void;
 /**
@@ -7081,7 +7218,17 @@ ${kw}function start(task: Promise<unknown> | (() => Promise<unknown>), options?:
 ${kw}function rose(condition: Condition | boolean): boolean;
 /** True the first time its condition holds, never again. Inside program(), in an if. */
 ${kw}function once(condition: Condition | boolean): boolean;
-/** In a program that runs for several players, a variable they all share instead of one per player: \`let total = shared(0)\`. */
+/**
+ * A variable that is shared, holding a number, true or false, or a list of them. At the top of a file it is every program's:
+ * \`let score = shared(0)\`, and any program reads and writes it. In a program that runs for several players it is
+ * one for all of them instead of one each.
+ *
+ * It starts once, as the game starts, at a value known when the script is built; a loop around the declaration does not
+ * put it back. Programs run in the order they are written, each one's players in slot order: a write is seen at once by
+ * what runs later in the frame, and by what ran before it on the next frame. A shared list has a fixed number of places:
+ * \`shared([0, 0, 0])\`, not one to push() to. For a number with a fraction say so: \`let speed: fixed = shared(1.5)\`.
+ * In a test: \`sim.program("waves").score\`, of any program that uses it.
+ */
 ${kw}function shared(initial: number): number;
 ${kw}function shared(initial: boolean): boolean;
 ${kw}function shared(initial: number[]): number[];
@@ -7136,8 +7283,8 @@ ${kw}const slots: { readonly Empty: Slot<0>; readonly Computer: Slot<1>; readonl
 /**
  * Units on the map, inside program() only. Each of these looks through the game's 1700 unit slots when the
  * line runs \u2014 once or a few times a second is nothing, every frame for every player adds up (the editor
- * notes it at the end of the line). What to look for is known when you build. A loop over units runs
- * within the frame: no sleep() inside it.
+ * notes it there). The player and the location can be variables, the unit type is known when you build. A loop
+ * over units runs within the frame: no sleep() inside it.
  */
 /**
  * What unitsAt(), unitsOf() and allUnits() give: the units of the game the filter matches, as they are when the line
@@ -7636,12 +7783,17 @@ ${kw}function setMemory(address: number, modifier: Modifier | number, value: num
 ${kw}function preserve(): Action;
 `;
 }
-function signature(kw, ident, def, returns) {
+function signature(kw, ident, def, kind) {
   const all = scriptParams(def);
+  const unit = kind === "Action" && (def.type === ActionType.CreateUnit || def.type === ActionType.CreateUnitWithProperties);
+  const returns = kind;
   const params = all.map((p) => `${p.name}${p.optional ? "?" : ""}: ${argType(p.arg.kind)}`);
   const doc = def.args.length ? `${def.name} \u2014 ${def.args.map((a2) => a2.label).join(", ")}` : def.name;
-  let out = `/** ${doc} */
+  let out = `/** ${doc}${unit ? ". Any other count: an action." : ""} */
 ${kw}function ${ident}(${params.join(", ")}): ${returns};`;
+  if (unit) out = `/** ${doc}. ${def.type === ActionType.CreateUnit ? "In a program, a count of 1 gives the unit, or null when there is no room: const u = createUnit(\u2026); if (u) u.hp = 20;" : "A count of 1 gives the unit, as createUnit() does."} */
+${kw}function ${ident}(${all.map((p) => `${p.name}${p.optional ? "?" : ""}: ${p.arg.kind === "count" ? "1" : argType(p.arg.kind)}`).join(", ")}): (OneAction & Unit) | null;
+${out}`;
   const order = all.findIndex((p) => p.arg.kind === "order");
   if (order >= 0) {
     const raw = all.map((p, i) => `${p.name}${p.optional ? "?" : ""}: ${i === order ? "RawNumber" : argType(p.arg.kind)}`);
@@ -7649,7 +7801,7 @@ ${kw}function ${ident}(${params.join(", ")}): ${returns};`;
 /** ${doc}: the action's own number for the order, 0 move, 1 patrol, 2 attack. */
 ${kw}function ${ident}(${raw.join(", ")}): ${returns};`;
   }
-  if (returns !== "Condition" || !READ_ARITY.has(ident)) return out;
+  if (kind !== "Condition" || !READ_ARITY.has(ident)) return out;
   const read = all.filter((p) => p.arg.kind !== "comparison" && p.arg.kind !== "amount").map((p) => `${p.name}: ${argType(p.arg.kind)}`);
   return `${out}
 /** ${def.name}, as a number: what the condition compares, read inside program(). */
@@ -7892,6 +8044,8 @@ export interface SimUnit {
 export interface Sim {
   /** Units for a player at a location's centre, as createUnit() makes them. They are given back. */
   place(player: Player, type: UnitType, at: Location, count?: number): SimUnit[];
+  /** No room at a location: createUnit() there makes nothing and gives null, until noRoom(at, false). In the simulator only. */
+  noRoom(at: Location, full?: boolean): this;
   /** A unit dies: what a fight is in a test. \`by\`: the player whose kill it is, and on.killed()'s killer. */
   kill(unit: SimUnit, by?: Player): this;
   /** A unit goes without dying. */
@@ -8564,15 +8718,6 @@ function libraryImports(texts, libraries) {
 // compiler/local.ts
 var SHOWN = /* @__PURE__ */ new Set([ActionType.PlayWav, ActionType.DisplayText, ActionType.CenterView, ActionType.MinimapPing, ActionType.SetMissionObjectives]);
 
-// compiler/numbers.ts
-var FIXED_ONE = 65536;
-var SIN_STEPS = 4096;
-var SIN_SCALE = fixedRaw(SIN_STEPS / (2 * Math.PI));
-function fixedRaw(value) {
-  return Math.round(value * FIXED_ONE) | 0;
-}
-var FLAGS = new Set(UNIT_FLAGS);
-
 // compiler/ranges.ts
 var FLAGS2 = new Set(UNIT_FLAGS);
 
@@ -8637,6 +8782,7 @@ var DEATHS2 = 5808996;
 var epd2 = (address) => (address - DEATHS2) / 4;
 var UNIT_TABLE2 = epd2(5885096);
 var STRIDE = 336 / 4;
+var FIRST_FREE_UNIT = epd2(6456376);
 var CURRENT2 = epd2(6621616);
 var MRGN2 = epd2(5823584);
 var MAX_HP = epd2(6693712);
@@ -8718,6 +8864,8 @@ var PANEL = epd2(5861948);
 var QUEUE2 = epd2(6637696);
 var QUEUED2 = epd2(6638240);
 var QUEUE_MOST2 = epd2(5763288);
+var CALLS = /* @__PURE__ */ new Set(["call", "textCall", "pop"]);
+var WORK = /* @__PURE__ */ new Set([...CALLS, "while"]);
 
 // compiler/backend/own.ts
 var ANY_MAP = { humans: ANY_PLAYERS.slots, width: 128 * 32, height: 128 * 32, cuwp: 64 };
@@ -8757,6 +8905,7 @@ var OBJECT_TAG = 1 << 22;
 var MADE_TEXT_ACTIONS = /* @__PURE__ */ new Set([ActionType.SetMissionObjectives, ActionType.Transmission, ActionType.LeaderboardControl, ActionType.LeaderboardControlAt, ActionType.LeaderboardResources, ActionType.LeaderboardKills, ActionType.LeaderboardPoints, ActionType.LeaderboardGoalControl, ActionType.LeaderboardGoalControlAt, ActionType.LeaderboardGoalResources, ActionType.LeaderboardGoalKills, ActionType.LeaderboardGoalPoints, ActionType.LeaderboardGreed]);
 var COUNT_ACTIONS = /* @__PURE__ */ new Set([ActionType.CreateUnit, ActionType.CreateUnitWithProperties, ActionType.KillUnitAt, ActionType.RemoveUnitAt, ActionType.GiveUnits]);
 var MAX_TABLE = 1 << 20;
+var MAKES_UNIT = /* @__PURE__ */ new Set([ActionType.CreateUnit, ActionType.CreateUnitWithProperties]);
 
 // i18n.ts
 var msg = (text) => text;
@@ -8827,7 +8976,16 @@ function describeVariable(v, t = english) {
   return t("a number (\u22122 147 483 648 \u2026 2 147 483 647, whole, wrapping at either end as `x | 0` does)");
 }
 function variableNote(v, tr2 = english) {
+  if (v.across) return tr2("**{name}** is a variable of the game: {what}, one value shared by every program. It starts once, as the game starts, and lives in the game while the map is played.", { name: v.name, what: describeVariable(v, tr2) });
   return v.shared ? tr2("**{name}** is a variable of the program: {what}, one value shared by every player the program runs for. It lives in the game while the map is played.", { name: v.name, what: describeVariable(v, tr2) }) : tr2("**{name}** is a variable of the program: {what}. It lives in the game while the map is played.", { name: v.name, what: describeVariable(v, tr2) });
+}
+function filesAreModules(scripts) {
+  let types2 = false;
+  for (const text of scripts) {
+    if (/^(?:export +)?let\b[^;\n]*=\s*[(\s]*(?:\w+\.)?shared\s*\(/m.test(text)) return true;
+    if (/^(?:declare +)?(?:interface|type|const +enum) +\w/m.test(text) && !/^(?:import|export)\b/m.test(text)) types2 = true;
+  }
+  return !types2;
 }
 function normalizePath(path) {
   return path.replace(/\\/g, "/").replace(/^(\.\/)+/, "").replace(/\/+/g, "/");
@@ -9196,8 +9354,17 @@ function createScriptEditor(monaco, host, files, active, onChange, onMark, onBre
   const make = (path, text) => {
     const model = monaco.editor.createModel(text, "typescript", fileUri(monaco, path));
     models.set(path, model);
-    subs.set(path, model.onDidChangeContent(() => onChange(path, model.getValue())));
+    subs.set(path, model.onDidChangeContent(() => {
+      detect();
+      onChange(path, model.getValue());
+    }));
+    detect();
     return model;
+  };
+  const detect = () => {
+    const defaults = tsLanguage(monaco).typescriptDefaults, options = defaults.getCompilerOptions();
+    const want = filesAreModules([...models.values()].map((m) => m.getValue())) ? 3 : 2;
+    if ((options.moduleDetection ?? 2) !== want) defaults.setCompilerOptions({ ...options, moduleDetection: want });
   };
   const media = /* @__PURE__ */ new Map();
   for (const [path, text] of Object.entries(files)) {
@@ -9279,6 +9446,7 @@ function createScriptEditor(monaco, host, files, active, onChange, onMark, onBre
       testDecorations.delete(p);
       debugDecorations.delete(p);
       model.dispose();
+      detect();
     },
     rename(from, to) {
       const a2 = normalizePath(from);
@@ -10303,18 +10471,19 @@ function programVariables(game, map, name = 0, player3) {
     for (const x of xs) if (named(x.id, n)) found = x;
     return found;
   };
-  const lookup = (n) => {
-    const plain2 = last(p.vars.filter((v) => v.kind === "number" || v.kind === "boolean"), n);
+  const lookup = (n) => find(p.vars.filter((v) => !v.inner && !v.across), n) ?? find(p.vars.filter((v) => !v.inner), n) ?? find(p.vars, n);
+  const find = (vars, n) => {
+    const plain2 = last(vars.filter((v) => v.kind === "number" || v.kind === "boolean"), n);
     if (plain2) return value(plain2);
-    const t = last(p.vars.filter((v) => v.kind === "text"), n);
+    const t = last(vars.filter((v) => v.kind === "text"), n);
     if (t) return text(t);
     const a2 = last(p.arrays, n);
     if (a2) return cells(a2);
-    const u = last(p.vars.filter((v) => v.kind === "unit"), n);
+    const u = last(vars.filter((v) => v.kind === "unit"), n);
     if (u) return value(u);
     const field = (id) => id.startsWith(`${n}.`) ? id.slice(n.length + 1).split("#")[0] : null;
     const record = {};
-    for (const v of p.vars) {
+    for (const v of vars) {
       const f = field(v.id);
       if (f && v.kind !== "unit" && !(v.kind !== "text" && f.includes(" ("))) record[f] = value(v);
     }
@@ -14672,7 +14841,7 @@ ${describeMedia(path, files[path])}` : path, onClick: () => openFile(path) },
       ),
       ...(outline?.variables ?? []).filter((v) => v.program === i).map((v) => el(
         "li",
-        { className: "tsd-row tsd-child", title: `${v.name}: ${typeOf(v)}${v.shared ? t(", one value shared by every player") : p.perPlayer ? t(", one per player") : ""}`, onClick: () => goTo(v.at.file, v.at.line, v.at.column) },
+        { className: "tsd-row tsd-child", title: `${v.name}: ${typeOf(v)}${v.across ? t(", one value shared by every program") : v.shared ? t(", one value shared by every player") : p.perPlayer ? t(", one per player") : ""}`, onClick: () => goTo(v.at.file, v.at.line, v.at.column) },
         shell.icon("symbol-variable"),
         el("span", { className: "tsd-name" }, v.name),
         el("span", { className: "tsd-about" }, `${typeOf(v)}${v.shared ? ` \xB7 ${t("shared")}` : ""}`)
@@ -16165,10 +16334,12 @@ ${describeMedia(path, files[path])}` : path, onClick: () => openFile(path) },
 
 // ko.ts
 var KO = {
+  "**{name}** is a variable of the game: {what}, one value shared by every program. It starts once, as the game starts, and lives in the game while the map is played.": "**{name}**: \uAC8C\uC784\uC758 \uBCC0\uC218 \u2014 {what}, \uBAA8\uB4E0 \uD504\uB85C\uADF8\uB7A8\uC774 \uD55C \uAC12\uC744 \uACF5\uC720\uD569\uB2C8\uB2E4. \uAC8C\uC784\uC774 \uC2DC\uC791\uB420 \uB54C \uD55C \uBC88 \uCD08\uAE30\uD654\uB418\uACE0, \uB9F5\uC774 \uD50C\uB808\uC774\uB418\uB294 \uB3D9\uC548 \uAC8C\uC784 \uC548\uC5D0 \uC788\uC2B5\uB2C8\uB2E4.",
   "**{name}** is a variable of the program: {what}, one value shared by every player the program runs for. It lives in the game while the map is played.": "**{name}**: \uD504\uB85C\uADF8\uB7A8\uC758 \uBCC0\uC218 \u2014 {what}. \uD504\uB85C\uADF8\uB7A8\uC774 \uC2E4\uD589\uB418\uB294 \uBAA8\uB4E0 \uD50C\uB808\uC774\uC5B4\uAC00 \uD55C \uAC12\uC744 \uACF5\uC720\uD569\uB2C8\uB2E4. \uB9F5\uC744 \uD50C\uB808\uC774\uD558\uB294 \uB3D9\uC548 \uAC8C\uC784 \uC548\uC5D0 \uC788\uC2B5\uB2C8\uB2E4.",
   "**{name}** is a variable of the program: {what}. It lives in the game while the map is played.": "**{name}**: \uD504\uB85C\uADF8\uB7A8\uC758 \uBCC0\uC218 \u2014 {what}. \uB9F5\uC744 \uD50C\uB808\uC774\uD558\uB294 \uB3D9\uC548 \uAC8C\uC784 \uC548\uC5D0 \uC788\uC2B5\uB2C8\uB2E4.",
   "**{name}** \u2014 location {n}: {w} \xD7 {h} tiles at {x}, {y}. Ctrl+click to show it on the map.": "**{name}** \u2014 \uB85C\uCF00\uC774\uC158 {n}: {x}, {y}\uC5D0 {w} \xD7 {h} \uD0C0\uC77C. Ctrl+\uD074\uB9AD\uD558\uBA74 \uB9F5\uC5D0\uC11C \uBCF4\uC5EC \uC90D\uB2C8\uB2E4.",
   ", one per player": ", \uD50C\uB808\uC774\uC5B4\uB9C8\uB2E4 \uD558\uB098",
+  ", one value shared by every program": ", \uBAA8\uB4E0 \uD504\uB85C\uADF8\uB7A8\uC774 \uD55C \uAC12\uC744 \uACF5\uC720",
   ", one value shared by every player": ", \uBAA8\uB4E0 \uD50C\uB808\uC774\uC5B4\uAC00 \uD55C \uAC12\uC744 \uACF5\uC720",
   "A failing test refuses the build": "\uD14C\uC2A4\uD2B8\uAC00 \uC2E4\uD328\uD558\uBA74 \uBE4C\uB4DC\uD558\uC9C0 \uC54A\uC74C",
   "A file name is letters, digits, _ - and ., folders with /, ending in .ts.": "\uD30C\uC77C \uC774\uB984\uC740 \uBB38\uC790, \uC22B\uC790, _ - . \uB85C \uC774\uB8E8\uC5B4\uC9C0\uACE0, \uD3F4\uB354\uB294 /\uB85C \uB098\uB204\uBA70, .ts\uB85C \uB05D\uB098\uC57C \uD569\uB2C8\uB2E4.",

@@ -724,6 +724,8 @@ var World = class {
   setOwner(unit, to) {
     if (unit.alive) unit.owner = to;
   }
+  /** Locations with no room, where a Create Unit makes nothing (a test's `noRoom`). */
+  full = /* @__PURE__ */ new Set();
   /** A unit of a type as the game makes one: the type's hit points and shields, at a point. */
   create(type, owner, x, y, properties) {
     const s = this.stats(type) ?? {};
@@ -862,6 +864,7 @@ var World = class {
       case ActionType.CreateUnitWithProperties: {
         const { x, y } = this.centreOf(a2.location);
         const properties = a2.type === ActionType.CreateUnitWithProperties ? this.properties(a2.target) : void 0;
+        if (this.full.has(a2.location) || a2.location === 0) return true;
         for (const owner of owners) if (owner < 12) for (let i = 0; i < Math.max(1, a2.modifier); i++) {
           const u = this.create(a2.unitId, owner, x, y, properties);
           if (u) made3?.push(u);
@@ -1137,65 +1140,6 @@ function compare2(value, comparison, amount) {
   }
 }
 
-// compiler/fixedMath.ts
-var U32 = 0x100000000n;
-var magnitude = (v) => BigInt(v < 0 ? -v : v);
-var signedCell = (m, negative) => Number(BigInt.asIntN(32, (negative ? U32 - m % U32 : m) % U32));
-function fixedMul(a2, b) {
-  return signedCell(magnitude(a2) * magnitude(b) >> 16n, a2 < 0 !== b < 0);
-}
-function fixedDiv(a2, b) {
-  if (b === 0) return 0;
-  return signedCell((magnitude(a2) << 16n) / magnitude(b), a2 < 0 !== b < 0);
-}
-function isqrt(n) {
-  if (n < 2n) return n;
-  let x = BigInt(Math.floor(Math.sqrt(Number(n))));
-  while (x * x > n) x--;
-  while ((x + 1n) * (x + 1n) <= n) x++;
-  return x;
-}
-function fixedSqrt(v, whole2 = false) {
-  if (whole2) return v >>> 0 >= 2 ** 30 ? 2147483647 : signedCell(isqrt(BigInt(v >>> 0) << 32n), false);
-  if (v <= 0) return 0;
-  return signedCell(isqrt(BigInt(v) << 16n), false);
-}
-var FIXED_PI = Math.round(Math.PI * 65536);
-var FIXED_HALF_PI = Math.round(Math.PI / 2 * 65536);
-function between(a2, b, f, bits) {
-  const d = b - a2;
-  const part = Math.floor(Math.abs(d) * f / 2 ** bits);
-  return (d < 0 ? a2 - part : a2 + part) | 0;
-}
-function fixedAtan2(y, x, table) {
-  const ax = magnitude(x), ay = magnitude(y);
-  if (ax === 0n && ay === 0n) return 0;
-  const read = (small, large) => {
-    const r = Number((small << 16n) / large);
-    return between(table[r >> 6] ?? 0, table[(r >> 6) + 1] ?? 0, r & 63, 6);
-  };
-  let t = ay <= ax ? read(ay, ax) : FIXED_HALF_PI - read(ax, ay);
-  if (x < 0) t = FIXED_PI - t;
-  if (y < 0) t = -t;
-  return t | 0;
-}
-function fixedSin(x, scale2, table, cos = false) {
-  const at = fixedMul(x, scale2);
-  const i = (at >>> 16) + (cos ? 1024 : 0) & 4095;
-  return between(table[i] ?? 0, table[i + 1 & 4095] ?? 0, at & 65535, 16);
-}
-function fixedText(v) {
-  const m = Math.abs(v);
-  let whole2 = Math.floor(m / 65536);
-  let places = Math.floor((m % 65536 * 1e4 + 32768) / 65536);
-  if (places === 1e4) {
-    whole2++;
-    places = 0;
-  }
-  const sign = v < 0 && (whole2 || places) ? "-" : "";
-  return sign + String(whole2) + (places ? "." + String(places).padStart(4, "0").replace(/0+$/, "") : "");
-}
-
 // compiler/ir.ts
 var BUILD_BYTES = 2047;
 var HEAP_CELLS = 16384;
@@ -1212,6 +1156,15 @@ var STACK_DEPTH_MAX = 65536;
 var STACK_CELLS_MAX = 1 << 20;
 function stackDepth(value) {
   return typeof value === "number" && Number.isFinite(value) ? Math.min(STACK_DEPTH_MAX, Math.max(STACK_DEPTH_MIN, Math.floor(value))) : STACK_DEPTH;
+}
+function askValues(a2) {
+  const out = [];
+  if (typeof a2.near === "object") out.push(a2.near);
+  for (const key of Object.keys(a2.filter)) {
+    const v = a2.filter[key];
+    if (typeof v === "object") out.push(v);
+  }
+  return out;
 }
 var MORPH_ORDERS = [42, 43, 45];
 var NO_UNIT_TYPE = 228;
@@ -1261,19 +1214,42 @@ function mapTextOperands(e, f) {
       return void 0;
   }
 }
+var FIELD_AMONG = { player: [0, 26], location: [1, 255] };
+var NOT_A_PLAYER = 12;
+var isAmong = (value, among) => value >= among[0] && value <= among[1] && !(among[1] === FIELD_AMONG.player[1] && value === NOT_A_PLAYER);
 var ERROR_CODES = { Error: 1, RangeError: 2, TypeError: 3 };
 var STACK_OVERFLOW_MESSAGE = "Maximum call stack size exceeded";
 function bodiesOf(program) {
   return [program.body, ...(program.functions ?? []).map((f) => f.body)];
 }
 function programDeclarations(program) {
-  const out = declarations(program.body);
+  return [...(program.sharedVars ?? []).map((s) => s.decl), ...declarations(program.body), ...functionDeclarations(program)];
+}
+function functionDeclarations(program) {
+  const out = [];
   for (const f of program.functions ?? []) {
     out.push(...f.params);
     if (f.result) out.push(f.result.decl);
     out.push(...declarations(f.body));
   }
   return out;
+}
+function innerDeclarations(program) {
+  const out = new Set(functionDeclarations(program).map((d) => d.id));
+  eachCall(program.body, (c2) => {
+    for (const d of [...c2.params.map((p) => p.decl), ...declarations(c2.body)]) out.add(d.id);
+  });
+  return out;
+}
+function eachCall(root, visit) {
+  if (Array.isArray(root)) {
+    for (const x of root) eachCall(x, visit);
+    return;
+  }
+  if (!root || typeof root !== "object") return;
+  const o = root;
+  if ((o.kind === "call" || o.kind === "textCall") && o.call && typeof o.call === "object") visit(o.call);
+  for (const v of Object.values(o)) if (v && typeof v === "object") eachCall(v, visit);
 }
 function eachStart(root, visit) {
   if (Array.isArray(root)) {
@@ -1371,6 +1347,7 @@ function declarations(body) {
         s.body.forEach(stmt);
         break;
       case "unitLoop":
+        askValues(s).forEach(expr);
         out.push(s.decl);
         if (s.was) out.push(s.was);
         s.body.forEach(stmt);
@@ -1517,6 +1494,7 @@ function declarations(body) {
       expr(u.epd);
       expr(u.uid);
     } else if (u.kind === "unitOrderTarget" || u.kind === "unitMoveTarget") unit(u.unit);
+    else if (u.kind === "pick") askValues(u).forEach(expr);
   };
   const expr = (e) => {
     switch (e.kind) {
@@ -1625,6 +1603,78 @@ function declarations(body) {
   body.forEach(stmt);
   return out;
 }
+
+// compiler/fixedMath.ts
+var U32 = 0x100000000n;
+var magnitude = (v) => BigInt(v < 0 ? -v : v);
+var signedCell = (m, negative) => Number(BigInt.asIntN(32, (negative ? U32 - m % U32 : m) % U32));
+function fixedMul(a2, b) {
+  return signedCell(magnitude(a2) * magnitude(b) >> 16n, a2 < 0 !== b < 0);
+}
+function fixedDiv(a2, b) {
+  if (b === 0) return 0;
+  return signedCell((magnitude(a2) << 16n) / magnitude(b), a2 < 0 !== b < 0);
+}
+function isqrt(n) {
+  if (n < 2n) return n;
+  let x = BigInt(Math.floor(Math.sqrt(Number(n))));
+  while (x * x > n) x--;
+  while ((x + 1n) * (x + 1n) <= n) x++;
+  return x;
+}
+function fixedSqrt(v, whole2 = false) {
+  if (whole2) return v >>> 0 >= 2 ** 30 ? 2147483647 : signedCell(isqrt(BigInt(v >>> 0) << 32n), false);
+  if (v <= 0) return 0;
+  return signedCell(isqrt(BigInt(v) << 16n), false);
+}
+var FIXED_PI = Math.round(Math.PI * 65536);
+var FIXED_HALF_PI = Math.round(Math.PI / 2 * 65536);
+function between(a2, b, f, bits) {
+  const d = b - a2;
+  const part = Math.floor(Math.abs(d) * f / 2 ** bits);
+  return (d < 0 ? a2 - part : a2 + part) | 0;
+}
+function fixedAtan2(y, x, table) {
+  const ax = magnitude(x), ay = magnitude(y);
+  if (ax === 0n && ay === 0n) return 0;
+  const read = (small, large) => {
+    const r = Number((small << 16n) / large);
+    return between(table[r >> 6] ?? 0, table[(r >> 6) + 1] ?? 0, r & 63, 6);
+  };
+  let t = ay <= ax ? read(ay, ax) : FIXED_HALF_PI - read(ax, ay);
+  if (x < 0) t = FIXED_PI - t;
+  if (y < 0) t = -t;
+  return t | 0;
+}
+function fixedSin(x, scale2, table, cos = false) {
+  const at = fixedMul(x, scale2);
+  const i = (at >>> 16) + (cos ? 1024 : 0) & 4095;
+  return between(table[i] ?? 0, table[i + 1 & 4095] ?? 0, at & 65535, 16);
+}
+function fixedText(v) {
+  const m = Math.abs(v);
+  let whole2 = Math.floor(m / 65536);
+  let places = Math.floor((m % 65536 * 1e4 + 32768) / 65536);
+  if (places === 1e4) {
+    whole2++;
+    places = 0;
+  }
+  const sign = v < 0 && (whole2 || places) ? "-" : "";
+  return sign + String(whole2) + (places ? "." + String(places).padStart(4, "0").replace(/0+$/, "") : "");
+}
+
+// compiler/numbers.ts
+var FIXED_ONE = 65536;
+var SIN_STEPS = 4096;
+var SIN_SCALE = fixedRaw(SIN_STEPS / (2 * Math.PI));
+function fixedRaw(value) {
+  return Math.round(value * FIXED_ONE) | 0;
+}
+function startCell(decl, start) {
+  if (decl.bits) return Math.min(Math.max(Number(start), 0), 2 ** decl.bits - 1);
+  return decl.fixed ? fixedRaw(Number(start)) : Number(start) | 0;
+}
+var FLAGS = new Set(UNIT_FLAGS);
 
 // compiler/tables.ts
 var TABLE_SIZE = { unit: 228, weapon: 130, upgrade: 61, tech: 44, player: 12 };
@@ -1832,9 +1882,12 @@ function inputsOf(programs) {
   let at = null;
   const unit = (u) => {
     if (u.kind === "call") call(u.call);
-    else if (u.kind === "pick" && u.mouse !== void 0) {
-      mouse = true;
-      at ??= u.at;
+    else if (u.kind === "pick") {
+      if (u.mouse !== void 0) {
+        mouse = true;
+        at ??= u.at;
+      }
+      askValues(u).forEach(expr);
     } else if (u.kind === "unitAt") {
       expr(u.ptr);
       expr(u.epd);
@@ -1964,6 +2017,7 @@ function inputsOf(programs) {
         s.body.forEach(stmt);
         break;
       case "unitLoop":
+        askValues(s).forEach(expr);
         s.body.forEach(stmt);
         break;
       case "unitWrite":
@@ -2088,6 +2142,7 @@ var FOG_SIZE = 256;
 var FRAMES_PER_SECOND = 24;
 var FRAMES_PER_GAME_SECOND = 16;
 var U322 = 4294967296;
+var noSuch = (what, value, then) => `The ${what} here is ${(value | 0).toLocaleString("en-US")}, and there is no such ${what} (${what === "player" ? "P1 is 0, P12 is 11, CurrentPlayer is 13" : "locations go from 1 to 255"}): ${then}.`;
 var HELD_GRACE = 2;
 var SLOT_COLOR_CODES = [8, 14, 15, 16, 17, 21, 22, 23];
 var UNIT_FIELD_MAX = { hp: 16777215, shields: 16777215, energy: 255, kills: 255, cooldown: 255, resources: 65535, stim: 255, ensnare: 255, plague: 255, lockdown: 255, maelstrom: 255, irradiate: 255, stasis: 255, buildTime: 65535, rank: 255, matrix: 255 };
@@ -2124,22 +2179,37 @@ function compareTexts(a2, b) {
   return x.length - y.length;
 }
 var newCommon = () => ({ ids: /* @__PURE__ */ new Set(), vars: /* @__PURE__ */ new Map(), unitVars: /* @__PURE__ */ new Map(), textVars: /* @__PURE__ */ new Map(), arrays: /* @__PURE__ */ new Map() });
+var startValue = (decl, start) => {
+  const v = startCell(decl, start);
+  return decl.kind === "boolean" ? v !== 0 : decl.unsigned ? v >>> 0 : v;
+};
 var Cells = class extends Map {
+  allIds;
+  all;
   ids;
   common;
-  constructor(ids, common) {
+  /** `all`: what every program of the script shares. */
+  constructor(allIds, all, ids, common) {
     super();
+    this.allIds = allIds;
+    this.all = all;
     this.ids = ids;
     this.common = common;
   }
+  of(id) {
+    return this.allIds.has(id) ? this.all : this.ids.has(id) ? this.common : void 0;
+  }
   get(id) {
-    return this.ids.has(id) ? this.common.get(id) : super.get(id);
+    const m = this.of(id);
+    return m ? m.get(id) : super.get(id);
   }
   has(id) {
-    return this.ids.has(id) ? this.common.has(id) : super.has(id);
+    const m = this.of(id);
+    return m ? m.has(id) : super.has(id);
   }
   set(id, value) {
-    if (this.ids.has(id)) this.common.set(id, value);
+    const m = this.of(id);
+    if (m) m.set(id, value);
     else super.set(id, value);
     return this;
   }
@@ -2189,23 +2259,39 @@ var ProgramRun = class {
   /** The player this run is: who Current Player is while it runs. */
   player;
   common;
+  across;
+  /** Those of the variables every program shares that this one names. */
+  ofAll = /* @__PURE__ */ new Set();
   /** The variables the closures count (`VarDecl.held`): read by their own declare, 0 before it. */
   held;
-  constructor(sim, index, program, player, common = newCommon()) {
+  /** The variables of the functions it calls. */
+  ofFunctions;
+  constructor(sim, index, program, player, common = newCommon(), across = newCommon()) {
     this.held = new Set(programDeclarations(program).filter((d) => d.held).map((d) => d.id));
+    this.ofFunctions = innerDeclarations(program);
     this.sim = sim;
     this.index = index;
     this.program = program;
     this.player = player;
     this.common = common;
-    this.vars = new Cells(common.ids, common.vars);
-    this.unitVars = new Cells(common.ids, common.unitVars);
-    this.textVars = new Cells(common.ids, common.textVars);
+    this.across = across;
+    this.vars = new Cells(across.ids, across.vars, common.ids, common.vars);
+    this.unitVars = new Cells(across.ids, across.unitVars, common.ids, common.unitVars);
+    this.textVars = new Cells(across.ids, across.textVars, common.ids, common.textVars);
     this.arrays.run = this;
     for (const decl of program.arrays ?? []) {
-      const held = (decl.shared ? common.arrays.get(decl.id) : void 0) ?? { decl, room: 0, cells: decl.values ? [...decl.values] : decl.dynamic ? [] : new Array(decl.length).fill(decl.kind === "number" ? 0 : false) };
-      if (decl.shared) common.arrays.set(decl.id, held);
+      const cells = decl.across ? across.arrays : common.arrays;
+      const held = (decl.shared ? cells.get(decl.id) : void 0) ?? { decl, room: 0, cells: decl.start ? decl.start.map((v) => startValue(decl, v)) : decl.values ? [...decl.values] : decl.dynamic ? [] : new Array(decl.length).fill(decl.kind === "number" ? 0 : false) };
+      if (decl.shared) cells.set(decl.id, held);
       this.arrays.set(decl.id, held);
+    }
+    for (const { decl, start } of program.sharedVars ?? []) {
+      const of = decl.across ? across : common;
+      of.ids.add(decl.id);
+      if (decl.bits) this.bits.set(decl.id, decl.bits);
+      if (decl.unsigned) this.unsigned.add(decl.id);
+      if (!of.vars.has(decl.id)) of.vars.set(decl.id, startValue(decl, start));
+      if (decl.across) this.ofAll.add(decl.id);
     }
     this.body = this.run();
     const decls = programDeclarations(this.program);
@@ -2383,8 +2469,9 @@ var ProgramRun = class {
       const of = this.arrays.get(a2.decl.slice.of);
       if (!of) throw new Error(`The array ${a2.decl.slice.of} is not one of the program's (line ${at.line}).`);
       const j = (Number(this.read(a2.decl.slice.offset)) | 0) + i;
-      if (i >= 0 && i < a2.decl.length && j >= 0 && j < (of.decl.dynamic ? of.cells.length : of.decl.length)) return { decl: a2.decl, cells: of.cells, i: j };
-      this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a2.decl.name}[${i}] is past the end of the row (its length is ${a2.decl.length}): ${what}.` });
+      const length3 = a2.decl.slice.length !== void 0 ? Number(this.read(a2.decl.slice.length)) | 0 : a2.decl.length;
+      if (i >= 0 && i < length3 && j >= 0 && j < (of.decl.dynamic ? of.cells.length : of.decl.length)) return { decl: a2.decl, cells: of.cells, i: j };
+      this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a2.decl.name}[${i}] is past the end of the row (its length is ${length3}): ${what}.` });
       return void 0;
     }
     const length2 = a2.decl.dynamic ? a2.cells.length : a2.decl.length;
@@ -2463,8 +2550,10 @@ var ProgramRun = class {
         return null;
       case "unitVar":
         return this.unitVars.get(e.id) ?? null;
-      case "pick":
-        return this.sim.pick(e.by, e.filter, e.near, e.mouse, e.within);
+      case "pick": {
+        const f = yield* this.asked(e, e.at);
+        return f && this.sim.pick(e.by, f.filter, f.near, e.mouse, e.within);
+      }
       // A kept unit is its place in the table, from 1, and the place's uniqueness byte: a unit made since in that place is another.
       case "unitAt": {
         const ptr = (yield* this.num(e.ptr)) >>> 0;
@@ -2483,6 +2572,31 @@ var ProgramRun = class {
       case "unitMoveTarget":
         return (yield* this.living(e.unit))?.moveTarget ?? null;
     }
+  }
+  /**
+   * What a loop over units or a pick asks by, its values worked out in order; null when one is no player or no location,
+   * which matches no unit.
+   */
+  *asked(a2, at) {
+    let none = false;
+    const wrong = (what, value) => {
+      if (!none) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: noSuch(what, value, "no unit matches") });
+      none = true;
+    };
+    const near = typeof a2.near === "object" ? yield* this.amount(a2.near) : a2.near;
+    if (typeof a2.near === "object" && (near < 1 || near > 255)) wrong("location", near);
+    const filter = {};
+    for (const key of Object.keys(a2.filter)) {
+      const v = a2.filter[key], to = key === "place" ? "at" : key;
+      if (typeof v !== "object") {
+        filter[to] = v;
+        continue;
+      }
+      const n = yield* this.amount(v);
+      if (to === "owner" ? n > 11 && n !== 13 : n > 255) wrong(to === "owner" ? "player" : "location", n);
+      if (to === "owner" || n !== 0 && n !== 64) filter[to] = n;
+    }
+    return none ? null : { filter, ...near !== void 0 ? { near } : {} };
   }
   /** The unit, when there is one and it is still on the map. */
   *living(e) {
@@ -3088,11 +3202,13 @@ var ProgramRun = class {
         return flow === "return" ? flow : "next";
       }
       case "unitLoop": {
+        const f = yield* this.asked(s, s.at);
+        if (!f) return "next";
         this.declare(s.decl);
         const dead = s.source === "died" || s.source === "killed";
         if (dead) this.asDied.add(s.decl.id);
         if (s.was) this.declare(s.was);
-        for (const { u, was } of s.source ? this.sim.eventUnits(s.source, s.filter, s.event) : this.sim.matching(s.filter).map((u2) => ({ u: u2, was: 0 }))) {
+        for (const { u, was } of s.source ? this.sim.eventUnits(s.source, f.filter, s.event) : this.sim.matching(f.filter).map((u2) => ({ u: u2, was: 0 }))) {
           if (!dead && !u.alive) continue;
           this.unitVars.set(s.decl.id, u);
           if (s.was) this.store(s.was.id, was);
@@ -3264,6 +3380,7 @@ var ProgramRun = class {
         return "continue";
       case "return": {
         if (s.value && ctx.fn?.result) yield* this.put(ctx.fn.result, s.value, s.at);
+        else if (s.value) yield* this.put({ id: "(let go)", kind: isUnitExpr(s.value) ? "unit" : isTextExpr(s.value) ? "text" : isNumExpr(s.value) ? "number" : "boolean" }, s.value, s.at);
         return "return";
       }
       case "sleep": {
@@ -3303,14 +3420,21 @@ var ProgramRun = class {
       }
       case "action": {
         const record = { ...s.record };
-        for (const v of s.variables ?? []) record[v.field] = yield* this.amount(v.expr);
+        let wrong;
+        for (const v of s.variables ?? []) {
+          const value = yield* this.amount(v.expr);
+          record[v.field] = value;
+          if (v.among && !isAmong(value, v.among)) wrong ??= { of: v, value };
+        }
+        if (wrong) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at: s.at, message: noSuch(wrong.of.among === FIELD_AMONG.location ? "location" : "player", wrong.value, "the action is not done") });
         if (s.text) {
           const v = yield* this.text(s.text);
-          this.sim.act(this, record, s.at, this.shown(v, s.at, "this action"));
+          if (!wrong) this.sim.act(this, record, s.at, this.shown(v, s.at, "this action"));
           this.used(v);
           return "next";
         }
-        this.sim.act(this, record, s.at);
+        const made3 = wrong ? [] : this.sim.act(this, record, s.at);
+        if (s.made !== void 0) this.unitVars.set(s.made, made3[0] ?? null);
         return "next";
       }
       case "print": {
@@ -3442,39 +3566,51 @@ var ProgramRun = class {
         throw new Error(`the simulator does not run a ${s.kind}`);
     }
   }
+  /** The last of a name among what the program declares, or else among what the functions it calls do: `n` is the program's own, whatever a parameter is called. */
+  called(entries, name) {
+    let own, theirs;
+    for (const [id, v] of entries) if (id === name || id.startsWith(`${name}#`)) {
+      if (this.ofFunctions.has(id)) theirs = { v };
+      else own = { v };
+    }
+    return (own ?? theirs)?.v;
+  }
   /** The unit a variable holds, by its source name; null for none or a unit that is gone. */
   unitValue(name) {
-    let found = null;
-    for (const [id, u] of [...this.unitVars, ...this.common.unitVars]) if (id === name || id.startsWith(`${name}#`)) found = u;
+    const found = this.called([...this.unitVars, ...this.common.unitVars], name);
     return found?.alive ? found : null;
+  }
+  /** What every program shares, in the order this one uses it: two files may each have a `score`. */
+  shareds() {
+    return [...this.ofAll].map((id) => [id, this.across.vars.get(id)]);
+  }
+  /** Every number and boolean the program names: what every program shares, then what its runs do, then its own. */
+  everyVar() {
+    return [...this.shareds(), ...this.common.vars, ...this.vars];
   }
   /** A user variable's value by its source name (the last declared with that name). */
   value(name) {
-    let found;
-    for (const [id, v] of [...this.vars, ...this.common.vars]) if (id === name || id.startsWith(`${name}#`)) found = v;
-    return found;
+    return this.called(this.everyVar(), name);
   }
   /** A text variable's characters by its source name (the last declared with that name). */
   textValue(name) {
-    let found;
-    for (const [id, v] of [...this.textVars, ...this.common.textVars]) if (id === name || id.startsWith(`${name}#`)) found = v.s;
-    return found;
+    return this.called([...this.textVars, ...this.common.textVars], name)?.s;
   }
   /**
    * What the source calls `name`, whatever it is: a number, a boolean, a text, an array's cells, a unit (null for none or
    * one that is gone), a record as an object of its fields, an array of records as a list of them. Undefined for no such name.
    */
   lookup(name) {
-    const value = this.value(name);
-    if (value !== void 0) return value;
-    const text = this.textValue(name);
-    if (text !== void 0) return text;
+    const own = (entries) => [...entries].some(([id]) => !this.ofFunctions.has(id) && (id === name || id.startsWith(`${name}#`)));
+    const value = this.value(name), text = this.textValue(name);
+    if (text !== void 0 && (value === void 0 || own([...this.textVars, ...this.common.textVars]) && !own([...this.common.vars, ...this.vars]))) return text;
     const list = this.list(name);
+    if (value !== void 0 && (list === void 0 || own([...this.common.vars, ...this.vars]))) return value;
     if (list !== void 0) return [...list];
     for (const id of [...this.unitVars.keys(), ...this.common.unitVars.keys()]) if (id === name || id.startsWith(`${name}#`)) return this.unitValue(name);
     const field = (id) => id.startsWith(`${name}.`) ? id.slice(name.length + 1).split("#")[0] : null;
     const record = {};
-    for (const [id, v] of [...this.vars, ...this.common.vars]) {
+    for (const [id, v] of this.everyVar()) {
       const f = field(id);
       if (f && !f.includes(" (")) record[f] = v;
     }
@@ -3620,10 +3756,11 @@ var ProgramSimulation = class {
     for (const s of inputsOf(programs).sources) if (s.source === "chat" && !this.chats.some((c2) => c2.pattern === s.pattern)) this.chats.push(parseChatPattern(s.pattern));
     this.heldKeys = inputsOf(programs).sources.some((s) => s.source === "key" && s.held);
     this.current = { events: /* @__PURE__ */ new Set(), lines: /* @__PURE__ */ new Map() };
+    const across = newCommon();
     this.runs = programs.flatMap((p, i) => {
       const common = newCommon();
       const slots = this.ownersOf(p);
-      return (p.perPlayer ? slots : slots.slice(0, 1)).map((slot) => new ProgramRun(this, i, p, slot, common));
+      return (p.perPlayer ? slots : slots.slice(0, 1)).map((slot) => new ProgramRun(this, i, p, slot, common, across));
     });
   }
   /** The simulated player: the only one without the map's player settings, else the one a key, a click and a log default to. */
@@ -3981,6 +4118,7 @@ var ProgramSimulation = class {
     this.events.push({ cycle: this.cycle, frame: this.frame, program: run.index, player: run.player, at, action: { ...emptyAction(), type: ActionType.DisplayText, player: to }, text });
   }
   /** An action a program takes: the world's own kinds are applied, the rest logged. */
+  /** An action done; the units a Create Unit made. */
   act(run, a2, at, programText) {
     if (a2.type === ActionType.SetResources) {
       const n = a2.target >>> 0;
@@ -3996,10 +4134,10 @@ var ProgramSimulation = class {
     switch (a2.type) {
       case ActionType.SetDeaths:
         this.world.changeDeath(a2.player, a2.unitId, a2.modifier, a2.target);
-        return;
+        return [];
       case ActionType.SetSwitch: {
         const i = a2.target;
-        if (i < 0 || i >= SWITCH_COUNT) return;
+        if (i < 0 || i >= SWITCH_COUNT) return [];
         switch (a2.modifier) {
           case SwitchAction.Set:
             this.world.switches[i] = 1;
@@ -4014,11 +4152,11 @@ var ProgramSimulation = class {
             this.world.switches[i] = this.random() < 0.5 ? 0 : 1;
             break;
         }
-        return;
+        return [];
       }
       case ActionType.Comment:
       case ActionType.PreserveTrigger:
-        return;
+        return [];
       default: {
         const made3 = [];
         this.game.act(a2, run.player, made3);
@@ -4027,6 +4165,7 @@ var ProgramSimulation = class {
         const text = programText ?? this.world.text(a2.text);
         if (text !== void 0) ev.text = text;
         this.events.push(ev);
+        return made3;
       }
     }
   }
@@ -4404,6 +4543,11 @@ var TestSim = class {
       if (u) made3.push(u);
     }
     return made3;
+  }
+  /** No room at a location: a Create Unit there makes nothing. */
+  noRoom(at, full = true) {
+    this.world.game.full[full ? "add" : "delete"](at);
+    return this;
   }
   /** What a fight is in a test. `by`: the player the kill is counted for. */
   kill(unit, by) {
@@ -7093,6 +7237,8 @@ var Collector = class {
   classes = /* @__PURE__ */ new Map();
   /** The functions at the top of the script's files, by where they are: what their bodies compute when the script is built. */
   functions = /* @__PURE__ */ new Map();
+  /** What each shared() variable at the top of a file starts as, by where its declaration stands. */
+  shared = /* @__PURE__ */ new Map();
   strings = [];
   /** The clips the script plays, as the files the map's archive gets, by their names there (`sound.ts`). */
   sounds = /* @__PURE__ */ new Map();
@@ -7345,8 +7491,17 @@ function createRuntime(names, collector, options = {}) {
   rt.once = () => {
     throw new ScriptError("once() is true the first time its condition holds: use it inside program(), in an if.");
   };
-  rt.shared = () => {
-    throw new ScriptError("shared() marks a variable every player of a per-player program shares: let total = shared(0), inside program().");
+  rt.shared = (start, at, pos, name = "") => {
+    if (!at || pos === void 0) throw new ScriptError("shared() goes on a declaration, at the top of a file or in a program: let total = shared(0).");
+    collector.shared.set(`${at[0]}:${pos}`, Array.isArray(start) ? [...start] : start);
+    const none = () => {
+      throw new ScriptError(`${name} is shared(): it has its value while the map is played, and none when the script is built. Use it in a program; a test reads it with sim.program("\u2026").${name}.`);
+    };
+    return Object.freeze({ get value() {
+      return none();
+    }, set value(_v) {
+      none();
+    } });
   };
   const signed = (v, what) => {
     if (typeof v !== "number" || !Number.isFinite(v)) throw new ScriptError(`${what}: expected a number, got ${describe(v)}.`);
@@ -7745,6 +7900,7 @@ function resolveModule(files, from, spec) {
   return null;
 }
 var SOURCE_URL_PREFIX = "trigscript://";
+var LINES_ABOVE = 3;
 var STDLIB_DIR = "__trigscript__";
 var stdlibFile = (name, ext = ".ts") => `${STDLIB_DIR}/${name}${ext}`;
 var LIBRARY_DIR = "__libraries__";
@@ -7780,7 +7936,9 @@ function runModules(files, entry, library, moduleName, options = {}) {
       }
       return load(target);
     };
-    const body = `${linked.js}
+    const body = `${/^\s*["']use strict["']/.test(linked.js) ? '"use strict";' : ""}(() => {
+${linked.js}
+})();
 //# sourceURL=${SOURCE_URL_PREFIX}${file}`;
     const fn = new Function("exports", "require", "module", "__filename", ...globals, body);
     fn(module.exports, require2, module, file, ...globals.map((g) => library[g]));
@@ -7810,7 +7968,7 @@ function here(files) {
           if (!name || !name.startsWith(SOURCE_URL_PREFIX)) continue;
           const file = name.slice(SOURCE_URL_PREFIX.length), linked = files.get(file);
           if (!linked) continue;
-          const line = (site.getLineNumber() ?? 1) - 2, column = site.getColumnNumber() ?? 1;
+          const line = (site.getLineNumber() ?? 1) - LINES_ABOVE, column = site.getColumnNumber() ?? 1;
           let seen = placed.get(linked);
           if (!seen) {
             seen = /* @__PURE__ */ new Map();
@@ -7842,7 +8000,7 @@ function locate(err, files) {
     const file = m[1];
     const linked = files.get(file);
     if (!linked) continue;
-    const line = Number(m[2]) - 2;
+    const line = Number(m[2]) - LINES_ABOVE;
     const column = Number(m[3]);
     const original = linked.map ? mapPosition(linked.map, line, column) : null;
     return original ? { message, file, line: original.line, column: original.column } : { message, file, line: Math.max(1, line), column };
@@ -7899,15 +8057,6 @@ function mapPosition(mapJson, line, column) {
 
 // compiler/local.ts
 var SHOWN = /* @__PURE__ */ new Set([ActionType.PlayWav, ActionType.DisplayText, ActionType.CenterView, ActionType.MinimapPing, ActionType.SetMissionObjectives]);
-
-// compiler/numbers.ts
-var FIXED_ONE = 65536;
-var SIN_STEPS = 4096;
-var SIN_SCALE = fixedRaw(SIN_STEPS / (2 * Math.PI));
-function fixedRaw(value) {
-  return Math.round(value * FIXED_ONE) | 0;
-}
-var FLAGS = new Set(UNIT_FLAGS);
 
 // compiler/ranges.ts
 var FLAGS2 = new Set(UNIT_FLAGS);
@@ -7973,6 +8122,7 @@ var DEATHS2 = 5808996;
 var epd2 = (address) => (address - DEATHS2) / 4;
 var UNIT_TABLE2 = epd2(5885096);
 var STRIDE = 336 / 4;
+var FIRST_FREE_UNIT = epd2(6456376);
 var CURRENT2 = epd2(6621616);
 var MRGN2 = epd2(5823584);
 var MAX_HP = epd2(6693712);
@@ -8054,6 +8204,8 @@ var PANEL = epd2(5861948);
 var QUEUE2 = epd2(6637696);
 var QUEUED2 = epd2(6638240);
 var QUEUE_MOST2 = epd2(5763288);
+var CALLS = /* @__PURE__ */ new Set(["call", "textCall", "pop"]);
+var WORK = /* @__PURE__ */ new Set([...CALLS, "while"]);
 
 // compiler/backend/own.ts
 var ANY_MAP = { humans: ANY_PLAYERS.slots, width: 128 * 32, height: 128 * 32, cuwp: 64 };
@@ -8070,6 +8222,7 @@ var OBJECT_TAG = 1 << 22;
 var MADE_TEXT_ACTIONS = /* @__PURE__ */ new Set([ActionType.SetMissionObjectives, ActionType.Transmission, ActionType.LeaderboardControl, ActionType.LeaderboardControlAt, ActionType.LeaderboardResources, ActionType.LeaderboardKills, ActionType.LeaderboardPoints, ActionType.LeaderboardGoalControl, ActionType.LeaderboardGoalControlAt, ActionType.LeaderboardGoalResources, ActionType.LeaderboardGoalKills, ActionType.LeaderboardGoalPoints, ActionType.LeaderboardGreed]);
 var COUNT_ACTIONS = /* @__PURE__ */ new Set([ActionType.CreateUnit, ActionType.CreateUnitWithProperties, ActionType.KillUnitAt, ActionType.RemoveUnitAt, ActionType.GiveUnits]);
 var MAX_TABLE = 1 << 20;
+var MAKES_UNIT = /* @__PURE__ */ new Set([ActionType.CreateUnit, ActionType.CreateUnitWithProperties]);
 
 // compiler/compiler.ts
 var ENTRY_FILE = "main.ts";
@@ -8149,18 +8302,19 @@ function programVariables(game, map, name = 0, player) {
     for (const x of xs) if (named(x.id, n)) found = x;
     return found;
   };
-  const lookup = (n) => {
-    const plain = last(p.vars.filter((v) => v.kind === "number" || v.kind === "boolean"), n);
+  const lookup = (n) => find(p.vars.filter((v) => !v.inner && !v.across), n) ?? find(p.vars.filter((v) => !v.inner), n) ?? find(p.vars, n);
+  const find = (vars, n) => {
+    const plain = last(vars.filter((v) => v.kind === "number" || v.kind === "boolean"), n);
     if (plain) return value(plain);
-    const t = last(p.vars.filter((v) => v.kind === "text"), n);
+    const t = last(vars.filter((v) => v.kind === "text"), n);
     if (t) return text(t);
     const a2 = last(p.arrays, n);
     if (a2) return cells(a2);
-    const u = last(p.vars.filter((v) => v.kind === "unit"), n);
+    const u = last(vars.filter((v) => v.kind === "unit"), n);
     if (u) return value(u);
     const field = (id) => id.startsWith(`${n}.`) ? id.slice(n.length + 1).split("#")[0] : null;
     const record = {};
-    for (const v of p.vars) {
+    for (const v of vars) {
       const f = field(v.id);
       if (f && v.kind !== "unit" && !(v.kind !== "text" && f.includes(" ("))) record[f] = value(v);
     }
@@ -8567,6 +8721,9 @@ var GameSim = class {
   }
   remove(unit) {
     return this.onOne(unit, (loc) => this.act(this.record(ActionType.RemoveUnitAt, { location: loc, player: unit.owner, unit: unit.type, count: 1 }), unit.owner));
+  }
+  noRoom() {
+    throw new ExpectError("noRoom: the lifted game decides for itself whether a unit fits; fill the place with units, or test it in the simulator.");
   }
   morph() {
     throw new ExpectError("morph: the lifted game turns a unit into another type only through a player's command, which a test cannot give yet; test on.morphed() in the simulator.");
