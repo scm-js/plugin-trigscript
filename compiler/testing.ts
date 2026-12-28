@@ -513,8 +513,8 @@ export class TestSim implements TestWorldLike {
   program(name: string | number = 0, player?: number): Record<string, unknown> {
     const run = this.programs.runOf(name, player);
     if (!run) {
-      const known = [...new Set(this.programs.runs.map((r) => r.program.name).filter(Boolean))];
-      throw new Error(typeof name === "number" ? `There is no program ${name}: the script has ${new Set(this.programs.runs.map((r) => r.index)).size}.` : `There is no program named "${name}"${player !== undefined ? ` that runs for P${player + 1}` : ""}. ${known.length ? `Named: ${known.join(", ")}.` : "A program is named by its option: program(() => { … }, { name: \"waves\" })."}`);
+      const runs = this.programs.runs.filter((r) => !r.program.first), known = [...new Set(runs.map((r) => r.program.name).filter(Boolean))];
+      throw new Error(typeof name === "number" ? `There is no program ${name}: the script has ${new Set(runs.map((r) => r.index)).size}.` : `There is no program named "${name}"${player !== undefined ? ` that runs for P${player + 1}` : ""}. ${known.length ? `Named: ${known.join(", ")}.` : "A program is named by its option: program(() => { … }, { name: \"waves\" })."}`);
     }
     return new Proxy({}, { get: (_, key) => (typeof key === "string" ? run.lookup(key) : undefined), has: (_, key) => typeof key === "string" && run.lookup(key) !== undefined });
   }

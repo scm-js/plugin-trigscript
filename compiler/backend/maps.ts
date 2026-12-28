@@ -81,7 +81,8 @@ export function ownMaps(own: Own, laid: OwnMap, ir: readonly Program[], stringsB
   const triggers: TriggerMap = { payload: payload.length, triggers: rows };
 
   const heapRegion = laid.regions.get(HEAP);
-  const programs: GameProgramPlaces[] = own.runs.map((run) => {
+  // (The build's own program, `defineWeapon`'s, is none a test or the debugger asks after.)
+  const programs: GameProgramPlaces[] = own.runs.filter((run) => !ir[run.program].first).map((run) => {
     const program = ir[run.program];
     // (A variable the programs share is a cell of its own: `shared.ts`.)
     const cellOf = (id: string): number | null => { const id0 = run.rename(id), cell = laid.vars.get(id0) ?? laid.regions.get(id0); return cell === undefined ? null : laid.vars.has(id0) ? cell : cell + CELL_VALUE; };

@@ -166,6 +166,9 @@ export interface BuildContribution {
  */
 export interface ContributedScript { files: ScriptFiles; entries: string[] }
 
+/** How many programs a script has, as a map maker counts them. */
+const listed = (r: CompileResult): number => r.programs.filter((p) => !p.unlisted).length;
+
 /** What `check` says of a contribution's source, as a build would compile it: each problem at its file and line. */
 export interface ContributionCheck { problems: { file: string; line: number; column: number; message: string }[]; programs: number }
 
@@ -543,8 +546,8 @@ export class ScriptService {
       const notice = this.dataSetNotice("programs");
       if (notice) say({ kind: "warning", message: notice });
       log(brought.entries.length
-        ? this.t("Built by TrigScript: {n, plural, one {# program} other {# programs}} laid out into the map, {contributors} among them", { n: compiled!.ir.length, contributors: [...new Set(brought.of.values())].map((c) => c.label).join(", ") })
-        : this.t("Built by TrigScript: {n, plural, one {# program} other {# programs}} laid out into the map", { n: compiled!.ir.length }));
+        ? this.t("Built by TrigScript: {n, plural, one {# program} other {# programs}} laid out into the map, {contributors} among them", { n: listed(compiled!), contributors: [...new Set(brought.of.values())].map((c) => c.label).join(", ") })
+        : this.t("Built by TrigScript: {n, plural, one {# program} other {# programs}} laid out into the map", { n: listed(compiled!) }));
       // (With the maps of where the triggers and the variables are, for a test run in the lifted game: `withVariableMap`.)
       const out = await this.builder({ chk, compiled: { ir: compiled!.ir, strings: compiled!.strings, input: compiled!.input, triggers: [] }, settings: { heapCells, stackDepth }, ...(this.variableMaps ? { maps: true } : {}) }, this.dist());
       if (isRefused(out)) {
@@ -781,7 +784,7 @@ export class ScriptService {
     if (JSON.stringify(this.libraryStatus()) !== keptBefore) this.librariesChanged();
     if (block) {
       const b: ScriptBlock = block;
-      const n = compiled.ir.length;
+      const n = listed(compiled);
       const programs = n ? ` ${n} program${n === 1 ? "" : "s"} will be built into the saved map (StarCraft: Remastered).` : "";
       this.api.ui.status((b.count === 0 ? "Applied: the script defines no triggers." : `Applied ${b.count} trigger${b.count === 1 ? "" : "s"} → #${b.start + 1}–#${b.start + b.count}.`) + programs);
     }
