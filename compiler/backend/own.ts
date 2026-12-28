@@ -143,7 +143,9 @@ export function emitOwn(r: Pick<CompileResult, "ir" | "triggers" | "strings"> & 
   // in: those passes copy what they rewrite.
   // (The map's events pass is one, laid out by the first program that has events, for what all of them loop over.)
   const sources = eventSources(known);
-  const passer = known.findIndex((p) => eventSources(p).size);
+  // (With on.attacked() by the first program of all, whether it has events or not: the pass is then ahead of whatever a
+  // program writes of a unit's hit points in the frame, as the simulator's is, and every hit is heard.)
+  const passer = sources.has("attacked") ? 0 : known.findIndex((p) => eventSources(p).size);
   // (The players' input likewise: its passes laid out by the first program that reads them.)
   // (The names a `{…:unit}` capture of a typed line knows: the ones the compile listed for eudplib's build.)
   const planned = ownInputPlan(known, map, r.input?.unitNames);
@@ -231,6 +233,7 @@ function renamed(g: Graph, suffix: string, name: (id: string) => string): Graph 
     ...(g.cells ? { cells: g.cells.map((c) => ({ ...c, id: name(c.id) })) } : {}),
     ...(g.templates ? { templates: g.templates.map((t) => ({ ...t, id: t.id + suffix })) } : {}),
     ...(g.rows ? { rows: g.rows.map((r) => r.map(label)) } : {}),
+    ...(g.even ? { even: g.even.map((r) => r.map(label)) } : {}),
     ...(g.tasks ? { tasks: label(g.tasks) } : {}),
     ...(g.pass ? { pass: label(g.pass) } : {}),
     ...(g.after ? { after: label(g.after) } : {}),

@@ -126,7 +126,7 @@ function owningDeclaration(ts: typeof TS, decl: TS.Declaration): TS.Node {
 }
 
 /** What `on.…` listens for (TrigScript 4, B2): `on.created(filter, handler)` and the rest. */
-export const ON_EVENTS = ["created", "died", "killed", "order", "morphed", "chat", "key"] as const;
+export const ON_EVENTS = ["created", "died", "killed", "order", "morphed", "attacked", "chat", "key"] as const;
 
 /** The library calls that must not appear inside a program body: they would run at build time, silently. */
 const FORBIDDEN_INSIDE = new Set(["trigger", "program", "hyperTriggers", "game"]);

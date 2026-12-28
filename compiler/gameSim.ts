@@ -122,6 +122,8 @@ const MAX_HP = 0x662350, MAX_SHIELDS = 0x660e00, KEYS = 0x596a18, BUTTONS = 0x6c
 const SCRATCH = 255, SCRATCH_TO = 254;
 /** The routine a unit that dies in the game goes through to be counted: its owner's death, the killer's kill (0x488AF0). */
 const COUNT_DEATH = 0x488af0;
+/** Whether a unit type has shields, a byte a type (units.dat). */
+const SHIELDED = 0x6647b0;
 const BUTTON_BITS = { left: 2, right: 8, middle: 32 } as const;
 const FRAMES_PER_SECOND = 24, UNTIL_FRAMES = 2400;
 
@@ -367,6 +369,8 @@ export class GameSim implements TestWorldLike {
       // (A unit killed by its own player keeps no attacker: the game records none for friendly fire.)
       this.game.m.setInt32(at + 0x08, 0, true); if (by !== unit.owner) this.game.u8[at + 0x90] = by;
       this.game.wrote?.(at + 0x08, 4); this.game.wrote?.(at + 0x90, 1);
+      // (And no shields, of a type that has them: what on.attacked() says it lost is all it had.)
+      if (this.game.u8[SHIELDED + unit.type]) { this.game.m.setInt32(at + 0x60, 0, true); this.game.wrote?.(at + 0x60, 4); }
     }
     return this.onOne(unit, (loc) => this.act(this.record(ActionType.KillUnitAt, { location: loc, player: unit.owner, unit: unit.type, count: 1 }), unit.owner));
   }

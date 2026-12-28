@@ -220,11 +220,20 @@ ${kw}interface Unit {
   order(order: "move" | "patrol" | "attack", target: Location): void;
   /** Hand the unit to another player. */
   give(player: Player): void;
-  kill(): void;
+  /**
+   * Kill the unit. With \`by\` it is that player's kill: on.killed() hears of it, and the game's tables of kills and deaths
+   * count it. Without, it is nobody's, and no table counts it. The player may be in a variable; a player's own unit is
+   * nobody's kill.
+   */
+  kill(options?: { by?: Player }): void;
   /** Take the unit off the map without a death. */
   remove(): void;
-  /** Take hit points away — so many, or a percentage of the type's maximum; at 0 the unit dies. Shields are left alone. */
-  damage(amount: number | { percent: number }): void;
+  /**
+   * Take hit points away — so many, or a percentage of the type's maximum; at 0 the unit dies. Shields, armor and the
+   * damage table do not count, and it is no attack: on.attacked() does not hear of it. \`by\` is the player whose kill it is
+   * when the unit dies of it, as kill()'s: \`u.damage(3, { by: P1 })\`.
+   */
+  damage(amount: number | { percent: number }, options?: { by?: Player }): void;
   /** Give hit points back, up to the type's maximum. */
   heal(amount: number | { percent: number }): void;
   /** Centre a location on the unit, its size kept: then createUnit(), moveUnit() and the rest can happen where the unit is. */
@@ -835,6 +844,8 @@ ${kw}interface EventOptions { max?: number }
 ${kw}interface OrderFilter extends UnitFilter { order?: Order }
 /** What on.killed() looks for: a unit filter and, if you like, the player who killed it. */
 ${kw}interface KillFilter extends UnitFilter { by?: Player }
+/** What on.attacked() looks for: a filter of the unit that was hit and, if you like, the player who hit it. */
+${kw}interface AttackFilter extends UnitFilter { by?: Player }
 /**
  * What happens in the game, as it happens: on.created(…), on.died(…), on.chat(…) and the rest each runs its function for
  * every time it happens from the next frame on. Each is a task (it keeps listening after the program moves on, and the
@@ -883,6 +894,21 @@ ${kw}const on: {
    */
   morphed(handler: (unit: Unit, was: UnitType) => void, options?: EventOptions): Task;
   morphed(filter: UnitType | UnitFilter, handler: (unit: Unit, was: UnitType) => void, options?: EventOptions): Task;
+  /**
+   * A unit lost hit points or shields to another player's attack, an ally's too: at most once a unit a frame, in the frame
+   * it was hit. \`amount\` is all it lost in the frame, in whole points, rounded up; \`by\` is the last player to hit it, who is
+   * given all of it when several did. Which unit or weapon hit it, the game does not say.
+   *
+   * The hit is done: changing \`amount\` changes nothing, and a unit it killed is at 0 hit points and cannot be saved. That
+   * last hit is handed on too, before on.killed() and on.died() in the same program. Storm and Irradiate are hits at each
+   * tick. Not handed on: healing, Stim, burning, Plague's ticks, EMP, the owner's own fire, and what a script does to a unit
+   * (damage(), \`u.hp = …\`).
+   *
+   * An async handler is a task for each hit, 16 at once or \`max\`; a hit that finds them all waiting is let go.
+   * \`on.attacked({ owner: P8 }, (u, amount, by) => setResources(by, "add", amount, "ore"))\`
+   */
+  attacked(handler: (unit: Unit, amount: number, by: Player) => void, options?: EventOptions): Task;
+  attacked(filter: UnitType | AttackFilter, handler: (unit: Unit, amount: number, by: Player) => void, options?: EventOptions): Task;
   /**
    * A player types a line that fits the pattern, which is chatted()'s: \`on.chat("-give {n}", (p, { n }) => setResources(p, "add", n, "ore"))\`.
    * Every player P1 … P8 unless \`from\` names one (CurrentPlayer in a program for several players); \`p\` is known
@@ -1229,7 +1255,7 @@ export interface Sim {
   place(player: Player, type: UnitType, at: Location, count?: number): SimUnit[];
   /** No room at a location: createUnit() there makes nothing and gives null, until noRoom(at, false). In the simulator only. */
   noRoom(at: Location, full?: boolean): this;
-  /** A unit dies: what a fight is in a test. \`by\`: the player whose kill it is, and on.killed()'s killer. */
+  /** A unit dies: what a fight is in a test. \`by\`: the player whose kill it is, who took all it had left: on.attacked() and on.killed() hear of it. */
   kill(unit: SimUnit, by?: Player): this;
   /** A unit goes without dying. */
   remove(unit: SimUnit): this;

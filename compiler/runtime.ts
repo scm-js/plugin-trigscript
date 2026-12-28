@@ -758,6 +758,7 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
     killed: listens("killed", "on.killed({ owner: P8 }, (u, by) => { … })"),
     order: listens("order", "on.order(units.ProtossHighTemplar, orders.CastPsionicStorm, (u) => { … })"),
     morphed: listens("morphed", "on.morphed(units.TerranSiegeTankSiegeMode, (u, was) => { … })"),
+    attacked: listens("attacked", "on.attacked({ owner: P8 }, (u, amount, by) => { … })"),
     chat: listens("chat", "on.chat(\"-give {n}\", (p, { n }) => { … })"),
     key: listens("key", "on.key(\"F7\", (p) => { … })"),
   });

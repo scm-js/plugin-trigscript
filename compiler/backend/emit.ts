@@ -25,7 +25,7 @@ import { startCell } from "../numbers";
 import { PlayerGroup, type ActionRecord, type ConditionRecord } from "../../vendor/triggers";
 import { actionDef } from "../../vendor/triggerDefs";
 import { OVERFLOW_FN, errorLine } from "./errors";
-import { AFTER_END, END, MOST_ACTS, MOST_CONDS, NOW, PASS_END, STACK, SWITCHES, TRIGGER_BYTES, TRIGGER_OFF, TRIGGER_ON, checkGraph, nextOf, type Act, type ActPart, type Compare, type Cond, type Dword, type Graph, type Num, type Region, type Trigger } from "./graph";
+import { AFTER_END, END, EVEN_BYTES, MOST_ACTS, MOST_CONDS, NOW, PASS_END, STACK, SWITCHES, TRIGGER_BYTES, TRIGGER_OFF, TRIGGER_ON, checkGraph, nextOf, type Act, type ActPart, type Compare, type Cond, type Dword, type Graph, type Num, type Region, type Trigger, type Value } from "./graph";
 
 /** The game's tick (frames since the game started), and the fields of the trigger a map of our own wakes by. */
 export const GAME_TICK = 0x57f23c;
@@ -288,7 +288,7 @@ export function unlowered(s: Stmt, decls: Map<string, VarDecl>, arrays: Map<stri
       case "unitDo": return `a unit's verb (${t.verb.do})`;
       case "start": {
         // (`on.*` is a task that listens: say which.)
-        const on = t.listen?.source ? { created: "on.created", died: "on.died", killed: "on.killed", ordered: "on.order", morphed: "on.morphed" }[t.listen.source] : t.listen?.inputs?.length ? (t.listen.inputs[0].source === "chat" ? "on.chat" : "on.key") : undefined;
+        const on = t.listen?.source ? { created: "on.created", died: "on.died", killed: "on.killed", ordered: "on.order", morphed: "on.morphed", attacked: "on.attacked" }[t.listen.source] : t.listen?.inputs?.length ? (t.listen.inputs[0].source === "chat" ? "on.chat" : "on.key") : undefined;
         return on ? `an event handled (${on})` : "a task started";
       }
       case "cancel": return "a task cancelled";
@@ -417,6 +417,8 @@ const CURRENT_PLAYER_ADDRESS = 0x6509b0;
 const UNIT_PLACES = 1700, UNIT_STRIDE = 336, UNIT_TABLE_ADDRESS = 0x59cca8, UNIT_TABLE_EPD = (UNIT_TABLE_ADDRESS - 0x58a364) / 4;
 /** The events pass's variables the watch writes (`units.ts`'s): the record's EPD, the trigger's first condition's number, the boundary. */
 const EVENT_RECORD = "@ev.e", EVENT_FIELDS = "@ev.wf", EVENT_BOUNDARY = "@ev.be";
+/** The even watch's (`evenWatch`): the EPD of the place's first kept number, and of place 0's. */
+const EVENT_KEPT = "@ev.wk", EVENT_KEPT_FIRST = "@ev.w0";
 /** The handler's word to the watch's gate (`units.ts`'s): how many units came on, whether any came on or went, and a bit for each player that had one. */
 const EVENT_MADE_N = "@ev.madeN", EVENT_TOUCHED = "@ev.touch", EVENT_OWNERS = "@ev.own";
 /**
@@ -1267,6 +1269,8 @@ class Emitter {
   handlers: string[] = [];
   /** The variables whose cells nothing reads: a label or a pointer set for them is set at their other places only. */
   cellless = new Set<string>();
+  /** The runs of triggers laid out at an even distance (`Graph.even`). */
+  even: string[][] = [];
   /**
    * Inside statements only an error goes through — those that end in a `throw`, and a `catch` (a map of our own): what
    * they read of a variable is refreshed from its cell where it is read, as a routed variable's is, never a place that
@@ -2557,6 +2561,7 @@ class Emitter {
    * laid out once, after which the boundary's check moves the entry down when the place was the one handed out next.
    */
   watch(s: Extract<Stmt, { kind: "watch" }>): void {
+    if (s.even) { this.evenWatch(s); return; }
     const W = (k: number) => `${this.key}:w${k}`, S = (k: number) => `${this.key}:s${k}`;
     const entry = this.label("ev"), handler = this.label("eh"), back = this.label("er"), exit = this.label("ex"), stays = this.label("eb"), move = this.label("emv");
     // The gate (`s.gate`: no orders or types watched): one trigger before the walk whose conditions hold when nothing
@@ -2681,6 +2686,65 @@ class Emitter {
     this.land(skip);
   }
 
+  /**
+   * The same watch in a map with on.attacked(), whose conditions are more than a trigger of 220 bytes has room for: a
+   * place's trigger is at an even distance from the one before it (`EVEN_BYTES`, `Graph.even`), and its stub, put in
+   * the same distance, says only which place it was. The rest is worked out from that number, once, ahead of the
+   * handler: the record's EPD, where the trigger keeps what it saw (`EVENT_KEPT`, the EPD of its first condition's
+   * number) and where to go on. (A stub that wrote all of these held six actions, and with what the handler read
+   * through them a map of 2.5 MB.) `EVENT_KEPT_FIRST` is the first place's, for the programs' own writes.
+   */
+  private evenWatch(s: Extract<Stmt, { kind: "watch" }>): void {
+    const W = (k: number) => `${this.key}:w${k}`, S = (k: number) => `${this.key}:s${k}`;
+    const entry = this.label("ev"), handler = this.label("eh"), back = this.label("er"), exit = this.label("ex"), stays = this.label("eb");
+    const place: Dword = { data: `${this.key}.evK` };
+    const LAST_PLACE = UNIT_PLACES - 1, after = (k: number) => (k === 0 ? exit : k === LAST_PLACE ? W(0) : W(k + 1)), before = (k: number) => (k === 0 ? LAST_PLACE : k - 1);
+    const putBack = (k: number): Item => ({ act: { dword: nextOf(W(k)), modifier: "set", value: { label: S(k) } } });
+    const setTo = (dword: Dword, value: Value): Item => ({ act: { dword, modifier: "set", value } });
+    /** The place's number times each of these added to these dwords, a trigger a bit. */
+    const scaled = (into: [Dword, number][]) => {
+      for (let bit = 1; bit < UNIT_PLACES; bit *= 2) this.push({ conds: [{ dword: place, compare: "atLeast", value: bit, mask: bit }], items: into.map(([dword, times]) => ({ act: { dword, modifier: "add", value: times * bit } })) });
+    };
+    const first: Value = { epd: { at: W(0), field: { cond: 0 } } };
+    this.push({ conds: [], items: [setTo({ var: EVENT_KEPT_FIRST }, first)] });
+    // (Kept, though empty: its next pointer is written.)
+    this.push({ label: entry, conds: [], items: [], next: W(0), keep: true });
+    for (let k = 0; k < UNIT_PLACES; k++) {
+      const record = UNIT_TABLE_ADDRESS + UNIT_STRIDE * k;
+      this.push({ label: W(k), conds: s.fields.map((f): Cond => ({ dword: { game: record + 4 * f.dword }, compare: f.compare, value: 0, ...(f.mask !== undefined ? { mask: f.mask } : {}) })), items: [putBack(before(k)), setTo(nextOf(W(k)), { label: after(k) })], next: S(k) });
+      this.push({ label: S(k), conds: [], items: [putBack(before(k)), setTo(place, k)], next: handler });
+    }
+    // (One more at the end of the row: where the last place's handler goes on to.)
+    this.push({ label: W(UNIT_PLACES), conds: [], items: [], next: W(0), keep: true });
+    const row = (of: (k: number) => string, n: number) => Array.from({ length: n }, (_, k) => of(k));
+    this.even.push(row(W, UNIT_PLACES + 1), row(S, UNIT_PLACES));
+    this.push({ label: handler, conds: [], items: [setTo({ var: EVENT_RECORD }, UNIT_TABLE_EPD), setTo({ var: EVENT_KEPT }, first), setTo(nextOf(back), { label: W(1) })] });
+    scaled([[{ var: EVENT_RECORD }, UNIT_STRIDE / 4], [{ var: EVENT_KEPT }, EVEN_BYTES / 4], [nextOf(back), EVEN_BYTES]]);
+    this.push({ conds: [{ dword: place, compare: "atMost", value: 0 }], items: [setTo(nextOf(back), { label: exit })] });
+    // (Their cells are whole now: into the places that read them.)
+    this.open().items.push({ copy: EVENT_RECORD }, { copy: EVENT_KEPT });
+    this.stmts(s.handler);
+    // The boundary, as the other watch keeps it: the walk starts, and goes on now, at the place handed out after this
+    // one — 1 699 after 0, then down; none after 1, and no place's number is the boundary from then on.
+    const zero = this.label("e0"), one = this.label("e1");
+    this.jump({ kind: "compare", op: "==", left: { kind: "var", id: EVENT_RECORD }, right: { kind: "binary", op: "+", left: { kind: "var", id: EVENT_BOUNDARY }, right: { kind: "const", value: UNIT_TABLE_EPD }, at: this.at!, label: "" }, at: this.at!, label: "" }, false, stays, this.at);
+    this.branch([{ dword: place, compare: "atMost", value: 0 }], zero, this.at);
+    this.branch([{ dword: place, compare: "atMost", value: 1 }], one, this.at);
+    this.write(EVENT_BOUNDARY, { c: u(-UNIT_TABLE_EPD - UNIT_STRIDE / 4), terms: [{ id: EVENT_RECORD, k: 1 }] });
+    this.push({ conds: [], items: [nextOf(entry), nextOf(back)].flatMap((d): Item[] => [setTo(d, { label: W(0) }), { act: { dword: d, modifier: "add", value: u(-EVEN_BYTES) } }]) });
+    scaled([[nextOf(entry), EVEN_BYTES], [nextOf(back), EVEN_BYTES]]);
+    this.goto(stays);
+    this.land(zero);
+    this.write(EVENT_BOUNDARY, { c: (UNIT_STRIDE / 4) * LAST_PLACE, terms: [] });
+    this.open().items.push(setTo(nextOf(entry), { label: W(LAST_PLACE) }), setTo(nextOf(back), { label: W(LAST_PLACE) }));
+    this.goto(stays);
+    this.land(one);
+    this.write(EVENT_BOUNDARY, { c: U32 - 1, terms: [] });
+    this.land(stays);
+    this.push({ label: back, conds: [], items: [], next: W(0), keep: true });
+    this.push({ label: exit, conds: [], items: [putBack(0)] });
+  }
+
   /** A trigger of a slot's or a branch's that says whether nothing runs in it (done) or something does. */
   private flags(check: string, on: boolean): Item {
     return { act: { dword: { at: check, field: "flags" }, modifier: "set", value: on ? TRIGGER_ON : TRIGGER_OFF } };
@@ -2690,7 +2754,7 @@ class Emitter {
    * A task into a free slot of its start: the arguments as they are now into the slot's parameters, its generation one
    * more, the number it is known by, and its trigger in the tasks' turn switched on, due now, at the body's start. With
    * every slot running nothing starts: the game says so once, and the number is 0, as the Python side's build does. A
-   * start that runs once has one slot, which is free.
+   * start that runs once has one slot, which is free. (`quiet`: nothing is said.)
    */
   start(s: StartStmt): void {
     const slots = this.scope.slots.get(s)!;
@@ -2713,12 +2777,14 @@ class Emitter {
     });
     const done = this.label("started"), into = slots.map(() => this.label("slot"));
     slots.forEach((slot, k) => this.branch([{ dword: { at: slot.check, field: "flags" }, compare: "atLeast", value: 8, mask: 8 }], into[k], this.at));
-    const said = `${this.key}.said${s.task}`, quiet = this.label("quiet");
-    this.own.add(said);
-    this.jump({ kind: "compare", op: ">=", left: { kind: "var", id: said }, right: { kind: "const", value: 1 }, unsigned: true, at: this.at!, label: "" }, true, quiet, this.at);
-    this.open().items.push({ act: { dword: { game: 0 }, modifier: "set", value: 0, display: `\x06TrigScript: ${s.call.name ?? "a task"} did not start, line ${this.at?.line ?? "?"} - all ${slots.length} of this start's tasks are running.` } });
-    this.write(said, { c: 1, terms: [] });
-    this.land(quiet);
+    if (!s.quiet) {
+      const said = `${this.key}.said${s.task}`, quiet = this.label("quiet");
+      this.own.add(said);
+      this.jump({ kind: "compare", op: ">=", left: { kind: "var", id: said }, right: { kind: "const", value: 1 }, unsigned: true, at: this.at!, label: "" }, true, quiet, this.at);
+      this.open().items.push({ act: { dword: { game: 0 }, modifier: "set", value: 0, display: `\x06TrigScript: ${s.call.name ?? "a task"} did not start, line ${this.at?.line ?? "?"} - all ${slots.length} of this start's tasks are running.` } });
+      this.write(said, { c: 1, terms: [] });
+      this.land(quiet);
+    }
     if (s.handle) this.write(s.handle, { c: 0, terms: [] });
     this.goto(done);
     slots.forEach((slot, k) => {
@@ -2845,7 +2911,9 @@ class Emitter {
    * Returns where it starts.
    */
   turnOfTasks(): string | undefined {
-    const slots = [...this.pools.values()].sort((a, b) => a.start.task - b.start.task).flatMap((p) => p.slots);
+    // (Those that listen for attacks first: a hit is heard before the death it is.)
+    const late = (p: { start: StartStmt }) => (p.start.listen?.source === "attacked" ? 0 : 1);
+    const slots = [...this.pools.values()].sort((a, b) => late(a) - late(b) || a.start.task - b.start.task).flatMap((p) => p.slots);
     const round = this.label("again");
     this.push({ label: this.tasksLabel, conds: [], items: [], next: slots.length ? slots[0].check : END });
     slots.forEach((slot, i) => {
@@ -6230,6 +6298,7 @@ export function emitBody(body: Stmt[], decls: Map<string, VarDecl>, key: string,
       g.cells = [...(g.cells ?? []), ...[...e.stacks.values()].map((st) => ({ id: st.id, cells: st.frame * e.stackDepth }))];
     }
     if (typeof g !== "string" && e.templates.length) g.templates = e.templates;
+    if (typeof g !== "string" && e.even.length) g.even = e.even;
     if (typeof g !== "string" && tasks) g.tasks = tasks;
     if (typeof g !== "string" && passStmt) g.pass = passAt;
     if (typeof g !== "string" && afterStmt) g.after = afterAt;

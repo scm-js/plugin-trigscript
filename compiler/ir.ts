@@ -245,9 +245,11 @@ export function mapAsk<T extends UnitAsk>(a: T, f: (e: NumExpr) => NumExpr): T {
 
 /**
  * Where the units of an events pass loop come from (`unitLoop.source`): the ones that came onto the map, died, died in a
- * fight, took up a new order, or turned into another type since the pass of the frame before.
+ * fight, took up a new order, turned into another type or were hit by another player since the pass of the frame before.
  */
-export type EventSource = "created" | "died" | "killed" | "ordered" | "morphed";
+export type EventSource = "created" | "died" | "killed" | "ordered" | "morphed" | "attacked";
+/** What `was` holds for an `attacked`: the whole points lost, and the player times this above them. */
+export const ATTACK_AMOUNT = 0x1ffffff, ATTACK_BY = 0x2000000;
 
 /**
  * A number of a unit on the map. Hit points, shields and energy are whole points; the timers, the cooldown and the
@@ -294,13 +296,16 @@ export type UnitExpr =
 
 /** What a unit is told to do. `to` and `target` are known when the script is built; an amount is the program's. */
 export type UnitVerb =
-  | { do: "kill" }
+  /** `by`: the player whose kill it is, known when built, 13 (the current player) or a value of the program. */
+  | { do: "kill"; by?: number | NumExpr }
   | { do: "remove" }
   | { do: "give"; to: number }
   /** The game's own Order, reaching this unit alone. `target` is a location. */
   | { do: "order"; order: "move" | "patrol" | "attack"; target: number }
   /** Hit points down (at 0 the unit dies) or up (to the type's maximum), by points or by a percentage of the maximum. */
-  | { do: "damage" | "heal"; amount: NumExpr; percent: boolean }
+  | { do: "heal"; amount: NumExpr; percent: boolean }
+  /** (`by`: as a kill's, when it takes the last of them.) */
+  | { do: "damage"; amount: NumExpr; percent: boolean; by?: number | NumExpr }
   /** Centre a location on the unit, its size kept. */
   | { do: "locate"; location: number }
   /** A worker sent to mine a mineral field or harvest a gas building, as a right-click on it sends one. */
@@ -688,8 +693,10 @@ export type Stmt =
    * `listen` (on.created, on.died, on.chat, on.key): the task is a listener, whose body waits a frame at the top of a loop
    * that hands on what happened, so a turn when nothing did does nothing. Once it has begun, it is given a turn only in
    * a frame the events pass found units of `source`, or one of `inputs` arrived. A lowering may also give it every turn.
+   *
+   * `quiet`: with every one of its tasks running it starts nothing and says nothing (on.attacked()'s handler).
    */
-  | { kind: "start"; task: number; max: number; call: Call; handle?: string; listen?: { source?: EventSource; inputs?: InputSource[] }; at: At; label: string }
+  | { kind: "start"; task: number; max: number; call: Call; handle?: string; listen?: { source?: EventSource; inputs?: InputSource[] }; quiet?: boolean; at: At; label: string }
   /** `t.cancel()`: the task stops where it is. Nothing happens when it has ended, or the number is no task's. */
   | { kind: "cancel"; task: NumExpr; at: At; label: string }
   /** A trigger action; each of `variables` names a field that takes an expression's value instead of the record's. */
@@ -769,7 +776,7 @@ export type Stmt =
    * trigger saw there last, its own numbers. A place as it was goes on to the next; one that changed runs `handler`,
    * with `@ev.e` the record's EPD and the current player at the trigger's first condition's number (`emit.ts`).
    */
-  | { kind: "watch"; fields: { dword: number; mask?: number; compare: "atLeast" | "exactly" }[]; handler: Stmt[]; gate?: boolean; at: At; label: string };
+  | { kind: "watch"; fields: { dword: number; mask?: number; compare: "atLeast" | "exactly" }[]; handler: Stmt[]; gate?: boolean; /** Laid out at an even distance (`Emitter.evenWatch`): a map with on.attacked(). */ even?: boolean; at: At; label: string };
 
 export interface SharedVar { decl: VarDecl; start: number | boolean }
 

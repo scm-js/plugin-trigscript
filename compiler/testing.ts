@@ -420,7 +420,7 @@ export class TestSim implements TestWorldLike {
   /** No room at a location: a Create Unit there makes nothing. */
   noRoom(at: number, full = true): this { this.world.game.full[full ? "add" : "delete"](at); return this; }
   /** What a fight is in a test. `by`: the player the kill is counted for. */
-  kill(unit: SimUnit, by?: number): this { this.world.game.gone(unit, true, by); return this; }
+  kill(unit: SimUnit, by?: number): this { this.world.game.slain(unit, by); return this; }
   remove(unit: SimUnit): this { this.world.game.gone(unit, false); return this; }
   give(unit: SimUnit, to: number): this { this.world.game.setOwner(unit, to); return this; }
   /** A unit turns into another type and stays the same unit: the new type's hit points and shields, in the same part of them. */

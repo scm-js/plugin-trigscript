@@ -30,7 +30,7 @@
  * went on — a trigger of a few conditions and actions in a little over 200 bytes, not 2,408. A row a doubling trigger
  * walks (`Graph.rows`) is stacked as one, its triggers 2,408 bytes apart.
  */
-import { AFTER_END, END, NOW, PASS_END, TRIGGER_BYTES, TRIGGER_OFF, TRIGGER_ON, type Act, type Cond, type Dword, type Graph, type Value } from "./graph";
+import { AFTER_END, END, EVEN_BYTES, NOW, PASS_END, TRIGGER_BYTES, TRIGGER_OFF, TRIGGER_ON, type Act, type Cond, type Dword, type Graph, type Value } from "./graph";
 import { TRIGGER_LISTS, WAKE_AT, WAKE_NEXT, WAKE_TICK } from "./emit";
 import type { ScriptString } from "../runtime";
 import type { TriggerRecord } from "../../vendor/triggers";
@@ -386,6 +386,11 @@ export function layout(input: LayoutInput): OwnMap {
   const rowOf = new Map<string, string[]>();
   for (const row of runs.flatMap((r) => r.graph.rows ?? [])) for (const l of row) rowOf.set(l, row);
   const byLabel = new Map(triggers.map((t) => [t.label, t]));
+  // The runs of triggers at an even distance first (`Graph.even`), each as one; the others go in between.
+  for (const run of runs.flatMap((r) => r.graph.even ?? [])) {
+    const n = space.stack(run.flatMap((l, i) => holds(byLabel.get(l)!.conds.length, byLabel.get(l)!.acts.length, false).map((d) => d + (EVEN_BYTES / 4) * i)));
+    run.forEach((l, i) => at.set(l, base + 4 * n + EVEN_BYTES * i));
+  }
   for (const t of triggers) {
     if (at.has(t.label)) continue;
     const row = rowOf.get(t.label) ?? [t.label];

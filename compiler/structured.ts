@@ -75,7 +75,7 @@ import { CLOSURE_CAP, countReferences, FN_BASE, makePool, type ClosurePool, type
 import { HANDLE_PARTS, Scope, TEXT_PARTS, THIS, UNIT_PARTS, type Binding, type FnValue, type Place, type RowField, type RowShape, type TypeArgs } from "./scope";
 import { ACTIONS_WITH_MODIFIER, LowerError } from "./lower";
 import { FIXED_MAX, FIXED_MIN, fixedRaw } from "./numbers";
-import { ERROR_CODES, FIELD_AMONG, FIRST_ERROR_CLASS, I32_MAX, I32_MIN, TASK_MAX, TEXT_BYTES, U32_MAX, UNIT_FLAGS, UNIT_NUM_FIELDS, UNIT_WRITABLE, declarations, eachCall, eachStart, isOnce, programDeclarations, textHasId, type ActionVariable, type ArithOp, type ArrayDecl, type At, type BoolExpr, type Call, type CompareOp, type EventSource, type FuncDecl, type KnownFilter, type NumExpr, type Program, type Stmt, type TextExpr, type TextPart, type UnitAsk, type UnitExpr, type UnitFlag, type UnitNumField, type UnitVerb, type SharedVar, type VarDecl } from "./ir";
+import { ATTACK_AMOUNT, ATTACK_BY, ERROR_CODES, FIELD_AMONG, FIRST_ERROR_CLASS, I32_MAX, I32_MIN, TASK_MAX, TEXT_BYTES, U32_MAX, UNIT_FLAGS, UNIT_NUM_FIELDS, UNIT_WRITABLE, declarations, eachCall, eachStart, isOnce, programDeclarations, textHasId, type ActionVariable, type ArithOp, type ArrayDecl, type At, type BoolExpr, type Call, type CompareOp, type EventSource, type FuncDecl, type KnownFilter, type NumExpr, type Program, type Stmt, type TextExpr, type TextPart, type UnitAsk, type UnitExpr, type UnitFlag, type UnitNumField, type UnitVerb, type SharedVar, type VarDecl } from "./ir";
 
 /** Where the numbers that say which class a row of the object table is start (B9), in the pool's function column: apart from functions', for whoever reads the column. */
 const OBJECT_TAG = 1 << 22;
@@ -9860,7 +9860,8 @@ export class Structured {
       if (!c) return;
       c.params.unshift(...params);
       this.claimTask(c, inner);
-      this.emit({ kind: "start", task: inner, max, call: c, at, label }, call);
+      // (Hits come all the time: one that finds every task taken is let go without a word.)
+      this.emit({ kind: "start", task: inner, max, call: c, ...(what === "attacked" ? { quiet: true } : {}), at, label }, call);
     };
     const source: EventSource | undefined = what === "order" ? "ordered" : ofUnits ? what as EventSource : undefined;
     const body = this.collect(() => {
@@ -9913,6 +9914,31 @@ export class Structured {
                 this.emit({ kind: "if", cond: { kind: "compare", op: "==", left: varRef(was), right: num(p), at, label }, then, at, label }, call);
               }
               return;
+            } else if (source === "attacked" && was) {
+              // Both in one number (`ATTACK_BY`): the whole points lost, and the player above them.
+              const part = (i: number, or: string, op: ">>>" | "&", n: number): Binding => {
+                const pv = this.newVar(name(i, or), "number", at, { temp: true });
+                this.emit({ kind: "declare", decl: pv, init: { kind: "binary", op, left: varRef(was), right: num(n), at, label }, at, label }, call);
+                return { kind: "var", v: pv };
+              };
+              bound.push(part(1, "(amount)", "&", ATTACK_AMOUNT));
+              this.changesAmount(fn);
+              if (fn.parameters.length > 2) {
+                if (by !== undefined) bound.push({ kind: "value", value: by });
+                else {
+                  // The player as a value of the game when the handler is a task's, which is written out once for each that can
+                  // be waiting. One that needs the player known when the script is built (`print(…, { to: by })`), and one that
+                  // runs in the frame, is a copy for each of the eight, as on.killed()'s.
+                  const whole = waits ? this.attempt(() => run([...bound, part(2, "(by)", ">>>", Math.log2(ATTACK_BY))])) : null;
+                  if (whole) { for (const s of whole) this.out.push(s); return; }
+                  const who = part(2, "(by)", ">>>", Math.log2(ATTACK_BY));
+                  for (let p = 0; p < 8; p++) {
+                    const then = this.collect(() => run([...bound, { kind: "value", value: p }]));
+                    this.emit({ kind: "if", cond: { kind: "compare", op: "==", left: varRef((who as Extract<Binding, { kind: "var" }>).v), right: num(p), at, label }, then, at, label }, call);
+                  }
+                  return;
+                }
+              }
             } else if (was) bound.push({ kind: "var", v: was });
             run(bound);
           });
@@ -9956,6 +9982,49 @@ export class Structured {
     const listener: Call = this.mark({ name: named, at, label, params: [], body }, call);
     this.claimTask(listener, task);
     this.emit({ kind: "start", task, max: 1, call: listener, ...(handle ? { handle: handle.id } : {}), listen: source ? { source } : { inputs: heard }, at, label }, call);
+  }
+
+  /** The statements `fill` makes, or null when what it walks is no program: nothing is said then, for the caller to do it another way. */
+  private attempt(fill: () => void): Stmt[] | null {
+    const { error } = this.c;
+    const placed = this.placedKnown, functions = this.functions.length;
+    let failed = false;
+    (this.c as { error: StructuredContext["error"] }).error = () => { failed = true; };
+    this.attempts++;
+    this.tried.push(this.nextId);
+    try {
+      const out = this.collect(fill);
+      if (failed) this.forget(this.functions.slice(functions));
+      return failed ? null : out;
+    } finally {
+      this.placedKnown = placed;
+      this.tried.pop();
+      this.attempts--;
+      (this.c as { error: StructuredContext["error"] }).error = error;
+    }
+  }
+
+  /**
+   * An on.attacked() handler that changes its `amount` and reads it no more after: the hit is done, and nothing comes of
+   * it. Said at the line.
+   */
+  private changesAmount(fn: TS.ArrowFunction | TS.FunctionExpression) {
+    const { ts } = this, p = fn.parameters[1];
+    if (!p || !ts.isIdentifier(p.name) || !this.assigns(fn.body, p)) return;
+    let last: TS.Node | undefined, read = -1;
+    const walk = (n: TS.Node): void => {
+      if (ts.isIdentifier(n) && n !== p.name && declarationOf(ts, this.c.checker, n) === p) {
+        const e = n.parent;
+        const written = (ts.isBinaryExpression(e) && e.left === n && e.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && e.operatorToken.kind <= ts.SyntaxKind.LastAssignment)
+          || ((ts.isPrefixUnaryExpression(e) || ts.isPostfixUnaryExpression(e)) && (e.operator === ts.SyntaxKind.PlusPlusToken || e.operator === ts.SyntaxKind.MinusMinusToken));
+        if (written && ts.isExpressionStatement(e.parent)) last = e; else read = n.pos;
+      }
+      ts.forEachChild(n, walk);
+    };
+    walk(fn.body);
+    // (`amount = amount / 2`: read by its own assignment alone.)
+    if (!last || read > last.end) return;
+    this.emit({ kind: "remark", short: "changes nothing in the game", text: `The hit is done when on.attacked() hears of it: ${p.name.text} is this function's own copy of what it took, and changing it gives nothing back. Give hit points back with ${fn.parameters[0] && ts.isIdentifier(fn.parameters[0].name) ? fn.parameters[0].name.text : "u"}.heal(…); a unit the hit killed cannot be saved.`, at: this.at(last) }, last);
   }
 
   /**
@@ -10011,7 +10080,7 @@ export class Structured {
     if (!h) { this.notConstant(arg, `What ${named} looks for`); return null; }
     const v = h.value;
     const out: EventFilter = {};
-    const extra = what === "order" ? "order" : what === "killed" ? "by" : null;
+    const extra = what === "order" ? "order" : what === "killed" || what === "attacked" ? "by" : null;
     const fail = () => { this.c.error(arg, `${named} looks for a unit type — units.ZergZergling — or a filter such as { type: units.TerranMarine, owner: P1, at: locations.Base${extra === "order" ? ", order: orders.Move" : extra === "by" ? ", by: P2" : ""} }.`); return null; };
     if (typeof v === "number") out.type = v;
     else if (v && typeof v === "object" && !Array.isArray(v) && !isGameValue(v)) {
@@ -10030,7 +10099,7 @@ export class Structured {
     if (out.at !== undefined && (out.at < 0 || out.at > 255)) return fail();
     if (out.order !== undefined && (out.order < 0 || out.order >= ORDER_NAMES.length)) { this.c.error(arg, `${named}'s order is one of orders.*: orders.Move, orders.CastPsionicStorm …`); return null; }
     // A killer is one of the eight players who can fight (a neutral player's units do not attack), or CurrentPlayer.
-    if (out.by !== undefined && (out.by < 0 || (out.by > 7 && out.by !== CURRENT_PLAYER))) { this.c.error(arg, `${named}'s by is the player who killed the unit: P1 … P8, or CurrentPlayer.`); return null; }
+    if (out.by !== undefined && (out.by < 0 || (out.by > 7 && out.by !== CURRENT_PLAYER))) { this.c.error(arg, `${named}'s by is the player who ${what === "attacked" ? "hit" : "killed"} the unit: P1 … P8, or CurrentPlayer.`); return null; }
     return out;
   }
 
@@ -13965,6 +14034,30 @@ export class Structured {
     if (now) this.unitWrite(e, m, this.mark<NumExpr>({ kind: "binary", op: arith, left: now, right: rhs, at: this.at(e), label: this.label(e) }, e));
   }
 
+  /**
+   * `{ by }` of damage() and kill(): one player known when the script is built, the current player, or a value of the
+   * program. Undefined when it is left out, null when it is none of those.
+   */
+  private whoseKill(arg: TS.Expression | undefined, verb: string): number | NumExpr | undefined | null {
+    if (!arg) return undefined;
+    const { ts } = this;
+    const wrong = () => { this.c.error(arg, `${verb}()'s option is { by: P1 }: the player whose kill it is, P1 … P8 or CurrentPlayer, or a variable that holds one.`); return null; };
+    const player = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && ((v >= 0 && v < 8) || v === CURRENT_PLAYER);
+    const h = this.evaluate(arg);
+    if (h && !isGameValue(h.value)) {
+      const o = h.value as { by?: unknown } | null | undefined;
+      if (o === undefined) return undefined;
+      if (!o || typeof o !== "object" || Object.keys(o).some((x) => x !== "by")) return wrong();
+      return o.by === undefined || player(o.by) ? (o.by as number | undefined) : wrong();
+    }
+    const literal = this.unwrap(arg);
+    const p = ts.isObjectLiteralExpression(literal) && literal.properties.length === 1 ? literal.properties[0] : undefined;
+    if (!p || !(ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) || !ts.isIdentifier(p.name) || p.name.text !== "by") return wrong();
+    const value = this.num(ts.isPropertyAssignment(p) ? p.initializer : p.name);
+    if (!value) return null;
+    return value.kind === "const" ? (player(value.value) ? value.value : wrong()) : value;
+  }
+
   /** `u.kill()`, `u.order("move", locations.Exit)`, `u.damage({ percent: 50 })`: what a unit is told to do. */
   private unitCall(e: TS.CallExpression, m: { unit: UnitExpr; name: string }) {
     const { ts } = this;
@@ -13978,10 +14071,16 @@ export class Structured {
     const emit = (verb: UnitVerb) => { this.emit({ kind: "unitDo", unit: m.unit, verb, at: this.at(e), label: this.label(e) }, e); };
     const location = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 255;
     switch (m.name) {
-      case "kill": case "remove":
-        if (e.arguments.length) { this.c.error(e, `${m.name}() takes no arguments.`); return; }
-        emit({ do: m.name });
+      case "remove":
+        if (e.arguments.length) { this.c.error(e, "remove() takes no arguments."); return; }
+        emit({ do: "remove" });
         return;
+      case "kill": {
+        if (e.arguments.length > 1) { this.c.error(e, "kill() takes whose kill it is, if you like: { by: P1 }."); return; }
+        const by = this.whoseKill(e.arguments[0], "kill");
+        if (by !== null) emit({ do: "kill", ...(by !== undefined ? { by } : {}) });
+        return;
+      }
       case "give": {
         const to = known(0, "the player who gets the unit");
         if (to === undefined) return;
@@ -14032,7 +14131,7 @@ export class Structured {
         return;
       case "damage": case "heal": {
         const a = e.arguments[0];
-        if (!a || e.arguments.length > 1) { this.c.error(e, `${m.name}() takes hit points, or { percent: 50 } of the type's maximum.`); return; }
+        if (!a || e.arguments.length > (m.name === "damage" ? 2 : 1)) { this.c.error(e, `${m.name}() takes hit points, or { percent: 50 } of the type's maximum${m.name === "damage" ? ", and then whose kill it is, if you like: { by: P1 }" : ""}.`); return; }
         const literal = this.unwrap(a);
         let percent = false;
         let of: TS.Expression = a;
@@ -14043,7 +14142,10 @@ export class Structured {
           of = p.initializer;
         }
         const amount = this.num(of);
-        if (amount) emit({ do: m.name, amount, percent });
+        if (!amount) return;
+        if (m.name === "heal") { emit({ do: "heal", amount, percent }); return; }
+        const by = this.whoseKill(e.arguments[1], "damage");
+        if (by !== null) emit({ do: "damage", amount, percent, ...(by !== undefined ? { by } : {}) });
         return;
       }
       default:

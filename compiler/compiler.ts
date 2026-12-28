@@ -20,7 +20,7 @@ import type { TriggerRecord } from "../vendor/triggers";
 import { MODULE_NAME } from "./api";
 import { isTestFile, listTests, runTests, TestRegistry, TESTING_NAMES, type TestReport, type TestRunOptions } from "./testing";
 import { DECLARATIONS_FILE, generateDeclarations } from "./declarations";
-import { isScriptClass, isScriptFunction, scriptArrow, scriptSources, sharedField, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
+import { isOnCall, isScriptClass, isScriptFunction, scriptArrow, scriptSources, sharedField, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
 import { locate, resolveModule, runModules, STDLIB_DIR, type LinkedFile } from "./link";
 import { isMediaFile, mediaValue } from "./media";
 import { STDLIB, stdlibImports, stdlibPath } from "./stdlib";
@@ -438,6 +438,26 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     };
     if (scripts.has(path)) look(program.getSourceFile(path)!);
   }
+  // `on.attacked({ weapon: … })`, `{ by: units.ZergZergling }`: what TypeScript says of them is that there is no such
+  // field, or which numbers are players. The reason is the game's.
+  const unheard: { sf: TS.SourceFile; from: number; to: number }[] = [];
+  for (const path of fileNames) {
+    const sf = program.getSourceFile(path)!;
+    const look = (n: TS.Node): void => {
+      const filter = ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "attacked" && isOnCall(ts, checker, n) ? n.arguments[0] : undefined;
+      if (filter && ts.isObjectLiteralExpression(filter)) for (const p of filter.properties) {
+        const key = p.name && (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name)) ? p.name.text : "";
+        const of = ts.isPropertyAssignment(p) && (ts.isPropertyAccessExpression(p.initializer) || ts.isElementAccessExpression(p.initializer)) && ts.isIdentifier(p.initializer.expression) ? libraryName(ts, checker, p.initializer.expression) : null;
+        const why = key === "weapon" || of === "weapons" ? "on.attacked() cannot look for a weapon: the game keeps which player hit a unit last, and not with what."
+          : key === "attacker" || (key === "by" && of === "units") ? "on.attacked() cannot look for the type of the attacking unit: the game keeps which player hit a unit last, and not which unit did. by is that player, P1 … P8, and type the type of the unit that was hit." : null;
+        if (!why) continue;
+        nodeError(p, why);
+        unheard.push({ sf, from: n.getStart(sf), to: n.getEnd() });
+      }
+      ts.forEachChild(n, look);
+    };
+    if (scripts.has(path)) look(sf);
+  }
   // The whole program, not just the scripts: a broken declaration file is a bug worth seeing.
   for (const d of ts.getPreEmitDiagnostics(program)) {
     if (d.category !== ts.DiagnosticCategory.Error) continue;
@@ -445,6 +465,7 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     const said = ts.flattenDiagnosticMessageText(d.messageText, "\n");
     if (isListOfUnitsGivenAnAction(said)) continue;
     const sf = d.file;
+    if (unheard.some((x) => x.sf === sf && d.start !== undefined && d.start >= x.from && d.start < x.to)) continue;
     const pos = sf && d.start !== undefined ? position(sf, d.start, d.start + (d.length ?? 0)) : { line: 1, column: 1, endLine: 1, endColumn: 1 };
     const file = sf ? sf.fileName : ENTRY_FILE;
     const where = sf && !scripts.has(sf.fileName) ? `${sf.fileName}: ` : "";

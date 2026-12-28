@@ -164,6 +164,10 @@ export interface Entry { from: string; into: Dword; add: Num; scale?: number }
  */
 /** (A template with `at` is the game's own memory there — the line a print at the centre of the screen is written into — and its bytes are written by the program, not laid out.) */
 /**
+ * `even`: the events pass's watch in a map with on.attacked() (`Emitter.evenWatch`): each a run of triggers `EVEN_BYTES`
+ * apart in its order, so that where the k-th is, and any number in it, is its first's and k times that.
+ */
+/**
  * `tasks`: where a run's tasks have their turn (a map of our own): the walk goes there after the program's turn, and when
  * the program's wake does not hold; it ends at `END`.
  */
@@ -172,7 +176,7 @@ export interface Entry { from: string; into: Dword; add: Num; scale?: number }
  * it ends at `PASS_END`. `after`: where the map's send pass starts (the input's, step 12), which the walk goes through
  * after the last run's end; it ends at `AFTER_END`.
  */
-export interface Graph { entries: Entry[]; triggers: Trigger[]; arrays?: { id: string; stride: number }[]; cells?: Region[]; templates?: { id: string; bytes: number[]; at?: number; data?: boolean }[]; rows?: string[][]; tasks?: string; pass?: string; after?: string }
+export interface Graph { entries: Entry[]; triggers: Trigger[]; arrays?: { id: string; stride: number }[]; cells?: Region[]; templates?: { id: string; bytes: number[]; at?: number; data?: boolean }[]; rows?: string[][]; even?: string[][]; tasks?: string; pass?: string; after?: string }
 /** Where the events pass goes when it is done: its run's `@wake`. */
 export const PASS_END = "@passed";
 /** Where the send pass goes when it is done: the walk's end. */
@@ -192,6 +196,13 @@ export const STACK = "@stack";
  * between (`Emitter.product`, `Emitter.divide`).
  */
 export const TRIGGER_BYTES = 2408;
+
+/**
+ * How far apart the triggers of a run in `Graph.even` are: 105 dwords, the least at which none of what triggers of six
+ * conditions and two actions hold is another's (`layout.ts`'s `holds`), and room is left for a second such run of triggers
+ * of no condition and two actions. Five quarters of a unit's record: a place's trigger is found from its record so.
+ */
+export const EVEN_BYTES = 420;
 
 /** The most conditions and actions a trigger of the game holds. */
 export const MOST_CONDS = 16;

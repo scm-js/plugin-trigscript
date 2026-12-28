@@ -46,6 +46,8 @@ export interface SimUnit {
   uid: number;
   /** Once it has died in a fight: the player whose attack killed it (on.killed()). */
   killedBy?: number;
+  /** The player whose attack reached it since the programs' events pass before (`World.attacked`; on.attacked()). */
+  hurtBy?: number;
 }
 export type SimUnitInit = Partial<Omit<SimUnit, "alive" | "slot" | "uid">> & { type: number; owner: number };
 export interface SimBounds { left: number; top: number; right: number; bottom: number }
@@ -218,6 +220,29 @@ export class World {
     if (by !== undefined && by !== unit.owner) unit.killedBy = by;
     this.onDeath(unit);
     if (by !== undefined) this.killed.set(unit.type * 4096 + by, (this.killed.get(unit.type * 4096 + by) ?? 0) + 1);
+  }
+
+  /**
+   * An attack of `by`'s reached a unit: the mark the game leaves (+0x90), none for a unit of the player's own. The pass of
+   * the programs' events (`ProgramSimulation`) hands a unit so marked to on.attacked() when it has less `life` than the pass
+   * before found. Whatever lands a hit in the simulator says so here and writes the unit's hit points and shields.
+   */
+  attacked(unit: SimUnit, by: number | undefined): void {
+    if (by !== undefined && by !== unit.owner && by < 8) unit.hurtBy = by;
+  }
+  /** What a unit has to lose to an attack, in the game's 256ths: its hit points, and the shields of a type that has them. */
+  life(unit: SimUnit): number {
+    return 256 * (unit.hp + (unit.maxShields > 0 ? unit.shields : 0));
+  }
+  /** A unit killed in a fight, by `by` when someone is named: an attack that took all it had. */
+  slain(unit: SimUnit, by?: number): void {
+    if (!unit.alive) return;
+    if (by !== undefined) {
+      unit.hp = 0;
+      if (unit.maxShields > 0) unit.shields = 0;
+      this.attacked(unit, by);
+    }
+    this.gone(unit, true, by);
   }
 
   /** The unit that was in a place when its uniqueness byte was `uid`: the one there now, or one long gone. */
