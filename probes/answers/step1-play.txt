@@ -1,6 +1,9 @@
 TrigScript step 1: units, tables and shared numbers
 ===================================================
 
+Played in Remastered 2026-12-28, from a recording: 8 of 8 right. Reavers 57 made, 33 null, 57 there; the shared number 40
+(20 and 20), 38 one frame before. No message that ends the game.
+
 The map: trigscript-step1.scx, beside this file ("TrigScript step 1" in the lobby). Play it alone, game type Use Map
 Settings: you are Player 1, leave the computer as Player 2. Speed Fastest. Nothing to press: it runs by itself for
 about half a minute. Wait for the line "Done".

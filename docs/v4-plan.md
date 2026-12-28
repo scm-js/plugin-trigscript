@@ -7298,7 +7298,7 @@ A contributor's work (mstephenhunt, PR #106), reworked on `idle-worker-marker` a
 - *Workers are fixed types here too,* as for `autoMining()` above.
 - *scm-js:* the library guide and the language guide, with the release that has this.
 
-### What the game lets a map do: a probe of eight powers, and a held key (2026-12-26, to be played)
+### What the game lets a map do: a probe of eight powers, and a held key (2026-12-26, played 2026-12-28)
 
 Before the language offers them, one map asks Remastered which of these work. `probes/game-powers.tsx`, base map
 `probes/lib/game-powers-base.mts`, sheet `probes/answers/game-powers.txt`, built to
@@ -7343,9 +7343,32 @@ What the lifted 1.16.1 game says, by the probe's own test:
 `scripts/game-check.mts`, on a copy that goes through all the stops by itself: no access that ends the game, none
 unseen. The 12 ignored ones are `select()` writing the selection (`0x6284B8`), which it always does.
 
+**Played in Remastered (2026-12-28, one player, a recording of all nine stops):** every power works, and nothing ended the
+game.
+
+- *Weapon effects:* 15/0/0, 15/17/36 and 15/17/0 as in 1.16.1; Ensnare, Lockdown and Plague (27/26/54) with their pictures.
+- *Damage table:* 5, 5, 20, 5, 5.
+- *Timed life:* gone after 240 frames with the Firebat's own explosion, no death counted, the Ghost beside it still there.
+- *Spells:* 16 of 16, nothing researched, each at its usual energy.
+- *One unit's button set (`+0x94`):* the card changed by itself, one frame after the write; the other Marine kept its own.
+  Gather asks for a target and the Marine then ignores it (three tries, order still 3), without a message, as in 1.16.1.
+- *A type's set:* the card changed by itself, EMP and Irradiate grey ("Research at Science Facility"), Stim Pack gone with
+  the old set. Attack on the ground works.
+- *A button changed in place:* Psionic Storm's picture and "Gather [G]", by itself. The Marine stopped three times: once with
+  the mouse away from the card, so by a key, twice with the mouse on the button. G stopped it and S did nothing (the player's word):
+  the key goes with the button's text, so a new text brings its own key and the old one is gone.
+- *Milliseconds a frame:* 41, 83, 20, 42; the pace follows the table at once.
+- *A held key,* five holds: held 7, 7, 6, 7, 6 frames after letting go, not held for the first 5, 6, 5, 5, 6. That is 2, 1, 1,
+  2, 0 frames added to a hold, where the lifted game says 1 and the simulator 2. No gaps in the game's own table.
+
+What follows for steps 2 and 3: a button of a custom ability must send a command its unit accepts, which the script then
+notices (Stop is one); a borrowed button whose order the unit may not take does nothing.
+
 **Open:**
-- *To be played in Remastered.* Most of these addresses are known only from the emulator on the dump. Only play says
-  how the command card looks and when it is drawn again, and whether the pace follows the table.
+- *Two gaps left by step 1, met while writing the guide for 4.8.0 (2026-12-28):* `lives[CurrentPlayer]` on a shared list is
+  refused with "there is no lives[13]", a natural way to keep a number per player (only this narrow case; the wider one is
+  under "Two fixes tried and left out"). And `minerals(p)`, `name(p)`, `print`'s `to`, a unit's `give`, `order` and
+  `locate`, `centerLocation`, `keyPressed`, `mouse`, `select` and `isHuman` still want a fixed player or location.
 - *Met while writing it, not fixed:* `centerLocation(l, x, y)` without a size cost 27 MB of payload in this program (73 KB
   against 6 KB in one of its own), and with a size next to nothing; each `select()` written out costs about 9 MB in this program
   (call one function); a text field of a table row picked by a variable is refused (`ROWS[i].name`); `deaths(p, type)` with a
