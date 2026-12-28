@@ -85,7 +85,7 @@ holds anyway.
 ## Arrays
 
 ```
-ArrayDecl { id, name, kind: "number" | "boolean", length, shared, across?, start?: number[], bits?: 8 | 16, unsigned?, values?: number[], dynamic?, slice?, through?, task?, at }
+ArrayDecl { id, name, kind: "number" | "boolean", length, shared, across?, start?: number[], bits?: 8 | 16, unsigned?, values?: number[], dynamic?, table?, slice?, through?, task?, at }
 ```
 
 `Program.arrays` lists every array of the program, those of inlined functions included, so a
@@ -126,6 +126,9 @@ front end meets the push, so a backend goes by the flag in `Program.arrays`, nev
 (`HEAP_CELLS`) every program's growing arrays share, handed out in powers of two, four at least. The
 array itself is a handle — where its block is (0: none yet), the cells in use, the block's room and its
 size class — a cell each, or a row of twelve each in a per-player program.
+
+`table` says that the array is one of those a `Map` or a `Set` over any number is kept in, and the
+script's name for it, for a message about it.
 
 - `push` at a full block takes a block twice the size, copies the cells over and gives the old one back;
   a block given back waits in its size's list for whoever wants that size next (its first cell links the
@@ -743,7 +746,7 @@ Remastered by Magenta's probes.
 
 ```
 { source: "condition", record }                       what a comparing condition compares
-{ source: "player", fact: "race" | "slot" | "left", player }
+{ source: "player", fact: "race" | "slot" | "left" | "self", player }
 { source: "supply", of: "used" | "max" | "provided", race: 0 | 1 | 2 | null, player }
 ```
 
@@ -760,7 +763,11 @@ rescuable, 7 neutral — a computer of a Use Map Settings game is 5 in the game'
 probe read that) and arrives as 1. `left` is 1 once a player the map's settings have as a
 human or a computer is gone (slots 0–7), asked as eudplib's `f_playerexist` asks, from the
 player's trigger list: the byte table at 0x581D62 reads 0 for a player who is there, but
-nobody has watched it change. `supply` is as the top
+nobody has watched it change. `self` is no byte of the game's: it is the number of the player
+itself, with 13 the one the program runs for (`CurrentPlayer` compared, counted with, or as a place
+in a list). Only a program for several players has it, and the own build, which lays each player's
+run out by itself, writes that player's number in its place (`backend/own.ts`, `asPlayer`).
+`supply` is as the top
 bar shows it — the tables hold half supplies, so used is rounded up and the others down —
 for one race, or for the race the player plays (`race` null), 0 when the slot plays none.
 In these two `player` is a slot or 13, the player the program is running as.

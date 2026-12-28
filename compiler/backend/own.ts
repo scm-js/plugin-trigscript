@@ -182,8 +182,9 @@ export function emitOwn(r: Pick<CompileResult, "ir" | "triggers" | "strings"> & 
     const firstRun = runs.length;
     for (const player of program.perPlayer ? [...slots].sort((a, b) => a - b) : slots.slice(0, 1)) {
       const n = runs.length;
+      const own = program.perPlayer ? asPlayer(program, player) : program;
       // (The first run keeps the emitter's names; each other one's are its own, but for what its program shares.)
-      const graph = emitBody(program.body, decls, n ? `own${n}` : "own", functions, arrays, options.stackDepth, player, players, program.errors, runs.length === firstRun ? program.pass : undefined, runs.length === firstRun ? program.after : undefined);
+      const graph = emitBody(own.body, decls, n ? `own${n}` : "own", own === program ? functions : new Map((own.functions ?? []).map((f) => [f.id, f])), arrays, options.stackDepth, player, players, program.errors, runs.length === firstRun ? program.pass : undefined, runs.length === firstRun ? program.after : undefined);
       if (typeof graph === "string") return graph;
       const name = (id: string) => (!n || isHeapGlobal(id) || id === NOW || isEventGlobal(id) || isInputGlobal(id) || UNIT_GLOBALS.some((d) => d.id === id) || across.has(id) ? id : shared.has(id) ? (k ? `${id}#p${k}` : id) : `${id}#${n}`);
       const g = n ? renamed(graph, `#${n}`, name) : graph;
@@ -196,6 +197,25 @@ export function emitOwn(r: Pick<CompileResult, "ir" | "triggers" | "strings"> & 
   }
   if (!runs.length) return "a script with no program";
   return { programs, runs, values, texts, triggers, hyperTriggersLeftOut, ...(input ? { input } : {}) };
+}
+
+/**
+ * A part of a program as one player's run has it: which player it runs for (`fact: "self"`) that player's number. The same
+ * object where it never asks, and one that stands in two places (a condition's latch goes by it) one object still.
+ */
+function asPlayer<T>(x: T, player: number, seen = new Map<object, unknown>()): T {
+  if (!x || typeof x !== "object") return x;
+  if (seen.has(x)) return seen.get(x) as T;
+  const o = x as { kind?: string; read?: { source?: string; fact?: string } };
+  let to: unknown = x;
+  if (o.kind === "read" && o.read?.source === "player" && o.read.fact === "self") to = { kind: "const", value: player };
+  else if (Array.isArray(x)) { const items = x.map((v) => asPlayer(v, player, seen)); if (items.some((v, i) => v !== x[i])) to = items; }
+  else {
+    const changed = Object.entries(x).flatMap(([k, v]) => { const n: unknown = asPlayer(v, player, seen); return n === v ? [] : [[k, n]]; });
+    if (changed.length) to = { ...x, ...Object.fromEntries(changed) };
+  }
+  seen.set(x, to);
+  return to as T;
 }
 
 /**

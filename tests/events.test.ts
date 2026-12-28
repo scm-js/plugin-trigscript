@@ -187,9 +187,9 @@ program(async () => { await sleep(frames(2)); createUnit(P8, units.ZergZergling,
   it("what is wrong is said", () => {
     expect(messages(`on.order(units.TerranMarine, 999, (u) => {});`)[0]).toContain("on.order() takes the order after the filter");
     expect(messages(`on.killed({ by: P9 }, (u) => {});`)[0]).toContain("by is the player who killed the unit");
-    // (TypeScript says it first: 'by' does not exist in type 'UnitFilter'.)
-    expect(messages(`on.died({ by: P2 }, (u) => {});`).join("\n")).toContain("'by' does not exist");
-    expect(messages(`on.morphed({ order: orders.Move }, (u) => {});`).join("\n")).toContain("'order' does not exist");
+    // (TypeScript finds it first, and goes through every way to write the call: said in a sentence, tests/plain-refusals.test.ts.)
+    expect(messages(`on.died({ by: P2 }, (u) => {});`).join("\n")).toContain('on.died() has no filter "by"');
+    expect(messages(`on.morphed({ order: orders.Move }, (u) => {});`).join("\n")).toContain('on.morphed() has no filter "order"');
     expect(messages(`on.order({ order: orders.Move }, orders.Patrol, (u) => {});`).join("\n")).toContain("'order' does not exist");
   });
 });

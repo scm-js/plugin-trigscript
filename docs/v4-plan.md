@@ -7374,9 +7374,8 @@ What follows for steps 2 and 3: a button of a custom ability must send a command
 notices (Stop is one); a borrowed button whose order the unit may not take does nothing.
 
 **Open:**
-- *Two gaps left by step 1, met while writing the guide for 4.8.0 (2026-12-28):* `lives[CurrentPlayer]` on a shared list is
-  refused with "there is no lives[13]", a natural way to keep a number per player (only this narrow case; the wider one is
-  under "Two fixes tried and left out"). And `minerals(p)`, `name(p)`, `print`'s `to`, a unit's `give`, `order` and
+- *A gap left by step 1, met while writing the guide for 4.8.0 (2026-12-28; the other, `lives[CurrentPlayer]`, is built:
+  "CurrentPlayer as a value" below):* `minerals(p)`, `name(p)`, `print`'s `to`, a unit's `give`, `order` and
   `locate`, `centerLocation`, `keyPressed`, `mouse`, `select` and `isHuman` still want a fixed player or location.
 - *Met while writing it, not fixed:* `centerLocation(l, x, y)` without a size cost 27 MB of payload in this program (73 KB
   against 6 KB in one of its own), and with a size next to nothing; each `select()` written out costs about 9 MB in this program
@@ -7590,8 +7589,9 @@ Then the branch with those fixes in was reviewed again, since they are changes t
 
 Their last reviews still found new silent wrong answers, so neither is here.
 
-- **`CurrentPlayer` as a value, and questions about a name.** `CurrentPlayer` used as a number in a program is still 13
-  (`CurrentPlayer + 1` is 14), whichever player the program runs for, and a question about `name(p)` or `color(p)` worked
+- **`CurrentPlayer` as a value, and questions about a name.** (The first half is built since, another way: "CurrentPlayer
+  as a value" below.) `CurrentPlayer` used as a number in a program was 13
+  (`CurrentPlayer + 1` was 14), whichever player the program runs for, and a question about `name(p)` or `color(p)` worked
   out when the script is built (`.length`, `=== "x"` in a function) is still answered of the mark that stands for it. Two
   ways were tried. Running the script's files again for each player gave functions that keep something the wrong turn.
   Working every build-time call out once and asking the game, or refusing, is the right shape; what was wrong with it
@@ -7790,6 +7790,30 @@ Reviewed twice (2026-12-27), each finding run on main, on the branch and on the 
 - A function that uses a shared variable is not called through a namespace import (`state.up()`): it is refused, by name.
 - *For the release notes:* `shared(n)` with a value of the program, and `push()` to a shared list, are refused; a shared
   variable is no longer put back by each player's run or each turn of a loop.
+
+### `CurrentPlayer` as a value (2026-12-28)
+
+In a program, `CurrentPlayer` compared, counted with, put in a text or used as a place is the number of the player the
+program runs for: `by === CurrentPlayer`, `lives[CurrentPlayer] -= 1`, `CurrentPlayer + 1`. It was 13 in all of them, so a
+comparison with a player the program holds was always false. Where the game takes a player (an action, a condition, a
+filter, a read) it is 13 as before, which is right there. `tests/current-player.test.ts` holds it.
+
+- *How.* A value worked out when the script is built says whether it is `CurrentPlayer` (`Hoisted.self`: its type is a
+  player's, or the name was given it), and what is worked out of one is worked out for each player the program may run
+  for (`forSelf`): the same for all, that is the value; not the same, it is the game's to say, and the read `self` in the
+  IR is the player's number. A program for one player has a constant. The own build writes each run's own number in.
+- *Which code is the program's* is settled before anything runs (`hoist.ts`, `asksCurrentPlayer`): an operator, a text, a
+  place or a search with `CurrentPlayer` in it, and a call of a function of the script's that does one of those with it.
+- *A list, a record or a variable of the program holds the number, not 13,* and a table of the script's that names
+  `CurrentPlayer` is read as the number. A comparison takes 13 for it too: a number of the script's may be one.
+- *Refused:* `case CurrentPlayer` in a program for several players (a case is one number), and a list with no cell for a
+  player the program is for.
+- *With it:* a function that gives back one action or another (`return p === P1 ? a : b`), or an action with a value of the
+  program in it, does it; it was refused.
+- **Open:** `if (CurrentPlayer)` is true for player 1 too, as it was. A function handed `CurrentPlayer` that fills a list of
+  actions and asks which player it is (`if (p === P2) out.push(…)`) is refused, where it was run with 13. Methods of an
+  instance made when the script is built, and a list's `map()` over a list with `CurrentPlayer` in it, still work with 13.
+  A `Map` or a `Record` written whole with `CurrentPlayer` as a key is refused, with what to write.
 
 ## Step 2 of the powers round: combat, the design (2026-12-28)
 

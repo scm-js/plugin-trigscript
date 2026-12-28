@@ -133,6 +133,8 @@ export interface ArrayDecl {
    * one twice the size. Declared again (in a loop, in a function called again) it gives back the block it held.
    */
   dynamic?: boolean;
+  /** One of the arrays a Map or a Set over any number is kept in, and what the script calls it: for a message about it. */
+  table?: { of: "Map" | "Set"; name: string };
   /**
    * The array is a window on another's cells — a row of a grid (`grid[y]`, which is `length` cells of one flat array):
    * cell i of it is cell `offset + i` of `of`, where `offset` is a variable of the program set before the window is
@@ -197,7 +199,7 @@ export type RaceId = 0 | 1 | 2;
  * What a `read` reads. `condition`: the quantity a trigger condition tests — the record is
  * that condition with "at least 0" in it, so whatever the condition can be asked (a force's
  * minerals, the Marines a player brought to a location) can be read. `player`: a byte of
- * the game's player tables. `supply`: a player's supply as the top bar shows it, of one
+ * the game's player tables, or (`self`) which player it is: with 13 the number of the one the program runs for. `supply`: a player's supply as the top bar shows it, of one
  * race or (`race` null) of the race the player is. `player` is a slot, or 13 for the
  * current player.
  */
@@ -207,7 +209,7 @@ export type RaceId = 0 | 1 | 2;
  */
 export type ReadSource =
   | { source: "condition"; record: ConditionRecord; epd?: NumExpr }
-  | { source: "player"; fact: "race" | "slot" | "left"; player: number }
+  | { source: "player"; fact: "race" | "slot" | "left" | "self"; player: number }
   | { source: "supply"; of: "used" | "max" | "provided"; race: RaceId | null; player: number };
 
 /** A unit filter every part of which is known when the script is built (`UnitFilter`): what `unitsOf()` and the rest give. */

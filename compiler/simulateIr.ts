@@ -1689,6 +1689,7 @@ export class ProgramSimulation {
 
   /** What a read finds: the caller's answer, else the simulation's own, else 0. */
   read(r: ReadSource): number {
+    if (r.source === "player" && r.fact === "self") return this.slotOf(r.player);
     const given = this.readOf?.(r, this);
     if (given !== undefined) return Math.max(0, Math.trunc(given)) % U32;
     if (r.source === "condition") return this.quantity(r.record) ?? 0;

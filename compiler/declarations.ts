@@ -1162,7 +1162,7 @@ function playerAliases(kw: string, names: ScriptNames): string {
   for (const e of names.players.entries) {
     if (e.value < PLAYER_SLOTS) lines.push(`/** ${e.keys[1]} */\n${kw}const ${e.keys[0]}: Player<${e.value}>;`);
   }
-  lines.push(`/** The player the trigger is running for. */\n${kw}const CurrentPlayer: Player<13>;`);
+  lines.push(`/** The player the trigger is running for. In a program, the player the program runs for: \`if (u.owner === CurrentPlayer)\`, \`lives[CurrentPlayer] -= 1\`; as a number P1 is 0, P2 is 1. */\n${kw}const CurrentPlayer: Player;`);
   lines.push(`/** Every player. */\n${kw}const AllPlayers: Player<17>;`);
   return lines.join("\n");
 }
