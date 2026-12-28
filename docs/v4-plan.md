@@ -7803,15 +7803,17 @@ filter, a read) it is 13 as before, which is right there. `tests/current-player.
   for (`forSelf`): the same for all, that is the value; not the same, it is the game's to say, and the read `self` in the
   IR is the player's number. A program for one player has a constant. The own build writes each run's own number in.
 - *Which code is the program's* is settled before anything runs (`hoist.ts`, `asksCurrentPlayer`): an operator, a text, a
-  place or a search with `CurrentPlayer` in it, and a call of a function of the script's that answers a number, a boolean
-  or a text and does one of those with it.
-- *A list or a variable holds the number, not 13.* A comparison still takes 13 for it too, for a table of the script's
-  that names `CurrentPlayer`.
+  place or a search with `CurrentPlayer` in it, and a call of a function of the script's that does one of those with it.
+- *A list, a record or a variable of the program holds the number, not 13,* and a table of the script's that names
+  `CurrentPlayer` is read as the number. A comparison takes 13 for it too: a number of the script's may be one.
 - *Refused:* `case CurrentPlayer` in a program for several players (a case is one number), and a list with no cell for a
   player the program is for.
-- **Open:** a function of the script's that gives back an action and asks which player it was handed
-  (`(p) => p === P1 ? a : b`, called with `CurrentPlayer`) is still run when the script is built, with 13; so is
-  `if (CurrentPlayer)`, always true. A `Map` or a `Record` written whole with `CurrentPlayer` as a key has it at 13.
+- *With it:* a function that gives back one action or another (`return p === P1 ? a : b`), or an action with a value of the
+  program in it, does it; it was refused.
+- **Open:** `if (CurrentPlayer)` is true for player 1 too, as it was. A function handed `CurrentPlayer` that fills a list of
+  actions and asks which player it is (`if (p === P2) out.push(…)`) is refused, where it was run with 13. Methods of an
+  instance made when the script is built, and a list's `map()` over a list with `CurrentPlayer` in it, still work with 13.
+  A `Map` or a `Record` written whole with `CurrentPlayer` as a key is refused, with what to write.
 
 ## Step 2 of the powers round: combat, the design (2026-12-28)
 
