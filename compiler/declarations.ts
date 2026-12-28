@@ -901,8 +901,8 @@ ${kw}const on: {
    *
    * The hit is done: changing \`amount\` changes nothing, and a unit it killed is at 0 hit points and cannot be saved. That
    * last hit is handed on too, before on.killed() and on.died() in the same program. Storm and Irradiate are hits at each
-   * tick. Not handed on: healing, Stim, burning, Plague's ticks, EMP, the owner's own fire, and what a script does to a unit
-   * (damage(), \`u.hp = …\`).
+   * tick. Not handed on: healing, Stim, burning, Plague's ticks, EMP, the owner's own fire, what a script does to a unit
+   * (damage(), \`u.hp = …\`), and a hit in the very frame the unit comes onto the map.
    *
    * An async handler is a task for each hit, 16 at once or \`max\`; a hit that finds them all waiting is let go.
    * \`on.attacked({ owner: P8 }, (u, amount, by) => setResources(by, "add", amount, "ore"))\`
