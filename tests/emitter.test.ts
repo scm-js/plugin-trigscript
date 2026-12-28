@@ -1480,6 +1480,8 @@ describe("a map of our own, units", () => {
       put(at + 0x4d, u.orderId ?? 3, 1);
       put(at + 0x60, (u.shields ?? 0) * 256);
       put(at + 0x64, u.type, 2);
+      // Whether the type has shields at all, a flag beside the number: here one whose units say so.
+      if (u.maxShields !== 0 && u.shields) put(0x6647b0 + u.type, 1, 1);
       put(at + 0x8f, u.kills ?? 0, 1);
       put(at + 0xa2, (u.energy ?? 0) * 256, 2);
       put(at + 0x38, u.speed ?? 0);
@@ -1540,6 +1542,13 @@ describe("a map of our own, units", () => {
     { type: 37, owner: 1, x: 1020, y: 1060 },
   ];
   const HOME = { 1: { left: 380, top: 280, right: 460, bottom: 360 } };
+
+  it("reads the shields of a type that has none as 0, whatever its number and the unit's cell hold", () => {
+    const body = "  for (const u of allUnits()) print(`${u.type} ${u.shields}`);";
+    same(body, [{ type: 0, owner: 0, shields: 10 }, { type: 34, owner: 0 }]);
+    // (The simulator's unit has none to begin with.)
+    expect(both(body, [{ type: 0, owner: 0, shields: 10, maxShields: 0 }]).got.map((t) => t.trim())).toEqual(both(body, [{ type: 0, owner: 0, shields: 0 }]).want);
+  });
 
   it("counts the units a filter matches, oldest first, and stops at a break", () => {
     same([
