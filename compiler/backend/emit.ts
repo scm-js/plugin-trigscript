@@ -169,7 +169,7 @@ function arrayWhy(a: ArrayDecl): string | undefined {
   if (a.texts) return "an array of texts";
   const task = a.task !== undefined ? ", made in an async function that is started" : "";
   if (a.table) return `the ${a.table.of} ${a.table.name}${task || ", whose keys are any number"}`;
-  if (a.dynamic || a.through) return `an array that grows${task && ` (${a.name})${task}`}`;
+  if (a.dynamic || a.through) return `an array that grows${task && `${/^[\w.$]+$/.test(a.name) ? ` (${a.name})` : ""}${task}`}`;
   if (a.kind !== "number" && a.kind !== "boolean") return `an array of ${a.kind}s`;
   return undefined;
 }
