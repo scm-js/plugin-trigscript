@@ -160,7 +160,7 @@ Each test gets `sim`, a fresh copy of the simulated world:
 
 | `sim.` | |
 | --- | --- |
-| `place(player, type, at, count?)`, `kill(unit, by?)`, `remove(unit)`, `give(unit, to)`, `move(unit, to)` | Change the world. `place` returns the units it made. |
+| `place(player, type, at, count?)`, `kill(unit, by?)`, `hit(unit, amount, { by })`, `remove(unit)`, `give(unit, to)`, `move(unit, to)` | Change the world. `place` returns the units it made. |
 | `frames(n)`, `seconds(n)`, `until(() => …, most?)`, `frame` | Let time pass. `until` fails the test if `most` frames (2400 by default) pass first. |
 | `press(key)`, `click(button)`, `type(line)`, `moveMouse(x, y)` | Act as a player. A player may be given as the last argument. |
 | `count(player, type, at?)`, `units(filter?)`, `resources(player)`, `deaths(player, type)`, `kills(player, type)`, `switch(n)`, `location(n)` | Read the world. |

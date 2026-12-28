@@ -223,8 +223,8 @@ ${kw}interface Unit {
   give(player: Player): void;
   /**
    * Kill the unit. With \`by\` it is that player's kill: on.killed() hears of it, and the game's tables of kills and deaths
-   * count it. Without, it is nobody's, and no table counts it. The player may be in a variable; a player's own unit is
-   * nobody's kill.
+   * count it, though not the score. Without, it is nobody's, and no table counts it. The player may be in a variable; a
+   * player's own unit is nobody's kill.
    */
   kill(options?: { by?: Player }): void;
   /** Take the unit off the map without a death. */
@@ -1277,7 +1277,8 @@ export interface Sim {
   /**
    * A hit of so many points, as an attack lands one: the defensive matrix takes it first, then the shields, then the hit points,
    * and a unit left with none dies. Armor and damageTable do not count: \`amount\` is what gets through them. \`by\`: the player
-   * whose attack it is, who gets the kill. The script has to have seen the unit: run sim.frames(2) after making it.
+   * whose attack it is, who gets the kill; on.attacked() hears it unless the unit is that player's own. The script has to have
+   * seen the unit: run sim.frames(2) after making it.
    */
   hit(unit: SimUnit, amount: number, options?: { by?: Player }): this;
   /** A unit goes without dying. */

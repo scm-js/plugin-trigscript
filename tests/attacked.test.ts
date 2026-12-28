@@ -16,7 +16,7 @@ import { scenario } from "./ownScenario";
 import { walkBuiltMap, type GameDwords } from "./ownWalk";
 
 const LIB = defaultLib(), NAMES = defaultScriptNames(), CHK = scenario();
-const IMPORT = `import { program, on, sleep, frames, nextFrame, print, units, unitsOf, first, killUnit, P1, P2, P3, P8, P9, AllPlayers, CurrentPlayer, weapons, type Unit, type Player } from "trigscript";\n`;
+const IMPORT = `import { program, on, sleep, frames, nextFrame, print, units, unitsOf, first, killUnit, P1, P2, P3, P8, P9, AllPlayers, CurrentPlayer, weapons, defineWeapon, shared, type Unit, type Player } from "trigscript";\n`;
 const raw = (source: string): CompileResult => compileScript(ts, { "main.ts": IMPORT + source }, NAMES, { lib: LIB });
 const compile = (source: string): CompileResult => {
   const r = raw(source);
@@ -126,9 +126,12 @@ describe("on.attacked() in the built map", () => {
 
   it("programs that write hit points before the listener and after it take no hit away and make none", () => {
     const writer = (type: string) => `program(async () => { while (true) { for (const u of unitsOf(P2, { type: ${type} })) { u.heal(1); u.shields = 9; u.damage(2); } await nextFrame(); } });\n`;
-    const { lines } = played(`${writer("units.TerranMedic")}program(async () => { on.attacked((u, amount, by) => print(\`\${u.type} \${amount} by \${by}\`)); });\n${writer("units.ProtossZealot")}`, 10,
-      (g) => { g.memory.set(0x662350 + 4 * MEDIC, 60 * 256); g.memory.set(0x662350 + 4 * ZEALOT, 100 * 256); g.make(MEDIC, 1, 50); g.make(ZEALOT, 1, 90, 9); }, (f, g) => { if (f === 4 || f === 7) { g.hit(0, 0, 5 * 256); g.hit(1, 0, 12 * 256); } });
-    expect(lines).toEqual(["4:65 12 by 0", "4:34 5 by 0", "7:65 12 by 0", "7:34 5 by 0"]);
+    // (defineWeapon()'s own program is laid out before all of them; a kept number of a place is found by how far it is from the first's.)
+    for (const ahead of ["", "const ours = defineWeapon({ from: weapons.GaussRifle, damage: 9 });\n"]) {
+      const { lines } = played(`${ahead}${writer("units.TerranMedic")}program(async () => { on.attacked((u, amount, by) => print(\`\${u.type} \${amount} by \${by}\`)); });\n${writer("units.ProtossZealot")}`, 10,
+        (g) => { g.memory.set(0x662350 + 4 * MEDIC, 60 * 256); g.memory.set(0x662350 + 4 * ZEALOT, 100 * 256); g.make(MEDIC, 1, 50); g.make(ZEALOT, 1, 90, 9); }, (f, g) => { if (f === 4 || f === 7) { g.hit(0, 0, 5 * 256); g.hit(1, 0, 12 * 256); } });
+      expect(lines).toEqual(["4:65 12 by 0", "4:34 5 by 0", "7:65 12 by 0", "7:34 5 by 0"]);
+    }
   });
 
   it("every listener hears every hit of the frame, in each program, also after one of them killed the unit", () => {
@@ -202,6 +205,17 @@ describe("events with a program for each player", () => {
   it("and so with on.attacked()", () => {
     const { lines } = played(`program(async () => { on.attacked({ owner: CurrentPlayer }, (u, n, by) => print(\`\${n} by \${by}\`)); }, { owner: [P1, P2] });`, 6, (g) => { g.make(MARINE, 0, 40); g.make(ZERGLING, 1, 35); }, (f, g) => { if (f === 3) { g.hit(1, 0, 6 * 256); g.hit(0, 1, 5 * 256); } });
     expect(lines).toEqual(["3:5 by 1", "3:6 by 0"]);
+  });
+  it("whose run asks whether the hit is its own player's, in the frame and in a handler that waits, and kills in his name", () => {
+    const { lines, units } = played(`let dealt = shared([0, 0]), late = shared([0, 0]);
+      program(async () => {
+        on.attacked((u, n, by) => { if (by == CurrentPlayer) { dealt[CurrentPlayer] += n; if (n == 7) u.kill({ by: CurrentPlayer }); } });
+        on.attacked(async (u, n, by) => { await nextFrame(); if (by == CurrentPlayer) late[CurrentPlayer] += n; });
+        on.killed((u, by) => { if (by == CurrentPlayer) print(\`mine \${u.type}\`); });
+      }, { owner: [P1, P2] });
+      program(async () => { await sleep(frames(7)); print(\`\${dealt[0]} \${dealt[1]} \${late[0]} \${late[1]}\`); });`, 10, (g) => { g.make(MARINE, 2, 40); g.make(ZERGLING, 2, 35); }, (f, g) => { if (f === 3) { g.hit(1, 0, 6 * 256); g.hit(0, 1, 5 * 256); } if (f === 4) g.hit(1, 1, 7 * 256); });
+    expect(lines.map((l) => l.split(":")[1])).toEqual(["mine 37", "6 12 6 12"]);
+    expect([units.game.read(KILLS + 4 * (12 * ZERGLING)), units.game.read(KILLS + 4 * (12 * ZERGLING + 1))]).toEqual([0, 1]);
   });
 });
 

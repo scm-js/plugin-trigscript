@@ -284,6 +284,27 @@ test("P1", (sim) => { const u = one(sim, units.TerranMarine); sim.hit(u, 40, { b
 test("nobody", (sim) => { const u = one(sim, units.TerranMarine); sim.hit(u, 40).frames(3); expect([u.alive, sim.kills(P1, units.TerranMarine), ...sim.printed()]).toEqual([false, 0, "died 0"]); });
 test("own", (sim) => { const u = one(sim, units.TerranMarine); sim.hit(u, 40, { by: P2 }).frames(3); expect([sim.kills(P2, units.TerranMarine), ...sim.printed()]).toEqual([0, "died 0"]); });`)).toEqual(["passed", "passed", "passed"]));
 
+  // The numbers are the lifted game's (`probes/game-combat.ts`).
+  it("is an attack on.attacked() hears: what was lost, rounded up, and by whom", () => expect(run(`
+import { P3 } from "trigscript";
+on.attacked((u, amount, by) => print(\`\${u.type}: \${amount} by \${by}, \${u.hp} left\`));
+const heard = (sim: Sim) => sim.printed().filter((l) => l.includes(" by "));
+test("each frame's", (sim) => { const u = one(sim, units.ProtossZealot);
+  for (const h of [20, 30, 20, 0.5, 0.5]) sim.hit(u, h, { by: P1 }).frames(1);
+  expect(heard(sim)).toEqual(["65: 20 by 0, 100 left", "65: 30 by 0, 100 left", "65: 20 by 0, 90 left", "65: 1 by 0, 90 left", "65: 1 by 0, 89 left"]); });
+test("two in a frame are the last one's", (sim) => { const u = one(sim, units.TerranMarine);
+  sim.hit(u, 3.5, { by: P3 }).hit(u, 4, { by: P1 }).frames(3);
+  expect(heard(sim)).toEqual(["0: 8 by 0, 33 left"]); });
+test("the one that kills: all that was left", (sim) => { const u = one(sim, units.TerranMarine);
+  sim.hit(u, 10, { by: P1 }).frames(1).hit(u, 500, { by: P3 }).frames(4);
+  expect([heard(sim), sim.printed().includes("killed 0 for another")]).toEqual([["0: 10 by 0, 30 left", "0: 30 by 2, 0 left"], true]); });
+test("not nobody's, nor its own player's", (sim) => { const u = one(sim, units.TerranMarine);
+  sim.hit(u, 5).frames(1).hit(u, 5, { by: P2 }).frames(1).hit(u, 5, { by: P1 }).frames(1);
+  expect(heard(sim)).toEqual(["0: 5 by 0, 25 left"]); });
+test("through a matrix, half a point", (sim) => { const u = one(sim, units.ZergZergling); sim.hit(u, 100, { by: P1 }).frames(1); expect(heard(sim)).toEqual(["37: 1 by 0, 35 left"]); });
+test("twice on a hallucination", (sim) => { const u = one(sim, units.ZergHydralisk); sim.hit(u, 5.5, { by: P1 }).frames(1); expect(heard(sim)).toEqual(["38: 11 by 0, 69 left"]); });
+test("a kill of sim.kill()'s is one too", (sim) => { const u = one(sim, units.ProtossZealot); sim.kill(u, P1).frames(1); expect(heard(sim)).toEqual(["65: 160 by 0, 0 left"]); });`)).toEqual(Array(7).fill("passed")));
+
   it("refuses a unit the script has not seen, an amount that is none and a player that is none", () => expect(run(`
 test("unseen", (sim) => { sim.frames(3); const [u] = sim.place(P2, units.TerranMarine, AT); sim.hit(u, 5, { by: P1 }); });
 test("amount", (sim) => { sim.hit(one(sim, units.TerranMarine), -1); });
