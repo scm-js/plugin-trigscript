@@ -28,4 +28,19 @@ describe("random scripts", () => {
     // (A seed that prints nothing would compare nothing: the programs print a line a frame.)
     expect(lines).toBeGreaterThan(seeds.length * 3);
   }, 900_000);
+
+  it("print the same lines where the programs share variables, and some of them run for two players", () => {
+    const bad: string[] = [];
+    let lines = 0;
+    const seeds = ONE !== undefined ? [ONE] : Array.from({ length: Math.ceil(N / 2) }, (_, i) => i + 1);
+    for (const seed of seeds) {
+      const g = randomScript(seed, 3, 12, true);
+      if (ONE !== undefined) console.log(renderScript(g));
+      const o = checkRandom(g);
+      lines += o.lines;
+      if (o.problem) bad.push(`seed ${seed} (${o.kind}): ${o.problem}`);
+    }
+    expect(bad.join("\n\n")).toBe("");
+    expect(lines).toBeGreaterThan(seeds.length * 3);
+  }, 900_000);
 });

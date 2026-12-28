@@ -41,15 +41,18 @@ export function diff(want: string[], got: string[], n = 3): string {
 }
 
 /** The simulator's lines as `cycle:text`. */
-export function simLines(r: CompileResult, frames: number) {
-  const sim = simulatePrograms(r.ir, frames, { strings: r.strings });
+export function simLines(r: CompileResult, frames: number, both = false) {
+  const sim = simulatePrograms(r.ir, frames, { strings: r.strings, ...(both ? { players: [0, 1], forces: { 0: 0, 1: 1 } } : {}) });
   return { sim, lines: sim.events.filter((e) => e.text !== undefined).map((e) => `${e.cycle}:${e.text}`) };
 }
 
 export function checkRandom(g: Generated, through: { js?: boolean; walk?: boolean } = { js: true, walk: true }): Outcome {
   const r = compileRandom(g);
   if (r.diagnostics.length) return { kind: "compile", problem: r.diagnostics.map((d) => `${d.file}:${d.line}:${d.column} ${d.message}`).join("\n"), lines: 0 };
-  const { sim, lines } = simLines(r, g.frames);
+  let ran: ReturnType<typeof simLines>;
+  // (A script that asks for more in a frame than the simulator lets one take says nothing of either.)
+  try { ran = simLines(r, g.frames, !!g.shared); } catch (err) { if (g.shared && /more than \d+ statements in one frame/.test(String(err))) return { lines: 0 }; throw err; }
+  const { sim, lines } = ran;
   if (sim.faults.length) return { kind: "fault", problem: sim.faults.map((f) => `${f.at.line}:${f.at.column} ${f.message}`).join("\n"), lines: lines.length };
   if (through.js !== false) {
     const js = runJs(g);

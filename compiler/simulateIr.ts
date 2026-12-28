@@ -37,12 +37,13 @@
  * the next frame finds. A key, a click and a typed line last that one frame, as they do in the
  * game; the mouse stays where it was put.
  */
+import { startCell } from "./numbers";
 import { fixedAtan2, fixedDiv, fixedMul, fixedSin, fixedSqrt, fixedText } from "./fixedMath";
 import { ActionType, Comparison, ConditionType, SetModifier, SWITCH_COUNT, SwitchAction, SwitchState, type ActionRecord, type ConditionRecord } from "../vendor/triggers";
 import { emptyAction, ResourceType } from "../vendor/triggers";
 import { CAST_ORDERS, GATHER_ORDERS, GATHER_WORKERS, ORDER_OF_VERB, STOP_ORDER } from "./orders";
-import { BUILD_BYTES, ERROR_CODES, HEAP_CELLS, HEAP_SMALLEST, MORPH_ORDERS, NO_UNIT_TYPE, STACK_DEPTH, STACK_OVERFLOW_MESSAGE, TEXT_BYTES, TEXT_FIELD_BYTES, UNIT_FLAGS, eachStart, heapCells, isTextExpr, programDeclarations, stackDepth } from "./ir";
-import type { TextExpr, ArrayDecl, At, BoolExpr, Call, EventSource, NumExpr, Program, ReadSource, Stmt, TableCell, TextPart, UnitExpr, UnitFilter, UnitNumField, UnitVerb, VarDecl } from "./ir";
+import { BUILD_BYTES, ERROR_CODES, FIELD_AMONG, innerDeclarations, isAmong, HEAP_CELLS, HEAP_SMALLEST, MORPH_ORDERS, NO_UNIT_TYPE, STACK_DEPTH, STACK_OVERFLOW_MESSAGE, TEXT_BYTES, TEXT_FIELD_BYTES, UNIT_FLAGS, eachStart, heapCells, isNumExpr, isUnitExpr, isTextExpr, programDeclarations, stackDepth } from "./ir";
+import type { ActionVariable, TextExpr, ArrayDecl, At, BoolExpr, Call, EventSource, KnownFilter, NumExpr, Program, ReadSource, Stmt, TableCell, TextPart, UnitAsk, UnitExpr, UnitFilter, UnitNumField, UnitVerb, VarDecl } from "./ir";
 import { cellMax, UNIT_DIMENSIONS } from "./tables";
 import { inputsOf, keyName, matchChat, parseChatPattern, type ChatPattern, type InputSource, type MouseButton } from "./input";
 import { Simulation, type SimulationOptions } from "./simulate";
@@ -59,6 +60,9 @@ export const FRAMES_PER_SECOND = 24;
 /** What Elapsed Time and the countdown count: a game second is sixteen frames (the slice 2 probe: 21 after 336 frames), not the twenty-four of a second at Fastest. */
 export const FRAMES_PER_GAME_SECOND = 16;
 const U32 = 0x1_0000_0000;
+/** The words for a player or a location out of a value that is none of the game's (`FIELD_AMONG`), and what comes of it. */
+const noSuch = (what: "player" | "location", value: number, then: string): string =>
+  `The ${what} here is ${(value | 0).toLocaleString("en-US")}, and there is no such ${what} (${what === "player" ? "P1 is 0, P12 is 11, CurrentPlayer is 13" : "locations go from 1 to 255"}): ${then}.`;
 /** Frames with no message before a held key counts as let go; the backend's input has the same number (`compiler/backend/input.ts`). */
 const HELD_GRACE = 2;
 
@@ -210,15 +214,21 @@ interface Common {
   arrays: Map<string, Held>;
 }
 const newCommon = (): Common => ({ ids: new Set(), vars: new Map(), unitVars: new Map(), textVars: new Map(), arrays: new Map() });
+/** A shared variable's or cell's value as the game starts. */
+const startValue = (decl: VarDecl | ArrayDecl, start: number | boolean): Value => { const v = startCell(decl, start); return decl.kind === "boolean" ? v !== 0 : decl.unsigned ? v >>> 0 : v; };
 
 /** A run's variables of one kind: its own, but for the ids that are `shared`, which are the program's. */
 class Cells<V> extends Map<string, V> {
+  private readonly allIds: ReadonlySet<string>;
+  private readonly all: Map<string, V>;
   private readonly ids: ReadonlySet<string>;
   private readonly common: Map<string, V>;
-  constructor(ids: ReadonlySet<string>, common: Map<string, V>) { super(); this.ids = ids; this.common = common; }
-  override get(id: string): V | undefined { return this.ids.has(id) ? this.common.get(id) : super.get(id); }
-  override has(id: string): boolean { return this.ids.has(id) ? this.common.has(id) : super.has(id); }
-  override set(id: string, value: V): this { if (this.ids.has(id)) this.common.set(id, value); else super.set(id, value); return this; }
+  /** `all`: what every program of the script shares. */
+  constructor(allIds: ReadonlySet<string>, all: Map<string, V>, ids: ReadonlySet<string>, common: Map<string, V>) { super(); this.allIds = allIds; this.all = all; this.ids = ids; this.common = common; }
+  private of(id: string): Map<string, V> | undefined { return this.allIds.has(id) ? this.all : this.ids.has(id) ? this.common : undefined; }
+  override get(id: string): V | undefined { const m = this.of(id); return m ? m.get(id) : super.get(id); }
+  override has(id: string): boolean { const m = this.of(id); return m ? m.has(id) : super.has(id); }
+  override set(id: string, value: V): this { const m = this.of(id); if (m) m.set(id, value); else super.set(id, value); return this; }
 }
 
 class ProgramRun {
@@ -263,25 +273,42 @@ class ProgramRun {
   /** The player this run is: who Current Player is while it runs. */
   readonly player: number;
   private readonly common: Common;
+  private readonly across: Common;
+  /** Those of the variables every program shares that this one names. */
+  private readonly ofAll = new Set<string>();
   /** The variables the closures count (`VarDecl.held`): read by their own declare, 0 before it. */
   private readonly held: ReadonlySet<string>;
+  /** The variables of the functions it calls. */
+  private readonly ofFunctions: ReadonlySet<string>;
 
-  constructor(sim: ProgramSimulation, index: number, program: Program, player: number, common: Common = newCommon()) {
+  constructor(sim: ProgramSimulation, index: number, program: Program, player: number, common: Common = newCommon(), across: Common = newCommon()) {
     this.held = new Set(programDeclarations(program).filter((d) => d.held).map((d) => d.id));
+    this.ofFunctions = innerDeclarations(program);
     this.sim = sim;
     this.index = index;
     this.program = program;
     this.player = player;
     this.common = common;
-    this.vars = new Cells(common.ids, common.vars);
-    this.unitVars = new Cells(common.ids, common.unitVars);
-    this.textVars = new Cells(common.ids, common.textVars);
+    this.across = across;
+    this.vars = new Cells(across.ids, across.vars, common.ids, common.vars);
+    this.unitVars = new Cells(across.ids, across.unitVars, common.ids, common.unitVars);
+    this.textVars = new Cells(across.ids, across.textVars, common.ids, common.textVars);
     (this.arrays as unknown as { run: ProgramRun }).run = this;
     for (const decl of program.arrays ?? []) {
       // A shared array is the same cells for every player's run; any other is this run's own.
-      const held = (decl.shared ? common.arrays.get(decl.id) : undefined) ?? { decl, room: 0, cells: decl.values ? [...decl.values] : decl.dynamic ? [] : new Array<Value>(decl.length).fill(decl.kind === "number" ? 0 : false) };
-      if (decl.shared) common.arrays.set(decl.id, held);
+      const cells = decl.across ? across.arrays : common.arrays;
+      const held = (decl.shared ? cells.get(decl.id) : undefined) ?? { decl, room: 0, cells: decl.start ? decl.start.map((v) => startValue(decl, v)) : decl.values ? [...decl.values] : decl.dynamic ? [] : new Array<Value>(decl.length).fill(decl.kind === "number" ? 0 : false) };
+      if (decl.shared) cells.set(decl.id, held);
       this.arrays.set(decl.id, held);
+    }
+    // What the runs share is there before the first of them runs, at what it starts as.
+    for (const { decl, start } of program.sharedVars ?? []) {
+      const of = decl.across ? across : common;
+      of.ids.add(decl.id);
+      if (decl.bits) this.bits.set(decl.id, decl.bits);
+      if (decl.unsigned) this.unsigned.add(decl.id);
+      if (!of.vars.has(decl.id)) of.vars.set(decl.id, startValue(decl, start));
+      if (decl.across) this.ofAll.add(decl.id);
     }
     this.body = this.run();
     const decls = programDeclarations(this.program);
@@ -455,8 +482,9 @@ class ProgramRun {
       const of = this.arrays.get(a.decl.slice.of);
       if (!of) throw new Error(`The array ${a.decl.slice.of} is not one of the program's (line ${at.line}).`);
       const j = (Number(this.read(a.decl.slice.offset)) | 0) + i;
-      if (i >= 0 && i < a.decl.length && j >= 0 && j < (of.decl.dynamic ? of.cells.length : of.decl.length)) return { decl: a.decl, cells: of.cells, i: j };
-      this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a.decl.name}[${i}] is past the end of the row (its length is ${a.decl.length}): ${what}.` });
+      const length = a.decl.slice.length !== undefined ? Number(this.read(a.decl.slice.length)) | 0 : a.decl.length;
+      if (i >= 0 && i < length && j >= 0 && j < (of.decl.dynamic ? of.cells.length : of.decl.length)) return { decl: a.decl, cells: of.cells, i: j };
+      this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a.decl.name}[${i}] is past the end of the row (its length is ${length}): ${what}.` });
       return undefined;
     }
     const length = a.decl.dynamic ? a.cells.length : a.decl.length;
@@ -526,7 +554,10 @@ class ProgramRun {
     switch (e.kind) {
       case "unitNull": return null;
       case "unitVar": return this.unitVars.get(e.id) ?? null;
-      case "pick": return this.sim.pick(e.by, e.filter, e.near, e.mouse, e.within);
+      case "pick": {
+        const f = yield* this.asked(e, e.at);
+        return f && this.sim.pick(e.by, f.filter, f.near, e.mouse, e.within);
+      }
       // A kept unit is its place in the table, from 1, and the place's uniqueness byte: a unit made since in that place is another.
       case "unitAt": { const ptr = (yield* this.num(e.ptr)) >>> 0; yield* this.num(e.epd); const uid = (yield* this.num(e.uid)) >>> 0; return ptr >= 1 ? this.sim.game.at(ptr - 1, uid) : null; }
       case "call": { yield* this.call(e.call); return e.call.result ? this.unitVars.get(e.call.result.decl.id) ?? null : null; }
@@ -534,6 +565,29 @@ class ProgramRun {
       case "unitOrderTarget": return (yield* this.living(e.unit))?.orderTarget ?? null;
       case "unitMoveTarget": return (yield* this.living(e.unit))?.moveTarget ?? null;
     }
+  }
+
+  /**
+   * What a loop over units or a pick asks by, its values worked out in order; null when one is no player or no location,
+   * which matches no unit.
+   */
+  private *asked(a: UnitAsk, at: At): Gen<{ filter: KnownFilter; near?: number } | null> {
+    let none = false;
+    const wrong = (what: "player" | "location", value: number) => {
+      if (!none) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: noSuch(what, value, "no unit matches") });
+      none = true;
+    };
+    const near = typeof a.near === "object" ? yield* this.amount(a.near) : a.near;
+    if (typeof a.near === "object" && (near! < 1 || near! > 255)) wrong("location", near!);
+    const filter: KnownFilter = {};
+    for (const key of Object.keys(a.filter) as (keyof UnitFilter)[]) {
+      const v = a.filter[key], to = key === "place" ? "at" : key;
+      if (typeof v !== "object") { filter[to] = v; continue; }
+      const n = yield* this.amount(v);
+      if (to === "owner" ? n > 11 && n !== 13 : n > 255) wrong(to === "owner" ? "player" : "location", n);
+      if (to === "owner" || (n !== 0 && n !== 64)) filter[to] = n;
+    }
+    return none ? null : { filter, ...(near !== undefined ? { near } : {}) };
   }
 
   /** The unit, when there is one and it is still on the map. */
@@ -1054,13 +1108,15 @@ class ProgramRun {
         return flow === "return" ? flow : "next";
       }
       case "unitLoop": {
+        const f = yield* this.asked(s, s.at);
+        if (!f) return "next";
         this.declare(s.decl);
         // The units as they are when the loop starts, in table order; one that dies on the way is passed over. Those of
         // the frame's events pass (`on.created` / `on.died`): the ones that came on, and the ones that died, read as they died.
         const dead = s.source === "died" || s.source === "killed";
         if (dead) this.asDied.add(s.decl.id);
         if (s.was) this.declare(s.was);
-        for (const { u, was } of s.source ? this.sim.eventUnits(s.source, s.filter, s.event) : this.sim.matching(s.filter).map((u) => ({ u, was: 0 }))) {
+        for (const { u, was } of s.source ? this.sim.eventUnits(s.source, f.filter, s.event) : this.sim.matching(f.filter).map((u) => ({ u, was: 0 }))) {
           if (!dead && !u.alive) continue;
           this.unitVars.set(s.decl.id, u);
           if (s.was) this.store(s.was.id, was);
@@ -1199,6 +1255,8 @@ class ProgramRun {
       case "continue": return "continue";
       case "return": {
         if (s.value && ctx.fn?.result) yield* this.put(ctx.fn.result, s.value, s.at);
+        // (Nobody takes it, but what it does is done: `const act: () => void = () => createUnit(…)`.)
+        else if (s.value) yield* this.put({ id: "(let go)", kind: isUnitExpr(s.value) ? "unit" : isTextExpr(s.value) ? "text" : isNumExpr(s.value) ? "number" : "boolean" }, s.value, s.at);
         return "return";
       }
       case "sleep": {
@@ -1235,9 +1293,16 @@ class ProgramRun {
       case "action": {
         const record: ActionRecord = { ...s.record };
         // A unit count is that many units (the game does the action once for each), whatever a byte could hold.
-        for (const v of s.variables ?? []) (record as unknown as Record<string, number>)[v.field as string] = yield* this.amount(v.expr);
-        if (s.text) { const v = yield* this.text(s.text); this.sim.act(this, record, s.at, this.shown(v, s.at, "this action")); this.used(v); return "next"; }
-        this.sim.act(this, record, s.at);
+        let wrong: { of: ActionVariable; value: number } | undefined;
+        for (const v of s.variables ?? []) {
+          const value = yield* this.amount(v.expr);
+          (record as unknown as Record<string, number>)[v.field as string] = value;
+          if (v.among && !isAmong(value, v.among)) wrong ??= { of: v, value };
+        }
+        if (wrong) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at: s.at, message: noSuch(wrong.of.among === FIELD_AMONG.location ? "location" : "player", wrong.value, "the action is not done") });
+        if (s.text) { const v = yield* this.text(s.text); if (!wrong) this.sim.act(this, record, s.at, this.shown(v, s.at, "this action")); this.used(v); return "next"; }
+        const made = wrong ? [] : this.sim.act(this, record, s.at);
+        if (s.made !== undefined) this.unitVars.set(s.made, made[0] ?? null);
         return "next";
       }
       case "print": {
@@ -1352,25 +1417,37 @@ class ProgramRun {
     }
   }
 
+  /** The last of a name among what the program declares, or else among what the functions it calls do: `n` is the program's own, whatever a parameter is called. */
+  private called<T>(entries: Iterable<readonly [string, T]>, name: string): T | undefined {
+    let own: { v: T } | undefined, theirs: { v: T } | undefined;
+    for (const [id, v] of entries) if (id === name || id.startsWith(`${name}#`)) { if (this.ofFunctions.has(id)) theirs = { v }; else own = { v }; }
+    return (own ?? theirs)?.v;
+  }
+
   /** The unit a variable holds, by its source name; null for none or a unit that is gone. */
   unitValue(name: string): SimUnit | null {
-    let found: SimUnit | null = null;
-    for (const [id, u] of [...this.unitVars, ...this.common.unitVars]) if (id === name || id.startsWith(`${name}#`)) found = u;
+    const found = this.called<SimUnit | null>([...this.unitVars, ...this.common.unitVars], name);
     return found?.alive ? found : null;
+  }
+
+  /** What every program shares, in the order this one uses it: two files may each have a `score`. */
+  private shareds(): (readonly [string, Value])[] {
+    return [...this.ofAll].map((id) => [id, this.across.vars.get(id)!] as const);
+  }
+
+  /** Every number and boolean the program names: what every program shares, then what its runs do, then its own. */
+  private everyVar(): (readonly [string, Value])[] {
+    return [...this.shareds(), ...this.common.vars, ...this.vars];
   }
 
   /** A user variable's value by its source name (the last declared with that name). */
   value(name: string): Value | undefined {
-    let found: Value | undefined;
-    for (const [id, v] of [...this.vars, ...this.common.vars]) if (id === name || id.startsWith(`${name}#`)) found = v;
-    return found;
+    return this.called<Value>(this.everyVar(), name);
   }
 
   /** A text variable's characters by its source name (the last declared with that name). */
   textValue(name: string): string | undefined {
-    let found: string | undefined;
-    for (const [id, v] of [...this.textVars, ...this.common.textVars]) if (id === name || id.startsWith(`${name}#`)) found = v.s;
-    return found;
+    return this.called([...this.textVars, ...this.common.textVars], name)?.s;
   }
 
   /**
@@ -1378,17 +1455,18 @@ class ProgramRun {
    * one that is gone), a record as an object of its fields, an array of records as a list of them. Undefined for no such name.
    */
   lookup(name: string): unknown {
-    const value = this.value(name);
-    if (value !== undefined) return value;
-    const text = this.textValue(name);
-    if (text !== undefined) return text;
+    // (The program's own, a number or a text, before any of a function it calls.)
+    const own = (entries: Iterable<readonly [string, unknown]>) => [...entries].some(([id]) => !this.ofFunctions.has(id) && (id === name || id.startsWith(`${name}#`)));
+    const value = this.value(name), text = this.textValue(name);
+    if (text !== undefined && (value === undefined || (own([...this.textVars, ...this.common.textVars]) && !own([...this.common.vars, ...this.vars])))) return text;
     const list = this.list(name);
+    if (value !== undefined && (list === undefined || own([...this.common.vars, ...this.vars]))) return value;
     if (list !== undefined) return [...list];
     for (const id of [...this.unitVars.keys(), ...this.common.unitVars.keys()]) if (id === name || id.startsWith(`${name}#`)) return this.unitValue(name);
     // A record is a variable a field (`pos.x`), a list of records an array a field (`rows.a`).
     const field = (id: string) => (id.startsWith(`${name}.`) ? id.slice(name.length + 1).split("#")[0] : null);
     const record: Record<string, unknown> = {};
-    for (const [id, v] of [...this.vars, ...this.common.vars]) { const f = field(id); if (f && !f.includes(" (")) record[f] = v; }
+    for (const [id, v] of this.everyVar()) { const f = field(id); if (f && !f.includes(" (")) record[f] = v; }
     for (const [id, v] of [...this.textVars, ...this.common.textVars]) { const f = field(id); if (f) record[f] = v.s; }
     if (Object.keys(record).length) return record;
     const rows: Record<string, unknown>[] = [];
@@ -1512,10 +1590,11 @@ export class ProgramSimulation {
     this.current = { events: new Set(), lines: new Map() };
     // A program runs once a frame for each of its owners who is in the game, each run with its own variables; one that
     // is not per player runs as the first of them, and one given no owner as Player 1, in the game or not. Without the map's player settings there is the one player and one run.
+    const across = newCommon();
     this.runs = programs.flatMap((p, i) => {
       const common = newCommon();
       const slots = this.ownersOf(p);
-      return (p.perPlayer ? slots : slots.slice(0, 1)).map((slot) => new ProgramRun(this, i, p, slot, common));
+      return (p.perPlayer ? slots : slots.slice(0, 1)).map((slot) => new ProgramRun(this, i, p, slot, common, across));
     });
   }
 
@@ -1685,12 +1764,12 @@ export class ProgramSimulation {
   /* ── units and tables ── */
 
   /** The living units a filter matches, in the order a program's loop comes to them (the players' lists: `World.listed`). */
-  matching(f: UnitFilter): SimUnit[] {
+  matching(f: KnownFilter): SimUnit[] {
     return this.game.listed(f.owner === undefined ? undefined : this.slotsOf(f.owner), f.type, f.at);
   }
 
   /** One of the matching units: the first, the nearest to a location's centre by |dx| + |dy| (the first of equals), or one at random. */
-  pick(by: "first" | "nearest" | "random", f: UnitFilter, near?: number, mouse?: number, within?: number): SimUnit | null {
+  pick(by: "first" | "nearest" | "random", f: KnownFilter, near?: number, mouse?: number, within?: number): SimUnit | null {
     const all = this.matching(f);
     if (all.length === 0) return null;
     if (by === "first") return all[0];
@@ -1830,7 +1909,8 @@ export class ProgramSimulation {
   }
 
   /** An action a program takes: the world's own kinds are applied, the rest logged. */
-  act(run: ProgramRun, a: ActionRecord, at: At, programText?: string): void {
+  /** An action done; the units a Create Unit made. */
+  act(run: ProgramRun, a: ActionRecord, at: At, programText?: string): SimUnit[] {
     if (a.type === ActionType.SetResources) {
       // Kept as well as logged, so a read of the resources sees what the program did to them; for a group, each of its players.
       const n = a.target >>> 0;
@@ -1846,19 +1926,19 @@ export class ProgramSimulation {
     switch (a.type) {
       case ActionType.SetDeaths:
         this.world.changeDeath(a.player, a.unitId, a.modifier, a.target);
-        return;
+        return [];
       case ActionType.SetSwitch: {
         const i = a.target;
-        if (i < 0 || i >= SWITCH_COUNT) return;
+        if (i < 0 || i >= SWITCH_COUNT) return [];
         switch (a.modifier) {
           case SwitchAction.Set: this.world.switches[i] = 1; break;
           case SwitchAction.Clear: this.world.switches[i] = 0; break;
           case SwitchAction.Toggle: this.world.switches[i] ^= 1; break;
           case SwitchAction.Randomize: this.world.switches[i] = this.random() < 0.5 ? 0 : 1; break;
         }
-        return;
+        return [];
       }
-      case ActionType.Comment: case ActionType.PreserveTrigger: return;
+      case ActionType.Comment: case ActionType.PreserveTrigger: return [];
       default: {
         // What is done to units is done, and said like everything else.
         const made: SimUnit[] = [];
@@ -1868,6 +1948,7 @@ export class ProgramSimulation {
         const text = programText ?? this.world.text(a.text);
         if (text !== undefined) ev.text = text;
         this.events.push(ev);
+        return made;
       }
     }
   }
@@ -1905,7 +1986,7 @@ export class ProgramSimulation {
    * the type it was): the units that came on, took up an order or turned into another type and are still here, or the
    * ones that died, as they died.
    */
-  eventUnits(source: EventSource, f: UnitFilter, event: { order?: number; by?: number } = {}): { u: SimUnit; was: number }[] {
+  eventUnits(source: EventSource, f: KnownFilter, event: { order?: number; by?: number } = {}): { u: SimUnit; was: number }[] {
     const owners = f.owner === undefined ? undefined : this.slotsOf(f.owner);
     const by = event.by === undefined ? undefined : this.slotsOf(event.by);
     const dead = source === "died" || source === "killed";

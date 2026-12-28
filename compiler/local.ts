@@ -65,6 +65,7 @@ export interface LocalCheck {
 export function checkLocal(program: Program): LocalCheck {
   const names = new Map(programDeclarations(program).map((d) => [d.id, d.name]));
   for (const a of program.arrays ?? []) names.set(a.id, a.name);
+  const arrays = new Map((program.arrays ?? []).map((a) => [a.id, a]));
   const functions = new Map((program.functions ?? []).map((f) => [f.id, f]));
   /** Each cell found to hold a Local value, with what it came from, in words. */
   const locals = new Map<string, string>();
@@ -76,12 +77,21 @@ export function checkLocal(program: Program): LocalCheck {
   let changed = false;
   let report = false;
   const errors = new Map<string, ProgramDiagnostic>();
+  /** Those the other programs read as well (`shared()` at the top of a file). */
+  const across = new Map([...program.arrays, ...(program.sharedVars ?? []).map((s) => s.decl)].filter((d) => d.across).map((d) => [d.id, d.name]));
   const fail = (at: At, message: string) => { if (report) errors.set(`${at.file}:${at.line}:${at.column}:${message}`, { at, message }); };
   /** A cell found Local: it keeps where its value came from in the end (`n (from local.mouse.x)` keeps `local.mouse.x`). */
   const mark = (id: string | undefined, why: string) => {
     if (id === undefined || locals.has(id)) return;
     locals.set(id, /\(from (.+)\)$/.exec(why)?.[1] ?? why);
     changed = true;
+    // (Written through a row's window: the cells are those of the array it is a window on.)
+    mark(arrays.get(id)?.slice?.of, why);
+  };
+  /** The Local cell an array's own cells or length come from: the array, or — of a row kept in a const — the one it is a row of, and which row. */
+  const localOf = (id: string): string | undefined => {
+    const s = arrays.get(id)?.slice;
+    return [id, s?.of, s?.offset, s?.length].find((x) => x !== undefined && locals.has(x));
   };
 
   /**
@@ -116,7 +126,7 @@ export function checkLocal(program: Program): LocalCheck {
       }
       case "selected": return { say: "local.selected", root: "local.selected" };
       case "var": case "textVar": case "unitVar": if (locals.has(o.id as string)) return cellOf(o.id as string); break;
-      case "element": case "textOf": case "length": case "pop": if (locals.has(o.array as string)) return cellOf(o.array as string); break;
+      case "element": case "textOf": case "length": case "pop": { const from = localOf(o.array as string); if (from) return cellOf(from); break; }
       case "built": if (locals.has(o.buffer as string)) { const root = locals.get(o.buffer as string)!; return { say: root, root }; } break;
       case "textAt": if (locals.has(o.addr as string)) return cellOf(o.addr as string); break;
       case "call": case "textCall": {
@@ -204,6 +214,9 @@ export function checkLocal(program: Program): LocalCheck {
       const note = o ? ctx.note : why ? LEFT_EARLY.loop : undefined;
       return { ...ctx, under: why, ...(note ? { note } : { note: undefined }), breaks: s, breaksLocal: why !== null, continues: s, continuesLocal: why !== null };
     };
+    // (Another program would act on it without a word: each of them is looked at by itself.)
+    if (s.kind === "store" && across.has(s.array)) { sink(`Writing ${across.get(s.array)}, which every program shares,`, s.value, s.index); return; }
+    if ((s.kind === "assign" || s.kind === "assignBool") && across.has(s.target)) { sink(`Writing ${across.get(s.target)}, which every program shares,`, s.value); return; }
     switch (s.kind) {
       case "declare": { const o = by(s.init); if (o) mark(s.decl.id, o); return; }
       case "assign": case "assignBool": case "assignUnit": case "assignText": { const o = by(s.value); if (o) mark(s.target, o); return; }
@@ -221,7 +234,7 @@ export function checkLocal(program: Program): LocalCheck {
         return;
       }
       case "unitLoop": {
-        const inner = loop(null);
+        const inner = loop(s.filter);
         if (inner.under) mark(s.decl.id, inner.under);
         walk(s.body, inner);
         return;

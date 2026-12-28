@@ -17,8 +17,8 @@
  * What it does not take — a unit an event gives (step 11), a pick near the mouse and the selection read (step 12) —
  * it leaves as it was, for the emitter to refuse in a script's words.
  */
-import { MORPH_ORDERS, NO_UNIT_TYPE } from "../ir";
-import type { ArrayDecl, At, BoolExpr, Call, CompareOp, FuncDecl, NumExpr, Program, Stmt, UnitExpr, UnitFilter, UnitFlag, UnitNumField, VarDecl } from "../ir";
+import { isNumExpr, isTextExpr, mapAsk, type UnitAsk, MORPH_ORDERS, NO_UNIT_TYPE } from "../ir";
+import type { ArrayDecl, At, BoolExpr, Call, CompareOp, FuncDecl, NumExpr, Program, Stmt, TextExpr, UnitExpr, UnitFilter, UnitFlag, UnitNumField, VarDecl } from "../ir";
 import type { ActionRecord, ConditionRecord } from "../../vendor/triggers";
 import { CAST_ORDERS, GATHER_ORDERS, GATHER_WORKERS, STOP_ORDER } from "../orders";
 import { UNIT_DIMENSIONS } from "../tables";
@@ -30,6 +30,8 @@ const DEATHS = 0x58a364;
 const epd = (address: number): number => (address - DEATHS) / 4;
 /** The game's unit table: where its first place is (as an EPD), how far apart the places are (in dwords), how many. */
 const UNIT_TABLE = epd(0x59cca8), STRIDE = 336 / 4, PLACES = 1700;
+/** The first place of the unit table that is free: a pointer, 0 when there is none. */
+const FIRST_FREE_UNIT = epd(0x628438);
 /** Where the current player is kept. */
 const CURRENT = epd(0x6509b0);
 /** The game's locations: 20 bytes each, from 1. */
@@ -197,6 +199,7 @@ function hasUnits(x: unknown): boolean {
   if (!x || typeof x !== "object") return false;
   const o = x as { kind?: string; decl?: { kind?: string } };
   if (typeof o.kind === "string" && (o.kind.startsWith("unit") || o.kind === "assignUnit" || o.kind === "select" || o.kind === "selected")) return true;
+  if (o.kind === "action" && (o as { made?: string }).made !== undefined) return true;
   // (A pick: a unit's, not a printed text's, whose `by` is a value.)
   if (o.kind === "pick" && typeof (o as { by?: unknown }).by === "string") return true;
   if (o.decl && o.decl.kind === "unit") return true;
@@ -211,6 +214,14 @@ function mayKill(x: unknown): boolean {
   if (o.kind === "unitDo" || o.kind === "unitWrite" || o.kind === "action" || o.kind === "call" || o.kind === "select") return true;
   return Object.values(o).some((v) => v && typeof v === "object" && mayKill(v));
 }
+
+/** What may change what was read before it: a call. `WORK`: that, or a walk through the units, which is done only where the program gets to it. */
+const CALLS: ReadonlySet<string> = new Set(["call", "textCall", "pop"]);
+const WORK: ReadonlySet<string> = new Set([...CALLS, "while"]);
+/** Whether an expression is a condition. */
+const isTest = (e: BoolExpr | NumExpr): boolean => TESTS.has(e.kind) || (e.kind === "ternary" && (isTest(e.whenTrue as BoolExpr) || isTest(e.whenFalse as BoolExpr))) || (e.kind === "const" && typeof (e as { value: unknown }).value === "boolean")
+  || (e.kind === "call" && (e as { call?: Call }).call?.result?.kind === "boolean");
+const TESTS: ReadonlySet<string> = new Set(["compare", "and", "or", "not", "test", "cond", "random", "running", "unitAlive", "unitSame", "unitFlag", "edge", "textCompare", "textTest"]);
 
 /** Whether a value is a list of statements (every member one). */
 function isStmtList(x: unknown): x is Stmt[] {
@@ -347,12 +358,37 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
   const held = (u: Unit, pre: Stmt[]): Unit => (u.e.kind === "var" || u.e.kind === "const" ? u : { ...u, e: plain(u.e, pre) });
 
   // ── the unit table walked ──
+  const rangeOf = (e: NumExpr) => (e as NumExpr & { range?: readonly [number, number] }).range;
+  /**
+   * What a loop or a pick asks by, each value of the program in it kept in a variable of its own as the walk starts: the
+   * body may write the one it came from, and a pick at random walks twice.
+   */
+  const settled = <T extends UnitAsk>(a: T, pre: Stmt[]): T => mapAsk(a, (e) => {
+    if (e.kind === "const") return e;
+    const t = fresh("ask"), r = rangeOf(e);
+    pre.push(dec(t, fix(e, pre) as NumExpr));
+    return r ? ranged(V(t), r[0], r[1]) : V(t);
+  });
   /** A location's four sides, read where the game keeps them, as a filter and a pick compare positions with them. */
-  const sides = (location: number, pre: Stmt[]): NumExpr[] => {
-    const base = MRGN + 5 * (location - 1);
+  const sides = (location: number | NumExpr, pre: Stmt[], everywhere = true): NumExpr[] => {
+    // (One from a value — `everywhere`: a filter's, where 0 and 64 are the whole map; a pick near one takes 64 as the
+    // location it is, and 0 as none. A number that is no location: a box no unit is inside.)
+    if (typeof location === "object" && location.kind === "const") {
+      const n = location.value >>> 0;
+      if (everywhere && (n === 0 || n === 64)) return [k(0), k(0), k(0xffff), k(0xffff)];
+      if (n < 1 || n > 255) return [k(0xffff), k(0xffff), k(0), k(0)];
+      location = n;
+    }
+    const from = typeof location === "object" ? location : null;
     return [0, 1, 2, 3].map((i) => {
       const t = fresh("side");
-      pre.push(dec(t, peek(k(base + i))));
+      if (from) {
+        pre.push(dec(t, k(i < 2 ? 0xffff : 0)));
+        const at = fresh("la");
+        const there: Stmt[] = [dec(at, bin("+", bin("*", ranged(from, 0, 255), k(5)), k(MRGN - 5 + i))), set(t, peek(V(at)))];
+        const whole: Stmt[] = [set(t, k(i < 2 ? 0 : 0xffff))];
+        pre.push(...when(cmp("<=", from, k(255)), everywhere ? when(any([cmp("==", from, k(0)), cmp("==", from, k(64))]), whole, there) : when(cmp(">=", from, k(1)), there)));
+      } else pre.push(dec(t, peek(k(MRGN + 5 * ((location as number) - 1) + i))));
       // (A side reaching past the map's edge is below zero, where no unit is: it is 0. Past 65 535, no unit is either.)
       if (i < 2) pre.push(...when(cmp(">=", V(t), k(0x80000000)), [set(t, k(0))]));
       pre.push(...when(cmp(">", V(t), k(0xffff)), [set(t, k(0xffff))]));
@@ -360,7 +396,16 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     });
   };
   /** The player a filter's owner is: a slot, or the current player (the program's owner, or read where the game keeps it). */
-  const playerOf = (p: number, pre: Stmt[]): NumExpr => {
+  const playerOf = (p: number | NumExpr, pre: Stmt[]): NumExpr => {
+    if (typeof p === "object") {
+      // (A value: 13 the current player, and one that is no player nobody's — 255, which no unit's owner is.)
+      if (p.kind === "const") return p.value === 13 ? playerOf(13, pre) : k(p.value >= 0 && p.value <= 11 ? p.value : 255);
+      const of = p, r = rangeOf(of);
+      if (r && r[0] >= 0 && r[1] <= 11) return of;
+      const t = fresh("ow");
+      pre.push(dec(t, k(255), 255), ...when(cmp("<=", of, k(11)), [set(t, of)]), ...when(cmp("==", of, k(13)), [set(t, playerOf(13, pre))]));
+      return ranged(V(t), 0, 255);
+    }
     if (p !== 13) return k(p);
     if (owner !== undefined) return k(owner);
     const t = fresh("cp");
@@ -400,7 +445,8 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     const Q = `@u.q${n}`, LIM = `@u.lo${n}`, SKIP = `@u.skip${n}`;
     const q = ranged(V(Q), UNIT_TABLE - STRIDE, UNIT_TABLE + STRIDE * (PLACES - 1));
     const who = filter.owner !== undefined ? playerOf(filter.owner, pre) : undefined;
-    const box = filter.at ? sides(filter.at, pre) : undefined;
+    const place = filter.place ?? filter.at;
+    const box = place ? sides(place, pre) : undefined;
     // What the filter asks of a unit, read where it is: a sprite, an order other than Die, the owner, the type, inside
     // the location — one trigger.
     const living = (q: NumExpr) => cmp(">=", bits(q, ORDER), k(0x100));
@@ -489,7 +535,8 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     const I = fresh("ei"), E = fresh("ee");
     const e = V(E);
     const who = s.filter.owner !== undefined ? playerOf(s.filter.owner, pre) : undefined;
-    const box = s.filter.at ? sides(s.filter.at, pre) : undefined;
+    const place = s.filter.place ?? s.filter.at;
+    const box = place ? sides(place, pre) : undefined;
     const by = s.event?.by !== undefined ? playerOf(s.event.by, pre) : undefined;
     const asks: BoolExpr[] = [];
     if (source !== "died" && source !== "killed") asks.push(cmp(">=", peek(of(e, SPRITE)), k(1)), cmp(">=", bits(e, ORDER), k(0x100)));
@@ -590,7 +637,8 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
   };
 
   /** A pick: the first unit the filter matches, the nearest to a location's centre, or one drawn at random. */
-  const pick = (p: Extract<UnitExpr, { kind: "pick" }>, pre: Stmt[]): Unit => {
+  const pick = (asked: Extract<UnitExpr, { kind: "pick" }>, pre: Stmt[]): Unit => {
+    const p = settled(asked, pre);
     // (Kept in its cell alone: written at each unit found, the walk's address would otherwise be read into every place.)
     const R = fresh("pick");
     pre.push(dec(R, k(0), undefined, "routed"));
@@ -608,10 +656,12 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
         const who = playerOf(p.mouse, pre);
         pre.push(dec(cx, { kind: "element", array: MOUSE_CELLS.x, index: who, at: here } as NumExpr, 0xffff, "everywhere"), dec(cy, { kind: "element", array: MOUSE_CELLS.y, index: who, at: here } as NumExpr, 0xffff, "everywhere"));
       } else {
-        const [l, t, r, b] = sides(p.near!, pre);
+        const [l, t, r, b] = sides(p.near!, pre, false);
         pre.push(dec(cx, bin(">>>", bin("+", l, r), k(1)), 0xffff, "everywhere"), dec(cy, bin(">>>", bin("+", t, b), k(1)), 0xffff, "everywhere"));
       }
       pre.push(dec(least, k(p.within !== undefined ? Math.min(0x20000, p.within + 1) : 0x20000), 0x20000, "everywhere"));
+      // (Near a location from a value that is none: no unit is near enough.)
+      if (typeof p.near === "object") pre.push(...when(any([cmp("<", p.near, k(1)), cmp(">", p.near, k(255))]), [set(least, k(0))]));
       // A unit nearer than the nearest so far (by |dx| + |dy|) is inside the box |dx|, |dy| < that: four conditions on
       // its position, read through the current player, ask it of each unit; only one inside is measured. The box is
       // the whole map until the first.
@@ -808,9 +858,11 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     const f = s.field as UnitNumField;
     const top = TOPS[f];
     if (top === undefined) throw new Leave();
-    const v = plain(atMost(fix(s.value, pre) as NumExpr, top), pre, top);
-    if (isNone(u0)) return;
-    const u = held(u0, pre);
+    // (The unit first, as it is before the value is worked out: `u.hp = f()`, f giving u another unit.)
+    const [was, value] = inOrder([() => u0, () => fix(s.value, pre)], pre) as [Unit, NumExpr];
+    const v = plain(atMost(value, top), pre, top);
+    if (isNone(was)) return;
+    const u = held(was, pre);
     const e = u.e;
     let body: Stmt[];
     switch (f) {
@@ -839,10 +891,12 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     const u0 = unit(s.unit, pre);
     const v = s.verb;
     // (The amount is worked out whether or not there is a unit.)
-    const amount = v.do === "damage" || v.do === "heal" ? plain(fix(v.amount, pre) as NumExpr, pre) : null;
-    const target = v.do === "gather" || v.do === "cast" ? held(unit(v.target, pre), pre) : null;
-    if (isNone(u0)) return;
-    const u = held(u0, pre);
+    // (And after the unit it is done to, which it may change: `u.damage(f())`.)
+    const [was, more] = inOrder([() => u0, () => (v.do === "damage" || v.do === "heal" ? fix(v.amount, pre) : v.do === "gather" || v.do === "cast" ? unit(v.target, pre) : null)], pre) as [Unit, NumExpr | Unit | null];
+    const amount = v.do === "damage" || v.do === "heal" ? plain(more as NumExpr, pre) : null;
+    const target = v.do === "gather" || v.do === "cast" ? held(more as Unit, pre) : null;
+    if (isNone(was)) return;
+    const u = held(was, pre);
     const e = u.e;
     const body: Stmt[] = [];
     const is = (id: string, types: readonly number[]) => any(types.map((type) => cmp("==", ranged(V(id), 0, 0xffff), k(type))));
@@ -1017,19 +1071,20 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
    * back when it gives back one.
    */
   const callOf = (c: Call, pre: Stmt[]): Unit | null => {
-    const params: Call["params"] = [];
-    for (const p of c.params) {
-      if (p.decl.kind !== "unit") { params.push({ ...p, init: fix(p.init, pre) as NumExpr }); continue; }
+    const given = inOrder(c.params.map((p) => () => {
+      if (p.decl.kind !== "unit") return [fix(p.init, pre)];
       const u = unit(p.init as UnitExpr, pre);
-      params.push({ decl: asNumber(p.decl, "e"), init: u.e, label: p.label }, { decl: asNumber(p.decl, "k"), init: uidOf(u, pre), label: p.label });
-    }
+      return [u.e, uidOf(u, pre)];
+    }), pre) as NumExpr[][];
+    const params: Call["params"] = c.params.flatMap((p, i) => (p.decl.kind !== "unit" ? [{ ...p, init: given[i][0] }]
+      : [{ decl: asNumber(p.decl, "e"), init: given[i][0], label: p.label }, { decl: asNumber(p.decl, "k"), init: given[i][1], label: p.label }]));
     const unitResult = c.result?.kind === "unit";
     const res = c.result && unitResult ? { decl: asNumber(c.result.decl, "e"), kind: "number" as const } : c.result;
     // (Inlined, the call's own result is what its `return`s write; called, the function's, copied after.)
     if (c.fn === undefined) results.push(unitResult ? pair(c.result!.decl.id).k : null);
     const body = c.fn === undefined ? stmts(c.body) : c.body;
     if (c.fn === undefined) results.pop();
-    const saves = c.saves ? { ...c.saves, vars: c.saves.vars.flatMap((id) => (unitIds.has(id) ? [pair(id).e, pair(id).k] : [id])) } : undefined;
+    const saves = c.saves ? { ...c.saves, vars: c.saves.vars.filter((id) => !loopIds.has(id)).flatMap((id) => (unitIds.has(id) ? [pair(id).e, pair(id).k] : [id])) } : undefined;
     if (unitResult) pre.push(dec(pair(c.result!.decl.id).k, k(0), 255));
     pre.push({ kind: "call", call: { ...c, params, body, ...(res ? { result: res } : {}), ...(saves ? { saves } : {}) }, at: c.at, label: c.label } as Stmt);
     if (!unitResult) return null;
@@ -1044,25 +1099,116 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
 
   /** The ids of the program's unit variables, wherever declared. */
   const unitIds = new Set<string>();
+  /** Those of them a loop over units goes through: such a loop holds no call that may come back, so a call keeps nothing of it. */
+  const loopIds = new Set<string>();
   const collect = (x: unknown): void => {
     if (Array.isArray(x)) { x.forEach(collect); return; }
     if (!x || typeof x !== "object") return;
     const o = x as { decl?: VarDecl; params?: VarDecl[] };
     if (o.decl && typeof o.decl === "object" && o.decl.kind === "unit") unitIds.add(o.decl.id);
+    if ((x as { kind?: string }).kind === "unitLoop") loopIds.add(o.decl!.id);
     for (const v of Object.values(o)) if (v && typeof v === "object") collect(v);
   };
   collect(program);
 
+  /** Whether a call in it keeps a unit of the function it is in around itself (`Call.saves`): two numbers here. */
+  const savesUnits = (x: unknown): boolean => {
+    if (Array.isArray(x)) return x.some(savesUnits);
+    if (!x || typeof x !== "object") return false;
+    const o = x as { saves?: { vars: string[] } };
+    return !!o.saves?.vars.some((id) => unitIds.has(id)) || Object.values(o).some((v) => v && typeof v === "object" && savesUnits(v));
+  };
+
   // ── expressions ──
+  const holds = (x: unknown, kinds: ReadonlySet<string>): boolean => {
+    if (Array.isArray(x)) return x.some((y) => holds(y, kinds));
+    if (!x || typeof x !== "object") return false;
+    return kinds.has((x as { kind?: string }).kind ?? "") || Object.entries(x).some(([key, v]) => key !== "at" && !!v && typeof v === "object" && holds(v, kinds));
+  };
+  /** What was worked out, in a variable of this pass's: what comes after it may change what it reads. */
+  const kept = (x: unknown, pre: Stmt[]): unknown => {
+    if (Array.isArray(x)) return x.map((y) => kept(y, pre));
+    if (!x || typeof x !== "object") return x;
+    const o = x as { kind?: string; id?: string };
+    if (o.kind === "const" || (o.kind === "var" && o.id!.startsWith("@u."))) return x;
+    if (o.kind !== undefined && isTest(x as BoolExpr)) {
+      const t = fresh("was");
+      pre.push(dec(t, asOne(x as BoolExpr), 1));
+      return cmp(">=", ranged(V(t), 0, 1), k(1));
+    }
+    // (A variable and a cell of an array, a number's or a boolean's: 0 and 1 are a boolean's own.)
+    if (o.kind === "var" || o.kind === "element" || (o.kind !== undefined && !isTextExpr(x as TextExpr) && isNumExpr(x as NumExpr))) {
+      const t = fresh("was"), r = rangeOf(x as NumExpr);
+      pre.push(dec(t, x as NumExpr));
+      return r ? ranged(V(t), r[0], r[1]) : V(t);
+    }
+    return Object.fromEntries(Object.entries(x).map(([key, v]) => [key, key === "at" ? v : kept(v, pre)]));
+  };
+  /** Several parts worked out as JavaScript does, each before the next: one that a call for a later part could change is kept first. */
+  const inOrder = (parts: (() => unknown)[], pre: Stmt[]): unknown[] => {
+    const marks: number[] = [];
+    const out = parts.map((part) => { const x = part(); marks.push(pre.length); return x; });
+    for (let i = out.length - 2; i >= 0; i--) {
+      const later = pre.slice(marks[i]);
+      if (!later.length || !(holds(later, CALLS) || holds(out[i], CALLS))) continue;
+      const first: Stmt[] = [];
+      out[i] = kept(out[i], first);
+      pre.splice(marks[i], 0, ...first);
+    }
+    return out;
+  };
+  /** 1 for a condition that holds, 0 for one that does not. */
+  const asOne = (cond: BoolExpr): NumExpr => ({ kind: "ternary", cond, whenTrue: k(1), whenFalse: k(0), range: [0, 1], ...at() }) as unknown as NumExpr;
+  /**
+   * `a && b`, `a || b`, `a ? b : c` with a unit in what is worked out only sometimes: where that takes a call (which may
+   * make a unit) or a walk through the units, it is worked out behind the test, not ahead of the statement.
+   */
+  const choice = (o: Record<string, unknown> & { kind?: string }, pre: Stmt[]): unknown => {
+    if (o.kind === "and" || o.kind === "or") {
+      const and = o.kind === "and";
+      const parts = (o.items as BoolExpr[]).map((x) => { const own: Stmt[] = []; return { e: fixBool(x, own), own }; });
+      // (Or anything at all, after a part that calls: `++i < 3 && us[i].hp > 0` reads the unit once i is counted up.)
+      const from = parts.findIndex((x, i) => i > 0 && (holds(x.own, WORK) || (x.own.length > 0 && parts.slice(0, i).some((y) => holds(y.e, CALLS)))));
+      const flat = from < 0 ? parts : parts.slice(0, from);
+      flat.forEach((x) => pre.push(...x.own));
+      if (from < 0) return { ...o, items: parts.map((x) => x.e) };
+      const t = fresh("so"), yes = set(t, k(1));
+      const rest = (i: number): Stmt[] => {
+        const then = i + 1 < parts.length ? rest(i + 1) : and ? [yes] : [];
+        return [...parts[i].own, ...(and ? when(parts[i].e, then) : when(parts[i].e, [yes], then))];
+      };
+      const before = and ? all(flat.map((x) => x.e)) : any(flat.map((x) => x.e));
+      pre.push(dec(t, k(0), 1), ...(and ? when(before, rest(from)) : when(before, [yes], rest(from))));
+      return cmp(">=", ranged(V(t), 0, 1), k(1));
+    }
+    const cond = fixBool(o.cond as BoolExpr, pre), a: Stmt[] = [], b: Stmt[] = [];
+    const whenTrue = fix(o.whenTrue, a), whenFalse = fix(o.whenFalse, b);
+    if (!holds(a, WORK) && !holds(b, WORK) && !(holds(cond, CALLS) && (a.length || b.length))) {
+      pre.push(...a, ...b);
+      return { ...o, cond, whenTrue, whenFalse };
+    }
+    if (o.kind === "textTernary") {
+      const t = fresh("so"), so = cmp(">=", ranged(V(t), 0, 1), k(1));
+      pre.push(dec(t, asOne(cond), 1), ...when(so, a, b));
+      return { ...o, cond: so, whenTrue, whenFalse };
+    }
+    const t = fresh("so"), test = isTest(o.whenTrue as BoolExpr) || isTest(o.whenFalse as BoolExpr);
+    const value = (x: unknown) => (isTest(x as BoolExpr) ? asOne(x as BoolExpr) : (x as NumExpr));
+    pre.push(dec(t, k(0), test ? 1 : undefined), ...when(cond, [...a, set(t, value(whenTrue))], [...b, set(t, value(whenFalse))]));
+    if (test) return cmp(">=", ranged(V(t), 0, 1), k(1));
+    const r = rangeOf(o as unknown as NumExpr);
+    return r ? ranged(V(t), r[0], r[1]) : V(t);
+  };
   /**
    * An expression with what it reads of units as numbers, worked out in `pre` first: a field, a flag, whether a unit is
    * there, two compared, a part kept in an array. A call with units among its parameters or as its result, likewise.
    */
   const fix = (x: unknown, pre: Stmt[]): unknown => {
-    if (Array.isArray(x)) return x.map((y) => fix(y, pre));
+    if (Array.isArray(x)) return inOrder(x.map((y) => () => fix(y, pre)), pre);
     if (!x || typeof x !== "object") return x;
     const o = x as Record<string, unknown> & { kind?: string };
     switch (o.kind) {
+      case "and": case "or": case "ternary": case "textTernary": return choice(o, pre);
       case "unitField": {
         const e = o as unknown as Extract<NumExpr, { kind: "unitField" }>;
         const v = field(unit(e.unit, pre), e.field, pre);
@@ -1077,8 +1223,8 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
       }
       case "unitAlive": return alive(held(unit((o as { unit: UnitExpr }).unit, pre), pre));
       case "unitFlag": { const e = o as unknown as Extract<BoolExpr, { kind: "unitFlag" }>; return flag(unit(e.unit, pre), e.flag, pre); }
-      case "unitSame": { const e = o as unknown as Extract<BoolExpr, { kind: "unitSame" }>; return same(unit(e.left, pre), unit(e.right, pre), pre); }
-      case "unitDistance": { const e = o as unknown as Extract<NumExpr, { kind: "unitDistance" }>; return distance(unit(e.from, pre), unit(e.to, pre), pre); }
+      case "unitSame": { const e = o as unknown as Extract<BoolExpr, { kind: "unitSame" }>; const [a, b] = inOrder([() => unit(e.left, pre), () => unit(e.right, pre)], pre) as Unit[]; return same(a, b, pre); }
+      case "unitDistance": { const e = o as unknown as Extract<NumExpr, { kind: "unitDistance" }>; const [a, b] = inOrder([() => unit(e.from, pre), () => unit(e.to, pre)], pre) as Unit[]; return distance(a, b, pre); }
       case "selected": {
         // `local.selected` (step 12): the unit in a slot of this computer's selection, re-checked before use as a kept
         // unit is (its uniqueness byte taken when read). The slot holds a pointer, or 0 for none.
@@ -1091,20 +1237,42 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     // (A call inside an expression: a statement of its own first when it takes or gives back units.)
     if (o.kind === "call" && o.call && typeof o.call === "object") {
       const c = o.call as Call;
-      if (c.params.some((p) => p.decl.kind === "unit") || hasUnits(c.body)) {
+      if (c.params.some((p) => p.decl.kind === "unit" || hasUnits(p.init)) || hasUnits(c.body) || savesUnits(c)) {
         callOf(c, pre);
         if (!c.result) throw new Leave();
         return { kind: "var", id: c.result.decl.id };
       }
     }
-    return Object.fromEntries(Object.entries(o).map(([key, v]) => [key, key === "at" || !v || typeof v !== "object" ? v : fix(v, pre)]));
+    const keys = Object.keys(o), done = inOrder(keys.map((key) => () => (key === "at" || !o[key] || typeof o[key] !== "object" ? o[key] : fix(o[key], pre))), pre);
+    return Object.fromEntries(keys.map((key, i) => [key, done[i]]));
   };
   const fixBool = (e: BoolExpr, pre: Stmt[]): BoolExpr => fix(e, pre) as BoolExpr;
+
+  /**
+   * A Create Unit of one unit, and the unit it made kept in `made`. The game takes the place at the head of its free list
+   * for it: read before the action, once what the action takes is worked out (which may make a unit too), and looked at
+   * after. A unit there that lives is the one made. (That the head moved says nothing: of 90 Reavers on one spot 38 took
+   * a place and gave it back, there being no room for them.)
+   */
+  const create = (s: Extract<Stmt, { kind: "action" }>, pre: Stmt[]): void => {
+    const variables = s.variables?.map((v) => {
+      if (v.expr.kind === "const") return v;
+      const t = fresh("arg"), r = rangeOf(v.expr);
+      pre.push(dec(t, fix(v.expr, pre) as NumExpr));
+      return { ...v, expr: r ? ranged(V(t), r[0], r[1]) : V(t) };
+    });
+    const p = fresh("new"), e = ranged(V(p), 0, UNIT_TABLE + STRIDE * PLACES), into = pair(s.made!);
+    pre.push(dec(p, peek(k(FIRST_FREE_UNIT), POINTER, 2), 0x3fffffff));
+    const { made: _, ...action } = s;
+    pre.push({ ...action, ...(variables ? { variables } : {}) }, set(into.e, k(0)), set(into.k, k(0)));
+    pre.push(...when(cmp(">=", V(p), k(IN_TABLE)), [set(p, bin("-", V(p), k(DEATHS / 4))),
+      ...when(all([cmp(">=", peek(of(e, SPRITE)), k(1)), cmp(">=", bits(e, ORDER), k(0x100))]), [set(into.e, e), ...readInto(into.k, e, UID)])]));
+  };
 
   // ── statements ──
   const stmts = (list: Stmt[]): Stmt[] => list.flatMap(stmt);
   const stmt = (s: Stmt): Stmt[] => {
-    if (!hasUnits(s)) return [s];
+    if (!hasUnits(s) && !savesUnits(s)) return [s];
     const was = here;
     here = s.at ?? here;
     try {
@@ -1131,7 +1299,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
       case "unitLoop": {
         if (s.source) return [...pre, ...eventLoop(s)];
         const killed = mayKill(s.body);
-        const out = scan(s.filter, pre, (q) => {
+        const out = scan(settled(s, pre).filter, pre, (q) => {
           turns.set(s.decl.id, { q, killed });
           try {
             return stmts(s.body);
@@ -1149,6 +1317,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
       }
       // (The tasks of a Promise.all or a race: each a list of statements of its own.)
       case "parallel": return [{ ...s, branches: s.branches.map(stmts) }];
+      case "action": if (s.made !== undefined) { create(s, pre); return pre; } break;
       case "unitWrite": write(s, pre); return pre;
       case "unitDo": verb(s, pre); return pre;
       case "select": select(s, pre); return pre;
@@ -1170,9 +1339,14 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
         return [s.kind === "for" ? { ...s, cond: undefined, body: [...pre, ...leave, ...body], update } : { ...s, cond: undefined, body: [...pre, ...leave, ...body] }];
       }
       case "do": {
-        const cond = fixBool(s.cond, pre);
-        if (pre.length) throw new Leave();
-        return [{ ...s, body: stmts(s.body), cond }];
+        // (What the texts' pass has the test need is there already.)
+        pre.push(...stmts(s.before ?? []));
+        const had = pre.length, cond = fixBool(s.cond, pre);
+        if (pre.length === had) return [{ ...s, ...(had ? { before: pre } : {}), body: stmts(s.body), cond }];
+        // The test needs statements first: at the top of each turn but the first, where a `continue` goes too.
+        const again = fresh("again"), { cond: _, before: __, ...rest } = s;
+        const test = when(cmp(">=", ranged(V(again), 0, 1), k(1)), [...pre, ...when({ kind: "not", expr: cond }, [brk()])]);
+        return [dec(again, k(0), 1), { ...rest, kind: "while", body: [...test, set(again, k(1)), ...stmts(s.body)] } as Stmt];
       }
     }
     // Anything else: its expressions, then its statements.

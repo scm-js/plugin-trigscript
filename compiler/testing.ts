@@ -248,6 +248,7 @@ export interface TestWorldLike {
   seconds(n: number): this;
   until(done: () => unknown, most?: number): this;
   place(player: number, type: number, at: number, n?: number): SimUnit[];
+  noRoom(at: number, full?: boolean): this;
   kill(unit: SimUnit, by?: number): this;
   remove(unit: SimUnit): this;
   give(unit: SimUnit, to: number): this;
@@ -416,6 +417,8 @@ export class TestSim implements TestWorldLike {
     for (let i = 0; i < n; i++) { const u = this.world.game.create(type, player, x, y); if (u) made.push(u); }
     return made;
   }
+  /** No room at a location: a Create Unit there makes nothing. */
+  noRoom(at: number, full = true): this { this.world.game.full[full ? "add" : "delete"](at); return this; }
   /** What a fight is in a test. `by`: the player the kill is counted for. */
   kill(unit: SimUnit, by?: number): this { this.world.game.gone(unit, true, by); return this; }
   remove(unit: SimUnit): this { this.world.game.gone(unit, false); return this; }

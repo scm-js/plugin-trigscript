@@ -12,7 +12,7 @@
  * (`variableNote`), which takes a `Translate`.
  */
 import type * as TS from "typescript";
-import { compileScript, LIB_FILE, normalizePath, scriptCompilerOptions, usableLibraries, variableNote, type CompileResult, type ScriptFiles, type SourceRange } from "./compiler/compiler";
+import { compileScript, filesAreModules, LIB_FILE, normalizePath, scriptCompilerOptions, usableLibraries, variableNote, type CompileResult, type ScriptFiles, type SourceRange } from "./compiler/compiler";
 import { DECLARATIONS_FILE, generateDeclarations } from "./compiler/declarations";
 import { libraryName } from "./compiler/hoist";
 import { isMediaFile } from "./compiler/media";
@@ -169,6 +169,8 @@ export class ScriptLanguage {
   private libraries: ScriptLibraries = {};
   private places: readonly Place[];
   private options: TS.CompilerOptions;
+  /** `options` for files that are not each a module (`filesAreModules`). */
+  private plain?: TS.CompilerOptions;
   private project = 0;
   private versions = 0;
   private readonly service: TS.LanguageService;
@@ -196,7 +198,8 @@ export class ScriptLanguage {
       },
       getScriptKind: (path) => (path.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS),
       getCurrentDirectory: () => "",
-      getCompilationSettings: () => this.options,
+      // (Whether each file is a module of its own goes by what the files hold now.)
+      getCompilationSettings: () => { const force = filesAreModules([...this.scripts].filter(([p]) => !isMediaFile(p)).map(([, h]) => h.text)); return force ? this.options : (this.plain ??= { ...this.options, moduleDetection: ts.ModuleDetectionKind.Auto }); },
       getDefaultLibFileName: () => LIB_FILE,
       fileExists: (path) => held(path) !== undefined,
       readFile: (path) => held(path)?.text,
@@ -246,6 +249,7 @@ export class ScriptLanguage {
     for (const path of [...this.others.keys()]) if (path.startsWith(`${LIBRARY_DIR}/`)) this.others.delete(path);
     for (const [id, modules] of Object.entries(this.libraries)) for (const [path, text] of Object.entries(modules)) this.put(this.others, libraryFile(id, path), text);
     this.options = withBase(scriptCompilerOptions(this.ts, this.libraries));
+    this.plain = undefined;
     this.project++;
   }
 

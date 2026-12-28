@@ -83,6 +83,8 @@ export interface VarDecl {
   scoped?: boolean;
   /** `shared(…)`: one cell for every player of a per-player program. */
   shared: boolean;
+  /** `let total = shared(0)` at the top of a file: one cell for every program that names it, whose writes this one does not see. */
+  across?: boolean;
   /** A `u8` / `u16` annotation; unset for the full 32 bits. */
   bits?: 8 | 16;
   /** A `u32`: the 32 bits read as 0 … 4 294 967 295. Unset, a number is signed (a `u8` / `u16` never goes below zero either way). */
@@ -111,6 +113,10 @@ export interface ArrayDecl {
   kind: "number" | "boolean";
   length: number;
   shared: boolean;
+  /** A shared one declared at the top of a file: the same cells for every program that names it. */
+  across?: boolean;
+  /** A shared one's cells as the game starts, in the script's numbers (0 or 1 a boolean): there before anything runs, never put back. */
+  start?: number[];
   bits?: 8 | 16;
   unsigned?: boolean;
   /** Its cells are `fixed` numbers (16.16), as a variable's are; `values` are then the raw cells. */
@@ -133,7 +139,8 @@ export interface ArrayDecl {
    * used. It has no cells of its own and is never declared; past its own end it reads 0 and stores nothing, as any
    * array does, so a row never reaches into the next.
    */
-  slice?: { of: string; offset: string };
+  /** `length`: a variable with how many of the window's cells are the row's, where rows differ (a table the script has). */
+  slice?: { of: string; offset: string; length?: string };
   /**
    * The array is one that grows *inside* another — `buckets[i]` of `let buckets: number[][] = [[], []]`, the `path` of
    * `squads[i]`: its handle is not cells of its own but cell `index` (a variable of the program, set before this is
@@ -203,12 +210,38 @@ export type ReadSource =
   | { source: "player"; fact: "race" | "slot" | "left"; player: number }
   | { source: "supply"; of: "used" | "max" | "provided"; race: RaceId | null; player: number };
 
+/** A unit filter every part of which is known when the script is built (`UnitFilter`): what `unitsOf()` and the rest give. */
+export interface KnownFilter { type?: number; owner?: number; at?: number }
+
 /**
- * Which units a loop or a pick looks at, every part known when the script is built: a unit type
- * (230 Men, 231 Buildings, 232 Factories are the trigger classes), an owner (a slot, or 13 for the
- * current player) and a location the unit's centre is inside (1-based). An absent part matches all.
+ * Which units a loop or a pick looks at: a unit type (230 Men, 231 Buildings, 232 Factories are the trigger classes),
+ * known when the script is built, an owner (a slot, or 13 for the current player) and a location the unit's centre is
+ * inside (1-based). An absent part matches all. The owner may be a value of the program, and so may the location, which
+ * is then `place` (`at` is where a statement stands to whatever walks the IR, and is passed over): each worked out
+ * once, when the loop or the pick starts, in the order the parts stand in the filter. A number that is no player or no
+ * location matches no unit; a `place` of 0 or 64, Anywhere, is everywhere.
  */
-export interface UnitFilter { type?: number; owner?: number; at?: number }
+export interface UnitFilter { type?: number; owner?: number | NumExpr; at?: number; place?: NumExpr }
+
+/** What a loop over units or a pick asks by: its filter, and the location a pick is near. */
+export interface UnitAsk { filter: UnitFilter; near?: number | NumExpr }
+
+/** The parts of a loop's or a pick's asking that are values of the program, in the order they are worked out. */
+export function askValues(a: UnitAsk): NumExpr[] {
+  const out: NumExpr[] = [];
+  if (typeof a.near === "object") out.push(a.near);
+  for (const key of Object.keys(a.filter) as (keyof UnitFilter)[]) { const v = a.filter[key]; if (typeof v === "object") out.push(v); }
+  return out;
+}
+
+/** The same loop or pick with each of those (`askValues`) what `f` makes of it. */
+export function mapAsk<T extends UnitAsk>(a: T, f: (e: NumExpr) => NumExpr): T {
+  if (!askValues(a).length) return a;
+  const out = { ...a };
+  if (typeof a.near === "object") out.near = f(a.near);
+  out.filter = Object.fromEntries(Object.entries(a.filter).map(([key, v]) => [key, typeof v === "object" ? f(v as NumExpr) : v])) as UnitFilter;
+  return out;
+}
 
 /**
  * Where the units of an events pass loop come from (`unitLoop.source`): the ones that came onto the map, died, died in a
@@ -244,7 +277,7 @@ export type UnitExpr =
    * `mouse` in place of `near`: nearest to that player's mouse (a slot, or 13 for the current
    * player), and no farther from it than `within` pixels.
    */
-  | { kind: "pick"; by: "first" | "nearest" | "random"; filter: UnitFilter; near?: number; mouse?: number; within?: number; at: At; label: string }
+  | { kind: "pick"; by: "first" | "nearest" | "random"; filter: UnitFilter; near?: number | NumExpr; mouse?: number; within?: number; at: At; label: string }
   /**
    * The unit three numbers name — what `unitPart` gave of one, kept in cells of the program (an array of units is three
    * arrays of numbers). None when `ptr` is 0; like any kept unit it is re-checked before use.
@@ -510,8 +543,23 @@ export type TextPart =
    */
   | { kind: "pick"; by: NumExpr; cases: { when: NumExpr; upTo?: NumExpr; text: string }[] };
 
-/** A field of an action filled in by the program: `bits` 8 is a unit count (done once per unit), 16 a unit type, 32 an amount. */
-export interface ActionVariable { field: keyof ActionRecord; bits: 8 | 16 | 32; name: string; expr: NumExpr }
+/**
+ * A field of an action filled in by the program: `bits` 8 is a unit count (done once per unit), 16 a unit type, 32 an
+ * amount, a player or a location. `among`: the lowest and highest number the field may hold (`FIELD_AMONG`) — the game
+ * would read or write what is no player or no location past them, so with any other value the action is not done.
+ */
+export interface ActionVariable { field: keyof ActionRecord; bits: 8 | 16 | 32; name: string; expr: NumExpr; among?: readonly [number, number] }
+
+/**
+ * The numbers an action's player and location may be when they come from a value: a player or a group as the game counts
+ * them (0 to 11 the players, 13 the current one, to 26 the groups — past them a Set Deaths writes somewhere else), and a
+ * location (1 to 255; 0 is none, which the game takes for a place before its table). `NOT_A_PLAYER`: the one between
+ * them that is none, whose deaths would be the first player's of the next unit type.
+ */
+export const FIELD_AMONG = { player: [0, 26], location: [1, 255] } as const;
+export const NOT_A_PLAYER = 12;
+/** Whether a number is one the field may hold (`ActionVariable.among`). */
+export const isAmong = (value: number, among: readonly [number, number]): boolean => value >= among[0] && value <= among[1] && !(among[1] === FIELD_AMONG.player[1] && value === NOT_A_PLAYER);
 
 export type CompareOp = "<" | "<=" | ">" | ">=" | "==" | "!=";
 
@@ -650,8 +698,10 @@ export type Stmt =
    * written over a string of the table the build keeps for this kind of field — the objectives, a leaderboard's label, a
    * transmission: a player has one of each at a time — and only on the computer of a player the action is for, since the
    * game reads the string again whenever it draws; past `TEXT_FIELD_BYTES` it is cut.
+   *
+   * `made`: a unit variable that takes the unit a Create Unit of one unit made, or none when the game made none.
    */
-  | { kind: "action"; record: ActionRecord; variables?: ActionVariable[]; text?: TextExpr; at: At; label: string }
+  | { kind: "action"; record: ActionRecord; variables?: ActionVariable[]; text?: TextExpr; made?: string; at: At; label: string }
   /** Centre a location on a point of the map, in pixels, its size kept. */
   /** `size`: the location takes it too, centred on the point (nothing of the old size is read). */
   /**
@@ -721,6 +771,8 @@ export type Stmt =
    */
   | { kind: "watch"; fields: { dword: number; mask?: number; compare: "atLeast" | "exactly" }[]; handler: Stmt[]; gate?: boolean; at: At; label: string };
 
+export interface SharedVar { decl: VarDecl; start: number | boolean }
+
 export interface Program {
   name?: string;
   owner: number;
@@ -733,6 +785,12 @@ export interface Program {
   always?: boolean;
   /** Every array of the program, those of inlined functions included: what a backend allocates before anything runs. */
   arrays: ArrayDecl[];
+  /**
+   * The shared variables of the program (`shared(…)`), those at the top of a file it names among them, and what each holds
+   * as the game starts, in the script's numbers. No statement declares one: it is there before the first program runs, and
+   * a loop around its declaration does not put it back. (The variables of an error in flight are declared, and not here.)
+   */
+  sharedVars?: SharedVar[];
   /** The functions that are called rather than inlined; absent when there is none. */
   functions?: FuncDecl[];
   /** Present when the program throws or catches anything (B4): where an error in flight is kept. */
@@ -773,13 +831,24 @@ export function bodiesOf(program: Pick<Program, "body" | "functions">): Stmt[][]
 }
 
 /** Every declaration of a program: its body's, and each called function's parameters, result and body. */
-export function programDeclarations(program: Pick<Program, "body" | "functions">): VarDecl[] {
-  const out = declarations(program.body);
+export function programDeclarations(program: Pick<Program, "body" | "functions" | "sharedVars">): VarDecl[] {
+  return [...(program.sharedVars ?? []).map((s) => s.decl), ...declarations(program.body), ...functionDeclarations(program)];
+}
+
+function functionDeclarations(program: Pick<Program, "functions">): VarDecl[] {
+  const out: VarDecl[] = [];
   for (const f of program.functions ?? []) {
     out.push(...f.params);
     if (f.result) out.push(f.result.decl);
     out.push(...declarations(f.body));
   }
+  return out;
+}
+
+/** Those of them that are a function's, called or copied into the program: what a test calls `n` is the program's own first. */
+export function innerDeclarations(program: Pick<Program, "body" | "functions">): Set<string> {
+  const out = new Set(functionDeclarations(program).map((d) => d.id));
+  eachCall(program.body, (c) => { for (const d of [...c.params.map((p) => p.decl), ...declarations(c.body)]) out.add(d.id); });
   return out;
 }
 
@@ -919,7 +988,7 @@ export function declarations(body: Stmt[]): VarDecl[] {
       case "storeText": expr(s.index); text(s.value); break;
       case "releaseText": expr(s.index); break;
       case "textLoop": text(s.of); out.push(s.decl); s.body.forEach(stmt); break;
-      case "unitLoop": out.push(s.decl); if (s.was) out.push(s.was); s.body.forEach(stmt); break;
+      case "unitLoop": askValues(s).forEach(expr); out.push(s.decl); if (s.was) out.push(s.was); s.body.forEach(stmt); break;
       case "unitWrite": unit(s.unit); init(s.value); break;
       case "unitDo": unit(s.unit); if (s.verb.do === "damage" || s.verb.do === "heal") expr(s.verb.amount); if (s.verb.do === "gather" || s.verb.do === "cast") unit(s.verb.target); break;
       case "select": s.units.forEach(unit); break;
@@ -964,7 +1033,7 @@ export function declarations(body: Stmt[]): VarDecl[] {
       default: break;
     }
   };
-  const unit = (u: UnitExpr): void => { if (u.kind === "call") call(u.call); else if (u.kind === "unitAt") { expr(u.ptr); expr(u.epd); expr(u.uid); } else if (u.kind === "unitOrderTarget" || u.kind === "unitMoveTarget") unit(u.unit); };
+  const unit = (u: UnitExpr): void => { if (u.kind === "call") call(u.call); else if (u.kind === "unitAt") { expr(u.ptr); expr(u.epd); expr(u.uid); } else if (u.kind === "unitOrderTarget" || u.kind === "unitMoveTarget") unit(u.unit); else if (u.kind === "pick") askValues(u).forEach(expr); };
   const expr = (e: NumExpr) => {
     switch (e.kind) {
       case "unitField": case "unitPart": unit(e.unit); break;

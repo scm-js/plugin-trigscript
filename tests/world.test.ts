@@ -125,8 +125,8 @@ describe("several players", () => {
   it("a program of a force runs for each of its players, each with their own variables and one shared", () => {
     const sim = run(`let mine = 0; let all = shared(0); while (true) { mine += 1; all += 1; setResources(CurrentPlayer, "add", 10, "ore"); sleep(frames(1)); }`, 3, PLAYERS, `, { owner: players.Force1 }`);
     expect(sim.runs.map((r) => r.player)).toEqual([0, 1]);
-    // The shared one is put to 0 again when the second player's run comes to its declaration, on the first frame: as the built map does.
-    expect([sim.value("mine", 0, 0), sim.value("mine", 0, 1), sim.value("all")]).toEqual([3, 3, 5]);
+    // (The shared one starts once, as the game does: the second player's run does not put it back.)
+    expect([sim.value("mine", 0, 0), sim.value("mine", 0, 1), sim.value("all")]).toEqual([3, 3, 6]);
     const ore = run(`print(\`\${minerals(P1)} \${minerals(P2)} \${minerals(P3)} \${minerals(players.Force1)}\`);`, 1, PLAYERS);
     expect(shown(ore)).toEqual(["0 0 0 0"]);
   });

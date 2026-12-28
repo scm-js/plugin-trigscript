@@ -373,6 +373,7 @@ export class GameSim implements TestWorldLike {
   remove(unit: SimUnit): this {
     return this.onOne(unit, (loc) => this.act(this.record(ActionType.RemoveUnitAt, { location: loc, player: unit.owner, unit: unit.type, count: 1 }), unit.owner));
   }
+  noRoom(): this { throw new ExpectError("noRoom: the lifted game decides for itself whether a unit fits; fill the place with units, or test it in the simulator."); }
   morph(): this { throw new ExpectError("morph: the lifted game turns a unit into another type only through a player's command, which a test cannot give yet; test on.morphed() in the simulator."); }
   give(unit: SimUnit, to: number): this {
     return this.onOne(unit, (loc) => this.act(this.record(ActionType.GiveUnits, { location: loc, player: unit.owner, number: to, unit: unit.type, count: 1 }), unit.owner));

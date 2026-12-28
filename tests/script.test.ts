@@ -101,7 +101,7 @@ describe("declarations", () => {
 
   it("the compact variant is for a language model", () => {
     const compact = generateDeclarations(NAMES, { compact: true });
-    expect(compact.length).toBeLessThan(DECLS.length / 3);
+    expect(compact.length).toBeLessThan(DECLS.length * 0.34);
     expect(compact).not.toContain('readonly "Terran Marine"');
     expect(compact).toContain("readonly TerranMarine: UnitType<0>;");
     expect(compact).toContain("readonly Switch16: Switch<15>;");

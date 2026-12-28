@@ -3977,6 +3977,18 @@ the ledger is the list it can be written again from at 4.0.
   (`tests/events.test.ts`). A raw number is a second signature, the action's own.
 
 *Open:*
+- Step 1 of the powers round, parts 1 and 2 (2026-12-27). *Still known at build:* the player and the location of a
+  condition (`bring`, `countUnits`, `minerals(p)`), of `keyPressed(p)`, `isHuman(p)`, `stats(p)`, `underMouse(p)`,
+  `u.give(p)`, `u.order(…, l)`, `print`'s `to` and an event's filter; a filter's `type`; `const mine = unitsOf(p)` and a
+  filter kept in a variable. *createUnit()* of more than one gives nothing to keep, and its unit does not come out of a
+  function kept in a record or a namespace (`Spawner.one(P1)`), an async function, or a default parameter: each says so.
+- Step 1 of the powers round, part 3 (2026-12-27). *Columns not taken:* functions (`ITEMS[i].run()`), tuples
+  (`[string, number][]`), lists of texts or records, a record some rows have not, texts with `name()` or `color()`.
+  *Rows:* two compared (`it === ITEMS[0]`), one of two (`c ? ITEMS[a] : ITEMS[b]`), given by a getter, or `undefined` at
+  first (`let best: Item | undefined`). `bag.push(ITEMS[i])` asks for a spread. *A program's own table* with an optional
+  text or lists of different lengths is refused. *undefined and null* in a column are one thing. *A fixed number in a text
+  that is kept* (`const s = `${rate}``) and *an empty list of records with a text that nothing uses* are refused by our
+  build, as they were.
 - Step 15's leftovers (2026-10-23). *Two bench lines slower* than the Python side's: REF_FIELD_WRITE 43 → 51 ns,
   DIV_CONST_R 261 → 293. *The allowlist* is not made anew from own-build traces (`scripts/allowlist.mts`); the
   probes' traces say nothing outside it is touched, which is what the list is for. *`game-check`'s line checks*
@@ -4561,7 +4573,8 @@ first trigger is kept when it goes elsewhere than the one after it; `tests/emitt
 
 *Open:* `let total = shared(0)` in a per-player program is set to 0 again by each run's declaration, so a count the
 runs add to in the same frame ends at 1, not the number of runs — in both builds and the simulator alike. Whether a
-`shared` declaration should set its value once, at the first run, is a question of the language.
+`shared` declaration should set its value once, at the first run, is a question of the language. (Settled with step 1 of the
+powers round, 2026-12-27: once, as the game starts.)
 
 ### Texts known when built on our own backend (2026-10-20)
 
@@ -7555,6 +7568,196 @@ Their last reviews still found new silent wrong answers, so neither is here.
 - **Telling a shared record from one made for an instance,** by following where each is made. It took a write through a
   type with one field more for no change, refused tables that hold a list nobody writes, and took 20 s to compile 40
   classes. The two items above it was for stay open.
+
+## Step 1 of the powers round (2026-12-27)
+
+The four things map makers were refused most in the four trial maps (`trigscript-step1-handoff`, 2026-12-26), in the
+order agreed.
+
+### Players and locations out of variables
+
+- *Actions.* Every action's player and location may be a value of the program, as an amount and a unit type could:
+  `createUnit(u.owner, units.ZergZergling, 1, SPOTS[i])`. The field's variable says which numbers it may hold
+  (`ActionVariable.among`, `isAmong`): 0 to 26 for a player, the groups and `CurrentPlayer` with them, but not 12, which is
+  none and whose deaths would be Player 1's of the next unit type; 1 to 255 for a location. With any other number the action is not done, and the simulator says so as a fault: the game would take a
+  player past them for an address (a Set Deaths of player 27 writes past its table), and a location of 0 for the record
+  before the table. The test is left out where the value ranges know the number is one. Such a number is not stopped at 0
+  as an amount is: −1 is no player, not Player 1.
+- *What a loop and a pick look for.* `unitsOf(p)`, `unitsAt(l)`, `{ owner: p, at: l }` in any query, and the place
+  `nearest()` measures from. Each is worked out once, as the loop starts: the body may write the variable. 13 is the
+  current player, a filter's location of 0 or 64 is everywhere, as the constants are; a group, or a number that is no
+  player or location, matches no unit and is a fault in the simulator. In the IR the location out of a value is
+  `UnitFilter.place`, not `at`: every walk over the IR passes a key called `at` over, as the place in the source, and a
+  Local value in it went unnoticed until a test asked.
+- *A player known at the call is still written in place.* A function whose parameter is an action's player used to be a
+  copy a call, because it had to be; it is still, when the call that tries it as one function hands it a number known
+  when the script is built (`knownAtCall`, `placedKnown`): the fog library's brushes would otherwise write the player
+  into three actions a brush. A const of the function's worked out from such a parameter counts as one (`const p =
+  OWN[i]`, `allKnown`): without that a function of this kind became one called function, 2 to 5 times the work. One given
+  a player the game holds, or one that calls itself, is one function — but one that calls itself with everything known at
+  the call, and holds a text or that call in a loop over units, which a call of itself cannot keep, stays a copy a call.
+- *Checked:* 1,328 scripts of the reviewers on main and here, none different but two that main refused and that are
+  right now.
+- *Where it is tested:* `tests/ask-values.test.ts`, and `probes/game-ask-values.ts` in the lifted game.
+
+**2. createUnit() gives the unit or null.** `const u = createUnit(P2, units.TerranGhost, 1, at); if (u) u.hp = 20;`,
+`if (createUnit(…))`, `guard(createUnit(…))`, and the same of a function of the script's that returns one. As a statement,
+in a list of actions and in `trigger()` it is the action it was.
+
+- *What the build does.* The game takes the place at the head of its free list (0x628438) for a unit it makes. The head is
+  read before the action, once everything the action takes is worked out (which may make a unit too); after it, the unit in
+  that place is the one made if it lives: a sprite, an order other than Die. *Whether the head moved is not the test*:
+  90 Reavers on one spot, and the game takes a place, finds no room and gives it back.
+- *The type* is `(OneAction & Unit) | null` for a count of 1 written out, and `Action` for any other: two signatures, so
+  that everything about more than one unit is what it was. `Action` is `OneAction | null`, for `const a: Action =
+  createUnit(…)`; the price is that an interface cannot extend `Action` any more. A list TypeScript takes for one of units
+  by what is first in it (`const out = [createUnit(…)]; out.push(displayText(…))`) is let through by the compile
+  (`isListOfUnitsGivenAnAction`); Monaco underlines the push until the list says `Action[]`.
+- *Which it is, a unit or an action,* is asked of where the call stands (`givesUnit`, hoist.ts): a unit where it is kept,
+  tested, handed to a parameter that takes a unit, or a field is read of it. In a list without a type it is an action, as
+  before: `const squad: (Unit | null)[] = [createUnit(…)]` says that it holds units. Whatever goes on with the unit runs in
+  the game: an arrow or a list's callback that tests its createUnit() was worked out when the script was built, with an
+  action for the unit, and made nothing without a word (`keepsUnit`, which `hoistable` asks of every function it meets).
+  Outside a function it is an action and nothing else: a test of it is an error.
+- *It is made where the program gets to it.* `ready && createUnit(…)` made its unit whether ready or not: the pass that
+  makes numbers of units (`backend/units.ts`) put all a unit needs before the statement. What takes a call or a walk
+  through the units is now worked out behind the `&&`, `||` or `?:` it stands after (`choice`), and what is written before
+  a call is kept as it was (`inOrder`). The same was wrong for a script's function that gives a unit, and a pick behind an
+  `&&` now costs its walk only when it is asked.
+- *One unit for one player*: another count, or a group written out, is refused. A variable that holds a group gives the
+  first unit made. As a statement, a function that only returns createUnit() is the action, for a group too.
+- *The simulator* has room everywhere; a test's `sim.noRoom(at)` takes it away.
+- *Where it is tested:* `tests/create-unit.test.ts`, and in the lifted game `probes/game-create-unit.ts`: 33 of 90 Reavers
+  made and 57 null, every unit given the one made.
+
+### A shared variable in our own build
+
+`let total = shared(0)` in a program that runs for two players gave 11 in the game where the simulator said 22: each run
+adds one, waits, adds ten. A run keeps what it last gave a variable at the places that read it and freshens them at its own
+writes; another run's write never got there. Every version with our own build has it, 4.7.1 too. Found with the question of
+part 4, which took it further: a shared variable is a cell of its own (*State shared between programs*). Shared arrays were
+right but for those that grow, whose place and length are variables: those are refused now.
+
+### Tables looked up by a value of the program
+
+`const ITEMS = [{ name: "Sword", cost: 5, bonus: 3, spots: [1, 2] }, …]` above the program, and `ITEMS[i]` in it. Before,
+only a column of whole numbers or booleans could be read; the rest was refused, and so was `const it = ITEMS[i]`.
+
+- *A column is what its values are* (`recordTable`, `tableRow`, `tableColumn`): booleans, numbers (fixed when one has a
+  fraction), texts (a union of them too), a record inside the row, a list of numbers or booleans. A column some rows have
+  not is a value and whether there is one, as a variable of `number | undefined` is: `?? 4`, `if (it.note)`,
+  `=== undefined`, a default in a pattern. A column that is none of these is refused where it is read, by name and with the
+  reason; the rest of the table reads.
+- *Lists of different lengths* lie in one flat table, each as wide as the longest, their lengths beside it. A row is a
+  window (`ArrayDecl.slice`) whose length is a variable (`slice.length`). Lists of lists the script made (`GRID[i][j]`,
+  `for (const x of JAGGED[i])`) are the same, and so are lists with nothing in some places.
+- *In the map* a table with few bits is read where it lies and any other from cell triggers. A window always took the
+  cells, so a table read both ways was laid out twice under one name, and each read the other's: a window on such a table is
+  read in place now, its own length tested first.
+- *Which row* a name has is settled as it is given: `const it = ITEMS[i]`, `const p = ITEMS[i].pos`, a pattern, a row a
+  function gives, a row handed to a function that may move `i`. `let best = ITEMS[0]; … best = it` is the row's place, when
+  everything it is given is a row of that table and no field of it is written.
+- *Found on the way, wrong on main for the program's own records too, and right now:* `t?.hp === 5`, `if (t?.hp)` and
+  `t?.name ?? "nobody"` read the first row when `find()` found none; `{ o = 4 }` of a field that was missing gave 0; a
+  record taken out of a row (`const { pos } = T[i]`), a missing field taken out, and a row given by `(n) => T[n]` went with
+  `i` afterwards. `const w = WAVES[i]` in a loop written out turn by turn was refused.
+- *Where it is tested:* `tests/script-tables.test.ts` (each case as JavaScript, simulated and on a map of our own), and
+  `probes/game-tables.ts` in the lifted game.
+
+### Reviewed a second time (2026-12-27)
+
+Four reviews of parts 1 to 3, each finding run on main, on the branch and on the repair: 44 held, 23 of them on main too.
+What the scripts of the reviews showed is in `tests/script-tables.test.ts`, `tests/create-unit.test.ts`,
+`probes/game-once.ts` and `probes/game-recursive.ts`.
+- *A loop's test that asks the game* was asked once: `while (minerals(P1) >= 100 && t < 50)` went on to 50, whatever was
+  spent (`split`, `backend/emit.ts`: a part of an `&&` that read no variable the loop writes was tested on the way in).
+  Only a part made of variables and constants is, now. Every version with our own build has it, 4.7.1 too.
+- *Once, and in order:* a row handed over, spread or taken apart (`bill(ITEMS[i++])`, `{ ...ITEMS[random(3)] }`), a list of
+  a row (`for (const s of J[i++])`), the row before its column (`t[i][next()]`), a unit written and given
+  (`(createUnit(…)!.hp -= 30)`), a power (`a && f() ** 2`), a unit before the amount it is given.
+- *A function that calls itself* and holds a text, `try … finally` or a loop over units keeps a copy a call where it can,
+  through other functions too, and says which of these it is where it cannot (`cannotKeep`).
+- *createUnit()* is the action where the variable, the parameter or the function's type says so, in a `yield`, and in a
+  function none of whose callers takes the unit (`callerWantsUnit`). A function handed over by its name
+  (`[P1, P2].forEach(make)`, `xs.filter(ok)`) is walked in its own file, so what it asks of the game works.
+- *Tables:* `find()` where the first column is a list; a field no row has; `??` on a boolean some rows have not, and a
+  `const` of one (false was taken for nothing); a row given to a task in a loop; a Local index through a `const`; a row
+  written to is refused in the front end, by name.
+
+**Open:**
+- *A record, a list or an instance a function gives* is made before the whole statement: behind `&&` or `?:` it is made
+  though the program does not get there, and in a loop's test once. With a `createUnit()` in the function, units are made
+  that were not asked for. On main too. Take it into a `const` under an `if`.
+- *A list written out inside a larger expression* (`` `${g()} ${[k, 5].join("/")}` ``) is worked out before what is to its left, on
+  main too.
+- *A text of a row `find()` gives, kept in a `const`* (`const n = t?.n`), is the empty text for a row not found, and so is
+  one that is empty.
+- *A callback that asks for a unit, handed to a generic function of the script's,* is refused with "This function does not
+  return a number"; `[1, 2].reduce((out, k) => [...out, displayText("w")], [createUnit(…)])` with "No overload matches" (write
+  `reduce<Action[]>`).
+- *For the release notes:* `const u = createUnit(…)` is a unit or null now, so a script that kept the action there and used
+  it later makes its unit where the `const` stands.
+- *A player out of a helper's `const`* (`const who = pick(i)`) does not count as known at the call, so the function is one
+  that is called: right, and some conditions more a frame.
+
+### State shared between programs (2026-12-27)
+
+`let score = shared(0)` at the top of a file is one variable for every program. The rules, as the user settled them:
+
+- *It starts once, as the game starts,* at a value known when the script is built. Neither a loop around the declaration nor
+  another player's run puts it back; this goes for `shared()` in a program too, which used to be set again by each run.
+- *A plain `let` at the top of a file* stays worked out when the script is built. A program that writes one is told to
+  declare it `shared()`.
+- *Order:* the programs in the order they are written, each one's players in slot order. A write is seen at once by what runs
+  later in the frame, by what ran before it on the next.
+- *What can be shared:* numbers, booleans and lists of them with a fixed number of places. No records, texts or units.
+
+How it is built:
+
+- *One declaration, one variable* (`sharedIn`, `sharedAtTop`, `declareShared` in `structured.ts`): however often a function
+  that holds it is copied in, and under one id in every program for one at the top of a file. The body has no statement for
+  it (`Program.sharedVars`, `ArrayDecl.start`; `docs/ir.md`).
+- *Its kind is its declaration's.* The passes look at a program at a time, so what one stores must not change what another
+  reads: a fraction stored into a whole one is an error that says to write `: fixed`, no range and no "never below zero" is
+  worked out for it, a value only one computer knows is not stored into it at all, and a copy of it a call would do without
+  is kept (`params.ts`).
+- *In a map of our own* it is a region of one cell with its start in the map's data (`backend/shared.ts`), as the last pass
+  before the emitter. In a program that runs once, one of the program's own stays a variable, set as the program starts.
+- *When the script is built* it has no value: the transformer makes every use there `score.value`, which says so. Without
+  that, `if (score)` would have been true of whatever stood for it.
+- *A file is a scope of its own* with or without an import line (`filesAreModules`, and a function around it where it is
+  run, `link.ts`): `score` is also a function of the library's, and `let score` was refused in the one case and stopped the
+  run in the other. Only where a file with no import or export line declares types, and nothing is shared, do such files
+  stay one scope: the others have the types from it, as they had before. With something shared they are told to export them.
+- *Where it is tested:* `tests/shared.test.ts`; `probes/game-shared.ts` in the lifted game; and random programs that share
+  variables, some of them run for two players, in `tests/random-scripts.test.ts` and `scripts/random-scripts.mts --shared`
+  (400 seeds as JavaScript, in the simulator and from the map's bytes; 120 of them in the lifted game).
+
+Reviewed twice (2026-12-27), each finding run on main, on the branch and on the repair. What held, and is right now:
+
+- *A shared variable is no statement, and three passes looked for one:* a function that waits was handed the variable itself
+  and not its value then (`settleCopies`), a `for` counting with one believed its own test after something else had moved it
+  on (`ranges.ts`, which counts the places that store), and a start out of range of the declared type was let through
+  (`badStart`). **A pass that finds variables by their `declare` must look at `program.sharedVars` too.**
+- *Through a namespace import* `state["score"]` and `game.state.score` are the variable (`sharedNamed`); taking it out in a
+  pattern is an error, and a function that uses one is to be imported by its name.
+- *One declaration started at two values* (`shared(from)` in a function called with 10 and with 100) is an error; it kept
+  the first one compiled.
+- *A boolean after `ready = false; while (!ready) await …`* is what it is declared to be; TypeScript takes it for `never`
+  from there on (`keepNarrowed`).
+- *Found by the random programs, in every version with our own build, 4.7.1 too:* `s = 7 + a * b` in a loop, `s` read after
+  it, was `a * b` alone when that is zero or below, and so for `/` and `%`. A product or a quotient worked out in the one
+  field that reads it started from the constant, and one below zero is counted down from −1 (`fromConst`,
+  `backend/emit.ts`; `tests/sums-below-zero.test.ts`).
+- *In a test*, `sim.program("a").score` is the program's own `score` first, and of two files' the one the game's side gives.
+
+**Open:**
+- `for (const [i, v] of list.entries())` and `list = [3, 4]` of a list of the program are refused, for a shared one as for
+  any other.
+- `ready = false; await sleep(…); if (ready === true)` is TypeScript's own error (it has `ready` false there): `if (ready)`.
+- A function that uses a shared variable is not called through a namespace import (`state.up()`): it is refused, by name.
+- *For the release notes:* `shared(n)` with a value of the program, and `push()` to a shared list, are refused; a shared
+  variable is no longer put back by each player's run or each turn of a loop.
 
 ## Work outside this repository
 

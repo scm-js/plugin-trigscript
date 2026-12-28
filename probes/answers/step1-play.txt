@@ -1,0 +1,24 @@
+TrigScript step 1: units, tables and shared numbers
+===================================================
+
+The map: trigscript-step1.scx, beside this file ("TrigScript step 1" in the lobby). Play it alone, game type Use Map
+Settings: you are Player 1, leave the computer as Player 2. Speed Fastest. Nothing to press: it runs by itself for
+about half a minute. Wait for the line "Done".
+
+What to send: a recording of the whole screen, or a screenshot when "Done" shows (F10 is not needed). That is enough.
+The questions below say what to look at; answer here only if you like.
+
+Every line starts with OK or WRONG. In the 1.16.1 game all 8 are OK.
+
+1. The last line: "Done: .. of .. right (8 of 8)"
+  ->
+2. Units out of a table: two of your Marines (left and middle), two Zerglings of the computer's (middle and right), two of
+   your Zealots (right and left). Is it so?
+  ->
+3. 90 Reavers at one place. The game says "Unit unplaceable!" once for each that does not fit: that is expected. In the
+   1.16.1 game 57 were made and 33 were not. The three numbers here (made, null, there):
+  ->
+4. The number both players add to: 40, 20 by each player, and 38 one frame before. If they differ:
+  ->
+5. Any message that ends the game ("EUD ERROR")? Its code, all of it, and the last line on the screen:
+  ->

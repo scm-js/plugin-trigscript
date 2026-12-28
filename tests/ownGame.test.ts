@@ -207,6 +207,7 @@ describe("a map of our own, programs, owners and players", () => {
       else if (x && typeof x === "object") for (const [k, v] of Object.entries(x)) k === "var" && typeof v === "string" ? out.add(v) : walk(v);
     };
     walk(g.triggers);
+    for (const c of g.cells ?? []) out.add(c.id);
     return out;
   };
 
@@ -217,6 +218,12 @@ describe("a map of our own, programs, owners and players", () => {
     expect(runs.map((r) => [r.program, r.player])).toEqual([[0, 0], [1, 0], [1, 2], [2, 0], [2, 2], [2, 5], [3, 5], [4, 2], [4, 5]]);
   });
 
+  it("reads a shared variable from its cell in every run, as another run writes it too", () => {
+    const places = (owner: string) => runsOf(script(`program(async () => {\n  let total = shared(0);\n  await sleep(frames(2));\n  total += 1;\n  await sleep(frames(2));\n  if (total > 1) print("two");\n}, { owner: ${owner} });`))
+      .map((r) => (r.graph.cells ?? []).some((g) => g.id.startsWith("total#")));
+    // (For one player what a place was last given is what it holds: a variable like any other.)
+    expect([places("[P1]"), places("[P1, P2]")]).toEqual([[false], [true, true]]);
+  });
   it("gives each run variables of its own, but for the shared ones, which are its program's", () => {
     const runs = runsOf(script(`program(() => {\n  let mine = 0;\n  let total = shared(0);\n  mine += 1;\n  total += mine;\n  print(\`\${mine} \${total}\`);\n}, { owner: [P1, P2] });\nprogram(() => {\n  let total = shared(0);\n  total += 2;\n  print(\`\${total}\`);\n}, { owner: [P1, P2] });`));
     const [a, b, c, d] = runs.map((r) => [...ids(r.graph)].filter((id) => !id.startsWith("@")));

@@ -41,7 +41,7 @@
  *   pass adds to the program (`__sin`), and `atan2` one of 1 025 (`__atan`), both between their cells, so that both
  *   backends read the same values and are as close as a fixed number can be.
  */
-import { I32_MAX, UNIT_FLAGS, isTextExpr, mapText, mapTextOperands, programDeclarations, type At, type BoolExpr, type Call, type NumExpr, type Program, type Stmt, type TextExpr, type TextMap, type TextPart, type UnitExpr, type VarDecl } from "./ir";
+import { FIELD_AMONG, mapAsk, I32_MAX, UNIT_FLAGS, isTextExpr, mapText, mapTextOperands, programDeclarations, type At, type BoolExpr, type Call, type NumExpr, type Program, type Stmt, type TextExpr, type TextMap, type TextPart, type UnitExpr, type VarDecl } from "./ir";
 import type { ProgramDiagnostic } from "./check";
 import { divisionByThresholds } from "./thresholds";
 
@@ -63,6 +63,12 @@ export const ATAN_STEPS = 1024;
 /** A value as a fixed number's raw cell, rounded to the nearest; what a constant with a fraction is in the IR. */
 export function fixedRaw(value: number): number {
   return Math.round(value * FIXED_ONE) | 0;
+}
+
+/** What a shared variable or a cell of a shared list starts as (`Program.sharedVars`, `ArrayDecl.start`), as the 32 bits its cell holds. */
+export function startCell(decl: Pick<VarDecl, "fixed" | "bits">, start: number | boolean): number {
+  if (decl.bits) return Math.min(Math.max(Number(start), 0), 2 ** decl.bits - 1);
+  return decl.fixed ? fixedRaw(Number(start)) : Number(start) | 0;
 }
 
 /** The cells of the sine table: sin(2π i / 4 096) as fixed numbers. */
@@ -102,6 +108,8 @@ export function typeNumbers(program: Program): ProgramDiagnostic[] {
   const functions = new Map((program.functions ?? []).map((f) => [f.id, f]));
   /** An array is typed as a variable is, and found never below zero the same way: by everything ever stored into a cell of it. */
   const arrays = new Map(program.arrays.map((a) => [a.id, a]));
+  /** Those another program writes too: any number may be in one. */
+  const across = new Set([...decls.values(), ...arrays.values()].filter((d) => d.across).map((d) => d.id));
   for (const a of program.arrays) if (a.values && !a.unsigned && a.values.every((v) => v >= 0)) never.add(a.id);
   const mixed = (at: At, what: string) => errors.push({ at, message: `${what} mixes a number, which is signed, with a u32. Say which is meant: u32(x) reads a number's 32 bits from 0 up, i32(x) a u32's as a signed number.` });
   const mixedFixed = (at: At, what: string) => errors.push({ at, message: `${what} mixes a fixed number, one with a fraction, with a u32. Say which is meant: i32(x) reads the u32 as a signed whole number, which mixes with a fixed one.` });
@@ -205,7 +213,7 @@ export function typeNumbers(program: Program): ProgramDiagnostic[] {
       case "element": e.index = whole(e.index, e.at, "An index"); return [e, arrayType(e.array)];
       case "pop": return [e, arrayType(e.array)];
       // The length of an array that does not grow is a constant. Only on the pass that is for good: by then the front end has met every push.
-      case "length": { const a = arrays.get(e.array); return settled && a && !a.dynamic ? [{ kind: "const", value: a.length }, "flex"] : [e, "i32"]; }
+      case "length": { const a = arrays.get(e.array); if (settled && a?.slice?.length !== undefined) return [{ kind: "var", id: a.slice.length }, "i32"]; return settled && a && !a.dynamic ? [{ kind: "const", value: a.length }, "flex"] : [e, "i32"]; }
       case "cast": {
         // Gone only on the pass that is for good: the first one still has to find it here the second time.
         const [inner, t] = num(e.expr);
@@ -381,7 +389,7 @@ export function typeNumbers(program: Program): ProgramDiagnostic[] {
   };
   const texts: TextMap = { num: (e) => num(e)[0], bool: (e) => bool(e), call: (c) => { call(c); return c; }, text };
 
-  const unit = (u: UnitExpr): void => { if (u.kind === "call") call(u.call); else if (u.kind === "unitAt") { u.ptr = num(u.ptr)[0]; u.epd = num(u.epd)[0]; u.uid = num(u.uid)[0]; } else if (u.kind === "unitOrderTarget" || u.kind === "unitMoveTarget") unit(u.unit); };
+  const unit = (u: UnitExpr): void => { if (u.kind === "call") call(u.call); else if (u.kind === "unitAt") { u.ptr = num(u.ptr)[0]; u.epd = num(u.epd)[0]; u.uid = num(u.uid)[0]; } else if (u.kind === "pick") Object.assign(u, mapAsk(u, (e) => whole(e, u.at, "A unit filter's player or location"))); else if (u.kind === "unitOrderTarget" || u.kind === "unitMoveTarget") unit(u.unit); };
 
   /**
    * A value stored into a variable: a `u8` / `u16` takes nothing below zero, anything else keeps the 32 bits as they are.
@@ -393,6 +401,8 @@ export function typeNumbers(program: Program): ProgramDiagnostic[] {
     const [out, t] = num(value);
     if (decl && t === "fixed" && !decl.fixed) {
       if (decl.unsigned) errors.push({ at, message: `${decl.name} is a u32, which holds whole numbers, and this is a fixed number, one with a fraction. Round it (Math.floor(x), Math.round(x)), or declare ${decl.name} without the u32.` });
+      // (The other programs that name it are read by themselves: what it holds has to be said where it is declared.)
+      else if (across.has(decl.id)) errors.push({ at, message: `${decl.name} is shared by the programs and starts as a whole number, and this is a fixed number, one with a fraction. Declare it so — let ${decl.name}: fixed = shared(…) — or round this (Math.floor(x), Math.round(x)).` });
       else if (!settled) { decl.fixed = true; grew = true; madeFixed.set(decl.id, at); }
     }
     if (decl?.fixed) {
@@ -464,7 +474,7 @@ export function typeNumbers(program: Program): ProgramDiagnostic[] {
       case "storeText": s.index = whole(s.index, s.at, "An index"); s.value = text(s.value); break;
       case "releaseText": s.index = whole(s.index, s.at, "An index"); break;
       case "textLoop": s.of = text(s.of); s.body.forEach(stmt); break;
-      case "unitLoop": s.body.forEach(stmt); break;
+      case "unitLoop": s.filter = mapAsk(s, (e) => whole(e, s.at, "A unit filter's player or location")).filter; s.body.forEach(stmt); break;
       case "unitWrite":
         unit(s.unit);
         s.value = FLAGS.has(s.field) ? bool(s.value as BoolExpr) : floor(s.value as NumExpr, s.at);
@@ -498,7 +508,8 @@ export function typeNumbers(program: Program): ProgramDiagnostic[] {
       case "cancel": s.task = whole(s.task, s.at); break;
       case "switch": s.value = whole(s.value, s.at, "A switch's value"); s.cases.forEach((c) => c.body.forEach(stmt)); break;
       case "return": if (s.value && result) s.value = valueFor(result, s.value, s.at); break;
-      case "action": for (const v of s.variables ?? []) v.expr = floor(v.expr, s.at); if (s.text) s.text = text(s.text); break;
+      // (A player or a location below zero is none, and the action is not done: stopped at 0 it would be Player 1.)
+      case "action": for (const v of s.variables ?? []) v.expr = v.among ? whole(v.expr, s.at, `The ${v.among === FIELD_AMONG.location ? "location" : "player"}`) : floor(v.expr, s.at); if (s.text) s.text = text(s.text); break;
       case "syncSend": s.value = floor(s.value, s.at); break;
       case "centerLocation": s.x = floor(s.x, s.at); s.y = floor(s.y, s.at); if (s.size) s.size = { width: floor(s.size.width, s.at), height: floor(s.size.height, s.at) }; break;
       case "print": case "buildText": shown(s.parts); break;
@@ -522,7 +533,10 @@ export function typeNumbers(program: Program): ProgramDiagnostic[] {
     everything();
     if (!grew) break;
   }
-  for (const [id] of stores) never.add(id);
+  // (What a shared one starts as is a store like any other.)
+  for (const { decl, start } of program.sharedVars ?? []) if (typeof start === "number" && !decl.unsigned) stores.push([decl.id, { kind: "const", value: start }]);
+  for (const a of program.arrays) if (a.start && a.kind === "number" && !a.unsigned) stores.push([a.id, { kind: "const", value: Math.min(...a.start) }]);
+  for (const [id] of stores) if (!across.has(id)) never.add(id);
   for (let changed = true; changed;) {
     changed = false;
     for (const [id, value] of stores) if (never.has(id) && !(counted.has(value) && !spoiled.has(id)) && !nonNegative(value)) { never.delete(id); changed = true; }
@@ -530,6 +544,11 @@ export function typeNumbers(program: Program): ProgramDiagnostic[] {
   settled = true;
   errors.length = 0;
   everything();
+  // (A shared one that a fraction stored made fixed starts as one too.)
+  for (const [d, starts] of [...(program.sharedVars ?? []).map((s) => [s.decl, [s.start]] as const), ...program.arrays.map((a) => [a, a.start ?? []] as const)]) {
+    const out = d.fixed ? starts.find((v) => typeof v === "number" && (v < FIXED_MIN || v > FIXED_MAX)) : undefined;
+    if (out !== undefined) errors.push({ at: d.at, message: `${d.name} is given a number with a fraction, which makes it a fixed number, and a fixed number holds −32 768 … 32 767.99998, not the ${out} it starts as.` });
+  }
   return errors;
 }
 

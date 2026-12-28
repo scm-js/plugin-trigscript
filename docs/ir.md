@@ -50,7 +50,7 @@ What is *not* settled is anything the lowering decides: what a temporary is, how
 ## Programs
 
 ```
-Program { name?, owner, owners, perPlayer, always?, arrays: ArrayDecl[], functions?: FuncDecl[], errors?: { thrown, message, names }, body: Stmt[], at }
+Program { name?, owner, owners, perPlayer, always?, arrays: ArrayDecl[], sharedVars?: { decl: VarDecl, start }[], functions?: FuncDecl[], errors?: { thrown, message, names }, body: Stmt[], at }
 ```
 
 `owner` is the first player slot among the owners (what a simulation runs the program
@@ -67,11 +67,11 @@ the statement as the source has it ("L12: while (x < 3)"), for a log or a debugg
 ## Variables
 
 ```
-VarDecl { id, name, kind: "number" | "boolean" | "unit" | "text", text?: "id" | "made", shared, bits?: 8 | 16, unsigned?, temp?, task?, held?, at }
+VarDecl { id, name, kind: "number" | "boolean" | "unit" | "text", text?: "id" | "made", shared, across?, bits?: 8 | 16, unsigned?, temp?, task?, held?, at }
 ```
 
 `id` is unique within the program (`name#n`); `name` is the source's. `shared` is a
-`shared(…)` variable of a per-player program (one cell for everyone). `bits` is a `u8` /
+`shared(…)` variable (one cell for every player's run). `bits` is a `u8` /
 `u16` annotation, `unsigned` a `u32`; with neither a number is signed. `temp` marks a backend's scratch value that dies with its statement (a
 call's result). A variable exists from its `declare` statement on; a backend allocates
 storage in that order. A `unit` variable holds a unit of the game or none; its `declare`,
@@ -85,7 +85,7 @@ holds anyway.
 ## Arrays
 
 ```
-ArrayDecl { id, name, kind: "number" | "boolean", length, shared, bits?: 8 | 16, unsigned?, values?: number[], dynamic?, slice?, through?, task?, at }
+ArrayDecl { id, name, kind: "number" | "boolean", length, shared, across?, start?: number[], bits?: 8 | 16, unsigned?, values?: number[], dynamic?, slice?, through?, task?, at }
 ```
 
 `Program.arrays` lists every array of the program, those of inlined functions included, so a
@@ -96,6 +96,17 @@ indexes with a value of its own — `const price = [50, 100, 150]; price[level]`
 map as it loads, is one for every player, and is never stored into (the front end refuses it; a
 boolean list arrives as 1s and 0s). One `ArrayDecl` per list, however often it is read. A
 `const` list the body *stores* into is an ordinary array (`hoist.ts` finds the stores first).
+
+### Shared ones
+
+No statement declares a variable or a list made with `shared(…)`. A variable is in the program's `sharedVars` with what it
+starts as; a list has its cells in `ArrayDecl.start`; both in the script's numbers, a `fixed` as its fraction. They are set
+once, before the first program runs, and by nothing after. `across` marks one declared at the top of a file: every program
+that names it lists it, under one id (`score#shared1`), and it is one cell for all of them, so what a program finds out about
+its own stores says nothing of the value it reads. Its kind is what its declaration says: a program storing a fraction does
+not make it `fixed`. The variables of an error in flight are `shared` too, and declared in the body like any other.
+
+A map of our own makes each such variable a list of one cell (`compiler/backend/shared.ts`), read where it is used.
 
 An array is declared by `declareArray`, which sets its cells, and used through `element` (a
 number or a boolean, by the array's kind — as with `var`, the shape alone does not say) and

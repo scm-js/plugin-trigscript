@@ -13,7 +13,7 @@
  * - A per-player program runs once a player, each run with variables of its own (`own.ts`): one row of the map a run,
  *   its owner that player, its ids the program's own (the run's renaming undone).
  */
-import { programDeclarations, type ArrayDecl, type At, type Program, type VarDecl } from "../ir";
+import { innerDeclarations, programDeclarations, type ArrayDecl, type At, type Program, type VarDecl } from "../ir";
 import type { GameArray, GameProgramPlaces, GameVariable, TriggerMap, VariableMap } from "../gameVariables";
 import { STRINGS, type OwnMap } from "./layout";
 import { HEAP } from "./heap";
@@ -83,13 +83,14 @@ export function ownMaps(own: Own, laid: OwnMap, ir: readonly Program[], stringsB
   const heapRegion = laid.regions.get(HEAP);
   const programs: GameProgramPlaces[] = own.runs.map((run) => {
     const program = ir[run.program];
-    const cellOf = (id: string): number | null => laid.vars.get(run.rename(id)) ?? null;
+    // (A variable the programs share is a cell of its own: `shared.ts`.)
+    const cellOf = (id: string): number | null => { const id0 = run.rename(id), cell = laid.vars.get(id0) ?? laid.regions.get(id0); return cell === undefined ? null : laid.vars.has(id0) ? cell : cell + CELL_VALUE; };
     const vars: GameVariable[] = [];
-    const seenIds = new Set<string>();
+    const seenIds = new Set<string>(), ofFunctions = innerDeclarations(program);
     for (const d of programDeclarations(program)) {
       if (seenIds.has(d.id) || d.temp || d.task !== undefined) continue;
       seenIds.add(d.id);
-      vars.push(variableRow(d, cellOf, textBase));
+      vars.push({ ...variableRow(d, cellOf, textBase), ...(ofFunctions.has(d.id) ? { inner: true } : {}), ...(d.across ? { across: true } : {}) });
     }
     const arrays: GameArray[] = [];
     for (const a of program.arrays ?? []) {

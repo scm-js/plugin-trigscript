@@ -22,7 +22,7 @@ import { ACTION_FIELDS, CONDITION_FIELDS } from "./record";
 import { hyperTriggers, negateCondition, PLAYER_SLOTS } from "./lower";
 import { allTables, type NameTable, type ScriptNames } from "./names";
 import { NO_UNIT_TYPE } from "./ir";
-import type { RaceId, ReadSource, TableCell, TextPart, UnitFilter } from "./ir";
+import type { RaceId, ReadSource, TableCell, TextPart, KnownFilter } from "./ir";
 import { DEAF_KEYS, keyName, KEY_NAMES, LAST_SLOT, MOUSE_BUTTONS, parseChatPattern, type ChatPattern, type InputSource, type MouseButton } from "./input";
 import { JSX_FRAGMENT, TEXT_COLORS, builtText, jsxAtBuild } from "./jsx";
 import type { HoistedThunks } from "./hoist";
@@ -80,11 +80,11 @@ export const isPrint = (v: unknown): v is PrintValue => typeof v === "object" &&
  * What `unitsAt(…)`, `unitsOf(…)` and `allUnits(…)` return when the script is built: which units a
  * `for…of` inside program() runs over. The units themselves exist only in the game.
  */
-export interface UnitQueryValue { readonly __trigscript: "units"; readonly filter: UnitFilter; readonly ident: string }
+export interface UnitQueryValue { readonly __trigscript: "units"; readonly filter: KnownFilter; readonly ident: string }
 export const isUnitQuery = (v: unknown): v is UnitQueryValue => typeof v === "object" && v !== null && (v as UnitQueryValue).__trigscript === "units";
 
 /** What `first(…)`, `nearest(…)` and `randomUnit(…)` return when the script is built: how the game is to pick one unit. */
-export interface UnitPickValue { readonly __trigscript: "pick"; readonly by: "first" | "nearest" | "random"; readonly filter: UnitFilter; readonly near?: number; readonly mouse?: number; readonly within?: number; readonly ident: string }
+export interface UnitPickValue { readonly __trigscript: "pick"; readonly by: "first" | "nearest" | "random"; readonly filter: KnownFilter; readonly near?: number; readonly mouse?: number; readonly within?: number; readonly ident: string }
 export const isUnitPick = (v: unknown): v is UnitPickValue => typeof v === "object" && v !== null && (v as UnitPickValue).__trigscript === "pick";
 /** `local.selected` (B5): the unit in a slot of this computer's selection. */
 export interface SelectedValue { readonly __trigscript: "selected"; readonly index: number; readonly ident: string }
@@ -222,6 +222,8 @@ export class Collector {
   readonly classes = new Map<string, { hoisted: () => HoistedThunks }>();
   /** The functions at the top of the script's files, by where they are: what their bodies compute when the script is built. */
   readonly functions = new Map<string, { hoisted: () => HoistedThunks }>();
+  /** What each shared() variable at the top of a file starts as, by where its declaration stands. */
+  readonly shared = new Map<string, unknown>();
   readonly strings: ScriptString[] = [];
   /** The clips the script plays, as the files the map's archive gets, by their names there (`sound.ts`). */
   readonly sounds = new Map<string, ClipFile>();
@@ -479,7 +481,13 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
   rt.sync = () => { throw new ScriptError("sync() sends a player's value to every computer inside a program: const x = await sync(P1, local.camera.x), inside program(async () => { … })."); };
   rt.rose = () => { throw new ScriptError("rose() is true on the cycle its condition becomes true: use it inside program(), in an if."); };
   rt.once = () => { throw new ScriptError("once() is true the first time its condition holds: use it inside program(), in an if."); };
-  rt.shared = () => { throw new ScriptError("shared() marks a variable every player of a per-player program shares: let total = shared(0), inside program()."); };
+  // (`at`, `pos` and `name`: added to a declaration at the top of a file by hoist.ts#transformer, which has every use of it read `value`.)
+  rt.shared = (start: unknown, at?: [number, number], pos?: number, name = "") => {
+    if (!at || pos === undefined) throw new ScriptError("shared() goes on a declaration, at the top of a file or in a program: let total = shared(0).");
+    collector.shared.set(`${at[0]}:${pos}`, Array.isArray(start) ? [...start] : start);
+    const none = (): never => { throw new ScriptError(`${name} is shared(): it has its value while the map is played, and none when the script is built. Use it in a program; a test reads it with sim.program("…").${name}.`); };
+    return Object.freeze({ get value(): never { return none(); }, set value(_v: unknown) { none(); } });
+  };
   /** A number that may be below zero, as a program's can. */
   const signed = (v: unknown, what: string) => {
     if (typeof v !== "number" || !Number.isFinite(v)) throw new ScriptError(`${what}: expected a number, got ${describe(v)}.`);
@@ -534,8 +542,8 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
 
   /* ── Units on the map ── */
   const onlyInProgram = (ident: string, how: string): never => { throw new ScriptError(`${ident}() is about the units in the game, which exist while it runs: ${how}, inside program().`); };
-  const filterOf = (ident: string, v: unknown, given: UnitFilter): UnitFilter => {
-    const out: UnitFilter = { ...given };
+  const filterOf = (ident: string, v: unknown, given: KnownFilter): KnownFilter => {
+    const out: KnownFilter = { ...given };
     // `first(unitsAt(locations.Base, { owner: P1 }))`: the set's own filter.
     if (isUnitQuery(v)) v = v.filter;
     if (v !== undefined && v !== null) {
@@ -558,11 +566,11 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
     if (out.at !== undefined && out.at > 255) throw new ScriptError(`${ident}: at is one of locations.*.`);
     return out;
   };
-  const query = (ident: string, filter: UnitFilter): UnitQueryValue => ({
+  const query = (ident: string, filter: KnownFilter): UnitQueryValue => ({
     __trigscript: "units", filter, ident,
     [Symbol.iterator]: () => onlyInProgram(ident, `write for (const u of ${ident}(…)) { … }`),
   } as UnitQueryValue);
-  const pick = (ident: string, by: UnitPickValue["by"], filter: UnitFilter, near?: number): UnitPickValue => {
+  const pick = (ident: string, by: UnitPickValue["by"], filter: KnownFilter, near?: number): UnitPickValue => {
     const fail = (): never => onlyInProgram(ident, `write const u = ${ident}(…); if (u) { … }`);
     return { __trigscript: "pick", by, filter, ident, ...(near !== undefined ? { near } : {}), valueOf: fail, toString: fail } as UnitPickValue;
   };

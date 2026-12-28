@@ -21,7 +21,7 @@ import { MODULE_NAME } from "./compiler/api";
 import { STDLIB, STDLIB_EXT } from "./compiler/stdlib";
 import type { ScriptLibraries } from "./compiler/libraries";
 import type { LineHint, ScriptDiagnostic, ScriptFiles, SourceRange, VariableInfo } from "./compiler/compiler";
-import { normalizePath, variableNote } from "./compiler/compiler";
+import { filesAreModules, normalizePath, variableNote } from "./compiler/compiler";
 import { isMediaFile } from "./compiler/media";
 import { findReferences } from "./refs";
 import { english, type Translate } from "./i18n";
@@ -450,8 +450,15 @@ export function createScriptEditor(monaco: MonacoApi, host: HTMLElement, files: 
   const make = (path: string, text: string) => {
     const model = monaco.editor.createModel(text, "typescript", fileUri(monaco, path));
     models.set(path, model);
-    subs.set(path, model.onDidChangeContent(() => onChange(path, model.getValue())));
+    subs.set(path, model.onDidChangeContent(() => { detect(); onChange(path, model.getValue()); }));
+    detect();
     return model;
+  };
+  /** Whether each file is a module of its own, as the compiler has it (`filesAreModules`; `ModuleDetectionKind.Force` is 3, `Auto` 2). */
+  const detect = () => {
+    const defaults = tsLanguage(monaco).typescriptDefaults, options = defaults.getCompilerOptions();
+    const want = filesAreModules([...models.values()].map((m) => m.getValue())) ? 3 : 2;
+    if ((options.moduleDetection ?? 2) !== want) defaults.setCompilerOptions({ ...options, moduleDetection: want });
   };
   // A video (`compiler/media.ts`) is a file of the script but no text to edit: kept beside the models, never one —
   // Monaco's TypeScript would read every model as TypeScript.
@@ -529,6 +536,7 @@ export function createScriptEditor(monaco: MonacoApi, host: HTMLElement, files: 
       testDecorations.delete(p);
       debugDecorations.delete(p);
       model.dispose();
+      detect();
     },
     rename(from, to) {
       const a = normalizePath(from);

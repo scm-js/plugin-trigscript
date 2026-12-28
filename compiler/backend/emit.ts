@@ -19,8 +19,9 @@
  * falls through one trigger whose conditions failed (13.4 ns); a branch is a trigger that sets its own next pointer to
  * where it goes, put back by an action at the place it went to.
  */
-import { STACK_DEPTH, acrossWaits, borrowed, eachCall, type ArrayDecl, type BoolExpr, type Call, type FuncDecl, type NumExpr, type ProgramErrors, type ReadSource, type Stmt, type TableCell, type TextPart, type VarDecl, type At } from "../ir";
+import { FIELD_AMONG, NOT_A_PLAYER, STACK_DEPTH, acrossWaits, borrowed, eachCall, type ActionVariable, type ArrayDecl, type BoolExpr, type Call, type FuncDecl, type NumExpr, type ProgramErrors, type ReadSource, type Stmt, type TableCell, type TextPart, type VarDecl, type At } from "../ir";
 import type { Range } from "../ranges";
+import { startCell } from "../numbers";
 import { PlayerGroup, type ActionRecord, type ConditionRecord } from "../../vendor/triggers";
 import { actionDef } from "../../vendor/triggerDefs";
 import { OVERFLOW_FN, errorLine } from "./errors";
@@ -881,7 +882,8 @@ class Scope {
     if (a.slice) {
       const of = this.arrays.get(a.slice.of);
       if (!of || !nativeArray(of) || of.slice || !this.ok(a.slice.offset)) return null;
-      return { array: of, index: merged(index.c, [...index.terms, { id: a.slice.offset, k: 1 }]), jump: true, guard: index, limit: a.length, ...(safe ? { safe } : {}) };
+      // (A row of a table the script has: where the table is read in place, so is the row.)
+      return { array: of, index: merged(index.c, [...index.terms, { id: a.slice.offset, k: 1 }]), ...(of.values && readInPlace(of.values) ? {} : { jump: true }), guard: index, limit: a.length, ...(safe ? { safe } : {}) };
     }
     if (a.values && readInPlace(a.values)) return { array: a, index };
     return { array: a, index, jump: true, ...(safe ? { safe } : {}) };
@@ -1166,7 +1168,7 @@ function inRegion(arrays: Map<string, ArrayDecl>, id: string): boolean {
   if (!a || !nativeArray(a)) return false;
   if (a.slice) {
     const of = arrays.get(a.slice.of);
-    return !!of && nativeArray(of) && !of.slice;
+    return !!of && nativeArray(of) && !of.slice && !(of.values && readInPlace(of.values));
   }
   if (a.values) return !readInPlace(a.values);
   return true;
@@ -1805,7 +1807,7 @@ class Emitter {
    * (read from 0 up: one below zero is past the end, which reads 0) and that bit of the cell — read where it is, the
    * condition's player field the cell's EPD, a place of the index — adding the bit to every place of the target. The
    * index is tested first: the game stops at a trigger's first condition that fails, so a cell past the end is never
-   * read.
+   * read. A window's own index is tested against its length before that.
    */
   readTable(target: string, t: Table, at?: At): void {
     if (t.jump) return this.readCell(target, t, at);
@@ -1817,12 +1819,13 @@ class Emitter {
     this.write(index, t.index, false);
     this.write(target, { c: 0, terms: [] }, false);
     const bits = t.array.values!.reduce((m, v) => (m | (v >>> 0)) >>> 0, 0);
-    const inside: Cond = { dword: this.home(index, 0), compare: "atMost", value: t.array.values!.length - 1 };
+    const inside: Cond[] = [{ dword: this.home(index, 0), compare: "atMost", value: t.array.values!.length - 1 }];
+    if (t.guard && !t.safe) inside.unshift({ dword: this.home(this.alone(t.guard, "cg"), 0), compare: "atMost", value: t.limit! - 1 });
     for (let j = 0; j < 32; j++) {
       if (!((bits >>> j) & 1)) continue;
       const cell: Cond = { dword: { element: t.array.id }, compare: "atLeast", value: 1, mask: u(2 ** j) };
       this.condPlayers.set(cell, { id: index, scale: stride, add: 0, base: t.array.id });
-      this.push({ conds: [{ ...inside }, cell], items: [{ bump: { target, add: u(2 ** j) } }], at });
+      this.push({ conds: [...inside.map((c) => ({ ...c })), cell], items: [{ bump: { target, add: u(2 ** j) } }], at });
     }
     this.open().items.push({ copy: target, ...(this.at ? { at: this.at } : {}) });
   }
@@ -2940,7 +2943,7 @@ class Emitter {
       const outer = this.depthBase;
       this.depthBase = fn.depth;
       this.current = id;
-      this.live = f.recursive ? liveAfterCalls(body, id, (this.lent ??= borrowed([...this.scope.functions.values()]))) : new Map();
+      this.live = f.recursive ? liveAfterCalls(body, id, (this.lent ??= borrowed([...this.scope.functions.values()])), this.scope.arrays) : new Map();
       this.land(fn.entry);
       const result = f.result ? { id: f.result.decl.id, kind: f.result.kind } : undefined;
       this.frames.push({ ...(result ? { result } : {}), end: fn.exit });
@@ -3800,7 +3803,7 @@ class Emitter {
   /** A map of our own's regions of cell triggers for its arrays, by id: one for each array a statement reaches. */
   regions = new Map<string, Region>();
   region(a: ArrayDecl): void {
-    if (!this.regions.has(a.id)) this.regions.set(a.id, { id: a.id, cells: Math.max(1, a.length), ...(a.values ? { values: a.values.map(u) } : {}) });
+    if (!this.regions.has(a.id)) this.regions.set(a.id, { id: a.id, cells: Math.max(1, a.length), ...(a.values ? { values: a.values.map(u) } : a.start ? { values: a.start.map((v) => u(startCell(a, v))) } : {}) });
   }
 
   /** A sum as one variable: itself when it is one, else a variable of the emitter's own it is written into. */
@@ -4450,8 +4453,10 @@ class Emitter {
       // (A map of our own only: a cell trigger of its own adds its number in, where the Python side's reads may set it.
       // Not when a masked write works the scratch cell — `&`, `|`, `^` by a constant: a `set 0` under a mask would
       // become a set of the constant under it, and put the constant's bits there: `(v & 0xffff) − 1025` came out as
-      // v's low half under −1025's high half, step 12's Open list.)
-      const fromConst = (p: Place) => p.scale === 1 && !p.base && !tested.get(t.copy!.from.slice(1))?.length && !routedInto.get(t.copy!.from.slice(1))?.length && !(scratch.get(t.copy!.from.slice(1)) ?? []).some((a) => a.mask !== undefined);
+      // v's low half under −1025's high half, step 12's Open list. Nor when one of its starts is another than 0, or it is
+      // counted down: a product or a quotient below zero is taken from −1, which the constant is not in — `7 + a / b`
+      // came out as `a / b` — and a subtraction stops at 0.)
+      const fromConst = (p: Place) => p.scale === 1 && !p.base && !tested.get(t.copy!.from.slice(1))?.length && !routedInto.get(t.copy!.from.slice(1))?.length && !(scratch.get(t.copy!.from.slice(1)) ?? []).some((a) => a.mask !== undefined || ("temp" in a.dword && (a.modifier === "subtract" || (a.modifier === "set" && a.value !== 0))));
       const lonePlace = !apart && ps.length === 1 && ps[0].dword && plainPlace(ps[0]) ? ps[0]
         : !apart && ps.length === 2 && (this.own.has(target) || !!this.scope.decls.get(target)?.scoped) && (plainPlace(ps[1]) || fromConst(ps[1])) && ps[0].dword && !cellsRead.has(JSON.stringify(ps[0].dword)) ? ps[1]
         : undefined;
@@ -4600,13 +4605,13 @@ function joinRuns(triggers: Trigger[], keep: Set<string>): void {
   for (const t of triggers) move([t.conds, t.acts, t.copy?.into]);
 }
 
-export function liveAfterCalls(body: Stmt[], fn = "", lent = new Map<string, Set<string>>()): Map<Call, Set<string>> {
+export function liveAfterCalls(body: Stmt[], fn = "", lent = new Map<string, Set<string>>(), arrays?: ReadonlyMap<string, ArrayDecl>): Map<Call, Set<string>> {
   const out = new Map<Call, Set<string>>();
   /** What is live where a `break`, a `continue`, a `return` and an error go. */
   type Flow = { brk: Set<string>; cont: Set<string>; ret: Set<string>; thr: Set<string> };
   const union = (...xs: Set<string>[]) => new Set(xs.flatMap((x) => [...x]));
   const reads = (e: unknown) => {
-    const out = e && typeof e === "object" ? readIn(e as NumExpr) : new Set<string>();
+    const out = e && typeof e === "object" ? readIn(e, undefined, arrays) : new Set<string>();
     eachCall(e, (c) => lent.get(c.fn ?? "")?.forEach((id) => out.add(id)));
     return out;
   };
@@ -4834,6 +4839,14 @@ function planTasks(root: Stmt, key: string, known: Map<string, VarDecl>, arrays:
       if (o.kind === "textBlock") own.set(o.block, `${o.block}~${k}`);
     }
     for (const id of [...kept.get(s) ?? [], ...temps.get(s) ?? []]) own.set(id, `${id}~${k}`);
+    // (A window on a row, where it begins being the task's: one for each slot, looking where the slot's own does.)
+    for (const a of [...arrays.values()]) {
+      const offset = a.slice && own.get(a.slice.offset);
+      if (!offset) continue;
+      const id = `${a.id}~${k}`, length = a.slice!.length;
+      own.set(a.id, id);
+      arrays.set(id, { ...a, id, slice: { ...a.slice!, offset, ...(length !== undefined ? { length: own.get(length) ?? length } : {}) } });
+    }
     const copied = reaching.get(s) ?? [], others = new Set([...functions.values()].filter((f) => !copied.includes(f)).flatMap((f) => f.params.map((p) => p.id)));
     for (const f of copied) for (const id of [f.id, ...f.params.map((p) => p.id), ...(f.result ? [f.result.decl.id] : []), ...declsIn(f.body).map((d) => d.id)]) if (!others.has(id)) own.set(id, `${id}~${k}`);
     return own;
@@ -4912,13 +4925,16 @@ function readsCell(x: unknown): boolean {
   return o.kind === "element" || o.kind === "length" || Object.values(o).some((v) => v && typeof v === "object" && readsCell(v));
 }
 
-/** Every variable a test reads. */
-function readIn(e: BoolExpr | NumExpr, into = new Set<string>()): Set<string> {
-  if (e.kind === "var") into.add(e.id);
-  for (const v of Object.values(e)) {
-    if (Array.isArray(v)) v.forEach((x) => x && typeof x === "object" && "kind" in x && readIn(x as BoolExpr, into));
-    else if (v && typeof v === "object" && "kind" in v) readIn(v as BoolExpr, into);
-  }
+/**
+ * Every variable a value, a test or a statement reads — in the amount of a condition and in an action's fields too, which
+ * are values of no kind of their own — and with `arrays`, where the window on a row it reads begins and how long it is.
+ */
+function readIn(e: object, into = new Set<string>(), arrays?: ReadonlyMap<string, ArrayDecl>): Set<string> {
+  const o = e as { kind?: string; id?: string; array?: string };
+  if (o.kind === "var") into.add(o.id!);
+  const window = typeof o.array === "string" ? arrays?.get(o.array)?.slice : undefined;
+  if (window) { into.add(window.offset); if (window.length !== undefined) into.add(window.length); }
+  for (const [key, v] of Object.entries(e)) if (key !== "at" && v && typeof v === "object") readIn(v as object, into, arrays);
   return into;
 }
 
@@ -4936,12 +4952,22 @@ export function moves(e: NumExpr | BoolExpr, after: unknown, functions: Map<stri
   return read.some((id) => later.has(id));
 }
 
+/** What a value or a test made of nothing but variables and constants is made of. */
+const OF_VARIABLES: ReadonlySet<string> = new Set(["const", "var", "binary", "unary", "cast", "intrinsic", "ternary", "compare", "and", "or", "not", "test"]);
+const ofVariables = (x: unknown): boolean => {
+  if (!x || typeof x !== "object") return true;
+  if (Array.isArray(x)) return x.every(ofVariables);
+  const { kind } = x as { kind?: string };
+  return (kind === undefined || OF_VARIABLES.has(kind)) && Object.entries(x).every(([key, v]) => key === "at" || ofVariables(v));
+};
+
 /** A loop's test as what can be tested once (every part of an `and` that reads nothing the loop writes) and the rest. */
 function split(cond: BoolExpr, written: Set<string>): { once: BoolExpr | null; every: BoolExpr | null } {
   const c = cond.kind === "compare" ? plain(cond) : cond;
   if (c.kind !== "and") return { once: null, every: c };
-  // (A part that reads a cell of an array is tested every turn: what the loop stores is no variable it writes.)
-  const fixed = c.items.filter((x) => !readsCell(x) && [...readIn(x)].every((id) => !written.has(id)));
+  // (Only a part made of variables and constants: what asks the game, `minerals(P1) >= 100`, a unit or a cell of an array
+  // is tested every turn, since what the loop does to those is no variable it writes.)
+  const fixed = c.items.filter((x) => ofVariables(x) && [...readIn(x)].every((id) => !written.has(id)));
   const rest = c.items.filter((x) => !fixed.includes(x));
   const all = (items: BoolExpr[]): BoolExpr | null => (items.length === 0 ? null : items.length === 1 ? items[0] : { kind: "and", items });
   return { once: all(fixed), every: all(rest) };
@@ -5221,7 +5247,9 @@ class Rewriter {
    * emitter's own first. A unit type stopped at 228, as the Python side's: past the table an action reads what is not
    * a unit. A unit count is that many units, 0 or below none: the action done 255 at a time while more are left, then
    * once with the rest — each half only where the count's range reaches it. A unit type and a count both from values
-   * share their dword, through one variable of the emitter's own: the type plus the count times 2^24.
+   * share their dword, through one variable of the emitter's own: the type plus the count times 2^24. A player or a
+   * location is tested first (`ActionVariable.among`) unless the value ranges know it is one: with any other number the
+   * values are worked out and the action is not done.
    */
   action(s: Extract<Stmt, { kind: "action" }>, where: { at: At; label: string }): Stmt[] {
     const pre: Stmt[] = [];
@@ -5234,12 +5262,32 @@ class Rewriter {
       s = { ...s, text: { ...s.text, parts: parts.map((p) => (p.kind === "number" || p.kind === "char" ? { ...p, expr: exprs[i++] } : p)) } };
       if (!s.variables?.length) return [...pre, s];
     }
-    const one = (x: NumExpr) => (linear(x)?.terms.length ?? 2) <= 1;
     const vars = s.variables!;
     const exprs = this.each(vars.map((v) => (v.field === "unitId" ? this.top(settled(v.expr), 228, where) : settled(v.expr))), pre, where, (x) => this.single(x, pre, where));
-    let fields = vars.map((v, i) => ({ ...v, expr: exprs[i] }));
+    const fields = vars.map((v, i) => ({ ...v, expr: exprs[i] }));
+    // (A player or a location that may be none of the game's: the action is done only when it is one.)
+    const tests: BoolExpr[] = [];
+    for (const [i, f] of fields.entries()) {
+      if (!f.among) continue;
+      const [lo, hi] = f.among, l = linear(f.expr);
+      const r = l && !l.terms.length ? [l.c | 0, l.c | 0] : (vars[i].expr as NumExpr & { range?: readonly [number, number] }).range;
+      const player = hi === FIELD_AMONG.player[1];
+      if (r && (r[1] < lo || r[0] > hi || (player && r[0] === NOT_A_PLAYER && r[1] === NOT_A_PLAYER))) return pre;
+      const test = (op: CompareOp, value: number): BoolExpr => ({ kind: "compare", op, left: f.expr, right: { kind: "const", value }, unsigned: true, at: where.at, label: where.label });
+      if (lo > 0 && !(r && r[0] >= lo)) tests.push(test(">=", lo));
+      if (!(r && r[0] >= 0 && r[1] <= hi)) tests.push(test("<=", hi));
+      if (player && !(r && r[0] >= 0 && (r[1] < NOT_A_PLAYER || r[0] > NOT_A_PLAYER))) tests.push(test("!=", NOT_A_PLAYER));
+    }
+    if (!tests.length) return [...pre, ...this.counted(s, vars, fields, where)];
+    return [...pre, { kind: "if", cond: tests.length === 1 ? tests[0] : { kind: "and", items: tests }, then: this.counted(s, vars, fields, where), ...where } as Stmt];
+  }
+
+  /** The action once its fields are worked out: once, or as many times as its count from a value asks (`action`). */
+  counted(s: Extract<Stmt, { kind: "action" }>, vars: ActionVariable[], fields: ActionVariable[], where: { at: At; label: string }): Stmt[] {
+    const one = (x: NumExpr) => (linear(x)?.terms.length ?? 2) <= 1;
+    const pre: Stmt[] = [];
     const k = fields.findIndex((v) => v.field === "modifier");
-    if (k < 0) return [...pre, { ...s, variables: fields }];
+    if (k < 0) return [{ ...s, variables: fields }];
     const range = (vars[k].expr as NumExpr & { range?: readonly [number, number] }).range;
     const many = !range || range[1] > 255, none = !range || range[0] < 1;
     let count = fields[k].expr;

@@ -1,10 +1,12 @@
 // Korean for every string the plugin shows; English is the key. The language itself, map text and what a command returns stay English.
 // `tests/ko.test.ts` fails on a `t("…")` or `msg("…")` in the source with no entry here, and on an entry nothing uses.
 export const KO: Record<string, string> = {
+  "**{name}** is a variable of the game: {what}, one value shared by every program. It starts once, as the game starts, and lives in the game while the map is played.": "**{name}**: 게임의 변수 — {what}, 모든 프로그램이 한 값을 공유합니다. 게임이 시작될 때 한 번 초기화되고, 맵이 플레이되는 동안 게임 안에 있습니다.",
   "**{name}** is a variable of the program: {what}, one value shared by every player the program runs for. It lives in the game while the map is played.": "**{name}**: 프로그램의 변수 — {what}. 프로그램이 실행되는 모든 플레이어가 한 값을 공유합니다. 맵을 플레이하는 동안 게임 안에 있습니다.",
   "**{name}** is a variable of the program: {what}. It lives in the game while the map is played.": "**{name}**: 프로그램의 변수 — {what}. 맵을 플레이하는 동안 게임 안에 있습니다.",
   "**{name}** — location {n}: {w} × {h} tiles at {x}, {y}. Ctrl+click to show it on the map.": "**{name}** — 로케이션 {n}: {x}, {y}에 {w} × {h} 타일. Ctrl+클릭하면 맵에서 보여 줍니다.",
   ", one per player": ", 플레이어마다 하나",
+  ", one value shared by every program": ", 모든 프로그램이 한 값을 공유",
   ", one value shared by every player": ", 모든 플레이어가 한 값을 공유",
   "A failing test refuses the build": "테스트가 실패하면 빌드하지 않음",
   "A file name is letters, digits, _ - and ., folders with /, ending in .ts.": "파일 이름은 문자, 숫자, _ - . 로 이루어지고, 폴더는 /로 나누며, .ts로 끝나야 합니다.",

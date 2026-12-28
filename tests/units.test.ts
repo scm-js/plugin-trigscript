@@ -87,7 +87,7 @@ describe("units: the front end", () => {
     expect(errors(`stats(P1).color = "mauve";`)[0]).toMatch(/"mauve"' is not assignable/);
     expect(errors(`stats(P1).color = "mauve" as ColorName;`)[0]).toMatch(/Unknown colour "mauve"/);
     expect(errors(`stats(units.TerranMarine).minerals = 70000;`)[0]).toMatch(/holds 0 … 65535/);
-    expect(errors(`let p = 1; for (const u of unitsOf(P1, { at: p as Location })) u.kill();`)[0]).toMatch(/must be known when the script is built, but p is a variable/);
+    expect(errors(`let t: UnitType = units.TerranMarine; for (const u of unitsOf(P1, { type: t })) u.kill();`)[0]).toMatch(/must be known when the script is built, but t is a variable/);
     expect(errors(`const u = first(); if (u) u.order("dance" as "move", locations.Anywhere);`)[0]).toMatch(/order\(\) takes "move", "patrol" or "attack"/);
     expect(errors(`let n = 5; n = first();`).length).toBeGreaterThan(0);
   });

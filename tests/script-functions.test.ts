@@ -104,7 +104,7 @@ describe("a function that keeps a state", () => {
   });
 
   it("a function writing a variable or a record of the script's is the program's, and refused as the write would be — once", () => {
-    expect(said({ "main.ts": `let count = 0;\nfunction bump() { count += 1; return count; }\nprogram(() => { print(\`\${bump()}\`); print(\`\${bump()}\`); });` })).toEqual(["2: Only the program's let variables can be assigned."]);
+    expect(said({ "main.ts": `let count = 0;\nfunction bump() { count += 1; return count; }\nprogram(() => { print(\`\${bump()}\`); print(\`\${bump()}\`); });` })).toEqual(["2: count is worked out when the script is built, and a program cannot change it. To have every program share it while the map is played, write let count = shared(0)."]);
     expect(said({ "main.ts": `const box = { n: 0 };\nfunction bump() { box.n += 1; return box.n; }\n${loop("bump()")}` })[0]).toMatch(/^2: This object is computed when the script is built/);
   });
 

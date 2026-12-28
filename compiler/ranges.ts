@@ -24,7 +24,8 @@
  *   that nothing views; any read of one also gives 0, past its ends. A `u8` / `u16` array is its bits' range.
  * - **A statement kind the pass does not know** leaves the whole program without ranges.
  */
-import { eachCall, isTextExpr, mapText, mapTextOperands, mapTextParts, programDeclarations, UNIT_FLAGS, type ArrayDecl, type BoolExpr, type Call, type NumExpr, type Program, type Stmt, type TextExpr, type TextMap, type TextPart, type UnitExpr, type VarDecl } from "./ir";
+import { startCell } from "./numbers";
+import { askValues, eachCall, isTextExpr, mapText, mapTextOperands, mapTextParts, programDeclarations, UNIT_FLAGS, type ArrayDecl, type BoolExpr, type Call, type NumExpr, type Program, type Stmt, type TextExpr, type TextMap, type TextPart, type UnitExpr, type VarDecl } from "./ir";
 
 /** Lowest and highest, both inclusive, of the signed reading. */
 export type Range = readonly [number, number];
@@ -104,12 +105,14 @@ export function rangeNumbers(program: Program): void {
   /** Variables any number can be stored into behind the program's back. */
   const wild = new Set<string>();
   if (program.errors) wild.add(program.errors.thrown);
+  // (One the other programs write too.)
+  for (const { decl } of program.sharedVars ?? []) if (decl.across) wild.add(decl.id);
   /** Arrays whose cells something reaches that the pass does not follow. */
   const reached = new Set<string>();
   for (const a of program.arrays) {
     if (a.slice) { reached.add(a.id); reached.add(a.slice.of); }
     if (a.through) { reached.add(a.id); for (const k of ["ptr", "len", "room", "k"] as const) reached.add(a.through[k]); }
-    if (a.dynamic) reached.add(a.id);
+    if (a.dynamic || a.across) reached.add(a.id);
   }
   /** How many places in the program store into each variable (declarations, assignments, parameters, results). */
   const sites = new Map<string, number>();
@@ -128,6 +131,8 @@ export function rangeNumbers(program: Program): void {
       for (const v of Object.values(o)) if (v && typeof v === "object") scan(v);
     };
     scan(program);
+    // (What a shared one starts as is a store too, and no statement.)
+    for (const { decl } of program.sharedVars ?? []) site(decl.id);
   }
   const declOf = new Map(programDeclarations(program).map((d) => [d.id, d]));
   /**
@@ -339,6 +344,7 @@ export function rangeNumbers(program: Program): void {
 
   function unit(u: UnitExpr, facts: Facts): void {
     if (u.kind === "unitAt") { num(u.ptr, facts); num(u.epd, facts); num(u.uid, facts); }
+    else if (u.kind === "pick") for (const e of askValues(u)) num(e, facts);
     else if (u.kind === "call") call(u.call, new Map());
     else if (u.kind === "unitOrderTarget" || u.kind === "unitMoveTarget") unit(u.unit, facts);
   }
@@ -429,6 +435,7 @@ export function rangeNumbers(program: Program): void {
       case "pop": return;
       case "setLength": num(s.value, facts); return;
       case "unitLoop": {
+        for (const e of askValues(s)) num(e, facts);
         if (s.was) store(s.was.id, ANY);
         const f = loop([s.body], facts);
         if (s.was) f.delete(s.was.id);
@@ -527,6 +534,9 @@ export function rangeNumbers(program: Program): void {
 
   const everything = () => {
     result = undefined;
+    // (What a shared one starts as is a store like any other.)
+    for (const { decl, start } of program.sharedVars ?? []) if (decl.kind === "number") { const v = startCell(decl, start); store(decl.id, [v, v]); }
+    for (const a of program.arrays) if (a.start) for (const v of new Set(a.start)) storeCell(a.id, [startCell(a, v), startCell(a, v)]);
     list(program.body, new Map());
     for (const f of program.functions ?? []) { result = f.result?.decl; list(f.body, new Map()); }
     result = undefined;

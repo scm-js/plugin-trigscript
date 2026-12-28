@@ -702,7 +702,7 @@ function createWorkspace(svc: ScriptService, options: OpenOptions, mode: Workspa
         el("span", { className: "tsd-about" }, `${ownerLabel(p, t)}${p.perPlayer ? ` · ${t("per player")}` : ""}`),
       ),
       ...(outline?.variables ?? []).filter((v) => v.program === i).map((v) =>
-        el("li", { className: "tsd-row tsd-child", title: `${v.name}: ${typeOf(v)}${v.shared ? t(", one value shared by every player") : p.perPlayer ? t(", one per player") : ""}`, onClick: () => goTo(v.at.file, v.at.line, v.at.column) },
+        el("li", { className: "tsd-row tsd-child", title: `${v.name}: ${typeOf(v)}${v.across ? t(", one value shared by every program") : v.shared ? t(", one value shared by every player") : p.perPlayer ? t(", one per player") : ""}`, onClick: () => goTo(v.at.file, v.at.line, v.at.column) },
           shell.icon("symbol-variable"),
           el("span", { className: "tsd-name" }, v.name),
           el("span", { className: "tsd-about" }, `${typeOf(v)}${v.shared ? ` · ${t("shared")}` : ""}`),
