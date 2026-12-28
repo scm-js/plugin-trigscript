@@ -7938,6 +7938,9 @@ by a fault closed above (five have `on.killed`, four read shields, one keeps `Cu
 program above the listener; Storm, Irradiate, Plague, an ally's splash; a building burnt down; `damage` with `by` and the kill count; defined
 weapons on Photon Cannon, Sunken, Spore, Missile Turret and a moving unit; every projectile; the whole damage table. Then
 two computers to the end, the replay, a saved game, and an ordinary game straight after, for the damage table put back.
+*Built (2026-12-28), not played yet:* `probes/combat-play.tsx`, nine stops, with `probes/answers/combat-play.txt`. Its verdicts say
+"works" in the lifted 1.16.1 game, which says nothing about Remastered. Not in it: the healing program above the listener, the saved
+game, and two computers.
 
 What is left is in the Open list (*The ledger* → *Open*).
 

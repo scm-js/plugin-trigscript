@@ -1,0 +1,114 @@
+TrigScript combat play: nine stops in one map
+=============================================
+
+The map: fixtures/eud/trigscript-combat-play.scx ("TrigScript combat play" in the lobby). Play it alone, game type
+Use Map Settings: you are Player 1, leave the computers as Players 2 and 3 (3 is your ally). Speed Fastest, sound on.
+
+How long: about 8 minutes with the ordinary game at the end. The stops run by themselves for three minutes
+together. Stop 2 waits for the T key, stop 6 is for your eyes.
+
+What to send: a recording of the whole screen, from before you start the map to the end of the ordinary game after it,
+and a sentence on what it cannot show ("the fight at stop 8 stuttered"). That is enough. The questions below say what to
+look at; answer here only if you like.
+
+Keys: N next stop, B the stop before, R this stop again. The map waits on its first page until you press N.
+Wait for "Done, N goes on" in the last line before the next N. Do not press N at stop 9: leave the game there.
+
+What the screen says:
+  works         green. The number beside it could only come from the feature.
+  NO EFFECT     red. The game went on as if the feature were not there.
+  HEARD, WRONG  red, stop 2 and 4. The event came where it must not.
+  not clear     yellow. Neither: press R once, and tell me if it says so again.
+A line says "expect" and the number of the 1.16.1 game, then the number found. In a fight the numbers differ each time:
+there the two numbers of a line have to be the same.
+
+IF THE GAME ENDS BY ITSELF ("EUD ERROR", or any message): write down its code, all of it, it names the address:
+  -> at stop ......  code ....................
+- At once, before or on the first page: two things run from the start of the map, whichever stop you are at: the watch
+  for attacks, and the start-up of the map's own weapons. No stop can be reached then. The code says which of the two
+  it was, so send it and stop there.
+- At stop 1, in the first shots: that is the riskiest one, the mark the watch puts back on every unit that was hit.
+  Every other stop with a shot in it would end the same way. Send the code; no need to go on.
+- At another stop: start the map again, press N, and keep pressing N, about once a second, until you are past that stop.
+  A stop does nothing in its first two seconds ("Begins in two seconds"). From the first page B goes straight to stop 9.
+
+STOP 1: 30 Marines against 30 (about 20 s)
+In the 1.16.1 game: about 2000 to 2300 points, 47 to 55 kills, and the two numbers of each line the same.
+1. The four numbers: points heard and hit points gone, last hits heard and the game's count of kills:
+  ->
+
+STOP 2: what is an attack, and what is not (about 20 s)
+First your burning Depot, a Zergling that heals, your own Ghost's splash on your own unit, and Plague: hit points go (the
+Zergling's come), and nothing may be heard. Then Storm, Irradiate and the splash of Player 3's Ghost on your unit: heard.
+2a. Any line that does not say works, with its numbers:
+  ->
+2b. At the end your Marine is selected. Press T three times (Stim Pack). Expect 30 lost, 0 heard. Is there a Stim button?
+  ->
+
+STOP 3: two players on one boss (about 14 s)
+A Battlecruiser that does not shoot; your Marines on the left, Player 3's on the right, eight each.
+Both credited numbers together have to be the 1500 it had. How they are shared is no fault of the game or the script:
+in a frame in which both hit it, one player gets all of it. In the 1.16.1 game: 678 and 822, 768 and 732, 612 and 888.
+3. Credited to you / to Player 3:
+  ->
+
+STOP 4: who gets the kill (about 30 s)
+A Supply Depot of the computer's is shot until it burns, your Marines are taken away, and it burns down by itself (8 s):
+still your kill. Beside it two units killed by the script, one in your name and one in Player 3's.
+Then 12 Marines and 4 Medics on each side: every death has to be heard. In the 1.16.1 game 17 to 19 deaths.
+4. Any line that does not say works, with its numbers:
+  ->
+
+STOP 5: weapons of the map's own (about 16 s)
+Photon Cannon 21, Sunken Colony 22, Spore Colony 23 (at an Overlord, it cannot shoot at the ground), Missile Turret 24 (at
+the ground, which its own weapon cannot). Then Jim Raynor with a shell that splashes, and two Durans with one weapon, yours
+with an upgrade at level 2 (16) and Player 3's without (10).
+5a. Any line that does not say works? A tower that never fires says NO EFFECT after ten seconds.
+  ->
+5b. Does any of them turn or shoot in the wrong direction?
+  ->
+
+STOP 6: projectiles (30 s, then the last page goes on)
+Six units with the same gun, each with the shot of another weapon, three pages of nine seconds. The names are in the
+second line, left to right. The script only counts the hits; the pictures and the sounds are yours to judge.
+In the 1.16.1 game each hits four to six times on a page.
+6a. A shot with no picture, the wrong one, one that stays on the map or flies the wrong way:
+  ->
+6b. A shot whose number of hits stays 0:
+  ->
+
+STOP 7: the damage table (about 20 s)
+Real shots at a small, a medium and a large unit, first with the game's own table, then with the map's. The numbers in
+brackets are the ones to expect.
+7. Any that differ:
+  ->
+
+STOP 8: how long a frame lasts (about 40 s)
+Four seconds of nothing, then 152 Marines against 152. Leave the mouse and keyboard alone.
+8a. Does the game stutter or slow down, at the start of the fight or in it?
+  ->
+8b. The milliseconds, no fight and fight, and the longest of each (about 42 at Fastest):
+  ->
+
+STOP 9: the damage table left changed (5 s), and an ordinary game after it
+A Marine's shot at a small unit: 18, where the game's own is 6. When it says so, leave the game from there: F10, End
+Mission, Quit Mission. Do not press N, which would put the table back, and do not close StarCraft.
+
+Then, in the same session, start an ordinary melee game: a map that is not one of ours, you as Terran, one computer.
+Quickest, at the start: select one SCV, press A and click another SCV of yours. Then click the one that was hit.
+  Its hit points after the first hit: 55 of 60 is right (5 a hit). 45 means that the table stayed (15 a hit).
+Or, if you play on: a Marine's shot at a Zergling takes 6 (35 to 29), and 18 if the table stayed.
+9a. What the first hit took:
+  ->
+9b. Anything else odd in that game?
+  ->
+If the table stayed, it stays until StarCraft is closed: close it before you play anything else. The same if you left
+the map in the middle of stop 7.
+
+ONLY IF EASY: save the replay of this map when you leave it, and watch it to the end (at double speed or faster is fine).
+10. Does it show the same stops, with the same numbers, to the end? Does it stop with a message?
+  ->
+(The milliseconds of stop 8 are the clock's and may differ. After it, one ordinary game again is not needed.)
+
+Anything else that looked wrong, anywhere:
+  ->
