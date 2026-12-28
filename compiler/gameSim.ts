@@ -17,7 +17,8 @@ import { MORPH_ORDERS, NO_UNIT_TYPE, type At } from "./ir";
 import { virtualKey } from "./input";
 import { programVariables, type VariableMap } from "./gameVariables";
 import type { CostLines, GameCostTap, TestCost } from "./gameCost";
-import { ExpectError, WORLD, type TestEvent, type TestWorldLike } from "./testing";
+import { checkHit, FIRST_TURN, ExpectError, WORLD, type TestEvent, type TestWorldLike } from "./testing";
+import { TABLE_FIELDS, TABLE_SIZE, WEAPON_COLUMNS, type TableField, type TableKind } from "./tables";
 import type { SimBounds, SimUnit } from "./world";
 
 /** What a host of the lifted game hands a test (scm-sim's `TestGameHandle`). */
@@ -122,6 +123,8 @@ const MAX_HP = 0x662350, MAX_SHIELDS = 0x660e00, KEYS = 0x596a18, BUTTONS = 0x6c
 const SCRATCH = 255, SCRATCH_TO = 254;
 /** The routine a unit that dies in the game goes through to be counted: its owner's death, the killer's kill (0x488AF0). */
 const COUNT_DEATH = 0x488af0;
+/** The routine a hit goes through, a weapon that ignores armour (Psionic Storm), and that damage type's row of the table by size. */
+const HIT = 0x479930, IGNORES_ARMOUR = 84, DAMAGE_ROW = 0x515b88 + 4 * 20, UNIT_SIZE = 0x662180, SHIELDED = 0x6647b0;
 const BUTTON_BITS = { left: 2, right: 8, middle: 32 } as const;
 const FRAMES_PER_SECOND = 24, UNTIL_FRAMES = 2400;
 
@@ -148,9 +151,22 @@ export function readLocations(game: GameHandle): Record<number, SimBounds> {
 }
 
 /** Each unit type's hit points and shields as the game's tables have them: the simulator's `unitStats` for the same map. */
-export function readUnitStats(game: GameHandle): Record<number, { hp: number; shields: number }> {
-  const out: Record<number, { hp: number; shields: number }> = {};
-  for (let t = 0; t < 228; t++) out[t] = { hp: Math.floor(game.m.getInt32(MAX_HP + 4 * t, true) / 256), shields: game.m.getUint16(MAX_SHIELDS + 2 * t, true) };
+export function readUnitStats(game: GameHandle): Record<number, { hp: number; shields: number; shielded: boolean }> {
+  const out: Record<number, { hp: number; shields: number; shielded: boolean }> = {};
+  for (let t = 0; t < 228; t++) out[t] = { hp: Math.floor(game.m.getInt32(MAX_HP + 4 * t, true) / 256), shields: game.m.getUint16(MAX_SHIELDS + 2 * t, true), shielded: game.u8[SHIELDED + t] !== 0 };
+  return out;
+}
+
+/** The game's tables as the map starts with them, in the script's units: the simulator's `tables` for the same map. */
+export function readTables(game: GameHandle): Record<string, number[]> {
+  const { m, u8 } = game, out: Record<string, number[]> = {};
+  const at = (a: number, width: 1 | 2 | 4 | "bit", bit = 0) => (width === 1 ? u8[a] : width === 2 ? m.getUint16(a, true) : width === 4 ? m.getUint32(a, true) : (m.getUint32(a, true) >>> bit) & 1);
+  const list = (n: number, of: (i: number) => number) => Array.from({ length: n }, (_, i) => of(i));
+  for (const [kind, fields] of Object.entries(TABLE_FIELDS) as [TableKind, TableField[]][]) for (const f of fields) {
+    if (f.keyed || f.writeOnly) continue;
+    out[`${kind}.${f.name}`] = list(TABLE_SIZE[kind], (i) => at(f.base + f.stride * i, f.width, f.bit) / (f.scale ?? 1));
+  }
+  for (const c of WEAPON_COLUMNS) out[`weapon.${c.name}`] = list(TABLE_SIZE.weapon, (i) => at(c.base + c.width * i, c.width));
   return out;
 }
 
@@ -176,6 +192,8 @@ class GameUnit implements SimUnit {
     const { m, u8 } = this.game;
     return u8[this.at + 0xa5] === this.uid && m.getUint32(this.at + 0x0c, true) !== 0 && u8[this.at + 0x4d] !== 0;
   }
+  /** A hit killed it: what is read of it from now on is a unit with no hit points. */
+  struckDown(): void { this.last.hp = 0; if (this.maxShields) this.last.shields = Math.floor(this.game.m.getInt32(this.at + 0x60, true) / 256); }
   private read<K extends keyof SimUnit>(key: K, f: () => SimUnit[K]): SimUnit[K] {
     if (this.alive) (this.last as Record<string, unknown>)[key] = f();
     return (this.last[key] ?? 0) as SimUnit[K];
@@ -189,8 +207,10 @@ class GameUnit implements SimUnit {
   get hp() { return this.read("hp", () => Math.ceil(this.m.getInt32(this.at + 0x08, true) / 256)); }
   set hp(v: number) { if (this.alive) { this.m.setInt32(this.at + 0x08, Math.max(0, v) * 256, true); this.game.wrote?.(this.at + 0x08, 4); } }
   get maxHp() { return Math.floor(this.m.getInt32(MAX_HP + 4 * this.type, true) / 256); }
-  get shields() { return this.read("shields", () => Math.floor(this.m.getInt32(this.at + 0x60, true) / 256)); }
-  get maxShields() { return this.m.getUint16(MAX_SHIELDS + 2 * this.type, true); }
+  /** Whether the type has shields: the cells of one without hold 100 all the same. */
+  private get shielded(): boolean { return this.game.u8[SHIELDED + this.type] !== 0; }
+  get shields() { return this.read("shields", () => (this.shielded ? Math.floor(this.m.getInt32(this.at + 0x60, true) / 256) : 0)); }
+  get maxShields() { return this.shielded ? this.m.getUint16(MAX_SHIELDS + 2 * this.type, true) : 0; }
   get energy() { return this.read("energy", () => Math.floor(this.m.getUint16(this.at + 0xa2, true) / 256)); }
   get kills() { return this.read("kills", () => this.game.u8[this.at + 0x8f]); }
   get orderId() { return this.read("orderId", () => this.game.u8[this.at + 0x4d]); }
@@ -233,7 +253,7 @@ class GameUnit implements SimUnit {
   get acidSpores() { return this.read("acidSpores", () => this.game.u8[this.at + 0x126]); }
   // Not read from the game yet: the spell timers and whether the unit is under attack.
   stim = 0; ensnare = 0; plague = 0; lockdown = 0; maelstrom = 0; irradiate = 0; stasis = 0;
-  /** The attack-notify timer (+0x87) running: the game raised its under-attack alert for the unit within the last second or so. */
+  /** The attack-notify timer (+0x87) running: a unit of the player at this computer was hurt near this one a while ago. */
   get underAttack() { return this.read("underAttack", () => this.game.u8[this.at + 0x87] !== 0); }
 }
 
@@ -299,9 +319,14 @@ export class GameSim implements TestWorldLike {
   /* ── time ── */
 
   frames(n = 1): this {
-    for (let i = 0; i < n && !this.game.over; i++) { this.game.step(); this.take(); this.releaseKeys(); this.checkStep(); }
+    for (let i = 0; i < n && !this.game.over; i++) {
+      if (i === n - 1) this.there = new Set([...this.slots()].map((s) => this.unit(s)));
+      this.game.step(); this.take(); this.releaseKeys(); this.checkStep();
+    }
     return this;
   }
+  /** The units that were on the map before the last frame: those the script has seen (`checkHit`). */
+  private there: ReadonlySet<SimUnit> = new Set();
   seconds(n: number): this { return this.frames(Math.round(n * FRAMES_PER_SECOND)); }
   until(done: () => unknown, most = UNTIL_FRAMES): this {
     for (let i = 0; ; i++) {
@@ -369,6 +394,24 @@ export class GameSim implements TestWorldLike {
       this.game.wrote?.(at + 0x08, 4); this.game.wrote?.(at + 0x90, 1);
     }
     return this.onOne(unit, (loc) => this.act(this.record(ActionType.KillUnitAt, { location: loc, player: unit.owner, unit: unit.type, count: 1 }), unit.owner));
+  }
+  /**
+   * A hit as the game lands one: its own routine for it (0x479930: the unit in edi, the damage in 256ths in eax; the weapon,
+   * what the damage is divided by, a direction, the attacking unit, its player), with a weapon that ignores armour and with
+   * that weapon's cell of the damage table at 100 % for the call. No attacking unit, so nobody answers it; the player is
+   * written where an attack leaves it (+0x90), but for one of the unit's own, as the game does.
+   */
+  hit(unit: SimUnit, amount: number, options: { by?: number } = {}): this {
+    if (!unit.alive) return this;
+    checkHit(amount, options.by, this.game.frame >= FIRST_TURN && this.there.has(unit));
+    const { m, u8 } = this.game, at = UNITS + UNIT_BYTES * unit.slot, by = options.by;
+    const cell = DAMAGE_ROW + 4 * u8[UNIT_SIZE + unit.type], was = m.getUint32(cell, true);
+    if (by !== undefined && by !== unit.owner && !unit.invincible) { u8[at + 0x90] = by; this.game.wrote?.(at + 0x90, 1); }
+    m.setUint32(cell, 256, true); this.game.wrote?.(cell, 4);
+    this.game.call(HIT, { edi: at, eax: Math.round(amount * 256) }, [IGNORES_ARMOUR, 1, 0, 0, by ?? unit.owner]);
+    m.setUint32(cell, was, true); this.game.wrote?.(cell, 4);
+    if (m.getInt32(at + 0x08, true) <= 0 && unit instanceof GameUnit) unit.struckDown();
+    return this;
   }
   remove(unit: SimUnit): this {
     return this.onOne(unit, (loc) => this.act(this.record(ActionType.RemoveUnitAt, { location: loc, player: unit.owner, unit: unit.type, count: 1 }), unit.owner));

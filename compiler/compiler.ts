@@ -17,6 +17,7 @@
  */
 import type * as TS from "typescript";
 import type { TriggerRecord } from "../vendor/triggers";
+import { weaponProgram, weaponWarnings } from "./weapons";
 import { MODULE_NAME } from "./api";
 import { isTestFile, listTests, runTests, TestRegistry, TESTING_NAMES, type TestReport, type TestRunOptions } from "./testing";
 import { DECLARATIONS_FILE, generateDeclarations } from "./declarations";
@@ -144,6 +145,8 @@ export interface ProgramInfo {
   perPlayer: boolean;
   /** Given no owner: it runs as Player 1 whether or not Player 1 is in the game. */
   always?: boolean;
+  /** Not one of the script's: the start-up defineWeapon() needs. Built and run like one, and left out where programs are listed. */
+  unlisted?: boolean;
   /** Where the `program(` call is. */
   source: TriggerSource;
 }
@@ -541,6 +544,7 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
 
   /* ── Run ── */
   const collector = new Collector();
+  collector.where = () => where(new Error());
   collector.soundContents = options.sounds !== false;
   const registry = new TestRegistry();
   const where = (err: unknown) => { const at = locate(err, linked); return at.file ? { file: at.file, line: at.line ?? 1, ...(at.column ? { column: at.column } : {}) } : null; };
@@ -704,6 +708,21 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
       diagnostics.push({ file: d.at.file, line: d.at.line, column: d.at.column, endLine: d.at.line, endColumn: d.at.column + 1, message: d.message, source: "compiler" });
     }
     hints.push(...check.hints);
+  }
+  // The weapons defined at the top of a file: a program of the build's own, last in the list (a program keeps its place) and first to run.
+  const weaponsAt = (at: { file: string; line: number }, message: string) => { diagnostics.push({ file: at.file, line: at.line, column: 1, endLine: at.line, endColumn: 2, message, source: "compiler" }); };
+  const defining = weaponProgram(collector.weapons, ir, names, weaponsAt);
+  // A spare weapon taken by name as well would be the same weapon twice.
+  for (const r of refs) if (r.object === "weapons") {
+    const id = names.weapons.entries.find((e) => e.keys.includes(r.key))?.value;
+    if (collector.weapons.some((w) => w.id === id)) diagnostics.push({ file: r.file, line: r.line, column: r.column, endLine: r.endLine, endColumn: r.endColumn, message: `weapons.${r.key} is one of the spare weapons defineWeapon() hands out, and it has given this one away: use defineWeapon() for this one too.`, source: "compiler" });
+  }
+  hints.push(...weaponWarnings(ir, collector.weapons, names));
+  if (defining) {
+    typeNumbers(defining);
+    if (options.ranges !== false) rangeNumbers(defining);
+    ir.push(defining);
+    programs.push({ name: defining.name, owner: 0, owners: [0], perPlayer: false, always: true, unlisted: true, source: collector.weapons[0].at ?? { file: ENTRY_FILE, line: 1 } });
   }
   const input: InputPlan | null = inputPlan(ir, names.units);
   // The tests: listed whatever else, run when the caller gave them a world and the script is whole.

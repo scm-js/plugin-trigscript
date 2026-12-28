@@ -650,6 +650,11 @@ export type Stmt =
   | { kind: "unitDo"; unit: UnitExpr; verb: UnitVerb; at: At; label: string }
   /** `stats(units.TerranMarine).minerals = 25`. `scaled`: the value is already what the cell stores (a fraction known when the script was built); `boolean`: the value is a truth value, stored 1 or 0. */
   | { kind: "tableWrite"; cell: TableCell; value: NumExpr | BoolExpr | TextExpr; scaled?: boolean; boolean?: boolean; at: At; label: string }
+  /**
+   * Cells of the game's tables copied into others as the game has them now, one after another (`defineWeapon`): one routine for all of
+   * them, a cell each a few hundred bytes less than a read and a write. `low`: only so many of its lower bytes are, the rest set to 0.
+   */
+  | { kind: "copyCells"; cells: { from: TableCell; to: TableCell; low?: number }[]; at: At; label: string }
   | { kind: "if"; cond: BoolExpr; then: Stmt[]; else?: Stmt[]; at: At; label: string; /** A map of our own only (`compiler/backend/texts.ts`): what follows a start of this task, done to the slot that took it — `cond` its number — once a slot. */ slotOf?: number }
   /** `cond` absent means `while (true)`. */
   | { kind: "while"; cond?: BoolExpr; body: Stmt[]; at: At; label: string }
@@ -783,6 +788,8 @@ export interface Program {
    * game. A program whose owner is named runs only while that player is in the game, as a trigger of theirs does.
    */
   always?: boolean;
+  /** The build's own (`defineWeapon`): its first turn comes before every other program's, wherever it is in the list. */
+  first?: boolean;
   /** Every array of the program, those of inlined functions included: what a backend allocates before anything runs. */
   arrays: ArrayDecl[];
   /**

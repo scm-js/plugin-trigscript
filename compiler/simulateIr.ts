@@ -47,7 +47,7 @@ import type { ActionVariable, TextExpr, ArrayDecl, At, BoolExpr, Call, EventSour
 import { cellMax, UNIT_DIMENSIONS } from "./tables";
 import { inputsOf, keyName, matchChat, parseChatPattern, type ChatPattern, type InputSource, type MouseButton } from "./input";
 import { Simulation, type SimulationOptions } from "./simulate";
-import { TABLE_FIELDS } from "./tables";
+import { DAMAGE_DEFAULTS, TABLE_FIELDS } from "./tables";
 import { FOG_SHAPES } from "./fogShapes";
 
 /** The tiles across and down the simulator's fog keeps: the largest map's. */
@@ -106,8 +106,8 @@ export interface ProgramSimulationOptions extends Pick<SimulationOptions, "playe
   units?: SimUnitInit[];
   /** The map's locations as boxes, by their 1-based number. A location the simulation does not know holds every unit. */
   locations?: Record<number, SimBounds>;
-  /** What a cell of the game's tables holds before the program writes it, in the script's units (points, seconds); default 0. */
-  table?: (cell: TableCell) => number | undefined;
+  /** What a cell of the game's tables holds before the program writes it, in the script's units (points, seconds); default 0. Null: the game has a number there and the caller does not know it, which a read says (`notes`). */
+  table?: (cell: TableCell) => number | null | undefined;
   /** Whether a unit type is of a trigger class (230 Men, 231 Buildings, 232 Factories); default by id range. */
   unitClass?: (type: number, cls: number) => boolean;
   /** The cells of the heap the programs' growing arrays share: the map's script setting; default `HEAP_CELLS`. */
@@ -696,7 +696,7 @@ class ProgramRun {
         return x | 0;
       }
       case "unitPart": { const u = yield* this.unit(e.unit); return u ? (e.part === "uid" ? u.uid : u.slot + 1) : 0; }
-      case "tableRead": return this.sim.tableRead(e.cell) | 0;
+      case "tableRead": return this.sim.tableRead(e.cell, e.at, this.player) | 0;
       case "input": return this.sim.input(e.input) | 0;
       case "randomInt": {
         const n = (yield* this.num(e.bound)) >>> 0;
@@ -1133,6 +1133,7 @@ class ProgramRun {
         const value = yield* this.amount(s.value as NumExpr);
         if (!u) return "next";
         (u as unknown as Record<string, number>)[field] = Math.min(value, UNIT_FIELD_MAX[field as UnitNumField] ?? 0xffff_ffff);
+        if (field === "matrix") u.matrixLeft = value > 0 ? 250 * 256 : 0;
         if (field === "hp" && u.hp === 0) { this.sim.game.gone(u, true, undefined, false); this.sim.unitEvent(this, ActionType.KillUnit, u, s.at); }
         return "next";
       }
@@ -1143,6 +1144,7 @@ class ProgramRun {
         this.sim.tableWrite(s.cell, value, s.scaled === true);
         return "next";
       }
+      case "copyCells": for (const c of s.cells) this.sim.tableCopy(c.from, c.to); return "next";
       case "assign": this.store(s.target, yield* this.num(s.value)); return "next";
       case "declareArray": {
         const a = this.arrays.get(s.array);
@@ -1524,7 +1526,7 @@ export class ProgramSimulation {
   /** The units, the locations and who the players are: the trigger interpreter's, so both see one game. */
   readonly game: World;
   /** What the programs wrote into the game's tables, as the cell stores it; a name as its text. */
-  readonly tables = new Map<string, number | string>();
+  readonly tables = new Map<string, number | string | null>();
   private readonly tableOf?: ProgramSimulationOptions["table"];
   /** Ore and gas by player slot, as the programs' own setResources actions leave them. */
   private readonly resources = new Map<number, [ore: number, gas: number]>();
@@ -1596,6 +1598,8 @@ export class ProgramSimulation {
       const slots = this.ownersOf(p);
       return (p.perPlayer ? slots : slots.slice(0, 1)).map((slot) => new ProgramRun(this, i, p, slot, common, across));
     });
+    // (The weapons' program before the rest, as in the map.)
+    this.runs.sort((a, b) => Number(!!b.program.first) - Number(!!a.program.first));
   }
 
   /** The simulated player: the only one without the map's player settings, else the one a key, a click and a log default to. */
@@ -1791,8 +1795,23 @@ export class ProgramSimulation {
     return `${c.name}:${c.player ? this.slotOf(c.index) : c.index}${c.key !== undefined ? `:${c.base.toString(16)}:${c.key}` : ""}`;
   }
 
-  /** A cell of the game's tables, in the script's units: what a program wrote, else the caller's answer, else 0. */
-  tableRead(c: TableCell): number {
+  /** What a program asked of the game's tables that the caller does not know, once a line and column of a table: it read 0. */
+  readonly notes: { at: At; frame: number; player: number; message: string }[] = [];
+  private unknown(c: TableCell, at: At, player: number): void {
+    const [table, field] = c.name.split("."), what = `${/^[aeiou]/.test(table) ? "an" : "a"} ${table === "tech" ? "technology" : table === "unit" ? "unit type" : table}'s ${field}`;
+    const message = `The simulator does not know ${what} before a program writes it: this reads 0, and the game has a number of its own.`;
+    if (!this.notes.some((n) => n.message === message && n.at.file === at.file && n.at.line === at.line)) this.notes.push({ at, frame: this.frame, player, message });
+  }
+
+  /** A cell copied into another as it is: known or not. */
+  tableCopy(from: TableCell, to: TableCell): void {
+    const stored = this.tables.get(this.cellKey(from));
+    if (stored === null || (stored === undefined && this.tableOf?.(from) === null)) this.tables.set(this.cellKey(to), null);
+    else this.tableWrite(to, this.tableRead(from), false);
+  }
+
+  /** A cell of the game's tables, in the script's units: what a program wrote, else the caller's answer, else 0. `at`: the program's read of it. */
+  tableRead(c: TableCell, at?: At, player = this.player): number {
     // The game's own count of frames, which a program can read and never write (memory.ts).
     if (c.name === "memory.game.frame") return this.frame;
     // The vision countdown, run down by the frames (visionStep) as much as written by the programs.
@@ -1803,7 +1822,10 @@ export class ProgramSimulation {
     if (c.name.startsWith("location.")) return this.locations.get(c.index + 1)?.[c.name.slice("location.".length) as keyof SimBounds] ?? 0;
     const stored = this.tables.get(this.cellKey(c));
     if (typeof stored === "number") return Math.floor(stored / (c.scale ?? 1));
-    const given = this.tableOf?.(c);
+    // (The damage table is the game's own whatever the map; its cells are 256ths, and the numbers here percent.)
+    const start = stored === null ? null : this.tableOf?.(c);
+    if (start === null && at) this.unknown(c, at, player);
+    const given = start ?? (c.name.startsWith("damage.") ? DAMAGE_DEFAULTS[c.index]?.[(c.base - 0x515b88) / 4] * 2.56 : undefined);
     return given === undefined ? 0 : Math.max(0, Math.trunc(given));
   }
 
@@ -1888,7 +1910,7 @@ export class ProgramSimulation {
     // The game asks the type's table for a unit's most, so the units on the map have the new one at once.
     if (c.name === "unit.maxHp" || c.name === "unit.maxShields") {
       const most = this.tableRead(c);
-      for (const u of this.game.units) if (u.alive && u.type === c.index) { if (c.name === "unit.maxHp") u.maxHp = Math.max(1, most); else u.maxShields = most; }
+      for (const u of this.game.units) if (u.alive && u.type === c.index) { if (c.name === "unit.maxHp") u.maxHp = Math.max(1, most); else u.maxShields = this.game.shieldsOf(u.type); }
     }
   }
 

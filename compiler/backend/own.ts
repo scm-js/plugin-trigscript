@@ -152,7 +152,8 @@ export function emitOwn(r: Pick<CompileResult, "ir" | "triggers" | "strings"> & 
   const reader = known.findIndex(hasInput);
   const programs = known.map((p, k) => loopScoped(growingArrays(heldVariables(withInput(unitValues(p, { sources, pass: k === passer }, input?.carrier), k)), options.heapCells)));
   function withInput(p: Program, k: number): Program { return input && (hasInput(p) || k === reader) ? inputValues(p, input, k === reader) : p; }
-  for (const [k, before] of programs.entries()) {
+  // (The weapons' program before the rest, wherever it is in the list.)
+  for (const [k, before] of [...programs.entries()].sort(([, a], [, b]) => Number(!!b.first) - Number(!!a.first))) {
     const slots = ownerSlots(before, players);
     if (typeof slots === "string") return slots;
     const program = sharedCells(before, !!before.perPlayer && slots.length > 1);

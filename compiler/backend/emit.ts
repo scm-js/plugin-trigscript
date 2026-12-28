@@ -507,7 +507,7 @@ function gameConds(r: ConditionRecord, when: boolean): Cond[] | "true" | "false"
 }
 
 /** The kinds of statement, told apart from the expressions of the same name (`pop`, `call`). */
-export const STATEMENT_KINDS = new Set(["declare", "assignText", "storeText", "releaseText", "textLoop", "assign", "declareArray", "store", "push", "setLength", "assignBool", "assignUnit", "unitLoop", "unitWrite", "unitDo", "tableWrite", "if", "while", "do", "for", "unrolled", "switch", "break", "continue", "return", "sleep", "parallel", "start", "cancel", "action", "syncSend", "select", "centerLocation", "print", "buildText", "block", "try", "throw", "uncaught", "remark", "watch"]);
+export const STATEMENT_KINDS = new Set(["declare", "assignText", "storeText", "releaseText", "textLoop", "assign", "declareArray", "store", "push", "setLength", "assignBool", "assignUnit", "unitLoop", "unitWrite", "unitDo", "tableWrite", "copyCells", "if", "while", "do", "for", "unrolled", "switch", "break", "continue", "return", "sleep", "parallel", "start", "cancel", "action", "syncSend", "select", "centerLocation", "print", "buildText", "block", "try", "throw", "uncaught", "remark", "watch"]);
 
 // ── what the emitter takes ──
 
@@ -1028,6 +1028,7 @@ class Scope {
       }
       case "cancel": return (this.lowers(s.task) && (this.num(s.task), true)) || this.refuse(s);
       case "watch": return this.stmts(s.handler, false) || this.refuse(s);
+      case "copyCells": return true;
       case "parallel": return s.branches.every((b) => this.stmts(b, false)) || this.refuse(s);
       // (Where a `throw` goes is the emitter's, `Emitter.handler`: the program keeps the error in flight.)
       case "try": return (!!this.errors && this.stmts(s.body, inLoop) && this.stmts(s.catch, inLoop)) || this.refuse(s);
@@ -1778,6 +1779,7 @@ class Emitter {
       case "continue": return this.goto(this.loops[this.loops.length - 1].cont);
       case "start": return this.start(s);
       case "watch": return this.watch(s);
+      case "copyCells": return this.copyCells(s);
       case "cancel": return this.cancel(s);
       case "parallel": return this.parallel(s);
       case "try": {
@@ -2544,6 +2546,44 @@ class Emitter {
     this.open().items.push({ route: { from: NOW, into: [co.tick], add: frames } }, { act: { dword: co.at, modifier: "set", value: { label: resume } } });
     this.goto(co.yieldTo);
     this.push({ label: resume, conds: [], items: [{ act: co.reset }], ...(then ? { next: then } : {}) });
+  }
+
+  /**
+   * Cells of the game's tables copied into others, a byte at a time through one routine: a trigger a byte, which makes the
+   * dword the byte is in the current player (eudplib's way of reading: the conditions' player field stays 13), writes
+   * where it goes — the destination and the mask of the routine's last trigger, `W` — and where to go on from there, and
+   * enters the routine at the byte's place in its dword. Eight triggers for each of the four places read the byte a bit at a
+   * time, each bit into all four bytes of the number `W` writes: its mask leaves the one it is for.
+   */
+  copyCells(s: Extract<Stmt, { kind: "copyCells" }>): void {
+    const bytes: { from: number; to: number }[] = [], zeros: Item[] = [];
+    const epd = (a: number) => u(((a & ~3) - DEATHS_TABLE) / 4), byte = (a: number) => u(0xff * 2 ** (8 * (a & 3)));
+    for (const { from, to, low } of s.cells) {
+      const width = from.width === "bit" ? 1 : from.width, [a, b] = [from, to].map((c) => c.base + (c.key ?? 0) + c.index * c.stride);
+      for (let i = 0; i < width; i++) {
+        if (i < (low ?? width)) bytes.push({ from: a + i, to: b + i });
+        else zeros.push({ act: { dword: { game: (b + i) & ~3 }, modifier: "set", value: 0, mask: byte(b + i) } });
+      }
+    }
+    if (!bytes.length) return;
+    this.open().items.push(...zeros);
+    const W = this.label("cw"), end = this.label("ce"), lanes = [0, 1, 2, 3].map((l) => (bytes.some((b) => (b.from & 3) === l) ? this.label("cl") : null));
+    const items = bytes.map(() => this.label("ci")), field = (part: ActPart): Dword => ({ at: W, field: { act: 0, part } });
+    const current = (value: number): Item => ({ act: { dword: { game: CURRENT_PLAYER_ADDRESS }, modifier: "set", value } });
+    bytes.forEach((b, i) => this.push({
+      label: items[i], conds: [], next: lanes[b.from & 3]!, at: s.at,
+      items: [current(epd(b.from)), { act: { dword: field("dest"), modifier: "set", value: epd(b.to) } }, { act: { dword: field("mask"), modifier: "set", value: byte(b.to) } }, { act: { dword: nextOf(W), modifier: "set", value: { label: items[i + 1] ?? end } } }],
+    }));
+    lanes.forEach((label, lane) => {
+      if (label === null) return;
+      for (let j = 0; j < 8; j++) {
+        const bit = gameCond({ location: u(2 ** (8 * lane + j)), player: CURRENT_PLAYER, amount: 1, unitId: 0, comparison: 0, type: DEATHS_TYPE, resource: 0, flags: 0, mask: MASKED_MARK });
+        this.push({ ...(j ? {} : { label }), conds: [bit], items: [{ act: { dword: field("value"), modifier: "add", value: u(0x01010101 * 2 ** j) } }], ...(j === 7 ? { next: W } : {}), at: s.at });
+      }
+    });
+    this.push({ label: W, conds: [], items: [{ act: { dword: { game: DEATHS_TABLE }, modifier: "set", value: 0, mask: 0xff } }, { act: { dword: field("value"), modifier: "set", value: 0 } }], next: end, at: s.at });
+    this.land(end);
+    this.open().items.push(current(this.scope.owner ?? 0));
   }
 
   /**

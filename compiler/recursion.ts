@@ -44,7 +44,7 @@ function mentions(root: unknown, kind: string): boolean {
 }
 
 /** Statements that show in the game, or that wait: `touches` has them write it. */
-const ACTS: ReadonlySet<string> = new Set(["action", "unitWrite", "unitDo", "tableWrite", "centerLocation", "syncSend", "select", "print", "buildText", "sleep", "start", "cancel", "throw", "parallel"]);
+const ACTS: ReadonlySet<string> = new Set(["action", "unitWrite", "unitDo", "tableWrite", "copyCells", "centerLocation", "syncSend", "select", "print", "buildText", "sleep", "start", "cancel", "throw", "parallel"]);
 /** Expressions that read the game. */
 const LOOKS: ReadonlySet<string> = new Set(["read", "tableRead", "cond", "edge", "unitField", "unitAlive", "unitFlag", "unitDistance", "unitOrderTarget", "unitMoveTarget", "pick", "running", "built"]);
 const ARRAY_WRITES: ReadonlySet<string> = new Set(["store", "push", "pop", "setLength", "declareArray"]);

@@ -26,7 +26,8 @@ import type { RaceId, ReadSource, TableCell, TextPart, KnownFilter } from "./ir"
 import { DEAF_KEYS, keyName, KEY_NAMES, LAST_SLOT, MOUSE_BUTTONS, parseChatPattern, type ChatPattern, type InputSource, type MouseButton } from "./input";
 import { JSX_FRAGMENT, TEXT_COLORS, builtText, jsxAtBuild } from "./jsx";
 import type { HoistedThunks } from "./hoist";
-import { PLAYER_COLORS, TABLE_FIELDS, TABLE_SIZE, tableOfBrand, type TableField, type TableKind } from "./tables";
+import { DAMAGE_TYPES, PLAYER_COLORS, SPARE_WEAPONS, TABLE_FIELDS, TABLE_SIZE, tableOfBrand, type TableField, type TableKind } from "./tables";
+import { TURRET, weaponOfType } from "./weapons";
 import { LOCAL_FIELDS, LOCATION_SIDES, localName, locationField, MEMORY_FIELDS, MEMORY_GROUPS, memoryTableField } from "./memory";
 import { coverValue } from "./cover";
 import { isVideo } from "./media";
@@ -233,6 +234,10 @@ export class Collector {
   hyper = false;
   /** Locations a library took with reserveLocation(), by the reason it gave: the location's number. */
   readonly reserved = new Map<string, number>();
+  /** The weapons defined at the top of a file (`defineWeapon`), in order: the id each got, what it is a copy of, and what was written. */
+  readonly weapons: { id: number; from: number; fields: [string, unknown][]; at: { file: string; line: number } | null }[] = [];
+  /** Which line of the script is running, when the compiler can say. */
+  where?: () => { file: string; line: number } | null;
   /**
    * The script's own statements are running — as opposed to a program's build-time parts, which the
    * compiler asks for afterwards. What a player does has no meaning there, and `if (keyPressed(…))`
@@ -684,7 +689,7 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
     const cell: TableCell = {
       name: `${kind}.${field.name}`, base: row.base, stride: row.stride, index, width: field.width,
       ...(row.key !== undefined ? { key: row.key } : {}), ...(field.bit !== undefined ? { bit: field.bit } : {}), ...(field.scale ? { scale: field.scale } : {}),
-      ...(kind === "player" ? { player: true } : {}), ...(field.special ? { special: field.special } : {}),
+      ...(kind === "player" ? { player: true } : {}), ...(field.special && field.special !== "splash" && field.special !== "projectile" ? { special: field.special } : {}),
     };
     const fail = (): never => { throw new ScriptError(`${ident} is a value the game holds: it has no value when the script is built. Inside program(), assign to it, assign it to a let, or use it in the program's own arithmetic and comparisons.`); };
     return { __trigscript: "table", cell, field, ident, valueOf: fail, toString: fail } as TableValue;
@@ -698,11 +703,44 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
     const who = `stats(${entryName(kind, index)})`;
     const out: Record<string, unknown> = {};
     for (const field of TABLE_FIELDS[kind]) {
-      if (!field.keyed) { out[field.name] = tableValue(kind, field, index, `${who}.${field.name}`); continue; }
+      // (A Goliath's guns are its turret's, a type of its own: the hull's cell holds none, and the game never looks at it.)
+      const at = kind === "unit" && !names.dataSet && (field.name === "groundWeapon" || field.name === "airWeapon") ? TURRET[index] ?? index : index;
+      if (!field.keyed) { out[field.name] = tableValue(kind, field, at, `${who}.${field.name}`); continue; }
       const { kind: keyKind } = field.keyed;
       out[field.name] = Object.freeze(Array.from({ length: TABLE_SIZE[keyKind] }, (_, k) => tableValue(kind, field, index, `${who}.${field.name}[${entryName(keyKind, k)}]`, k)));
     }
     return Object.freeze(out);
+  };
+  rt.damageTable = Object.freeze(Object.fromEntries(DAMAGE_TYPES.map((t, i) => {
+    const row = {};
+    for (const f of TABLE_FIELDS.damage) {
+      const ident = `damageTable.${t}.${f.name}`, cell = tableValue("damage", f, i, ident);
+      Object.defineProperty(row, f.name, { enumerable: true, get: () => cell, set: () => { throw new ScriptError(`${ident} is written while the game runs: inside program(), program(() => { ${ident} = 150; }).`); } });
+    }
+    return [t, Object.freeze(row)];
+  })));
+  rt.defineWeapon = (given: unknown, brand?: unknown): number => {
+    const example = "const frost = defineWeapon({ from: weapons.STSPhotonCannon, damage: 5 });";
+    if (!collector.running) throw new ScriptError(`defineWeapon() goes at the top of a file, outside the programs: ${example}`);
+    if (typeof given !== "object" || given === null) throw new ScriptError(`defineWeapon() takes what the weapon is: ${example}`);
+    const { from, ...rest } = given as Record<string, unknown>;
+    if (from === undefined) throw new ScriptError(`defineWeapon(): from says which weapon it starts as: ${example}`);
+    let base = integer(from, "defineWeapon: from");
+    if (brand === "either") throw new ScriptError("defineWeapon(): from may be a weapon or a unit type here, and the two are told apart by what they are typed as: give it one of weapons.*, or one of units.*.");
+    if (brand === "unit") {
+      if (names.dataSet) throw new ScriptError(`defineWeapon(): which weapon a unit type has is not known with ${names.dataSet.name} in use: give from the weapon, one of weapons.*.`);
+      const weapon = weaponOfType(base);
+      if (weapon === undefined) throw new ScriptError(`defineWeapon(): ${entryName("unit", base)} has no weapon to start from: give from a weapon, one of weapons.*, or a unit type that attacks.`);
+      base = weapon;
+    }
+    if (base >= TABLE_SIZE.weapon) throw new ScriptError("defineWeapon(): from is a weapon, and weapons.None is none.");
+    for (const key of Object.keys(rest)) if (!TABLE_FIELDS.weapon.some((f) => f.name === key)) throw new ScriptError(`defineWeapon(): a weapon has no ${key}: it takes from and ${TABLE_FIELDS.weapon.map((f) => f.name).join(", ")}.`);
+    const spare = names.dataSet?.spareWeapons ?? SPARE_WEAPONS, id = spare[collector.weapons.length];
+    if (id === undefined) throw new ScriptError(names.dataSet && spare.length < SPARE_WEAPONS.length
+      ? `defineWeapon(): ${names.dataSet.name} has weapons of its own where the game's data leaves room, which leaves room for ${spare.length} of a map's own: change one of its weapons with stats() instead.`
+      : `defineWeapon(): the game has room for ${spare.length} weapons of a map's own, and this is one more.`);
+    collector.weapons.push({ id, from: base, fields: Object.entries(rest).filter(([, v]) => v !== undefined), at: collector.where?.() ?? null });
+    return id;
   };
   /** `memory`: each field a table cell with no index (`memory.ts`), named by its path. */
   // On the trigger level's memory(address, …) condition, which keeps its name: memory.vision.countdown.
@@ -732,7 +770,7 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
     selectionCount: Object.freeze({ __trigscript: "selectionCount", ident: "local.selectionCount" } satisfies SelectionCountValue),
   });
   rt.select = () => { throw new ScriptError("select() changes what a player has selected while the game runs: use it inside program()."); };
-  const tableNames: Record<TableKind, NameTable> = { unit: names.units, weapon: names.weapons, upgrade: names.upgrades, tech: names.techs, player: names.players };
+  const tableNames: Record<TableKind, NameTable> = { unit: names.units, weapon: names.weapons, upgrade: names.upgrades, tech: names.techs, player: names.players, damage: { ...names.techs, object: "damageTable", entries: [] } };
   const entryName = (kind: TableKind, value: number): string => {
     const t = tableNames[kind];
     const e = t.entries.find((x) => x.value === value);
@@ -853,7 +891,7 @@ export function runtimeNames(names: ScriptNames): string[] {
   for (let i = 0; i < PLAYER_SLOTS; i++) out.push(`P${i + 1}`);
   out.push("CurrentPlayer", "AllPlayers");
   out.push(...CONDITION_IDENTS.keys(), ...ACTION_IDENTS.keys(), "preserve");
-  out.push("condition", "action", "memory", "setMemory", "disabled", "not", "trigger", "hyperTriggers", "program", "game", "random");
+  out.push("condition", "action", "memory", "damageTable", "defineWeapon", "setMemory", "disabled", "not", "trigger", "hyperTriggers", "program", "game", "random");
   out.push("seconds", "minutes", "frames", "cycles", "sleep", "nextFrame", "until", "sync", "select", "local", "start", "rose", "once", "shared", "clamp", "u32", "i32", "fixed");
   out.push(...READER_NAMES, "races", "slots", "name", "color", "print");
   out.push(...UNIT_CALL_NAMES, "colors", ...INPUT_CALL_NAMES, "bounds");

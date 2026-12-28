@@ -180,7 +180,7 @@ function answeredByGame(ts: typeof TS, checker: TS.TypeChecker, id: TS.Identifie
 const READ_CALLS = new Set<string>([...READER_NAMES, ...UNIT_CALL_NAMES, ...INPUT_CALL_NAMES, "print"]);
 const isReadCall = (lib: string | null, args: number) => !!lib && (READ_CALLS.has(lib) || READ_ARITY.get(lib) === args);
 /** The library objects whose fields are cells of the game (`memory.vision.countdown`): a field is a value, but nothing around it is the script's. */
-const GAME_CELL_ROOTS = new Set(["memory", "local"]);
+const GAME_CELL_ROOTS = new Set(["memory", "local", "damageTable"]);
 /**
  * The methods that take a function — `xs.map((x) => x * 2)`, `unitsOf(P1).forEach((u) => u.kill())`. Where such a call
  * is the program's, the function written in it is part of the program as a function declared in the body is: its
@@ -1708,6 +1708,12 @@ export function transformer(ts: typeof TS, checker: TS.TypeChecker, ctx: Transfo
             return f.updateCallExpression(node, node.expression, node.typeArguments, [descriptor, ...rest, at(node)]);
           }
         }
+      }
+      // `defineWeapon({ from: … })`: what kind of thing `from` is, a weapon or a unit type, which a plain number cannot say.
+      if (ts.isCallExpression(node) && node.arguments.length === 1 && libraryCallName(ts, checker, node) === "defineWeapon") {
+        const from = checker.getTypeAtLocation(node.arguments[0]).getProperty("from"), type = from && checker.getTypeOfSymbolAtLocation(from, node);
+        const kinds = new Set((type?.isUnion() ? type.types : type ? [type] : []).map((t) => brandOfType(ts, checker, t)));
+        return f.updateCallExpression(node, node.expression, node.typeArguments, [ts.visitNode(node.arguments[0], visit) as TS.Expression, f.createStringLiteral(kinds.size > 1 ? "either" : [...kinds][0] ?? "weapon")]);
       }
       // `on.died(…)` at the top of a file: handed to the run as a program of its own (`__listen`), which listens from the
       // start of the game.
