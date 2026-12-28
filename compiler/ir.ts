@@ -133,6 +133,8 @@ export interface ArrayDecl {
    * one twice the size. Declared again (in a loop, in a function called again) it gives back the block it held.
    */
   dynamic?: boolean;
+  /** One of the arrays a Map or a Set over any number is kept in, and what the script calls it: for a message about it. */
+  table?: { of: "Map" | "Set"; name: string };
   /**
    * The array is a window on another's cells — a row of a grid (`grid[y]`, which is `length` cells of one flat array):
    * cell i of it is cell `offset + i` of `of`, where `offset` is a variable of the program set before the window is

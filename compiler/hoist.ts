@@ -389,7 +389,7 @@ export function keepsUnit(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, s
 }
 
 /** Whether a value of a type is an action, or a list of them. */
-function givesAction(ts: typeof TS, checker: TS.TypeChecker, t: TS.Type, depth = 0): boolean {
+export function givesAction(ts: typeof TS, checker: TS.TypeChecker, t: TS.Type, depth = 0): boolean {
   if (depth > 4) return false;
   if (t.isUnion()) return t.types.some((m) => givesAction(ts, checker, m, depth + 1));
   if (checker.getPropertyOfType(t, "__action")) return true;

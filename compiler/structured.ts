@@ -60,7 +60,7 @@ import type * as TS from "typescript";
 import { ActionFlag, ActionType, ConditionFlag, PlayerGroup } from "../vendor/triggers";
 import type { ActionRecord } from "../vendor/triggers";
 import type { HoistedThunks, ProgramPlan } from "./hoist";
-import { actsInGame, callIn, isTopShared, sharedNamed, usesShared, keepsUnit, clockCall, declarationOf, functionActs, givesUnit, madeUnit, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, ON_EVENTS, scriptArrow } from "./hoist";
+import { actsInGame, callIn, givesAction, isTopShared, sharedNamed, usesShared, keepsUnit, clockCall, declarationOf, functionActs, givesUnit, madeUnit, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, ON_EVENTS, scriptArrow } from "./hoist";
 import { CAST_ORDERS, ORDER_NAMES } from "./orders";
 import { TECH_NAMES } from "../vendor/gameNames";
 import { DEAF_KEYS, KEY_NAMES, keyName, parseChatPattern, type ChatPattern, type InputSource } from "./input";
@@ -243,6 +243,14 @@ function describe(v: unknown): string {
 
 /** The player a trigger is running for, as a player number. */
 const CURRENT_PLAYER = 13;
+/** What went through once is empty after (`TOWERS.entries()`), and an expression is worked out once however often its place is walked: the items are kept. */
+const gone = new WeakMap<object, unknown[]>();
+function itemsOf(of: Iterable<unknown>): unknown[] {
+  if (typeof of !== "object" || typeof (of as Partial<Iterator<unknown>>).next !== "function") return Array.from(of);
+  let items = gone.get(of);
+  if (!items) gone.set(of, items = Array.from(of));
+  return items;
+}
 /** A view of ui.lines nothing changed is shown again after this many frames: the game's lines fade in less than six seconds. */
 const REFRESH_FRAMES = 24;
 
@@ -340,6 +348,11 @@ const worksOnce = (u: UnitExpr): boolean => isOnce(u) || (u.kind === "pick" && u
 /** The actions that make units. */
 const MAKES_UNIT: ReadonlySet<number> = new Set([ActionType.CreateUnit, ActionType.CreateUnitWithProperties]);
 const NOT_ASSIGNED = "Only the program's let variables can be assigned.";
+/** What stats() is of, by the kind its argument is. */
+const STATS_OF: Record<string, { a: string; named: string }> = {
+  unit: { a: "a unit type", named: "units.TerranMarine" }, weapon: { a: "a weapon", named: "weapons.GaussRifle" },
+  upgrade: { a: "an upgrade", named: "upgrades.TerranInfantryWeapons" }, tech: { a: "a technology", named: "techs.StimPacks" }, player: { a: "a player", named: "P1" },
+};
 const AT_BUILD = "This object is computed when the script is built. Declare it with let inside the program to make it a record of variables.";
 /** What is wrong with what a shared number, or a list of them, starts as, for what it is declared to hold; null when nothing is. */
 function badStart(name: string, list: readonly number[], width: { bits?: 8 | 16; unsigned?: boolean; fixed?: boolean }, cells: boolean): string | null {
@@ -990,6 +1003,8 @@ export class Structured {
     while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) root = this.unwrap(root.expression);
     const decl = ts.isIdentifier(root) ? declarationOf(ts, this.c.checker, root) : undefined;
     const top = !!decl && ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) && ts.isVariableStatement(decl.parent.parent) && ts.isSourceFile(decl.parent.parent.parent);
+    const asked = this.statsOfGame(target);
+    if (asked) return asked;
     if (!top) return NOT_ASSIGNED;
     const { checker } = this.c, name = (root as TS.Identifier).text, type = checker.getTypeAtLocation(decl.name), at = this.unwrap(target);
     const element = checker.isArrayType(type) || checker.isTupleType(type) ? checker.getIndexTypeOfType(type, ts.IndexKind.Number) : undefined;
@@ -1000,6 +1015,19 @@ export class Structured {
       return whole ? `${name} is worked out when the script is built, and a program cannot change it. Declare it with let inside the program.` : AT_BUILD;
     const start = decl.initializer ? decl.initializer.getText() : element ? "[…]" : kind === "boolean" ? "false" : "0";
     return `${name} is worked out when the script is built, and a program cannot change it. To have every program share it while the map is played, write let ${name} = shared(${start.length > 30 ? "…" : start}).`;
+  }
+
+  /** `stats(u.type).armor += 1`: which type (or weapon, upgrade) it is of is known in the game only, and a cell of the game's tables is found when the script is built. */
+  private statsOfGame(target: TS.Expression): string | undefined {
+    const { ts } = this;
+    const e = this.unwrap(target), of = ts.isPropertyAccessExpression(e) ? this.unwrap(e.expression) : undefined;
+    if (!of || !ts.isCallExpression(of) || !this.isLibraryCall(of, "stats") || of.arguments.length !== 1) return undefined;
+    const h = this.evaluate(of.arguments[0]);
+    if (h && !isGameValue(h.value)) return undefined;
+    const it = this.brandOf(of.arguments[0]), one = STATS_OF[it ?? ""];
+    if (!one) return undefined;
+    const given = of.arguments[0].getText(this.body.sf).replace(/\s+/g, " ");
+    return `stats() is of ${one.a} the script names, and which one ${given.length > 40 ? "this" : given} is, is known only in the game. Name it, stats(${one.named}).${(e as TS.PropertyAccessExpression).name.text}, or have an if for each it may be.`;
   }
 
   /** Whether a call of a function of the script's own that goes on with a unit it makes (`keepsUnit` in hoist.ts). */
@@ -1556,11 +1584,7 @@ export class Structured {
     if (fn.kind === "void") {
       if (s.expression) {
         // An expression-bodied game function returning an action: the action runs.
-        const h = this.evaluate(s.expression);
-        const made = this.unwrap(s.expression);
-        if (h && (isAction(h.value) || (Array.isArray(h.value) && h.value.every(isAction)))) this.hoistedStatement(made, h);
-        else if (this.isCreateUnit(made)) this.callStatement(made);
-        else { this.c.error(s.expression, "This function returns nothing the game can hold: a function returns a number or a boolean."); return; }
+        if (!this.actionGiven(s.expression)) { this.c.error(s.expression, "This function returns nothing the game can hold: a function returns a number or a boolean."); return; }
       }
       this.emit({ kind: "return", at: this.at(s), label: this.label(s) }, s);
       return;
@@ -4933,6 +4957,14 @@ export class Structured {
     if (isUnitQuery(h.value)) return this.queryOver(h.value, {});
     if (Array.isArray(h.value)) return { kind: "values", name: expr.getText(this.body.sf).replace(/\s+/g, " ").slice(0, 40), items: h.value as unknown[] };
     return undefined;
+  }
+
+  /** What a list, a Map or a Set the script has gives a loop that takes each turn apart (`for (const [i, tower] of TOWERS.entries())`), as a list. */
+  private goneThrough(expr: TS.Expression): Over | undefined {
+    const v = this.evaluate(expr)?.value;
+    // (A text's characters, a list and a query are the others' (`overOf`).)
+    if (typeof v !== "object" || v === null || isGameValue(v) || !(Symbol.iterator in v)) return undefined;
+    return { kind: "values", name: expr.getText(this.body.sf).replace(/\s+/g, " ").slice(0, 40), items: itemsOf(v as Iterable<unknown>) };
   }
 
   private queryOver(v: UnitQueryValue, values: AskParts): Extract<Over, { kind: "query" }> {
@@ -8598,6 +8630,25 @@ export class Structured {
     return h && !isGameValue(h.value) ? typeof h.value : undefined;
   }
 
+  /** What a function of the program's gives back when that is an action, or one of two: it is done. False for anything else. */
+  private actionGiven(expr: TS.Expression): boolean {
+    const { ts } = this;
+    const made = this.unwrap(expr), h = this.evaluate(expr);
+    if (h && (isAction(h.value) || (Array.isArray(h.value) && h.value.every(isAction)))) { this.hoistedStatement(made, h); return true; }
+    if (this.isCreateUnit(made)) { this.callStatement(made as TS.CallExpression); return true; }
+    if (h || !givesAction(ts, this.c.checker, this.c.checker.getTypeAtLocation(made))) return false;
+    if (ts.isCallExpression(made)) { this.callStatement(made); return true; }
+    if (!ts.isConditionalExpression(made)) return false;
+    const known = this.knownCondition(made.condition);
+    if (known !== undefined) return this.actionGiven(known ? made.whenTrue : made.whenFalse);
+    const cond = this.bool(made.condition);
+    let done = true;
+    const side = (x: TS.Expression) => this.collect(() => { done = this.actionGiven(x) && done; });
+    const then = side(made.whenTrue), otherwise = side(made.whenFalse);
+    this.emit({ kind: "if", cond, then, else: otherwise, at: this.at(made), label: this.label(made) }, made);
+    return done;
+  }
+
   private ifStatement(s: TS.IfStatement, ctx: Ctx) {
     const known = this.knownCondition(s.expression);
     if (known !== undefined) {
@@ -8838,6 +8889,19 @@ export class Structured {
     this.emit({ kind: "unrolled", iterations, at, label }, s);
   }
 
+  /** Whether a loop's body has a break or a continue of its own, not one of a loop, a switch or a function inside it. */
+  private leavesTurn(body: TS.Node): boolean {
+    const { ts } = this;
+    const look = (n: TS.Node, breaks: boolean, continues: boolean): boolean => {
+      if (ts.isFunctionLike(n) || ts.isClassLike(n)) return false;
+      if (ts.isBreakStatement(n)) return breaks || !!n.label;
+      if (ts.isContinueStatement(n)) return continues || !!n.label;
+      const loop = ts.isIterationStatement(n, false);
+      return !!ts.forEachChild(n, (c) => look(c, breaks && !loop && !ts.isSwitchStatement(n), continues && !loop) || undefined);
+    };
+    return look(body, true, true);
+  }
+
   private forOfStatement(s: TS.ForOfStatement, ctx: Ctx) {
     const { ts } = this;
     const decl = ts.isVariableDeclarationList(s.initializer) && s.initializer.declarations.length === 1 ? s.initializer.declarations[0] : undefined;
@@ -8848,14 +8912,17 @@ export class Structured {
     if (!ts.isIdentifier(decl.name)) {
       // `for (const { count, delay } of waves)`: the loop forEach would be, the item taken apart at the top of each turn.
       const pattern = decl.name;
-      const list = this.overOf(s.expression);
+      const list = this.overOf(s.expression) ?? this.goneThrough(s.expression);
       if (!list) { this.notConstant(s.expression, "What a for…of loop runs over"); return; }
       const scope = new Scope(this.scope);
-      this.loopOf(list, s, "(item)", (item) => {
+      const turn = (item: Binding) => {
         const outer = this.scope;
         this.scope = scope;
         try { if (this.bindPattern(pattern, decl, item, scope)) this.block([s.statement], { fn: ctx.fn, canBreak: true, canContinue: true }, new Scope(scope)); } finally { this.scope = outer; }
-      });
+      };
+      // (Of a list the script has, a turn after the other: a break or a continue needs the loop around them to leave.)
+      if (list.kind === "values" && this.leavesTurn(s.statement)) this.emit({ kind: "unrolled", iterations: list.items.map((value) => this.collect(() => turn({ kind: "value", value }))), at: this.at(s), label: this.label(s) }, s);
+      else this.loopOf(list, s, "(item)", turn);
       return;
     }
     if (this.isTextTyped(s.expression) && !this.evaluate(s.expression)) {
@@ -8952,7 +9019,7 @@ export class Structured {
     try {
       const iterable = typeof h.value === "string" || (typeof h.value === "object" && h.value !== null && Symbol.iterator in h.value);
       if (!iterable) { this.c.error(s.expression, `for…of runs over a list, got ${describe(h.value)}.`); return; }
-      items = Array.from(h.value as Iterable<unknown>);
+      items = itemsOf(h.value as Iterable<unknown>);
     } catch (err) {
       this.c.error(s.expression, `for…of: ${(err as Error).message}`);
       return;
@@ -10139,6 +10206,7 @@ export class Structured {
       size: counter(`${name}.size`), mask: counter(`${name} (mask)`), used: counter(`${name} (slots taken)`), dead: counter(`${name} (deleted)`), walking: counter(`${name} (loops)`), fns: {},
       ...(unitKeys ? { units: { ptr: grown(`${name} (unit ptr)`, "number", { unsigned: true }), epd: grown(`${name} (unit epd)`, "number", { unsigned: true }), uid: grown(`${name} (unit uid)`, "number", { unsigned: true }) } } : {}),
     };
+    for (const a of [slots, ...this.hashColumns(h)]) a.table = { of: as === "map" ? "Map" : "Set", name };
     this.hashNodes.set(h, at);
     this.emit({ kind: "remark", short: as === "map" ? "a Map over any number" : "a Set over any number", text: `${name}'s keys are any number, so a key is looked for: a few steps to find, set or delete one, where a table keyed by ids of the game (a UnitType, a Player) is one read. It keeps the order its keys went in, as JavaScript does, in arrays that grow out of the memory the programs' arrays share.`, at: atIr }, at);
     this.emit({ kind: "declareArray", array: slots.id, fill: num(0), at: atIr, label }, at);

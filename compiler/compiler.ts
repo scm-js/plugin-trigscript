@@ -20,7 +20,7 @@ import type { TriggerRecord } from "../vendor/triggers";
 import { MODULE_NAME } from "./api";
 import { isTestFile, listTests, runTests, TestRegistry, TESTING_NAMES, type TestReport, type TestRunOptions } from "./testing";
 import { DECLARATIONS_FILE, generateDeclarations } from "./declarations";
-import { isScriptClass, isScriptFunction, scriptArrow, scriptSources, sharedField, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
+import { isScriptClass, isScriptFunction, scriptArrow, scriptSources, sharedField, brandOfType, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
 import { locate, resolveModule, runModules, STDLIB_DIR, type LinkedFile } from "./link";
 import { isMediaFile, mediaValue } from "./media";
 import { STDLIB, stdlibImports, stdlibPath } from "./stdlib";
@@ -254,6 +254,63 @@ function renamedUnit(message: string): string {
     : message;
 }
 
+/** TypeScript's "No overload matches this call". */
+const NO_OVERLOAD = 2769;
+/** What a part of an event's filter is, by the kind its type says (`Brand`). */
+const FILTER_PARTS: Record<string, { a: string; named: string }> = {
+  unit: { a: "one unit type", named: "units.TerranMarine" }, player: { a: "one player", named: "P1" },
+  location: { a: "one location", named: "locations.Anywhere" }, order: { a: "one order", named: "orders.Move" }, weapon: { a: "one weapon", named: "weapons.GaussRifle" },
+};
+
+/**
+ * What is wrong with the filter of `on.killed(…)` and the other events of units, in a sentence, where TypeScript goes through
+ * every way the call can be written: a list, a part there is none of, a value of another kind. Undefined for anything else.
+ */
+function eventFilterFault(ts: typeof TS, checker: TS.TypeChecker, sf: TS.SourceFile, at: number): string | undefined {
+  let call: TS.CallExpression | undefined;
+  const find = (n: TS.Node): void => {
+    if (at < n.getStart(sf) || at >= n.getEnd()) return;
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.arguments.length && ts.isIdentifier(n.expression.expression) && libraryName(ts, checker, n.expression.expression) === "on" && at < (n.arguments[1] ?? n).getEnd()) call = n;
+    ts.forEachChild(n, find);
+  };
+  find(sf);
+  if (!call) return undefined;
+  const named = `on.${(call.expression as TS.PropertyAccessExpression).name.text}()`;
+  const parts = new Map<string, string>();
+  for (const sig of checker.getTypeAtLocation(call.expression).getCallSignatures()) {
+    const first = sig.parameters[0] && checker.getTypeOfSymbol(sig.parameters[0]);
+    for (const t of first ? (first.isUnion() ? first.types : [first]) : []) {
+      if (!/Filter$/.test(t.symbol?.name ?? "")) continue;
+      for (const p of checker.getPropertiesOfType(t)) { const kind = brandOfType(ts, checker, checker.getNonNullableType(checker.getTypeOfSymbol(p))); if (kind) parts.set(p.name, kind); }
+    }
+  }
+  if (!parts.size) return undefined;
+  const given = call.arguments[0], names = [...parts.keys()], known = `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  // (Of a part given a value: a list, or a value of another kind. A part of the right kind has nothing wrong with it.)
+  const fault = (name: string, value: TS.Expression, whole: boolean): string | undefined => {
+    const kind = parts.get(name)!, type = checker.getTypeAtLocation(value), what = whole ? named : `${named}'s ${name}`;
+    const is = FILTER_PARTS[kind] ?? { a: `one ${kind}`, named: "" };
+    if (checker.isArrayLikeType(type)) return `${what} takes ${is.a}, not a list. Leave it out and ask in the function which it is, or write one ${named} for each.`;
+    const got = brandOfType(ts, checker, checker.getNonNullableType(type));
+    if (got === kind || type.flags & ts.TypeFlags.Any) return undefined;
+    return `${what} takes ${is.a}${is.named ? ` (${is.named})` : ""}${got && FILTER_PARTS[got] ? `, not ${FILTER_PARTS[got].a.replace("one ", got === "order" ? "an " : "a ")}` : ""}.`;
+  };
+  if (!ts.isObjectLiteralExpression(given)) {
+    if (checker.getTypeAtLocation(given).getCallSignatures().length) return undefined;
+    const why = parts.has("type") ? fault("type", given, true) : undefined;
+    return why && `${why} The rest of a filter is written out: { ${names.filter((n) => n !== "type").slice(0, 1).map((n) => `${n}: ${FILTER_PARTS[parts.get(n)!]?.named ?? "…"}`).join(", ")} }.`;
+  }
+  for (const p of given.properties) {
+    if (!p.name || ts.isComputedPropertyName(p.name)) continue;
+    const name = p.name.getText(sf).replace(/["']/g, "");
+    if (!parts.has(name)) return `${named} has no filter "${name}": it takes ${known}. Anything else is asked in the function it runs.`;
+    const value = ts.isPropertyAssignment(p) ? p.initializer : ts.isShorthandPropertyAssignment(p) ? p.name : undefined;
+    const why = value && fault(name, value, false);
+    if (why) return why;
+  }
+  return undefined;
+}
+
 /** An import of a library nobody has here: TypeScript says it cannot find the module; this says where one comes from. */
 function missingLibrary(message: string, libraries: ScriptLibraries): string {
   const m = /^Cannot find module '([^'./][^']*)'/.exec(message);
@@ -448,7 +505,7 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     const pos = sf && d.start !== undefined ? position(sf, d.start, d.start + (d.length ?? 0)) : { line: 1, column: 1, endLine: 1, endColumn: 1 };
     const file = sf ? sf.fileName : ENTRY_FILE;
     const where = sf && !scripts.has(sf.fileName) ? `${sf.fileName}: ` : "";
-    diagnostics.push({ file: scripts.has(file) ? file : ENTRY_FILE, ...pos, message: where + missingLibrary(renamedUnit(said), libraries) + (d.code === 2304 ? declaredElsewhere(said, file) : ""), source: "typescript" });
+    diagnostics.push({ file: scripts.has(file) ? file : ENTRY_FILE, ...pos, message: where + (sf && d.code === NO_OVERLOAD && eventFilterFault(ts, checker, sf, d.start ?? 0) || missingLibrary(renamedUnit(said), libraries)) + (d.code === 2304 ? declaredElsewhere(said, file) : ""), source: "typescript" });
   }
   if (diagnostics.length) return result();
 

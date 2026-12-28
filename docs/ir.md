@@ -85,7 +85,7 @@ holds anyway.
 ## Arrays
 
 ```
-ArrayDecl { id, name, kind: "number" | "boolean", length, shared, across?, start?: number[], bits?: 8 | 16, unsigned?, values?: number[], dynamic?, slice?, through?, task?, at }
+ArrayDecl { id, name, kind: "number" | "boolean", length, shared, across?, start?: number[], bits?: 8 | 16, unsigned?, values?: number[], dynamic?, table?, slice?, through?, task?, at }
 ```
 
 `Program.arrays` lists every array of the program, those of inlined functions included, so a
@@ -126,6 +126,9 @@ front end meets the push, so a backend goes by the flag in `Program.arrays`, nev
 (`HEAP_CELLS`) every program's growing arrays share, handed out in powers of two, four at least. The
 array itself is a handle — where its block is (0: none yet), the cells in use, the block's room and its
 size class — a cell each, or a row of twelve each in a per-player program.
+
+`table` says that the array is one of those a `Map` or a `Set` over any number is kept in, and the
+script's name for it, for a message about it.
 
 - `push` at a full block takes a block twice the size, copies the cells over and gives the old one back;
   a block given back waits in its size's list for whoever wants that size next (its first cell links the

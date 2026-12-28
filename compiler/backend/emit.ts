@@ -167,7 +167,9 @@ function side(e: NumExpr): Side | null {
 /** Why an array is not one a map of our own keeps (`nativeArray`), in a script's words. */
 function arrayWhy(a: ArrayDecl): string | undefined {
   if (a.texts) return "an array of texts";
-  if (a.dynamic || a.through) return "an array that grows";
+  const task = a.task !== undefined ? ", made in an async function that is started" : "";
+  if (a.table) return `the ${a.table.of} ${a.table.name}${task || ", whose keys are any number"}`;
+  if (a.dynamic || a.through) return `an array that grows${task && ` (${a.name})${task}`}`;
   if (a.kind !== "number" && a.kind !== "boolean") return `an array of ${a.kind}s`;
   return undefined;
 }
