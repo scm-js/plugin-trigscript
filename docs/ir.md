@@ -727,7 +727,7 @@ Remastered by Magenta's probes.
 
 ```
 { source: "condition", record }                       what a comparing condition compares
-{ source: "player", fact: "race" | "slot" | "left", player }
+{ source: "player", fact: "race" | "slot" | "left" | "self", player }
 { source: "supply", of: "used" | "max" | "provided", race: 0 | 1 | 2 | null, player }
 ```
 
@@ -744,7 +744,11 @@ rescuable, 7 neutral — a computer of a Use Map Settings game is 5 in the game'
 probe read that) and arrives as 1. `left` is 1 once a player the map's settings have as a
 human or a computer is gone (slots 0–7), asked as eudplib's `f_playerexist` asks, from the
 player's trigger list: the byte table at 0x581D62 reads 0 for a player who is there, but
-nobody has watched it change. `supply` is as the top
+nobody has watched it change. `self` is no byte of the game's: it is the number of the player
+itself, with 13 the one the program runs for (`CurrentPlayer` compared, counted with, or as a place
+in a list). Only a program for several players has it, and the own build, which lays each player's
+run out by itself, writes that player's number in its place (`backend/own.ts`, `asPlayer`).
+`supply` is as the top
 bar shows it — the tables hold half supplies, so used is rounded up and the others down —
 for one race, or for the race the player plays (`race` null), 0 when the slot plays none.
 In these two `player` is a slot or 13, the player the program is running as.

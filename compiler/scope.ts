@@ -3,7 +3,7 @@ import type { ArrayDecl, FuncDecl, NumExpr, VarDecl } from "./ir";
 
 /** What a declaration of the body is bound to while it is walked: a build-time value, a variable of the program, or a record of bindings. */
 export type Binding =
-  | { kind: "value"; value: unknown }
+  | { kind: "value"; value: unknown; /** It is CurrentPlayer (`Structured#forSelf`), whatever the type of what holds it says. */ self?: boolean }
   | { kind: "var"; v: VarDecl }
   /** An array of the program: `let hp = [0, 0, 0]`, or a list known when the script was built that a program indexes with a variable. */
   | { kind: "array"; a: ArrayDecl }
@@ -99,7 +99,8 @@ export type Place = { a: ArrayDecl; index: NumExpr } | { v: VarDecl };
  */
 export type RowShape = Map<string, RowField>;
 export type RowField =
-  | { kind: "number" | "boolean"; width: { bits?: 8 | 16; unsigned?: boolean } }
+  /** `player`: it holds a player, so a 13 given to it is CurrentPlayer. */
+  | { kind: "number" | "boolean"; width: { bits?: 8 | 16; unsigned?: boolean }; player?: boolean }
   /** A unit: `ptr`, `epd`, `uid`. */
   | { kind: "unit" }
   /** An array that grows, its handle the row's: `block`, `length`, `room`, `size`. The row owns the block. */
@@ -111,7 +112,7 @@ export type RowField =
   /** A record, or an instance, inside the row: its fields' columns under its name. */
   | { kind: "record"; shape: RowShape; cls?: TS.ClassDeclaration; /** An instance of a generic class: what its type parameters are. */ typeArgs?: TypeArgs }
   /** A number or a boolean that may be undefined (B9): its column, and `there`, whether it holds one. */
-  | { kind: "maybe"; of: "number" | "boolean"; width: { bits?: 8 | 16; unsigned?: boolean } };
+  | { kind: "maybe"; of: "number" | "boolean"; width: { bits?: 8 | 16; unsigned?: boolean }; player?: boolean };
 
 /** The parts of a unit, and of an array's handle, in the order their columns are kept. */
 export const UNIT_PARTS = ["ptr", "epd", "uid"] as const;

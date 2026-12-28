@@ -363,6 +363,136 @@ export function usesGame(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, se
   return found;
 }
 
+/** `P1`'s kind of type: a player, whichever it is (null and undefined aside). */
+export function isPlayerType(checker: TS.TypeChecker, type: TS.Type): boolean {
+  const parts = (type.isUnion() ? type.types : [type]).filter((t) => !(t.flags & NOTHING));
+  return parts.length > 0 && parts.every((t) => {
+    const p = (checker.getBaseConstraintOfType(t) ?? t).getProperty("__kind"), of = p && checker.getTypeOfSymbol(p);
+    return !!of && (of.isUnion() ? of.types : [of]).some((x) => x.isStringLiteral() && x.value === "player");
+  });
+}
+/** TypeScript's flags of undefined and null. */
+const NOTHING = 32768 | 65536;
+
+/** Whether a name is the library's `CurrentPlayer`, or the `Current` of its `players`. */
+function isCurrentPlayer(ts: typeof TS, checker: TS.TypeChecker, id: TS.Identifier): boolean {
+  if (id.text === "Current" && ts.isPropertyAccessExpression(id.parent) && ts.isIdentifier(id.parent.expression)) return libraryName(ts, checker, id.parent.expression) === "players";
+  return libraryName(ts, checker, id) === "CurrentPlayer";
+}
+
+/**
+ * Whether an expression is `CurrentPlayer` as far as reading the script goes: the name, `ts.CurrentPlayer`, or a variable or
+ * a field that was given it (`const me = CurrentPlayer`, `{ me: CurrentPlayer }`), whatever type is written around it.
+ */
+export function namesCurrentPlayer(ts: typeof TS, checker: TS.TypeChecker, e: TS.Node, depth = 0): boolean {
+  while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e) || ts.isTypeAssertionExpression(e)) e = e.expression;
+  const id = ts.isIdentifier(e) ? e : ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.name) ? e.name : undefined;
+  if (!id || depth > 8) return false;
+  if (isCurrentPlayer(ts, checker, id)) return true;
+  const decl = declarationOf(ts, checker, id);
+  return !!decl && !decl.getSourceFile().isDeclarationFile && (ts.isVariableDeclaration(decl) || ts.isPropertyAssignment(decl)) && !!decl.initializer && ts.isIdentifier(decl.name) && namesCurrentPlayer(ts, checker, decl.initializer, depth + 1);
+}
+
+/** The methods of a list, a Map or a Set that look for the value they are handed. */
+export const LOOKS_FOR: ReadonlySet<string> = new Set(["includes", "indexOf", "lastIndexOf", "has", "get"]);
+
+/**
+ * Whether an expression works something out from a player `is` says is the current one: compares it, counts with it, puts it
+ * in a text, takes the place it is in a list. When the script is built `CurrentPlayer` is 13, which stands for whoever the
+ * program runs for, so what comes of these is not known until the program runs (`structured.ts#forSelf`). Handing
+ * CurrentPlayer on (`minerals(CurrentPlayer)`, `[CurrentPlayer, P8]`) works nothing out.
+ */
+function asksWhichPlayer(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node, is: (e: TS.Node) => boolean): boolean {
+  if (ts.isBinaryExpression(n)) {
+    const k = n.operatorToken.kind;
+    if (k === ts.SyntaxKind.CommaToken || k === ts.SyntaxKind.AmpersandAmpersandToken || k === ts.SyntaxKind.BarBarToken || k === ts.SyntaxKind.QuestionQuestionToken || (k >= ts.SyntaxKind.FirstAssignment && k <= ts.SyntaxKind.LastAssignment)) return false;
+    const left = is(n.left), right = is(n.right);
+    if (left !== right && (k === ts.SyntaxKind.EqualsEqualsToken || k === ts.SyntaxKind.EqualsEqualsEqualsToken || k === ts.SyntaxKind.ExclamationEqualsToken || k === ts.SyntaxKind.ExclamationEqualsEqualsToken)) {
+      // (Of a group it is no question: `p === AllPlayers` is false of 13 and of any one player.)
+      const other = checker.getTypeAtLocation(left ? n.right : n.left);
+      return !(other.isUnion() ? other.types : [other]).every((t) => (t.isIntersection() ? t.types : [t]).some((x) => x.isNumberLiteral() && x.value > 7 && x.value !== 13));
+    }
+    return left || right;
+  }
+  if (ts.isPrefixUnaryExpression(n)) return n.operator !== ts.SyntaxKind.ExclamationToken && is(n.operand);
+  if (ts.isTemplateSpan(n)) return is(n.expression);
+  if (ts.isSwitchStatement(n)) return is(n.expression) || n.caseBlock.clauses.some((c) => ts.isCaseClause(c) && is(c.expression));
+  if (ts.isElementAccessExpression(n)) return is(n.argumentExpression);
+  if (!ts.isCallExpression(n)) return false;
+  if (ts.isPropertyAccessExpression(n.expression)) {
+    const { expression: of, name } = n.expression;
+    if (LOOKS_FOR.has(name.text)) return n.arguments.some(is) && declaredByLanguage(checker, name);
+    if (name.text === "toString") return is(of);
+    return ts.isIdentifier(of) && of.text === "Math" && n.arguments.some(is) && declaredByLanguage(checker, of);
+  }
+  return ts.isIdentifier(n.expression) && (n.expression.text === "String" || n.expression.text === "Number") && n.arguments.some(is) && declaredByLanguage(checker, n.expression);
+}
+
+/** Whether a name is one of JavaScript's own (`Math`, `includes`), not the script's. */
+function declaredByLanguage(checker: TS.TypeChecker, id: TS.Node): boolean {
+  const file = checker.getSymbolAtLocation(id)?.declarations?.[0]?.getSourceFile();
+  return !!file && file.isDeclarationFile && file.fileName !== DECLARATIONS_FILE;
+}
+
+/**
+ * Whether a function of the script's own that is called asks which player the current one is: `isFirst(CurrentPlayer)` of
+ * `(p: Player) => p === P1`, or a function that names CurrentPlayer itself. Run when the script is built it would answer of
+ * player 13, so it is the program's. `given` says which arguments are the current player. A function that only hands the
+ * player on (`setDeaths(p, …)`) asks nothing: an action made with 13 is right for whoever it is done for.
+ */
+export function answersOfPlayer(ts: typeof TS, checker: TS.TypeChecker, call: TS.CallExpression, given: (a: TS.Expression) => boolean, seen = new Set<TS.Node>()): boolean {
+  const fn = checker.getResolvedSignature(call)?.declaration as TS.FunctionLikeDeclaration | undefined;
+  if (!fn || !ts.isFunctionLike(fn) || !fn.body || fn.getSourceFile().isDeclarationFile || seen.has(fn)) return false;
+  const mine = new Set<TS.Node>();
+  fn.parameters.forEach((p, i) => { const a = call.arguments[i]; if (ts.isIdentifier(p.name) && !p.dotDotDotToken && (a ? given(a) : !!p.initializer && namesCurrentPlayer(ts, checker, p.initializer))) mine.add(p); });
+  if (!mine.size && !fileNamesPlayer(ts, checker, fn.getSourceFile())) return false;
+  // (Handed no current player, what it asks is the same whoever calls it: gone through once.)
+  const kept = mine.size || seen.size ? undefined : answersMemo.get(fn);
+  if (kept !== undefined) return kept;
+  const first = !mine.size && !seen.size;
+  seen.add(fn);
+  const is = (e: TS.Node): boolean => {
+    while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e)) e = e.expression;
+    if (ts.isIdentifier(e) && mine.size) { const d = declarationOf(ts, checker, e); if (d && mine.has(d)) return true; }
+    return namesCurrentPlayer(ts, checker, e);
+  };
+  const look = (n: TS.Node): boolean => {
+    if (ts.isTypeNode(n)) return false;
+    if (asksWhichPlayer(ts, checker, n, is)) return true;
+    if (ts.isCallExpression(n) && answersOfPlayer(ts, checker, n, is, seen)) return true;
+    return !!ts.forEachChild(n, (c) => look(c) || undefined);
+  };
+  const found = look(fn.body);
+  if (first) answersMemo.set(fn, found);
+  return found;
+}
+
+const answersMemo = new WeakMap<TS.Node, boolean>();
+const namesPlayerMemo = new WeakMap<TS.Node, boolean>();
+/** Whether a file names CurrentPlayer, or a file it imports does: the quick way past everything above. */
+function fileNamesPlayer(ts: typeof TS, checker: TS.TypeChecker, sf: TS.SourceFile, seen = new Set<TS.Node>()): boolean {
+  const hit = namesPlayerMemo.get(sf);
+  if (hit !== undefined) return hit;
+  if (sf.isDeclarationFile || seen.has(sf)) return false;
+  seen.add(sf);
+  const look = (n: TS.Node): boolean => ts.isIdentifier(n) && isCurrentPlayer(ts, checker, n) || !!ts.forEachChild(n, (c) => look(c) || undefined);
+  const imported = (s: TS.Statement): boolean => {
+    const from = (ts.isImportDeclaration(s) || ts.isExportDeclaration(s)) && s.moduleSpecifier ? checker.getSymbolAtLocation(s.moduleSpecifier)?.declarations?.[0] : undefined;
+    return !!from && ts.isSourceFile(from) && fileNamesPlayer(ts, checker, from, seen);
+  };
+  const names = look(sf) || sf.statements.some(imported);
+  // (Of a file in a ring of imports a no is of the files gone through so far only.)
+  if (names || seen.size === 1 || seen.values().next().value === sf) namesPlayerMemo.set(sf, names);
+  return names;
+}
+
+/** Whether a place in a program works something out from CurrentPlayer, itself or in a function of the script's it calls. */
+function asksCurrentPlayer(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node): boolean {
+  if (!ts.isCallExpression(n) && !fileNamesPlayer(ts, checker, n.getSourceFile())) return false;
+  const is = (e: TS.Node) => namesCurrentPlayer(ts, checker, e);
+  return asksWhichPlayer(ts, checker, n, is) || (ts.isCallExpression(n) && answersOfPlayer(ts, checker, n, is));
+}
+
 const keepsUnitMemo = new WeakMap<TS.Node, boolean>();
 
 /** Whether a function of the script's own goes on with a unit createUnit() makes, itself or in one it calls: worked out when the script is built, there would be none. */
@@ -1160,6 +1290,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       // `this` inside an arrow written in a method is the instance the method runs on, which the program has.
       if (n.kind === ts.SyntaxKind.ThisKeyword || n.kind === ts.SyntaxKind.SuperKeyword) { ok = false; return; }
       if (ts.isElementAccessExpression(n) && sharedNamed(ts, checker, n)) { ok = false; return; }
+      if (asksCurrentPlayer(ts, checker, n)) { ok = false; return; }
       ts.forEachChild(n, scan);
     };
     const identifier = (n: TS.Identifier, p: TS.Node) => {
@@ -1213,6 +1344,8 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       if (n.kind === ts.SyntaxKind.ThisKeyword || n.kind === ts.SyntaxKind.SuperKeyword || ts.isAwaitExpression(n) || ts.isYieldExpression(n)) { ok = false; return; }
       if (clockCall(ts, checker, n)) { ok = false; return; }
       if (readsMark(n)) { ok = false; return; }
+      // (`p === CurrentPlayer`, `lives[CurrentPlayer]`: which player that is, the program knows as it runs.)
+      if (asksCurrentPlayer(ts, checker, n)) { ok = false; return; }
       // A call of a game() function runs in the game, whatever its arguments are.
       if (ts.isCallExpression(n) && isGame(n)) { ok = false; return; }
       // So does one of a function that changes what outlives the call, a closure's variable or a field (`keepsState`), one

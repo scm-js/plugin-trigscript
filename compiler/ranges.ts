@@ -237,7 +237,7 @@ export function rangeNumbers(program: Program): void {
       case "unary": { const r = num(e.expr, facts); return r[0] === MIN ? ANY : [-r[1], -r[0]]; }
       case "cast": { const r = num(e.expr, facts); return e.to === "fixed" ? ANY : r; }
       case "binary": return binary(e, num(e.left, facts), num(e.right, facts));
-      case "read": return ANY;
+      case "read": return e.read.source === "player" && e.read.fact === "self" ? [0, 7] : ANY;
       case "randomInt": { const b = num(e.bound, facts); return nonNeg(b) ? [0, Math.max(0, b[1] - 1)] : ANY; }
       case "unitField": unit(e.unit, facts); return UNIT_FIELD[e.field] ?? ANY;
       case "unitDistance": unit(e.from, facts); unit(e.to, facts); return [0, 65535];
