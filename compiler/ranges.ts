@@ -53,7 +53,7 @@ const UNIT_FIELD: Record<string, Range> = {
 };
 
 const STMT_KINDS = new Set(["declare", "assignText", "storeText", "releaseText", "textLoop", "assign", "declareArray", "store", "push", "pop", "setLength",
-  "assignBool", "assignUnit", "unitLoop", "unitWrite", "unitDo", "tableWrite", "if", "while", "do", "for", "unrolled", "switch", "break", "continue",
+  "assignBool", "assignUnit", "unitLoop", "unitWrite", "unitDo", "tableWrite", "copyCells", "if", "while", "do", "for", "unrolled", "switch", "break", "continue",
   "return", "sleep", "parallel", "start", "cancel", "action", "syncSend", "select", "centerLocation", "print", "buildText", "call", "block", "try",
   "throw", "uncaught", "remark"]);
 

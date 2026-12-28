@@ -50,7 +50,7 @@ What is *not* settled is anything the lowering decides: what a temporary is, how
 ## Programs
 
 ```
-Program { name?, owner, owners, perPlayer, always?, arrays: ArrayDecl[], sharedVars?: { decl: VarDecl, start }[], functions?: FuncDecl[], errors?: { thrown, message, names }, body: Stmt[], at }
+Program { name?, owner, owners, perPlayer, always?, first?, arrays: ArrayDecl[], sharedVars?: { decl: VarDecl, start }[], functions?: FuncDecl[], errors?: { thrown, message, names }, body: Stmt[], at }
 ```
 
 `owner` is the first player slot among the owners (what a simulation runs the program
@@ -202,6 +202,7 @@ frame's `saves`, and a `slice` is never declared.
 | `unitWrite` | `unit`, `field`, `value` | `u.hp = 40`, `u.invincible = true`. Nothing happens when the unit is none or gone. Hit points at 0 kill. |
 | `unitDo` | `unit`, `verb` | `{ do: "kill", by? }`, `{ do: "remove" }`, `{ do: "give", to }`, `{ do: "order", order, target }` (a location), `{ do: "damage", amount, percent, by? }`, `{ do: "heal", amount, percent }`, `{ do: "locate", location }`, `{ do: "gather", target }` (an SCV, Drone or Probe sent to a mineral field or a gas building: the order MoveToMinerals or MoveToGas, its state 0 and its target written; anything else either way round is left alone), `{ do: "cast", tech, target }` (a spell at a unit: for Restoration, a Medic's CastRestoration, its state 0 and its target written; a caster of another type or a target gone is left alone), `{ do: "stop" }` (the order Stop, its state 0). These three write the order into the unit, so a unit that is burrowed or loaded (status bits 0x10 and 0x40), which the player has no command for, is left alone. `by`, a player known when the script is built or a number expression, is whose kill it is when the unit dies: its last attacker, and one more in the tables of kills and deaths; a player's own unit is nobody's. Nothing happens when the unit is none or gone; an amount and a `by` are evaluated either way. |
 | `tableWrite` | `cell`, `value`, `scaled?`, `boolean?` | A cell of the game's tables. `value` is a number expression, a boolean one (`boolean`), or `{ kind: "text", text }` for a name. `scaled`: the number is already what the cell stores. |
+| `copyCells` | `cells` | Cells of the game's tables copied into others as they are, one after another, through one routine a byte at a time (`{ from, to, low? }`; `low` is how many of the lower bytes are copied, the rest set to 0). Only `defineWeapon()`'s own program has it (`compiler/weapons.ts`), which is marked `first`: its turn comes before every other program's. |
 | `if` | `cond`, `then`, `else?` | As it reads. |
 | `while` | `cond?`, `body` | `cond` absent means `while (true)`, or a condition known true when the script was built. |
 | `do` | `body`, `cond`, `condLabel` | `do { … } while (cond)`. |

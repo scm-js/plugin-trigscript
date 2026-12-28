@@ -19,7 +19,7 @@ import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { compileScript } from "../compiler/compiler";
-import { readLocations, readUnitStats, type GameHandle } from "../compiler/gameSim";
+import { readLocations, readTables, readUnitStats, type GameHandle } from "../compiler/gameSim";
 import { mergeCopies } from "../compiler/gameCopies";
 import { defaultScriptNames } from "../compiler/names";
 import { addressOfEudError, findEudError } from "../compiler/eudError";
@@ -78,7 +78,7 @@ try {
   const names = defaultScriptNames();
   // (The locations from the game once the start-up has run: a build through eudplib kept them scrambled in the file.)
   const locations = readLocations(handle);
-  const world = await mapWorld(classic, locations, readUnitStats(handle));
+  const world = await mapWorld(classic, locations, readUnitStats(handle), readTables(handle));
   const compiled = compileScript(ts, source, names, { lib: defaultLib(), tests: { world } });
   const simulated = compiled.tests;
   if (!compiled.modules && !(errorAddress !== null && compiled.ok)) { console.error(compiled.ok ? "the script has no tests" : compiled.diagnostics.map((d) => `${d.file}:${d.line}: ${d.message}`).join("\n")); process.exit(1); }
@@ -171,10 +171,10 @@ try {
 }
 
 /** The world the editor would hand the simulator for this map: its units, the locations and stats read from the game, P1 a person, P2 a computer. */
-async function mapWorld(chk: Uint8Array, locations: TestWorld["locations"], unitStats: TestWorld["unitStats"]): Promise<TestWorld> {
+async function mapWorld(chk: Uint8Array, locations: TestWorld["locations"], unitStats: TestWorld["unitStats"], tables: TestWorld["tables"]): Promise<TestWorld> {
   const EDITOR = resolve(process.env.SCMJS_DIR ?? join(root, "..", "scm-js"));
   const { parseScenario } = await import(join(EDITOR, "src", "formats", "chk", "scenario.ts"));
   const scn = parseScenario(chk);
   const units = (scn.units ?? []).filter((u: { unitId: number }) => u.unitId !== 214).map((u: { unitId: number; owner: number; x: number; y: number }) => ({ type: u.unitId, owner: u.owner, x: u.x, y: u.y }));
-  return { units, locations, unitStats, players: [0, 1], forces: { 0: 0, 1: 1 }, computers: [1] };
+  return { units, locations, unitStats, tables, players: [0, 1], forces: { 0: 0, 1: 1 }, computers: [1] };
 }

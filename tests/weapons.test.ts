@@ -1,0 +1,293 @@
+/**
+ * Weapons of a map's own (`compiler/weapons.ts`), the fields of `stats()` they are made of, the damage table, the warnings
+ * about what the game does without a word, and `sim.hit()`. The lifted game's side: `probes/game-weapons.ts`, which fires
+ * them, and `probes/game-hits.ts`.
+ */
+import ts from "typescript";
+import { describe, expect, it } from "vitest";
+import { compileScript, type CompileResult } from "../compiler/compiler";
+import { defaultScriptNames } from "../compiler/names";
+import { buildOwnMap, isRefused } from "../compiler/backend/build";
+import { ProgramSimulation, simulatePrograms } from "../compiler/simulateIr";
+import { SPARE_WEAPONS } from "../compiler/tables";
+import { tableStart, type TestWorld } from "../compiler/testing";
+import { startStats, startTables } from "../startTables";
+import { defaultLib } from "../bundle/lib.mjs";
+import { OWN } from "./randomRun";
+import { scenario } from "./ownScenario";
+import { walkBuiltMap } from "./ownWalk";
+
+const LIB = defaultLib(), NAMES = defaultScriptNames();
+const compile = (source: string, names = NAMES) => compileScript(ts, { "main.ts": source }, names, { lib: LIB, own: OWN });
+const errors = (source: string, names = NAMES) => compile(source, names).diagnostics.map((d) => d.message);
+const warnings = (source: string, names = NAMES) => { const r = compile(source, names); expect(r.diagnostics.map((d) => d.message)).toEqual([]); return r.hints.filter((h) => h.label === "check this weapon" || h.label === "in percent").map((h) => `${h.line}: ${h.note}`); };
+const ok = (r: CompileResult) => { expect(r.diagnostics.map((d) => `${d.line}: ${d.message}`)).toEqual([]); expect(r.ownRefusal).toBeUndefined(); return r; };
+
+/** What a script prints in the simulator and on a built map, over a game's memory of the test's own: [address, bytes a cell, index, value]. */
+function printed(source: string, cells: [number, 1 | 2 | 4, number, number][], frames = 4) {
+  const r = ok(compile(source)), memory = new Map<number, number>();
+  for (const [base, size, index, value] of cells) for (let k = 0; k < size; k++) {
+    const a = base + size * index + k, at = a & ~3, shift = 8 * (a & 3);
+    memory.set(at, (((memory.get(at) ?? 0) & ~(0xff << shift)) | (((value >>> (8 * k)) & 0xff) << shift)) >>> 0);
+  }
+  const built = buildOwnMap({ chk: scenario(), compiled: r });
+  if (isRefused(built)) throw new Error(built.refused);
+  const walked = walkBuiltMap(built.chk, built.stats.players!, built.stats.entries!, frames, memory);
+  return { map: walked.printed.map((p) => p.text), byte: walked.byte, word: (a: number) => walked.byte(a) | (walked.byte(a + 1) << 8), r };
+}
+
+const RIFLE = 0, CANNON = 80, MINE = SPARE_WEAPONS[0];
+const DAMAGE = 0x656eb0, BONUS = 0x657678, RANGE = 0x657470, COOLDOWN = 0x656fb8, EFFECT = 0x6566f8, TYPE = 0x657258, ANGLE = 0x656990, FLAGS = 0x657998, INNER = 0x656888, MIDDLE = 0x6570c8, OUTER = 0x657780;
+
+describe("defineWeapon", () => {
+  it("copies the game's own numbers before any program runs, and puts the script's over them", () => {
+    const { map, byte, word } = printed(`
+const mine = defineWeapon({ from: weapons.GaussRifle, damage: 60, damageType: "explosive" });
+program(() => {
+  stats(weapons.GaussRifle).damage = 77;
+  print(\`\${stats(mine).damage} \${stats(mine).bonus} \${stats(mine).range} \${stats(mine).cooldown}\`);
+});`, [[DAMAGE, 2, RIFLE, 6], [BONUS, 2, RIFLE, 513], [RANGE, 4, RIFLE, 0x1234], [COOLDOWN, 1, RIFLE, 15], [EFFECT, 1, RIFLE, 1], [TYPE, 1, RIFLE, 3], [ANGLE, 1, RIFLE, 16], [RANGE, 4, MINE, 0xffffffff], [DAMAGE, 2, MINE, 0xffff], [DAMAGE, 2, MINE - 1, 0xabcd], [COOLDOWN, 1, MINE - 1, 0x5a]]);
+    expect(map).toEqual([`60 513 ${0x1234} 15`]);
+    expect([byte(EFFECT + MINE), byte(TYPE + MINE), byte(ANGLE + MINE), word(FLAGS + 2 * MINE), word(DAMAGE)]).toEqual([1, 1, 16, 3, 77]);
+    // (What lies beside its cells is as it was.)
+    expect([word(DAMAGE + 2 * (MINE - 1)), byte(COOLDOWN + MINE - 1)]).toEqual([0xabcd, 0x5a]);
+  });
+
+  it("one made from another has what that one was given", () => {
+    const { map } = printed(`
+const first = defineWeapon({ from: weapons.GaussRifle, damage: 60 });
+const second = defineWeapon({ from: first, bonus: 9, upgrade: upgrades.TerranInfantryWeapons });
+program(() => { print(\`\${stats(second).damage} \${stats(second).bonus} \${stats(second).range}\`); });`, [[DAMAGE, 2, RIFLE, 6], [BONUS, 2, RIFLE, 1], [RANGE, 4, RIFLE, 128]]);
+    expect(map).toEqual(["60 9 128"]);
+  });
+
+  it("aims a fixed tower's all round, and gives radii their effect", () => {
+    const { byte, word } = printed(`
+const tower = defineWeapon({ from: weapons.GaussRifle, splash: [20, 40, 60] });
+program(() => { stats(units.ProtossPhotonCannon).groundWeapon = tower; });`, [[ANGLE, 1, RIFLE, 16], [EFFECT, 1, RIFLE, 1]]);
+    expect([byte(ANGLE + MINE), byte(EFFECT + MINE), word(INNER + 2 * MINE), word(MIDDLE + 2 * MINE), word(OUTER + 2 * MINE)]).toEqual([128, 3, 20, 40, 60]);
+  });
+
+  it("is small: a trigger a byte copied, whatever the number of weapons", () => {
+    const size = (n: number) => { const r = ok(compile(`${Array.from({ length: n }, (_, i) => `const w${i} = defineWeapon({ from: weapons.GaussRifle, damage: ${i} });`).join("\n")}\nprogram(() => { ${Array.from({ length: n }, (_, i) => `stats(units.TerranMarine).groundWeapon = w${i};`).join(" ")} });`)); const b = buildOwnMap({ chk: scenario(), compiled: r }); if (isRefused(b)) throw new Error(b.refused); return b.chk.length; };
+    const none = size(0), one = size(1), all = size(14);
+    expect(one - none).toBeLessThan(20_000);
+    expect(all - none).toBeLessThan(150_000);
+  });
+
+  it("takes a unit type for what it attacks with", () => {
+    const writes = (from: string) => ok(compile(`const w = defineWeapon({ from: ${from} }); program(() => { stats(units.TerranGhost).groundWeapon = w; });`)).ir.at(-1)!.body;
+    const plain = (body: unknown) => JSON.stringify(body, (k, v) => (k === "at" || k === "label" ? undefined : v));
+    expect(plain(writes("units.ProtossPhotonCannon"))).toBe(plain(writes("weapons.STSPhotonCannon")));
+    expect(plain(writes("units.TerranGoliath"))).toBe(plain(writes("weapons.TwinAutocannons")));
+    expect(plain(writes("units.ZergSporeColony"))).toBe(plain(writes("weapons.SeekerSpores")));
+  });
+
+  it("is not one of the script's programs", () => {
+    const r = ok(compile(`const w = defineWeapon({ from: weapons.GaussRifle }); program(() => { stats(units.TerranGhost).groundWeapon = w; });`));
+    expect(r.programs.map((p) => p.unlisted ?? false)).toEqual([false, true]);
+    expect(r.ir).toHaveLength(2);
+  });
+
+  it("refuses what cannot be, in a sentence", () => {
+    expect(errors("const w = defineWeapon({ from: weapons.GaussRifle, damage: 1.5 });")).toEqual(["defineWeapon(): damage is a whole number from 0 to 65535, known when the script is built."]);
+    expect(errors("const w = defineWeapon({ from: weapons.GaussRifle, splash: [3, 2, 1] });")).toEqual(["defineWeapon(): splash goes outwards, inner ≤ middle ≤ outer: not [3, 2, 1]."]);
+    expect(errors("const w = defineWeapon({ from: weapons.None });")).toEqual(["defineWeapon(): from is a weapon, and weapons.None is none."]);
+    expect(errors("const w = defineWeapon({ from: units.TerranCivilian });")[0]).toContain("units.TerranCivilian has no weapon to start from");
+    expect(errors("const many = Array.from({ length: 15 }, () => defineWeapon({ from: weapons.GaussRifle }));")).toEqual(["defineWeapon(): the game has room for 14 weapons of a map's own, and this is one more."]);
+    expect(errors("program(() => { const w = defineWeapon({ from: weapons.GaussRifle }); stats(w).damage = 5; });")[0]).toContain("defineWeapon() goes at the top of a file, outside the programs");
+    expect(errors("const w = defineWeapon({ from: weapons.GaussRifle }); program(() => { stats(weapons.Unknown118).damage = 5; stats(w).damage = 5; });")).toEqual([expect.stringContaining("weapons.Unknown118 is one of the spare weapons defineWeapon() hands out")]);
+  });
+
+  it("copies the running game's numbers under a data set, and leaves its weapons alone", () => {
+    const names = { ...NAMES, dataSet: { name: "Test Mod", spareWeapons: [120, 121] } };
+    const r = ok(compile("const w = defineWeapon({ from: weapons.GaussRifle, damage: 5 }); program(() => { stats(units.TerranGhost).groundWeapon = w; });", names));
+    expect(JSON.stringify(r.ir[1].body)).toContain(`"index":120`);
+    expect(errors("const many = [1, 2, 3].map((n) => defineWeapon({ from: weapons.GaussRifle, damage: n }));", names)).toEqual([expect.stringContaining("Test Mod")]);
+    // Which weapon a type has is the set's to say.
+    expect(errors("const w = defineWeapon({ from: units.TerranMarine });", names)).toEqual([expect.stringContaining("not known with Test Mod in use")]);
+  });
+});
+
+describe("the fields", () => {
+  it("are written as words, choices of words, radii and weapons", () => {
+    const { byte, word } = printed(`program(() => {
+  const w = stats(weapons.STSPhotonCannon);
+  w.effect = stats(weapons.GaussRifle).damage > 5 ? "splashAll" : "plague"; w.damageType = "ignoreArmor"; w.splash = [1, 2, 300];
+  stats(units.TerranMarine).size = "large"; stats(units.TerranGhost).size = 2; stats(units.TerranVulture).size = stats(weapons.GaussRifle).damage > 5 ? "small" : "medium";
+  stats(units.TerranMarine).acquisitionRange = 9;
+});`.replace("const w = stats(weapons.STSPhotonCannon);", "").replaceAll("w.", "stats(weapons.STSPhotonCannon)."), []);
+    expect([byte(EFFECT + CANNON), byte(TYPE + CANNON), word(OUTER + 2 * CANNON)]).toEqual([11, 4, 300]);
+    expect([0, 1, 2].map((t) => byte(0x662180 + t))).toEqual([3, 2, 2]);
+    expect(byte(0x662db8)).toBe(9);
+  });
+
+  it("say what they take", () => {
+    expect(errors(`program(() => { stats(units.TerranMarine).size = 4; });`)).toEqual(["stats(units.TerranMarine).size holds 0 … 3, not 4."]);
+    expect(errors(`program(() => { const e = stats(weapons.GaussRifle).effect; if (e == "splash") print("a"); });`)[0]).toContain("stats(weapons.GaussRifle).effect can be set but not read");
+    expect(errors(`program(() => { stats(weapons.GaussRifle).splash = [30, 20, 10]; });`)[0]).toContain("inner ≤ middle ≤ outer");
+    expect(errors(`program(() => { stats(weapons.GaussRifle).splash = [1, 2, minerals(P1)]; });`)[0]).toContain("three whole numbers of pixels known when the script is built");
+    expect(errors(`program(() => { stats(weapons.GaussRifle).projectile = weapons.PsiBlades; });`)[0]).toContain("no shot another gun could fire");
+    expect(errors(`program(() => { stats(weapons.GaussRifle).effect = "irradiate"; });`)).toHaveLength(1);
+  });
+
+  it("of a Goliath or a Siege Tank are its turret's", () => {
+    const { byte, map } = printed(`program(() => {
+  stats(units.TerranGoliath).groundWeapon = weapons.GaussRifle; stats(units.TerranSiegeTankTankMode).groundWeapon = weapons.C10CanisterRifle;
+  print(\`\${stats(units.TerranGoliath).groundWeapon} \${stats(units.GoliathTurret).groundWeapon}\`);
+});`, [[0x6636b8, 1, 3, 130], [0x6636b8, 1, 4, 11], [0x6636b8, 1, 5, 130], [0x6636b8, 1, 6, 27]]);
+    expect([3, 4, 5, 6].map((t) => byte(0x6636b8 + t))).toEqual([130, 0, 130, 2]);
+    expect(map).toEqual(["0 0"]);
+  });
+});
+
+describe("damageTable", () => {
+  it("is in percent, in the simulator and on the map", () => {
+    const source = `program(() => {
+  print(\`\${damageTable.explosive.small} \${damageTable.concussive.large} \${damageTable.normal.medium}\`);
+  damageTable.explosive.small = 150; damageTable.concussive.large += 75; damageTable.ignoreArmor.large = 37.5;
+  print(\`\${damageTable.explosive.small} \${damageTable.concussive.large} \${damageTable.explosive.medium}\`);
+});`;
+    const said = ["50 25 100", "150 100 75"], cell = (t: number, s: number) => 0x515b88 + 4 * (5 * t + s);
+    const sim = simulatePrograms(ok(compile(source)).ir, 3, { strings: compile(source).strings });
+    expect(sim.events.filter((e) => e.text !== undefined).map((e) => e.text)).toEqual(said);
+    const { map, word } = printed(source, [[cell(1, 1), 4, 0, 128], [cell(1, 2), 4, 0, 192], [cell(2, 3), 4, 0, 64], [cell(3, 2), 4, 0, 256]]);
+    expect(map).toEqual(said);
+    expect([word(cell(1, 1)), word(cell(2, 3)), word(cell(4, 3))]).toEqual([384, 256, 96]);
+  });
+
+  it("refuses what is not a percentage, and a write outside a program", () => {
+    expect(errors("program(() => { damageTable.normal.small = -5; damageTable.normal.small = 20000; });")).toEqual(["damageTable.normal.small is a percentage from 0 to 10000, not -5.", "damageTable.normal.small is a percentage from 0 to 10000, not 20000."]);
+    expect(errors("damageTable.normal.small = 150;")).toEqual(["damageTable.normal.small is written while the game runs: inside program(), program(() => { damageTable.normal.small = 150; })."]);
+  });
+});
+
+describe("warnings", () => {
+  const program = (body: string) => `program(() => { ${body} });`;
+  it("name the line to write", () => {
+    const says = (source: string, ...parts: string[]) => { const w = warnings(source); expect(w, source).toHaveLength(parts.length); parts.forEach((p, i) => expect(w[i]).toContain(p)); };
+    says(program(`stats(weapons.GaussRifle).effect = "splash";`), "stats(weapons.GaussRifle).splash = [20, 40, 60]");
+    says(program(`stats(weapons.GaussRifle).splash = [10, 20, 30];`), `stats(weapons.GaussRifle).effect = "splash"`);
+    says(program(`stats(weapons.GaussRifle).factor = 3;`), "stats(weapons.GaussRifle).factor = 2");
+    says(program(`stats(weapons.LongboltMissile).bonus = 5;`), "stats(weapons.LongboltMissile).upgrade = upgrades.");
+    says(program(`stats(weapons.GaussRifle).range = 300;`), "stats(units.TerranMarine).acquisitionRange = 10");
+    says(program(`stats(weapons.PsiBlades).effect = "ensnare";`), "on.attacked()");
+    says(program(`stats(units.TerranMarine).airWeapon = weapons.C10CanisterRifle; stats(units.TerranMarine).acquisitionRange = 9;`), "stats(units.TerranMarine).groundWeapon");
+    says(program(`stats(units.ProtossPhotonCannon).groundWeapon = weapons.LongboltMissile;`), "defineWeapon({ from: weapons.LongboltMissile })");
+    says(`const w = defineWeapon({ from: weapons.GaussRifle, damage: 9 });\n${program(`stats(units.ProtossPhotonCannon).groundWeapon = w; stats(units.TerranMarine).groundWeapon = w;`)}`, "define the weapon a second time");
+    says(`const w = defineWeapon({ from: weapons.STSPhotonCannon, bonus: 2 });\n${program("stats(units.ProtossPhotonCannon).groundWeapon = w;")}`, "write upgrade: upgrades.");
+    says(program("damageTable.explosive.small = 1.5;"), "write 150 for 1.5 times the damage");
+  });
+
+  it("are not said of a script that is right", () => {
+    expect(warnings(`const mortar = defineWeapon({ from: weapons.LongboltMissile, damage: 30, cooldown: 40, effect: "splash", splash: [20, 40, 60], damageType: "explosive", projectile: weapons.ArcliteShockCannon });
+const frost = defineWeapon({ from: weapons.STSPhotonCannon, damage: 5, splash: [20, 40, 60] });
+program(() => {
+  stats(units.TerranMissileTurret).groundWeapon = mortar;
+  stats(units.ProtossPhotonCannon).groundWeapon = frost;
+  stats(weapons.ArcliteShockCannon).splash = [30, 60, 90];
+  stats(weapons.GaussRifle).damageType = "explosive"; stats(weapons.GaussRifle).factor = 2; stats(weapons.GaussRifle).bonus = 3;
+  stats(weapons.GaussRifle).range = 256; stats(units.TerranMarine).acquisitionRange = 8;
+  stats(units.TerranWraith).airWeapon = weapons.GeminiMissiles; stats(units.TerranGoliath).airWeapon = weapons.HellfireMissilePack;
+  damageTable.normal.small = 0; damageTable.normal.large = 37.5; damageTable.explosive.small = 200;
+});`)).toEqual([]);
+  });
+
+  it("know nothing of a data set's types", () => {
+    const names = { ...NAMES, dataSet: { name: "Test Mod", spareWeapons: [120] } };
+    expect(warnings(program(`stats(weapons.GaussRifle).range = 300; stats(units.TerranMarine).airWeapon = weapons.C10CanisterRifle; stats(weapons.LongboltMissile).bonus = 5;`), names)).toEqual([]);
+  });
+});
+
+describe("what the simulator knows of the tables", () => {
+  const world = (tables?: TestWorld["tables"]) => { const r = ok(compile(`program(() => {
+  print(\`\${stats(units.TerranMarine).armor} \${stats(weapons.GaussRifle).cooldown}\`);
+  stats(weapons.GaussRifle).cooldown = 9; print(\`\${stats(weapons.GaussRifle).cooldown}\`);
+});`)); const sim = new ProgramSimulation(r.ir, { strings: r.strings, table: (c) => tableStart(tables, c) }); sim.run(3); return sim; };
+  const said = (sim: ProgramSimulation) => sim.events.flatMap((e) => (e.text === undefined ? [] : [e.text]));
+
+  it("reads a number it was given, and says which it was not", () => {
+    const sim = world({ "unit.armor": [4] });
+    expect(said(sim)).toEqual(["4 0", "9"]);
+    expect(sim.notes.map((n) => `${n.at.line}: ${n.message}`)).toEqual(["2: The simulator does not know a weapon's cooldown before a program writes it: this reads 0, and the game has a number of its own."]);
+  });
+
+  it("says nothing where it was given none at all", () => expect(world().notes).toEqual([]));
+
+  it("a copy of a number it does not know is one it does not know", () => {
+    const r = ok(compile(`const w = defineWeapon({ from: weapons.GaussRifle, damage: 5 }); program(() => { print(\`\${stats(w).damage} \${stats(w).cooldown} \${stats(w).bonus}\`); });`));
+    const sim = new ProgramSimulation(r.ir, { strings: r.strings, table: (c) => tableStart({ "weapon.bonus": [1] }, c) });
+    sim.run(3);
+    expect(said(sim)).toEqual(["5 0 1"]);
+    expect(sim.notes.map((n) => n.message)).toEqual([expect.stringContaining("a weapon's cooldown")]);
+  });
+});
+
+describe("what the editor hands the simulator", () => {
+  // The parts of the editor's API the numbers come from: a Marine the map changed, a Zealot it did not, a Goliath's turret.
+  const units = { shieldEnable: [0, 0, 0, 0], groundWeapon: [0, 2, 4, 130], airWeapon: [0, 2, 130, 130], flags: [0, 0, 0, 4] };
+  const view = (id: number, more: object) => ({ id, hitPoints: 40, shields: 100, armor: 1, buildTime: 360, mineralCost: 50, gasCost: 0, useDefault: true, weapons: [], ...more });
+  const api = (data: boolean) => ({
+    settings: {
+      unitTypes: () => [view(0, { useDefault: false, hitPoints: 55, weapons: [{ id: 0, name: "Gauss Rifle", damage: 8, bonus: 2 }] }), view(1, { weapons: [{ id: 2, name: "C-10", damage: 99, bonus: 9 }] })],
+      upgrades: () => [{ id: 0, mineralCost: 100, gasCost: 100, timeCost: 3990 }], techs: () => [{ id: 1, mineralCost: 200, gasCost: 200, researchTime: 1500, energyCost: 100 }],
+    },
+    data: { units: () => (data ? units : null), weapons: () => (data ? { damage: [6, 30, 10], bonus: [1, 1, 1] } : null), upgrades: () => (data ? { maxRepeats: [3] } : null), techs: () => (data ? {} : null) },
+  }) as unknown as Parameters<typeof startTables>[0];
+  const at = (t: NonNullable<TestWorld["tables"]>, name: string, id: number) => tableStart(t, { name, base: 0, stride: 1, index: id, width: 1 });
+
+  it("the map's settings over the data's numbers, in the script's units", () => {
+    const t = startTables(api(true), true);
+    expect([at(t, "unit.maxHp", 0), at(t, "unit.armor", 0), at(t, "unit.buildTime", 0), at(t, "unit.groundWeapon", 1)]).toEqual([55, 1, 24, 2]);
+    expect([at(t, "weapon.damage", 0), at(t, "weapon.bonus", 0), at(t, "weapon.damage", 2), at(t, "weapon.range", 0), at(t, "unit.acquisitionRange", 0)]).toEqual([8, 2, 10, 128, 4]);
+    expect([at(t, "upgrade.time", 0), at(t, "upgrade.maxLevel", 0), at(t, "tech.energy", 1), at(t, "tech.time", 1)]).toEqual([266, 3, 100, 100]);
+    // What neither says is said to be unknown; a cell that is no number of the tables is left to the simulator.
+    expect([at(t, "weapon.cooldown", 0), at(t, "damage.small", 0), at(t, "memory.map.width", 0)]).toEqual([null, undefined, undefined]);
+  });
+
+  it("nothing of the game's own under a data set, and the settings alone without the data", () => {
+    expect([at(startTables(api(true), false), "weapon.range", 0), at(startTables(api(true), false), "unit.acquisitionRange", 0)]).toEqual([null, null]);
+    const t = startTables(api(false), true);
+    expect([at(t, "unit.maxHp", 0), at(t, "weapon.damage", 0), at(t, "upgrade.minerals", 0)]).toEqual([55, 8, null]);
+  });
+
+  it("whether a type has shields", () => {
+    expect(startStats(api(true))[0]).toEqual({ hp: 55, shields: 100, shielded: false });
+    expect(startStats(api(false))[0]).toEqual({ hp: 55, shields: 100 });
+  });
+});
+
+describe("sim.hit", () => {
+  const run = (tests: string, world: TestWorld = {}) => {
+    const r = compileScript(ts, { "main.ts": `import { test, expect, on, program, print, stats, damageTable, units, P1, P2, type Location, type Sim, type UnitType } from "trigscript";
+const AT = 1 as Location;
+program(() => { stats(units.ProtossZealot).armor = 5; damageTable.ignoreArmor.small = 50; });
+on.created({ owner: P2, type: units.ZergZergling }, (u) => { u.matrix = 200; });
+on.created({ owner: P2, type: units.ZergHydralisk }, (u) => { u.hallucinated = true; });
+on.killed({ owner: P2 }, (u, by) => print(\`killed \${u.type} for \${by == P1 ? "P1" : "another"}\`));
+on.died({ owner: P2 }, (u) => print(\`died \${u.type}\`));
+const one = (sim: Sim, type: UnitType) => { sim.frames(3); const [u] = sim.place(P2, type, AT); sim.frames(3); return u; };
+${tests}` }, NAMES, { lib: LIB, own: OWN, tests: { world: { locations: { 1: { left: 0, top: 0, right: 200, bottom: 200 } }, unitStats: { 0: { hp: 40, shields: 100, shielded: false }, 37: { hp: 35 }, 38: { hp: 80 }, 65: { hp: 100, shields: 60 } }, ...world } } });
+    expect(r.diagnostics.map((d) => d.message)).toEqual([]);
+    return r.tests!.results.map((t) => t.message ?? t.status);
+  };
+  // The numbers are the lifted game's (`probes/game-hits.ts`).
+  it("lands as the game's does: shields, half points, the matrix, a hallucination", () => expect(run(`
+const each = (sim: Sim, type: UnitType, hits: number[]) => { const u = one(sim, type); return hits.map((h) => { sim.hit(u, h, { by: P1 }); return \`\${u.hp}/\${u.shields}\`; }); };
+test("Zealot", (sim) => expect(each(sim, units.ProtossZealot, [20, 30, 20, 0.5, 0.5, 0.5, 40])).toEqual(["100/40", "100/10", "90/0", "90/0", "89/0", "89/0", "49/0"]));
+test("Marine", (sim) => expect(each(sim, units.TerranMarine, [15, 15])).toEqual(["25/0", "10/0"]));
+test("matrix", (sim) => expect(each(sim, units.ZergZergling, [100, 100, 60, 5])).toEqual(["35/0", "34/0", "24/0", "19/0"]));
+test("hallucination", (sim) => expect(each(sim, units.ZergHydralisk, [10, 5.5])).toEqual(["60/0", "49/0"]));`)).toEqual(["passed", "passed", "passed", "passed"]));
+
+  it("gives the kill to the player named, and to nobody without one or for his own", () => expect(run(`
+test("P1", (sim) => { const u = one(sim, units.TerranMarine); sim.hit(u, 40, { by: P1 }).frames(3); expect([u.alive, sim.kills(P1, units.TerranMarine), ...sim.printed().sort()]).toEqual([false, 1, "died 0", "killed 0 for P1"]); });
+test("nobody", (sim) => { const u = one(sim, units.TerranMarine); sim.hit(u, 40).frames(3); expect([u.alive, sim.kills(P1, units.TerranMarine), ...sim.printed()]).toEqual([false, 0, "died 0"]); });
+test("own", (sim) => { const u = one(sim, units.TerranMarine); sim.hit(u, 40, { by: P2 }).frames(3); expect([sim.kills(P2, units.TerranMarine), ...sim.printed()]).toEqual([0, "died 0"]); });`)).toEqual(["passed", "passed", "passed"]));
+
+  it("refuses a unit the script has not seen, an amount that is none and a player that is none", () => expect(run(`
+test("unseen", (sim) => { sim.frames(3); const [u] = sim.place(P2, units.TerranMarine, AT); sim.hit(u, 5, { by: P1 }); });
+test("amount", (sim) => { sim.hit(one(sim, units.TerranMarine), -1); });
+test("player", (sim) => { sim.hit(one(sim, units.TerranMarine), 5, { by: 14 as any }); });
+test("dead", (sim) => { const u = one(sim, units.TerranMarine); sim.kill(u).frames(2).hit(u, 5); });`)).toEqual([
+    expect.stringContaining("run sim.frames(2) after the unit is made, then hit it"), expect.stringMatching(/^hit/), expect.stringMatching(/^hit/), "passed"]));
+});

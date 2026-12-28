@@ -36,8 +36,8 @@ const FIRST_FREE_UNIT = epd(0x628438);
 const CURRENT = epd(0x6509b0);
 /** The game's locations: 20 bytes each, from 1. */
 const MRGN = epd(0x58dc60);
-/** units.dat: hit points (a dword a type, 256 to a point), shields (a word a type), the group flags (a byte a type). */
-const MAX_HP = epd(0x662350), MAX_SHIELDS = epd(0x660e00), GROUPS = epd(0x6637a0), DIMENSIONS = epd(UNIT_DIMENSIONS);
+/** units.dat: hit points (a dword a type, 256 to a point), shields (a word a type) and whether the type has any (a byte a type), the group flags (a byte a type). */
+const MAX_HP = epd(0x662350), MAX_SHIELDS = epd(0x660e00), SHIELDED = epd(0x6647b0), GROUPS = epd(0x6637a0), DIMENSIONS = epd(UNIT_DIMENSIONS);
 /**
  * A filter's type that is one type, asked of a unit's type word (16 bits): the game's 0–227, and a data set's past the
  * classes (a mod's units from 233 on). 228 is the game's None and 229–232 the trigger's classes.
@@ -147,8 +147,6 @@ const EV_TOUCHED = "@ev.touch", EV_OWNERS = "@ev.own";
  * the first number the even watch keeps of the place its handler is at, and of place 0's (`emit.ts`'s `evenWatch`).
  */
 const HIT = "@ev.hit", HIT_WAS = "@ev.hitWas", HIT_N = "@ev.hitN", EV_KEPT = "@ev.wk", EV_KEPT_FIRST = "@ev.w0";
-/** Whether the units of a type have shields: a byte a type (units.dat). The rest hold a number of them the game never uses. */
-const SHIELDED = epd(0x6647b0);
 /**
  * The even watch's conditions, in order, each one's number five dwords past the one before's. The shields last, for a unit
  * whose type has none to have one condition fewer.
@@ -893,17 +891,28 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
       body.push(dec(ty, k(0), 0xffff), ...readInto(ty, e, TYPE));
       return ranged(V(ty), 0, 0xffff);
     };
+    // What a unit's shields are asked for: nothing of a type that has none, whose cells the game fills all the same (100 of them).
+    const shielded = (ty: NumExpr, then: Stmt[]): Stmt[] => {
+      const g = fresh("sh"), tq = fresh("tq");
+      return [
+        dec(g, k(0), 1), dec(tq, bin(">>>", ty, k(2)), 0x3fff),
+        ...through(bin("+", k(SHIELDED), V(tq)), (h) => when(any([0, 1, 2, 3].map((j) => all([cmp("==", bin("&", ty, k(3)), k(j)), cmp(">=", h(0xff * 2 ** (8 * j)), k(1))]))), [set(g, k(1))])),
+        ...when(cmp(">=", V(g), k(1)), then),
+      ];
+    };
     switch (f) {
       // Hit points as the game shows them: a started point counts.
       case "hp": body.push(...through(of(e, HP), (h) => [set(t, h(0xffffff00, 8)), ...when(cmp(">=", h(0xff), k(1)), [set(t, bin("+", V(t), k(1)))])])); break;
-      case "shields": body.push(...through(of(e, SHIELDS), (h) => [set(t, h(0xffffff00, 8))])); break;
+      case "shields": body.push(...shielded(type(), through(of(e, SHIELDS), (h) => [set(t, h(0xffffff00, 8))]))); break;
       case "energy": body.push(...through(of(e, ENERGY.dword), (h) => [set(t, h(0xff000000, 24))])); break;
       case "maxHp": { const ty = type(); body.push(...through(bin("+", k(MAX_HP), ty), (h) => [set(t, h(0xffffff00, 8))])); break; }
       case "maxShields": {
         // A word a type: the type's half of the dword the pair of types share.
         const ty = type(), th = fresh("th");
-        body.push(dec(th, bin(">>>", ty, k(1)), 0x7fff));
-        body.push(...through(bin("+", k(MAX_SHIELDS), V(th)), (h) => when(cmp("==", bin("&", ty, k(1)), k(0)), [set(t, h(0xffff))], [set(t, h(0xffff0000, 16))])));
+        body.push(...shielded(ty, [
+          dec(th, bin(">>>", ty, k(1)), 0x7fff),
+          ...through(bin("+", k(MAX_SHIELDS), V(th)), (h) => when(cmp("==", bin("&", ty, k(1)), k(0)), [set(t, h(0xffff))], [set(t, h(0xffff0000, 16))])),
+        ]));
         break;
       }
       // The first entry of the build queue, which a building training a unit and a worker on its way to build use too: read

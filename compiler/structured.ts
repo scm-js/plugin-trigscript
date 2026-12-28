@@ -67,7 +67,8 @@ import { DEAF_KEYS, KEY_NAMES, keyName, parseChatPattern, type ChatPattern, type
 import { scriptParams } from "./api";
 import { brandOfType, runsUnseen, wholeArithmetic, wholeQuotient } from "./hoist";
 import { hasTextMark, isAction, isBuilder, isChat, isCondition, isDuration, isGameFunction, isGameValue, isInput, isMouse, isPrint, isRead, isReader, isTable, isTrigger, isUnitPick, isUnitQuery, made, playerColor, READ_ARITY, ScriptError, textParts, type ConditionValue, type GameFunctionValue, type InputValue, type ReadValue, type ScriptString, type TableValue, type UnitPickValue, type UnitQueryValue, isSelected, isSelectionCount, SELECTION_ADDRESS } from "./runtime";
-import { cellMax } from "./tables";
+import { cellMax, PERCENT_MOST } from "./tables";
+import { weaponWrites } from "./weapons";
 import { markViewWrites, type View } from "./views";
 import { DEFAULT_COLOR, EMPTY_CELL, EMPTY_COLOR, FILLED_CELL, JSX_ELEMENTS, TEXT_COLORS, colorCode } from "./jsx";
 import { settleCopies } from "./params";
@@ -6905,6 +6906,9 @@ export class Structured {
         return other && this.mark<TextExpr>({ kind: "textTernary", cond: { kind: "textCompare", op: "!=", left: of, right: { kind: "text", text: "" }, at: this.at(e), label: this.label(e) }, whenTrue: of, whenFalse: other, at: this.at(e), label: this.label(e) }, e);
       });
     }
+    // A field of the game's tables written as a word, which reads as nothing: said as such.
+    const cell = this.evaluate(e)?.value;
+    if (isTable(cell) && cell.field.writeOnly) { this.tableRead(cell, e); return null; }
     this.c.error(e, "Expected a text: one written out, a text variable, a template, or a method of one.");
     return null;
   }
@@ -14155,12 +14159,27 @@ export class Structured {
 
   /** A cell of the game's tables as a number: `stats(units.TerranMarine).minerals`. */
   private tableRead(v: TableValue, at: TS.Node): NumExpr | null {
-    if (v.field.writeOnly) { this.c.error(at, `${v.ident} can be set but not read: ${v.field.special === "speed" ? "a speed is four records of the game's tables" : v.field.special === "name" ? "a name is text" : "the game keeps two copies"}.`); return null; }
-    return this.mark<NumExpr>({ kind: "tableRead", cell: { ...v.cell }, at: this.at(at), label: this.label(at) }, at);
+    if (v.field.writeOnly) {
+      const why = v.field.special === "speed" ? "a speed is four records of the game's tables" : v.field.special === "name" ? "a name is text" : v.field.special === "color" ? "the game keeps two copies" : v.field.words ? "it is written as a word" : "it is several numbers of the game's";
+      this.c.error(at, `${v.ident} can be set but not read: ${why}.${v.field.special || v.field.words ? " Keep what you set it to in a variable of the program's." : ""}`);
+      return null;
+    }
+    const cell = this.mark<NumExpr>({ kind: "tableRead", cell: { ...v.cell }, at: this.at(at), label: this.label(at) }, at);
+    if (!v.field.percent) return cell;
+    // 256ths, said in percent, to the nearest: every whole percent reads back as written.
+    const op = (o: "+" | "*" | "/", left: NumExpr, n: number) => this.mark<NumExpr>({ kind: "binary", op: o, left, right: num(n), at: this.at(at), label: this.label(at) }, at);
+    return op("/", op("+", op("*", cell, 100), 128), 256);
   }
 
   private tableWrite(e: TS.Node, v: TableValue, value: NumExpr | BoolExpr | TextExpr, scaled = false) {
     if (v.field.readonly) { this.c.error(e, `${v.ident} is read only: the game took no write.`); return; }
+    if (v.field.percent && !scaled) {
+      const at = this.at(e), label = this.label(e);
+      const op = (o: "+" | "*" | "/", left: NumExpr, n: number) => this.mark<NumExpr>({ kind: "binary", op: o, left, right: num(n), at, label }, e);
+      const held = this.mark<NumExpr>({ kind: "intrinsic", name: "min", args: [this.mark<NumExpr>({ kind: "intrinsic", name: "max", args: [value as NumExpr, num(0)], at, label }, e), num(PERCENT_MOST)], at, label }, e);
+      value = op("/", op("+", op("*", held, 256), 50), 100);
+      scaled = true;
+    }
     this.emit({ kind: "tableWrite", cell: { ...v.cell }, value, ...(scaled ? { scaled: true } : {}), ...(v.field.boolean && value.kind !== "text" ? { boolean: true } : {}), at: this.at(e), label: this.label(e) }, e);
   }
 
@@ -14188,6 +14207,37 @@ export class Structured {
       this.tableWrite(e, v, { kind: "text", text: known });
       return;
     }
+    // (A size is a number as well: a word, or a choice of words, is taken here and everything else below.)
+    const inWords = !!field.words && (field.writeOnly || typeof known === "string" || (plain && known === undefined && this.isText(e.right)));
+    if (inWords || field.special === "splash" || field.special === "projectile") {
+      if (!plain) { this.c.error(e, `${v.ident} takes = only.`); return; }
+      // `on ? "ensnare" : "normal"`: which word is the game's to say, each of them known.
+      const choice = this.unwrap(e.right);
+      const pick = (x: TS.Expression): NumExpr | undefined => {
+        const u = this.unwrap(x), c = this.evaluate(u);
+        if (c && typeof c.value === "string" && field.words && Object.hasOwn(field.words, c.value)) return num(field.words[c.value]);
+        if (!ts.isConditionalExpression(u)) return undefined;
+        const whenTrue = pick(u.whenTrue), whenFalse = pick(u.whenFalse);
+        return whenTrue && whenFalse ? this.mark<NumExpr>({ kind: "ternary", cond: this.bool(u.condition), whenTrue, whenFalse, at: this.at(u), label: this.label(u) }, u) : undefined;
+      };
+      if (field.words && known === undefined) {
+        const word = ts.isConditionalExpression(choice) ? pick(choice) : undefined;
+        if (word) { this.tableWrite(e, v, word, true); return; }
+        this.notConstant(e.right, field.name === "effect" ? "An effect" : field.name === "size" ? "A size's word" : "A damage type");
+        return;
+      }
+      if (field.words) {
+        const word = typeof known === "string" && Object.hasOwn(field.words, known) ? field.words[known] : undefined;
+        if (word === undefined) this.c.error(e.right, `${v.ident} is one of ${Object.keys(field.words).map((w) => `"${w}"`).join(", ")}.`);
+        else this.tableWrite(e, v, num(word), true);
+        return;
+      }
+      if (known === undefined) { this.notConstant(e.right, field.special === "splash" ? "The splash" : "The projectile"); return; }
+      try {
+        for (const x of weaponWrites(v.cell.index, field, known, v.ident, this.at(e), this.label(e))) this.emit({ kind: "tableWrite", cell: x.cell, value: this.mark(x.value, e), scaled: true, at: this.at(e), label: this.label(e) }, e);
+      } catch (err) { this.c.error(e.right, err instanceof Error ? err.message : String(err)); }
+      return;
+    }
     if (field.boolean) {
       if (!plain) { this.c.error(e, "Booleans take = only."); return; }
       this.tableWrite(e, v, this.boolValue(e.right));
@@ -14195,10 +14245,12 @@ export class Structured {
     }
     if (plain && typeof known === "number" && Number.isFinite(known)) {
       // Known when the script is built: scaled now, so a fraction the cell can hold (1.5 seconds, a Zergling's half supply) is fine.
-      const raw = Math.round(known * (field.scale ?? 1));
-      const max = cellMax(field.width);
+      if (field.percent && (known < 0 || known > PERCENT_MOST)) { this.c.error(e.right, `${v.ident} is a percentage from 0 to ${PERCENT_MOST}, not ${known}.`); return; }
+      const raw = Math.round(known * (field.percent ? 2.56 : field.scale ?? 1));
+      const max = field.most ?? cellMax(field.width);
+      if (field.percent && !Number.isInteger(known) && known < 5) this.emit({ kind: "remark", short: "in percent", text: `${v.ident} is in percent, so ${known} is next to nothing: write ${Math.round(known * 100)} for ${known} times the damage.`, at: this.at(e) }, e);
       if (known < 0 || raw > max) { this.c.error(e.right, `${v.ident} holds 0 … ${max / (field.scale ?? 1)}, not ${known}.`); return; }
-      if (!field.scale && !Number.isInteger(known)) { this.c.error(e.right, `${v.ident} is a whole number (got ${known}).`); return; }
+      if (!field.scale && !field.percent && !Number.isInteger(known)) { this.c.error(e.right, `${v.ident} is a whole number (got ${known}).`); return; }
       this.tableWrite(e, v, num(raw), true);
       return;
     }
