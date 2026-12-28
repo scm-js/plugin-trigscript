@@ -3977,15 +3977,20 @@ the ledger is the list it can be written again from at 4.0.
   (`tests/events.test.ts`). A raw number is a second signature, the action's own.
 
 *Open:*
-- Step 2 of the powers round, combat (2026-12-28): designed and being built (*Step 2 of the powers
-  round: combat, the design*). *Met on the way, in 4.8.0:* `by == CurrentPlayer` and `u.owner == CurrentPlayer` in a program
-  for each player are always false, without a warning; the first program with `on.killed` or `on.died` is often refused when it is
-  for each player ("a action it does not lower", `backend/units.ts`, a repair is in the trial build); `on.killed` missed 2 of 22 deaths beside
-  Medics, not explained; `u.shields` and `u.maxShields` read 100 on a type without shields (flag at `0x6647B0`); a `stats()` field
-  not yet written reads 0 in the simulator; `stats(units.TerranGoliath).groundWeapon` does nothing (the weapon is the
-  turret's); the hover of `factor` is wrong (only 1 and 2 work); `u.underAttack` differs between computers by a reading of the code, and its hover does not say so; a `Map` in a
-  started async function is refused without naming the `Map`; a two-player test stops at "blocks of digest do not fit" on a large map
-  (scm-sim's buffer).
+- Step 2 of the powers round, combat (built 2026-12-28, *Step 2 of the powers round: combat*; the faults of 4.8.0 that stood
+  here are closed there). *Not played in Remastered:* the probe map that section lists. *Not run anywhere:* Bunkers and
+  transports, attackers owned by Players 9 to 12 (8 is Player 9 and "nobody"), a player leaving, saved games, `defineWeapon()` with a
+  mod's data set in a game (compile tests only).
+  *`on.attacked()`:* a hit in the very frame a unit comes onto the map is not heard; half-point hits on a unit that regenerates are partly
+  missed (6 of 9 on an Overlord with armor 40); a hallucination attacking a burning building gives events of 1 point though it
+  does no damage; a hit on a burning building can come out up to a point high; an attack that finishes a building with 20/256 of a point or less left is taken
+  for burning (the kill is still credited); a handler that is not async and takes `by` is eight copies, as `on.killed()`'s is.
+  *The simulator:* `stats()` of what the host does not give (cooldown, minimum range, factor, upgrade, sight, size, supply) reads 0, and says so.
+  *`u?.owner == P1`* is true when there is no unit. `for (const t of [A, B] as const)` over constants of the script is refused ("A is not a
+  variable of the program"); without `as const` it works. `entries()` over a list of the program's own is refused.
+  *A two-player test* stops at "blocks of digest do not fit" when the map and its payload come to about 4 MB or more: `SLOT` in scm-sim's
+  `src/exact/copies.ts`, 64 KB a copy, is to be 1 MB. *The ledger's test* needs about 900 scripts at 0.8 s each in one worker against a limit
+  of 600 s: to be split as the random scripts are.
 - Step 1 of the powers round, parts 1 and 2 (2026-12-27). *Still known at build:* the player and the location of a
   condition (`bring`, `countUnits`, `minerals(p)`), of `keyPressed(p)`, `isHuman(p)`, `stats(p)`, `underMouse(p)`,
   `u.give(p)`, `u.order(…, l)`, `print`'s `to` and an event's filter; a filter's `type`; `const mine = unitsOf(p)` and a
@@ -7815,32 +7820,50 @@ filter, a read) it is 13 as before, which is right there. `tests/current-player.
   instance made when the script is built, and a list's `map()` over a list with `CurrentPlayer` in it, still work with 13.
   A `Map` or a `Record` written whole with `CurrentPlayer` as a key is refused, with what to write.
 
-## Step 2 of the powers round: combat, the design (2026-12-28)
+## Step 2 of the powers round: combat (2026-12-28)
 
-Everything below ran in a throwaway build in the lifted 1.16.1 game; in Remastered only the effects 2, 3, 4, 10 and 11, the
-radii and one cell of the damage table are played (*What the game lets a map do*, above).
+*Status: built, on branch `combat`.* Three slices (the event; weapons, table and `sim.hit()`; the faults of 4.8.0) and their
+join. Everything below ran in the lifted 1.16.1 game. In Remastered only the effects 2, 3, 4, 10 and 11, the radii and one
+cell of the damage table are played (*What the game lets a map do*, above); the probe map is still to be made and played.
 
 *Decided 2026-12-28 (the user):* the event is `on.attacked`; that a shared target credits one player is fine as long as it
 is stated plainly; the faults of 4.8.0 found on the way go into the same version. The rest follows the recommendations: other
 players' attacks only, no attacking unit, the six effect names, and `lives[CurrentPlayer]` in this version.
 
-**`on.attacked(filter?, (u, amount, by) => …, options?)`** (drafted as `on.hit`, which reads as "when Player 1 hits").
+### `on.attacked(filter?, (u, amount, by) => …, options?)`
 
 - *When:* once a unit a frame, in the frame of the loss, when hit points or shields went down *and* another player's attack
-  reached the unit (an ally's too). The mark is `+0x90`, the last attacker's player: the pass reads it, keeps it and sets it
-  back to 8 (nobody) by a one-byte write, never on a unit at 0 hit points, or `on.killed` loses the kill.
+  reached the unit (an ally's too). The mark is `+0x90`, the last attacker's player: the pass reads it and sets it back to 8
+  (nobody).
 - *`amount`* is the whole points lost, rounded up, all attackers together. *`by`* is the last player to hit in that frame and
-  is given all of it. Two players on one unit are shared out wrongly: real 135 / 209, credited 48 / 296.
-- *The killing blow* is handed over, before `on.killed` and `on.died` in the same program. The unit is at 0 and stays there.
+  is given all of it. Two players on one unit are shared out wrongly: real 135 / 209, credited 48 / 296 in the trial.
+- *The killing blow* is handed over, before `on.killed` and `on.died` in the same program; between programs no order is
+  promised. The unit is at 0 and stays there.
 - *Not raised by* regeneration, Stim, burning, Plague's ticks, EMP, the owner's own fire, a morph (the new type's numbers are
   taken), or the script's own `damage()`, `heal()`, `hp =`, `shields =`. Storm and Irradiate raise it at each tick.
 - *No attacking unit:* no field holds it, and the best guess was right 37 to 91% of the time. `on.attack` and a parameter
   `attacker` stay free for later.
-- *Watch:* the type, whole hit points, whole shields (only types with the flag at `0x6647B0`) and `+0x90`. A list of 512 a
-  frame; a unit past it is left unread and comes in the next frame, so none is lost.
+- *The filter* is a unit filter and `{ by }`. A weapon or an attacking type in it, and an assignment to `amount`, get a
+  sentence of their own.
 
-**`u.damage(n, { by })`** gives the kill to that player, in `on.killed` and in the game's kill and death tables. It passes
-shields, armor and the damage table by, and never raises `on.attacked`. `u.kill({ by })` should do the same.
+*How (`backend/units.ts`, `evenPass`; docs/ir.md, Events).* A map with a listener has its own watch: type, whole hit points,
+whole shields (only types with the flag at `0x6647B0`) and `+0x90`, more conditions than a trigger of 220 bytes has room for.
+Its triggers are 420 bytes apart (`Graph.even`, `EVEN_BYTES`), wherever they are laid out, so a program's own write finds
+the kept number of a place by its distance from the first one's, whichever program comes first. The stubs hold only the place's
+number, and the handler works out the rest once. The pass is laid out by the first program of the script, ahead of every program's writes, and a
+write of `hp` or `shields` moves the kept number. A list of 512 a frame; a unit past it is left unread and comes in the next frame.
+A burning building keeps its last attacker, so the kill and the score stay his. A hit is told from burning by its size: burning
+takes 20/256 of a point a frame, an attack 128 at least.
+
+An async handler is written out once, with `by` as a value; one whose body needs a player known when the script is built
+(`print`'s `to`) falls back to eight copies. A hit that finds every task waiting is let go.
+
+**`u.damage(n, { by })`** and **`u.kill({ by })`** give the kill to that player, in `on.killed` and in the game's kill and death
+tables. A player's own unit is nobody's kill, and the score is not touched. Damage passes shields, armor and the damage table by.
+`by` may be a value of the program. An action whose player field is worked out must not come to 13 to 26: 13 is the
+current player and up to 26 are groups, so the count goes through the current player pointer (`killedBy`).
+
+### Weapons, the damage table and `sim.hit()`
 
 **`stats(weapon)`:** `effect` (`"normal"` 1, `"splash"` 3, `"splashAll"` 2, `"ensnare"` 10, `"lockdown"` 4, `"plague"` 11),
 `splash: [inner, middle, outer]`, `damageType`, `upgrade` (`0x6571D0`), `projectile`. By name only: 19, 20, 23 and 25 up end
@@ -7850,41 +7873,73 @@ the game. `stats(unit).acquisitionRange` is `0x662DB8`, in tiles.
   (`0x656990`): a copied 16 leaves a Photon Cannon silent.
 - *Ensnare and plague* take the place of the damage and catch the owner's own units; plague never kills. A gun that slows
   and hurts is `u.ensnare = 6` in the event, not an effect.
+- *A unit with a turret* (Goliath, Siege Tank): `groundWeapon` and `airWeapon` read and write the turret's, which is what fires.
 
-**`defineWeapon({ from, … })`** at the top of a file, over the spare ids 110 and 117 to 129. It is a copy of the game's own
-numbers, taken before any program runs. It sets the target flags (`0x657998`) to ground and air, or a Longbolt's splash does nothing to
-ground units, and the attack angle by the types that are given the weapon: 128 for Photon Cannon, Sunken and Spore, the unit's own
-otherwise (a Marine at 128 shoots backwards).
+**`defineWeapon({ from, … })`** at the top of a file, over the spare ids 110 and 117 to 129, so fourteen a map (with a mod's
+data set, the ids that set leaves free). It is a copy of the game's own numbers, by one shared routine (`copyCells`) in a program of its
+own that is laid out before the others (`Program.first`). It sets the target flags (`0x657998`) to ground and air, or a
+Longbolt's splash does nothing to ground units, and the attack angle by the types that are given the weapon: 128 for Photon
+Cannon, Sunken and Spore, the unit's own otherwise (a Marine at 128 shoots backwards). `splash` alone means the effect `"splash"`.
 
 **`damageTable.<type>.<size>`** in percent, 0 to 10,000: 256 in the game is 100. Shields ignore it, armor comes off first,
-and 0 still costs half a point a hit. *`sim.hit(unit, amount, { by })`* lands one hit by the game's rules in both worlds.
+and 0 still costs half a point a hit.
 
-**Costs (trial build, Remastered's weights):** idle about 110 ns a unit place; 60 units fighting 0.04 to 0.06 ms a frame, 0.14 at
-worst; all 60 hurt at once 0.6 to 0.85 ms. A small script's map goes from 65 to 367 KB, 2.5 MB in memory (more than four
-conditions a watch: 420 bytes between triggers instead of 220). One `defineWeapon` is 14 KB of map, fourteen are 209 KB.
+**`sim.hit(unit, amount, { by })`** lands one hit by the game's rules in both worlds: in the game its own routine (`0x479930`)
+with a weapon that ignores armor and that cell of the table at 100 for the call, in the simulator `World.hit`, which counts in 256ths. An
+attack by another player is marked in both, so `on.attacked()` hears the same amounts. A unit the script has not seen fails
+the test with the line to write.
 
-**The build must also** (each failed in the trial, or was missing):
+*Said about what the game does without a word:* `splash` radii without the effect and the other way round, a `factor` other than 1 or
+2, `bonus` without an `upgrade`, `range` past the type's `acquisitionRange`, a fraction in `damageTable`, `airWeapon` alone on a type
+that fires its ground weapon at air, a weapon a fixed tower cannot aim, one weapon on a tower and on a unit that turns, and an effect on a
+melee weapon.
 
-- *Hear a hit whatever wrote before it.* `keptAs` replaced the kept value, so an earlier program that heals each frame made
-  `on.attacked` deaf (0 of 8). Move the kept value by the difference, or run the hit part of the pass before every program.
-- *Hand a hit to every listener,* also after one has killed the unit (0 of 20 in the later one).
-- *Count a building that burns down* as the last attacker's kill in the game's own tables and score, as without `on.attacked`.
-- *Keep the 1,344-byte spacing* when the program with the events pass is not the first (`backend/layout.ts`): with `defineWeapon` in
-  front, the script's own writes landed in the wrong memory.
-- *Read all of the hit points:* the pass took 24 bits, so one event is lost at 65,536.
-- *Say so:* an assignment to `amount`; a filter by weapon or attacking type; `bonus` without an `upgrade`; `range` past
-  the type's `acquisitionRange`; a fraction in `damageTable`; `splash` without the effect (in `defineWeapon` it should mean it); one weapon on a
-  tower that cannot turn and on a moving unit; `airWeapon` alone on a type that fires its ground weapon at air.
-- *An async handler* is written out for each of eight players and each slot: `max: 100` did not compile in 100 s. `{ max: 1 }` shows
-  an error to the player at the second hit.
+*The editor's simulator* starts `stats()` from the map's settings over the installed data (`startTables.ts`). What the host does
+not give it reads 0, and a line says so: a weapon's cooldown, minimum range, factor and upgrade, a unit type's sight, size and supply.
+
+### The faults of 4.8.0, closed here
+
+- `CurrentPlayer` compared, counted with or used as a place was 13: *`CurrentPlayer` as a value*, above. A handler's `by == CurrentPlayer`
+  holds in an async one too (`tests/attacked.test.ts`).
+- The first program with `on.killed` or `on.died` was refused when it is for each player.
+- `on.killed` missed deaths beside Medics: a Medic goes on healing a unit in the frame it dies, so it has up to 204/256 of a point
+  when it is looked at. It is now asked for less than one point (128 of 128 deaths heard in sixteen fights, 117 before).
+- `u.shields` and `u.maxShields` read 100 on a type without shields; they are 0.
+- A `stats()` field not yet written read 0 in the simulator without a word.
+- `stats(units.TerranGoliath).groundWeapon` did nothing. The hovers of `factor`, `size` and `underAttack` were wrong.
+- A `Map` or a growing array in a started async function is still refused, and named now, with its line.
+- `break` or `continue` in `for (const { a } of KNOWN_LIST)` ended the program. `for (const [i, t] of LIST.entries())` works over
+  a list of the script's.
+- An event's filter given a list, a key there is none of or a value of the wrong kind, and `stats()` of a weapon picked in the game,
+  each have a sentence.
+
+### Checked
+
+The whole suite: 2,007 tests and the ledger's 917 rows, none wrong. `probes/game-combat.ts` has the event, the weapons and the table in
+one script, with a program that writes hit points every frame ahead of the listener and a test of two players: 8 of 8
+in the lifted game. `probes/game-weapons.ts` 13 of 13, `probes/game-hits.ts` 12 of 12, `probes/game-current-player.ts` 1 of 1; the other
+probes as they were at 4.8.0. 240 seeds of random programs agree. Held against Remastered's allowlist, `game-combat.ts` and the ten example
+scripts the user approved touch nothing that ends the game and nothing unseen. In fights of eight kinds the event
+heard what the units lost (2,421 of 2,417 points with Marines against Hydralisks; the script's sums cover two more frames).
+
+A script that uses none of it builds the same map byte for byte: of 1,064 in `examples/`, `probes/` and `ledger/` ten differ, all
+by a fault closed above (five have `on.killed`, four read shields, one keeps `CurrentPlayer` in a variable).
+
+**Costs (Remastered's weights, not timed there):**
+
+- *A listener:* a small script's map goes from 65 to 183 KB (the trial's 367), 1.0 MB in memory (2.5). Idle, 11 µs a frame for 104
+  units and 69 µs for 704, about 100 ns a unit; 60 units fighting 45 to 62 µs a frame, 128 to 140 at worst; all 60 hurt in one frame 0.77 to
+  0.81 ms, about 13 µs a hit. A frame in which 600 units come onto the map costs 5.6 ms.
+- *`defineWeapon()`:* the first is 1 KB of map (the trial's 14), fourteen are 8 KB (209), run once in frame 2.
+- *Reading `u.shields`* looks at the type first: the ledger's script for it grew from 209 to 219 KB.
+- *`CurrentPlayer` as a value* is a constant in each player's run.
 
 **A probe map before release:** the reset of `+0x90` in a large fight (never played); two players on one boss; a healing
 program above the listener; Storm, Irradiate, Plague, an ally's splash; a building burnt down; `damage` with `by` and the kill count; defined
 weapons on Photon Cannon, Sunken, Spore, Missile Turret and a moving unit; every projectile; the whole damage table. Then
 two computers to the end, the replay, a saved game, and an ordinary game straight after, for the damage table put back.
 
-Not run anywhere yet: Bunkers and transports, attackers owned by Players 9 to 12 (8 is Player 9 and "nobody"), a player leaving,
-saved games, a mod's data set in which the spare weapon ids are taken.
+What is left is in the Open list (*The ledger* → *Open*).
 
 ## Work outside this repository
 

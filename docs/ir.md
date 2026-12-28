@@ -291,6 +291,7 @@ type that has them — and the player times `ATTACK_BY` (0x2000000) above it. `e
 - What burning takes in a frame is no hit. A building with less than a point left is given its last attacker back, for
   the game reads the byte again when it burns down and makes the kill that player's.
 - With 512 on the list the units left are left as they are, their attackers with them, for the next frame.
+- In the simulator nothing fights: `World.attacked` is the game's mark, and a test's `sim.hit()` and `sim.kill()` set it.
 - A map with it watches all the kinds of event with one walk of 1,700 triggers, six conditions and two actions each,
   420 bytes apart: about 100 ns a unit, 13 µs more for a unit hit, and 0.99 MB of the game's memory (lifted game,
   2026-12-28).
