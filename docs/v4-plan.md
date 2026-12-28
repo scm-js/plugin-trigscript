@@ -3977,6 +3977,15 @@ the ledger is the list it can be written again from at 4.0.
   (`tests/events.test.ts`). A raw number is a second signature, the action's own.
 
 *Open:*
+- Step 2 of the powers round, combat (2026-12-28): designed and being built (*Step 2 of the powers
+  round: combat, the design*). *Met on the way, in 4.8.0:* `by == CurrentPlayer` and `u.owner == CurrentPlayer` in a program
+  for each player are always false, without a warning; the first program with `on.killed` or `on.died` is often refused when it is
+  for each player ("a action it does not lower", `backend/units.ts`, a repair is in the trial build); `on.killed` missed 2 of 22 deaths beside
+  Medics, not explained; `u.shields` and `u.maxShields` read 100 on a type without shields (flag at `0x6647B0`); a `stats()` field
+  not yet written reads 0 in the simulator; `stats(units.TerranGoliath).groundWeapon` does nothing (the weapon is the
+  turret's); the hover of `factor` is wrong (only 1 and 2 work); `u.underAttack` differs between computers by a reading of the code, and its hover does not say so; a `Map` in a
+  started async function is refused without naming the `Map`; a two-player test stops at "blocks of digest do not fit" on a large map
+  (scm-sim's buffer).
 - Step 1 of the powers round, parts 1 and 2 (2026-12-27). *Still known at build:* the player and the location of a
   condition (`bring`, `countUnits`, `minerals(p)`), of `keyPressed(p)`, `isHuman(p)`, `stats(p)`, `underMouse(p)`,
   `u.give(p)`, `u.order(…, l)`, `print`'s `to` and an event's filter; a filter's `type`; `const mine = unitsOf(p)` and a
@@ -7781,6 +7790,77 @@ Reviewed twice (2026-12-27), each finding run on main, on the branch and on the 
 - A function that uses a shared variable is not called through a namespace import (`state.up()`): it is refused, by name.
 - *For the release notes:* `shared(n)` with a value of the program, and `push()` to a shared list, are refused; a shared
   variable is no longer put back by each player's run or each turn of a loop.
+
+## Step 2 of the powers round: combat, the design (2026-12-28)
+
+Everything below ran in a throwaway build in the lifted 1.16.1 game; in Remastered only the effects 2, 3, 4, 10 and 11, the
+radii and one cell of the damage table are played (*What the game lets a map do*, above).
+
+*Decided 2026-12-28 (the user):* the event is `on.attacked`; that a shared target credits one player is fine as long as it
+is stated plainly; the faults of 4.8.0 found on the way go into the same version. The rest follows the recommendations: other
+players' attacks only, no attacking unit, the six effect names, and `lives[CurrentPlayer]` in this version.
+
+**`on.attacked(filter?, (u, amount, by) => …, options?)`** (drafted as `on.hit`, which reads as "when Player 1 hits").
+
+- *When:* once a unit a frame, in the frame of the loss, when hit points or shields went down *and* another player's attack
+  reached the unit (an ally's too). The mark is `+0x90`, the last attacker's player: the pass reads it, keeps it and sets it
+  back to 8 (nobody) by a one-byte write, never on a unit at 0 hit points, or `on.killed` loses the kill.
+- *`amount`* is the whole points lost, rounded up, all attackers together. *`by`* is the last player to hit in that frame and
+  is given all of it. Two players on one unit are shared out wrongly: real 135 / 209, credited 48 / 296.
+- *The killing blow* is handed over, before `on.killed` and `on.died` in the same program. The unit is at 0 and stays there.
+- *Not raised by* regeneration, Stim, burning, Plague's ticks, EMP, the owner's own fire, a morph (the new type's numbers are
+  taken), or the script's own `damage()`, `heal()`, `hp =`, `shields =`. Storm and Irradiate raise it at each tick.
+- *No attacking unit:* no field holds it, and the best guess was right 37 to 91% of the time. `on.attack` and a parameter
+  `attacker` stay free for later.
+- *Watch:* the type, whole hit points, whole shields (only types with the flag at `0x6647B0`) and `+0x90`. A list of 512 a
+  frame; a unit past it is left unread and comes in the next frame, so none is lost.
+
+**`u.damage(n, { by })`** gives the kill to that player, in `on.killed` and in the game's kill and death tables. It passes
+shields, armor and the damage table by, and never raises `on.attacked`. `u.kill({ by })` should do the same.
+
+**`stats(weapon)`:** `effect` (`"normal"` 1, `"splash"` 3, `"splashAll"` 2, `"ensnare"` 10, `"lockdown"` 4, `"plague"` 11),
+`splash: [inner, middle, outer]`, `damageType`, `upgrade` (`0x6571D0`), `projectile`. By name only: 19, 20, 23 and 25 up end
+the game. `stats(unit).acquisitionRange` is `0x662DB8`, in tiles.
+
+- *`projectile`* copies flingy, behaviour, life, spin (`0x657888`) and the two offsets, and *not* the attack angle
+  (`0x656990`): a copied 16 leaves a Photon Cannon silent.
+- *Ensnare and plague* take the place of the damage and catch the owner's own units; plague never kills. A gun that slows
+  and hurts is `u.ensnare = 6` in the event, not an effect.
+
+**`defineWeapon({ from, … })`** at the top of a file, over the spare ids 110 and 117 to 129. It is a copy of the game's own
+numbers, taken before any program runs. It sets the target flags (`0x657998`) to ground and air, or a Longbolt's splash does nothing to
+ground units, and the attack angle by the types that are given the weapon: 128 for Photon Cannon, Sunken and Spore, the unit's own
+otherwise (a Marine at 128 shoots backwards).
+
+**`damageTable.<type>.<size>`** in percent, 0 to 10,000: 256 in the game is 100. Shields ignore it, armor comes off first,
+and 0 still costs half a point a hit. *`sim.hit(unit, amount, { by })`* lands one hit by the game's rules in both worlds.
+
+**Costs (trial build, Remastered's weights):** idle about 110 ns a unit place; 60 units fighting 0.04 to 0.06 ms a frame, 0.14 at
+worst; all 60 hurt at once 0.6 to 0.85 ms. A small script's map goes from 65 to 367 KB, 2.5 MB in memory (more than four
+conditions a watch: 420 bytes between triggers instead of 220). One `defineWeapon` is 14 KB of map, fourteen are 209 KB.
+
+**The build must also** (each failed in the trial, or was missing):
+
+- *Hear a hit whatever wrote before it.* `keptAs` replaced the kept value, so an earlier program that heals each frame made
+  `on.attacked` deaf (0 of 8). Move the kept value by the difference, or run the hit part of the pass before every program.
+- *Hand a hit to every listener,* also after one has killed the unit (0 of 20 in the later one).
+- *Count a building that burns down* as the last attacker's kill in the game's own tables and score, as without `on.attacked`.
+- *Keep the 1,344-byte spacing* when the program with the events pass is not the first (`backend/layout.ts`): with `defineWeapon` in
+  front, the script's own writes landed in the wrong memory.
+- *Read all of the hit points:* the pass took 24 bits, so one event is lost at 65,536.
+- *Say so:* an assignment to `amount`; a filter by weapon or attacking type; `bonus` without an `upgrade`; `range` past
+  the type's `acquisitionRange`; a fraction in `damageTable`; `splash` without the effect (in `defineWeapon` it should mean it); one weapon on a
+  tower that cannot turn and on a moving unit; `airWeapon` alone on a type that fires its ground weapon at air.
+- *An async handler* is written out for each of eight players and each slot: `max: 100` did not compile in 100 s. `{ max: 1 }` shows
+  an error to the player at the second hit.
+
+**A probe map before release:** the reset of `+0x90` in a large fight (never played); two players on one boss; a healing
+program above the listener; Storm, Irradiate, Plague, an ally's splash; a building burnt down; `damage` with `by` and the kill count; defined
+weapons on Photon Cannon, Sunken, Spore, Missile Turret and a moving unit; every projectile; the whole damage table. Then
+two computers to the end, the replay, a saved game, and an ordinary game straight after, for the damage table put back.
+
+Not run anywhere yet: Bunkers and transports, attackers owned by Players 9 to 12 (8 is Player 9 and "nobody"), a player leaving,
+saved games, a mod's data set in which the spare weapon ids are taken.
 
 ## Work outside this repository
 
