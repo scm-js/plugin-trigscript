@@ -286,7 +286,7 @@ test("own", (sim) => { const u = one(sim, units.TerranMarine); sim.hit(u, 40, { 
 
   // The numbers are the lifted game's (`probes/game-combat.ts`).
   it("is an attack on.attacked() hears: what was lost, rounded up, and by whom", () => expect(run(`
-import { P3 } from "trigscript";
+import { P3, P9 } from "trigscript";
 on.attacked((u, amount, by) => print(\`\${u.type}: \${amount} by \${by}, \${u.hp} left\`));
 const heard = (sim: Sim) => sim.printed().filter((l) => l.includes(" by "));
 test("each frame's", (sim) => { const u = one(sim, units.ProtossZealot);
@@ -303,7 +303,8 @@ test("not nobody's, nor its own player's", (sim) => { const u = one(sim, units.T
   expect(heard(sim)).toEqual(["0: 5 by 0, 25 left"]); });
 test("through a matrix, half a point", (sim) => { const u = one(sim, units.ZergZergling); sim.hit(u, 100, { by: P1 }).frames(1); expect(heard(sim)).toEqual(["37: 1 by 0, 35 left"]); });
 test("twice on a hallucination", (sim) => { const u = one(sim, units.ZergHydralisk); sim.hit(u, 5.5, { by: P1 }).frames(1); expect(heard(sim)).toEqual(["38: 11 by 0, 69 left"]); });
-test("a kill of sim.kill()'s is one too", (sim) => { const u = one(sim, units.ProtossZealot); sim.kill(u, P1).frames(1); expect(heard(sim)).toEqual(["65: 160 by 0, 0 left"]); });`)).toEqual(Array(7).fill("passed")));
+test("Player 9's is neither an attack nor a kill the events tell of", (sim) => { const u = one(sim, units.TerranMarine); sim.hit(u, 500, { by: P9 }).frames(3); expect([sim.printed(), sim.kills(P9, units.TerranMarine), sim.deaths(P2, units.TerranMarine)]).toEqual([["died 0"], 0, 1]); });
+test("a kill of sim.kill()'s is one too", (sim) => { const u = one(sim, units.ProtossZealot); sim.kill(u, P1).frames(1); expect(heard(sim)).toEqual(["65: 160 by 0, 0 left"]); });`)).toEqual(Array(8).fill("passed")));
 
   it("refuses a unit the script has not seen, an amount that is none and a player that is none", () => expect(run(`
 test("unseen", (sim) => { sim.frames(3); const [u] = sim.place(P2, units.TerranMarine, AT); sim.hit(u, 5, { by: P1 }); });

@@ -226,6 +226,8 @@ export class World {
     unit.alive = false;
     if (this.table[unit.slot] === unit) { this.table[unit.slot] = null; this.free.splice(Math.min(1, this.free.length), 0, unit.slot); }
     if (!killed || !fought) return;
+    // (Players 9 to 12 have no kills in the game: a unit one of theirs kills is a death and no more.)
+    if (by !== undefined && by >= 8) by = undefined;
     // (The game keeps no attacker for a unit its own player killed — a storm on your own units — so there is no killer then.)
     if (by !== undefined && by !== unit.owner) unit.killedBy = by;
     this.onDeath(unit);
