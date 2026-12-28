@@ -146,8 +146,13 @@ const AT0 = { file: "", line: 0, column: 0 };
 /** The pass's variables, one each for the map, which no program declares; and its lists, the map's (a program's events read them). */
 export const EVENT_GLOBALS: readonly VarDecl[] = [MADE_N, GONE_N, TURNED_N, CHANGED_N, EV_RECORD, EV_BOUNDARY, EV_FIELDS, EV_TOUCHED, EV_OWNERS].map((id) => ({ id, name: "(events)", kind: "number", shared: true, ...(id === EV_FIELDS ? {} : { routed: true }), global: true, at: AT0 }));
 export const isEventGlobal = (id: string): boolean => id.startsWith("@ev.");
-/** A unit's hit points (256ths, 0 when it died in a fight) and the last player whose attack hurt it. */
-const HP_DWORD = 0x08 >> 2, LAST_ATTACKER = word(0x90, 1);
+/** The last player whose attack reached a unit: 8 when none has. */
+const LAST_ATTACKER = word(0x90, 1);
+/**
+ * A unit that died in a fight has no hit points, or less than a point: a Medic that was healing it gives it the frame's
+ * 200 256ths all the same (in the lifted game 2 to 17 of 30 deaths beside Medics), and a Zerg unit regenerates 4 more.
+ */
+const LESS_THAN_A_POINT = 256;
 /** The most units of each kind a pass hands on in a frame, as the Python side's. */
 const EVENT_CAP = 512;
 type EventSource = "created" | "died" | "killed" | "ordered" | "morphed";
@@ -516,7 +521,9 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
   };
 
   // ── the events pass's units ──
-  const back = (): Stmt => poke(k(CURRENT), ME);
+  // (The pass gives the pointer back to the program's player when it is known. A run of the program sets it as it starts,
+  // so for a program of several players, whose pass is one for all of them, any player will do.)
+  const back = (): Stmt => poke(k(CURRENT), owner !== undefined ? ME : k(0));
   const store = (array: string, index: NumExpr, value: NumExpr): Stmt => ({ kind: "store", array, index, value, ...at() });
   const element = (array: string, index: NumExpr): NumExpr => ({ kind: "element", array, index, ...at() } as NumExpr);
   /**
@@ -540,8 +547,8 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     const by = s.event?.by !== undefined ? playerOf(s.event.by, pre) : undefined;
     const asks: BoolExpr[] = [];
     if (source !== "died" && source !== "killed") asks.push(cmp(">=", peek(of(e, SPRITE)), k(1)), cmp(">=", bits(e, ORDER), k(0x100)));
-    // (Died in a fight: no hit points, the last attack one of the eight players'.)
-    if (source === "killed") asks.push(cmp("==", peek(of(e, HP_DWORD)), k(0)), cmp("<=", read(e, LAST_ATTACKER), k(7)));
+    // (Died in a fight: no hit points left, the last attack one of the eight players'.)
+    if (source === "killed") asks.push(cmp("<", peek(of(e, HP)), k(LESS_THAN_A_POINT)), cmp("<=", read(e, LAST_ATTACKER), k(7)));
     if (by) asks.push(cmp("==", read(e, LAST_ATTACKER), by));
     if (s.event?.order !== undefined) asks.push(cmp("==", bits(e, ORDER), k(s.event.order * 256)));
     if (who) asks.push(cmp("==", read(e, OWNER), who));
