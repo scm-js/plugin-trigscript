@@ -28,8 +28,14 @@ export interface Walked {
   memory: { m: DataView; u8: Uint8Array };
 }
 
-/** `entries`: where each player's entry is (`OwnBuildStats.entries`), `players` who they are; `memory`: the game's dwords to start from. */
-export function walkBuiltMap(chk: Uint8Array, players: number[], entries: number[], frames: number, memory?: Map<number, number>): Walked {
+/** The game's dwords, for what the game does of itself before a frame's triggers. */
+export interface GameDwords { read(address: number): number; write(address: number, value: number): void }
+
+/**
+ * `entries`: where each player's entry is (`OwnBuildStats.entries`), `players` who they are; `memory`: the game's dwords to
+ * start from; `before`: what the game does ahead of each frame's triggers (a unit moves, one is hit).
+ */
+export function walkBuiltMap(chk: Uint8Array, players: number[], entries: number[], frames: number, memory?: Map<number, number>, before?: (frame: number, game: GameDwords) => void): Walked {
   const s = new Sections(chk);
   const strx = s.get("STRx");
   if (!strx) throw new Error("the map has no STRx");
@@ -55,6 +61,7 @@ export function walkBuiltMap(chk: Uint8Array, players: number[], entries: number
   const printed: { frame: number; text: string }[] = [];
   for (let frame = 1; frame <= frames; frame++) {
     game.set(GAME_TICK, frame);
+    before?.(frame, { read: rd, write: wr });
     entries.forEach((start, w) => {
       wr(CURRENT_PLAYER, players[w]);
       let pc = start;
