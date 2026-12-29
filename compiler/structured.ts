@@ -14422,6 +14422,8 @@ export class Structured {
       if (!ts.isIdentifier(p.name)) {
         const arg = given[i] ?? p.initializer;
         if (!arg) { this.c.error(call, `Missing argument ${p.name.getText(target.sf)}.`); ok = false; return; }
+        // (`every(10, () => k++)`: nobody takes the number, and it is worked out all the same for what that does.)
+        if (d.result === "void" && t.result !== "void" && this.givesByCalling(t.fd.body)) call.result = { decl: this.newVar(`(${t.name} result)`, t.result, at, { temp: true, ...(t.result === "text" ? { text: "made" as const } : {}) }), kind: t.result };
         let from = taken?.[i] ?? this.patternSource(arg, arg);
         if (!from) { ok = false; return; }
         // Taken apart in the task, from what it was handed at the start.
@@ -14438,6 +14440,13 @@ export class Structured {
         return;
       }
       const arg = given[i];
+  /** Whether a `return` in a body gives something a call works out: `k++` and `k += 5` are calls too. */
+  private givesByCalling(body: readonly Stmt[]): boolean {
+    const calls = (x: unknown): boolean => !!x && typeof x === "object" && (((x as Stmt).kind as string) === "call" || ((x as Stmt).kind as string) === "textCall" || Object.values(x).some(calls));
+    const look = (x: unknown): boolean => !!x && typeof x === "object" && (((x as Stmt).kind === "return" && calls((x as { value?: unknown }).value)) || Object.values(x).some(look));
+    return look(body);
+  }
+
       const label = `L${line}: ${p.name.text} = ${arg ? arg.getText(this.body.sf) : "its default"}`;
       const item = spread.get(i);
       // Worked out already, for every class whose method this start() may run.
