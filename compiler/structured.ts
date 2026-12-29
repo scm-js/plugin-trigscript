@@ -15261,7 +15261,7 @@ export class Structured {
       this.inlineDepth = depth;
       (this.c as { error: StructuredContext["error"] }).error = error;
     }
-    if (caught.length) return `with its parameters as variables of the game it does not compile — ${caught[0].replace(/\.$/, "")}`;
+    if (caught.length) return `with its parameters as variables of the game it does not compile — ${caught[0].split(/(?<=\.) /)[0].replace(/\.$/, "")}`;
     if (mentions(fn.body, "sleep") || mentions(fn.body, "parallel")) return "it sleeps, and the program wakes up inside it";
     if (mentions(fn.body, "start")) return "it starts a task";
     if (better) {

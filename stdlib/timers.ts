@@ -16,13 +16,12 @@
  *
  *   for await (const b of over(bullets, { per: 50 })) b.x += b.dx;   // fifty a frame, on to the next frame after each fifty
  *
- * A time is a duration, `seconds(10)`, or a number of frames of the game, 24 a second on Fastest (`SECOND`); what is left
- * of one (`left()`) is in frames. `every` and `after` run their function in a
- * task beside the program, so the program goes on at once; the Task they give back stops it (`cancel()`) and says
- * whether it still runs (`running`). Their function is kept for the task, with what it uses of the block it was written
- * in — written in a loop, each turn's is its own, as JavaScript has it — and it runs to its end within the frame (it
- * does not wait). Sixteen of one `every` or `after` written once can run at a time. `Cooldown`, `Countdown` and
- * `Stopwatch` read the game's frame counter: no task, nothing to stop.
+ * A time is seconds(10) or a number of frames, 24 a second on Fastest (`SECOND`); `left()` gives frames. `every` and
+ * `after` run their function in a task beside the program, so the program goes on at once; the Task they give back stops
+ * it (`cancel()`) and says whether it still runs (`running`). Their function is kept for the task, with what it uses of
+ * the block it was written in — written in a loop, each turn's is its own, as JavaScript has it — and it runs to its end
+ * within the frame (it does not wait). Sixteen of one `every` or `after` written once can run at a time. `Cooldown`,
+ * `Countdown` and `Stopwatch` read the game's frame counter: no task, nothing to stop.
  */
 import { game, start, sleep, frames, nextFrame, memory, type Duration, type Task } from "trigscript";
 
