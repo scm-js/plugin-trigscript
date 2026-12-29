@@ -37,6 +37,65 @@ describe("units are made", () => {
     expect(sim.units.map((u) => [u.x, u.y, u.slot])).toEqual([[100, 100, 0], [100, 100, 1699], [100, 100, 1698]]);
   });
 
+  it("a count that comes to 0 makes, takes and gives nobody; a 0 known when the script is built is the game's own, one made and every one taken", () => {
+    // Played in the 1.16.1 game: the same numbers.
+    const at = `countUnits(P1, units.TerranMarine, ${HOME})`;
+    const sim = run(`let none = 0; let less = -3; createUnit(P1, units.TerranMarine, none, ${HOME}); createUnit(P1, units.TerranMarine, less, ${HOME}); const a = ${at}; createUnit(P1, units.TerranMarine, 4, ${HOME});
+killUnitAt(P1, units.TerranMarine, none, ${HOME}); removeUnitAt(P1, units.TerranMarine, none, ${HOME}); giveUnits(P1, P2, units.TerranMarine, none, ${HOME}); const b = ${at}; const m = first({ owner: P1 }); print(\`\${a} \${b} \${m ? m.hp : 0}\`);
+createUnit(P1, units.TerranMarine, 0, ${HOME}); const c = ${at}; killUnitAt(P1, units.TerranMarine, 0, ${HOME}); print(\`\${c} \${${at}}\`);`);
+    expect(shown(sim)).toEqual(["0 4 40", "5 0"]);
+  });
+
+  it("createUnit() with a count of 0 known when the script is built has a word on its line; not where the script asked first", () => {
+    const hints = (body: string) => compileFile(`const WAVES = [{ n: 0 }, { n: 2 }];\nprogram(() => {\n${body}\n});`).hints.filter((h) => /makes one/.test(h.label)).map((h) => h.line);
+    expect(hints(`createUnit(P1, units.TerranMarine, 0, ${HOME});`)).toEqual([3]);
+    expect(hints(`for (const w of WAVES) createUnit(P1, units.TerranMarine, w.n, ${HOME});`)).toEqual([3]);
+    expect(hints(`for (const w of WAVES) if (w.n > 0) createUnit(P1, units.TerranMarine, w.n, ${HOME});`)).toEqual([]);
+    expect(hints(`WAVES.forEach((w) => { if (!w.n) return; createUnit(P1, units.TerranMarine, w.n, ${HOME}); });`)).toEqual([]);
+    expect(hints(`let n = 0; createUnit(P1, units.TerranMarine, n, ${HOME}); killUnitAt(P1, units.TerranMarine, 0, ${HOME});`)).toEqual([]);
+  });
+
+  it("a unit is at a location for the game's conditions and actions when its box touches it, for a program's loop when its centre is in it", () => {
+    // Played in the 1.16.1 game with a Marine (8 left, 9 up, 8 right, 10 down): the same distances, for every action.
+    const unitStats = () => ({ hp: 40, size: [8, 9, 8, 10] as const });
+    const at = (x: number, y: number) => [{ type: MARINE, owner: 0, x, y, hp: 40, maxHp: 40 }];
+    const seen = (x: number, y: number) => shown(run(`let n = 0; for (const u of unitsAt(${FIELD})) n++; const f = first({ at: ${FIELD} }); print(\`\${countUnits(P1, units.TerranMarine, ${FIELD})} \${n} \${f ? 1 : 0}\`);`, 1, { units: at(x, y), unitStats }))[0];
+    // The location is 1000 … 1200 by 1000 … 1100.
+    expect([seen(991, 1050), seen(992, 1050), seen(999, 1050), seen(1000, 1050)]).toEqual(["0 0 0", "1 0 0", "1 0 0", "1 1 1"]);
+    expect([seen(1200, 1050), seen(1208, 1050), seen(1209, 1050)]).toEqual(["1 1 1", "1 0 0", "0 0 0"]);
+    expect([seen(1100, 989), seen(1100, 990), seen(1100, 1109), seen(1100, 1110)]).toEqual(["0 0 0", "1 0 0", "1 0 0", "0 0 0"]);
+    const left = (body: string, x: number) => run(body, 1, { units: at(x, 1050), unitStats }).units[0];
+    for (const x of [991, 992]) {
+      expect(left(`killUnitAt(P1, units.TerranMarine, "All", ${FIELD});`, x).alive).toBe(x === 991);
+      expect(left(`giveUnits(P1, P2, units.TerranMarine, "All", ${FIELD});`, x).owner).toBe(x === 991 ? 0 : 1);
+      expect(left(`moveUnit(P1, units.TerranMarine, "All", ${FIELD}, ${HOME});`, x).x).toBe(x === 991 ? 991 : 100);
+      expect(left(`modifyHitPoints(P1, units.TerranMarine, 50, "All", ${FIELD});`, x).hp).toBe(x === 991 ? 40 : 20);
+    }
+    // And how far apart two units are is between their boxes.
+    expect(shown(run(`const a = first({ owner: P1 }); const b = first({ owner: P2 }); if (a && b) print(\`\${a.distanceTo(b)}\`);`, 1, { units: [...at(100, 100), { type: MARINE, owner: 1, x: 200, y: 100, hp: 40, maxHp: 40 }], unitStats }))).toEqual(["83"]);
+  });
+
+  it("a unit that died keeps its numbers for some frames, as the game's record of it does; one removed for the frame alone", () => {
+    // Played in the 1.16.1 game: 13 frames for a Zealot, 14 for a Zergling, 16 for a Marine, 8 for a Defiler, none for a Broodling; the simulator has 8.
+    const until = (end: string, type = ZERGLING) => shown(run(`const u = first({ owner: P2 }); if (!u) return; ${end}
+let last = -1; for (let f = 0; f < 20; f++) { if (u.type === ${type} && u.x > 0) last = f; if (f < 2) print(\`\${u ? 1 : 0} \${u.hp} \${u.orderId}\`); sleep(frames(1)); } print(\`\${last}\`);`, 24, { units: [{ type, owner: 1, x: 100, y: 100, hp: 35, maxHp: 35 }] }));
+    expect(until(`u.kill();`)).toEqual(["0 35 0", "0 35 0", "8"]);
+    expect(until(`u.hp = 0;`)).toEqual(["0 35 0", "0 35 0", "8"]);
+    expect(until(`killUnitAt(P2, units.AnyUnit, "All", ${HOME});`)).toEqual(["0 35 0", "0 35 0", "8"]);
+    expect(until(`u.kill({ by: P1 });`)).toEqual(["0 0 0", "0 0 0", "8"]);
+    expect(until(`u.remove();`)).toEqual(["0 35 0", "0 0 0", "0"]);
+    expect(until(`u.kill();`, 40)).toEqual(["0 35 0", "0 0 0", "0"]);
+  });
+
+  it("deaths() of a class are the units lost in fights, as the game's totals have them, whatever setDeaths() wrote", () => {
+    // Played in the 1.16.1 game: Kill Unit and Set Deaths leave the totals as they are.
+    const start = [ZERGLING, ZERGLING, ZERGLING, 109].map((type) => ({ type, owner: 1, x: 100, y: 100, hp: 35, maxHp: 35 }));
+    const sim = run(`const u = first({ owner: P2, type: units.ZergZergling }); if (u) u.kill({ by: P1 }); const d = first({ type: units.TerranSupplyDepot }); if (d) d.damage(999, { by: P1 });
+killUnitAt(P2, units.ZergZergling, 1, ${HOME}); setDeaths(P2, units.ZergZergling, "add", 5); setDeaths(P2, units.AnyUnit, "add", 3);
+print(\`\${deaths(P2, units.ZergZergling)} \${deaths(P2, units.AnyUnit)} \${deaths(P2, units.Men)} \${deaths(P2, units.Buildings)} \${deaths(P2, units.Factories)}\`);`, 1, { units: start });
+    expect(shown(sim)).toEqual(["6 2 1 1 0"]);
+  });
+
   it("a type's hit points a program wrote are what the next one is made with", () => {
     const sim = run(`stats(units.TerranMarine).maxHp = 500; createUnit(P1, units.TerranMarine, 1, ${HOME}); const m = first({ type: units.TerranMarine }); print(\`\${m ? m.hp : 0}\`);`);
     expect(shown(sim)).toEqual(["500"]);

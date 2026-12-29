@@ -9,7 +9,8 @@
  * unit table; a place used again has its uniqueness byte moved on, so what kept the unit
  * that was there does not find the new one. Units are given, moved to a location's centre,
  * killed and removed, their hit points, shields, energy and resources set; the conditions
- * that count units answer from the table; deaths and kills are counted.
+ * that count units answer from the table; deaths and kills are counted. Each player's ore and gas are here too: what
+ * Set Resources leaves, and Accumulate asks.
  *
  * What it leaves out: nothing walks, nothing fights, nothing is built over time, nothing
  * is in the way of anything (a unit made always finds room) and no unit dies but by a
@@ -19,10 +20,11 @@
  * is in the game — All Players those in it, a force its members, Foes and Allies by force.
  * Without them the world has the one player, and a force or the current player is that one.
  */
-import { ActionType, Comparison, ConditionType, PlayerGroup, UnitState, type ActionRecord, type ConditionRecord } from "../vendor/triggers";
+import { ActionType, Comparison, ConditionType, PlayerGroup, ResourceType, SetModifier, UnitState, type ActionRecord, type ConditionRecord } from "../vendor/triggers";
 
 /** The game's unit table. */
 export const UNIT_SLOTS = 1700;
+const U32 = 0x1_0000_0000;
 
 /** A unit of the simulated game. Hit points, shields and energy in whole points. */
 export interface SimUnit {
@@ -52,6 +54,8 @@ export interface SimUnit {
   hurtBy?: number;
   /** The hit points it had as a unit's own damage() killed it: what the turn that has it in hand still reads. */
   hadHp?: number;
+  /** The frame it was killed or removed in, and whether it died: how long its record still has its numbers (`World.recorded`). */
+  left?: { frame: number; died: boolean };
   /** What `hit` leaves behind the whole points, in 256ths: how far under `hp` the hit points are, how far over `shields` the shields, while those still read as the hit left them. */
   part?: { hp: number; under: number; shields: number; over: number };
   /** What the defensive matrix still takes, in 256ths. */
@@ -70,8 +74,16 @@ export interface SimUnitProperties {
 const share = (maxHp: number, percent: number): number => Math.max(1, Math.floor((maxHp * 256 * Math.min(100, Math.max(0, percent))) / 100));
 
 /** The production buildings a trigger's "Factories" class counts. */
-const FACTORIES: ReadonlySet<number> = new Set([106, 111, 113, 114, 131, 132, 133, 154, 155, 160, 167]);
-const inClass = (type: number, cls: number): boolean => (cls === 229 ? true : cls === 230 ? type < 106 : cls === 231 ? type >= 106 && type <= 202 : FACTORIES.has(type));
+const FACTORIES: ReadonlySet<number> = new Set([106, 111, 113, 114, 130, 131, 132, 133, 154, 155, 160, 167]);
+/** The types that are neither men nor buildings, as units.dat's group flags have it in the 1.16.1 game: what a caster leaves on the map, larvae and eggs, scarabs, beacons and doors. */
+const NEITHER: ReadonlySet<number> = new Set([33, 35, 36, 59, 85, 97, 101, 105, 128, 129, 176, 177, 178, 188, 191, 192, 193, 194, 195, 196, 197, 198, 199, 202]);
+const inClass = (type: number, cls: number): boolean => (cls === 229 ? true : cls === 230 ? type < 106 && !NEITHER.has(type) : cls === 231 ? type >= 106 && type <= 202 && !NEITHER.has(type) : FACTORIES.has(type));
+
+/** What a type is made with, and how far its box reaches left, up, right and down of its centre (units.dat's dimensions). */
+export interface UnitStats { hp?: number; shields?: number; energy?: number; shielded?: boolean; size?: readonly [left: number, up: number, right: number, down: number] }
+
+/** For how many frames a unit that died still has its numbers, but for a Broodling (`World.recorded`). */
+const DYING_FRAMES = 8, BROODLING = 40;
 
 export interface PlayersOptions {
   /** The slots in the game — the map's human and computer players. Absent: the one simulated player, and every force is that one. */
@@ -128,7 +140,7 @@ export interface WorldOptions extends PlayersOptions {
   /** Whether a unit type is of a trigger class (229 any, 230 men, 231 buildings, 232 factories); default by id range. */
   unitClass?: (type: number, cls: number) => boolean;
   /** The hit points and shields a type is made with; default 1 and 0. */
-  unitStats?: (type: number) => { hp?: number; shields?: number; energy?: number; shielded?: boolean } | undefined;
+  unitStats?: (type: number) => UnitStats | undefined;
   /** What a Create Unit with Properties slot sets, by the slot's number in the action. */
   properties?: (slot: number) => SimUnitProperties | undefined;
 }
@@ -144,7 +156,7 @@ export class World {
   readonly locations = new Map<number, SimBounds>();
   readonly players: Players;
   /** What a type is made with. Replaceable: the programs' simulation answers from the tables a program may have written. */
-  stats: (type: number) => { hp?: number; shields?: number; energy?: number; shielded?: boolean } | undefined;
+  stats: (type: number) => UnitStats | undefined;
   /** A unit died by `kill`: the death is the caller's to count, in the table its script's counters are in. */
   onDeath: (unit: SimUnit) => void = () => {};
   private readonly table: (SimUnit | null)[] = [];
@@ -158,6 +170,10 @@ export class World {
   private readonly properties: (slot: number) => SimUnitProperties | undefined;
   /** Kills by player and type of what was killed. */
   private readonly killed = new Map<number, number>();
+  /** Units lost in fights, by player and type: the same deaths the caller counts, which a script can set, kept as the game keeps them. */
+  private readonly lost = new Map<number, number>();
+  /** Ore and gas by player slot, 0 at the start, as Set Resources leaves them. */
+  private readonly stocks = new Map<number, [ore: number, gas: number]>();
 
   constructor(options: WorldOptions, only: number) {
     this.players = new Players(options, only);
@@ -232,6 +248,9 @@ export class World {
   gone(unit: SimUnit, killed: boolean, by?: number, fought = true): void {
     if (!unit.alive) return;
     unit.alive = false;
+    unit.left = { frame: this.now(), died: killed };
+    // (The order Die, whichever it was.)
+    unit.orderId = 0;
     if (this.table[unit.slot] === unit) { this.table[unit.slot] = null; this.free.splice(Math.min(1, this.free.length), 0, unit.slot); }
     if (!killed || !fought) return;
     // (Players 9 to 12 have no kills in the game: a unit one of theirs kills is a death and no more.)
@@ -240,7 +259,21 @@ export class World {
     if (by === unit.owner) by = undefined;
     if (by !== undefined) unit.killedBy = by;
     this.onDeath(unit);
+    this.lost.set(unit.type * 4096 + unit.owner, (this.lost.get(unit.type * 4096 + unit.owner) ?? 0) + 1);
     if (by !== undefined) this.killed.set(unit.type * 4096 + by, (this.killed.get(unit.type * 4096 + by) ?? 0) + 1);
+  }
+
+  /** The game's frame, for what goes by how long ago something was. The caller's to give. */
+  now: () => number = () => 0;
+  /**
+   * Whether a unit's record still has its numbers: while it is on the map, in the frame it is killed or removed (it goes in the
+   * units' next turn), and for some frames more while it is dying. The 1.16.1 game keeps those for as long as the type's death is
+   * shown: 13 to 27 frames for most types, 8 for a Defiler, none for a Broodling (measured). Here it is the 8 for all but that one.
+   */
+  recorded(unit: SimUnit): boolean {
+    if (unit.alive || !unit.left) return unit.alive;
+    const since = this.now() - unit.left.frame;
+    return since <= 0 || (unit.left.died && unit.type !== BROODLING && since <= DYING_FRAMES);
   }
 
   /**
@@ -347,6 +380,20 @@ export class World {
     return this.living().filter((u) => this.fits(u, owners, type, location));
   }
 
+  /**
+   * The same as the game's conditions and actions at a location take them: a unit whose box touches the location is in it,
+   * edges included, where a program's loop goes by the unit's centre. (Measured in the 1.16.1 game: Bring, Kill, Remove, Give, Move,
+   * Modify and Move Location.) Without the type's size, its centre is all there is to go by.
+   */
+  private touching(owners: readonly number[] | undefined, type?: number, location?: number): SimUnit[] {
+    const box = location === undefined || location === 0 ? undefined : this.locations.get(location);
+    if (!box) return this.matching(owners, type, location);
+    return this.matching(owners, type).filter((u) => {
+      const [left, up, right, down] = this.stats(u.type)?.size ?? [0, 0, 0, 0];
+      return u.x + right >= box.left && u.x - left <= box.right && u.y + down >= box.top && u.y - up <= box.bottom;
+    });
+  }
+
   /** The living units a program's loop comes to (TrigScript 4): oldest first, as `living` says. */
   listed(owners: readonly number[] | undefined, type?: number, location?: number): SimUnit[] {
     return this.matching(owners, type, location);
@@ -373,26 +420,49 @@ export class World {
   }
 
   /** The kills these players have of a type or a class. */
-  kills(owners: readonly number[], type: number): number {
+  kills(owners: readonly number[], type: number): number { return this.tally(this.killed, owners, type); }
+  /** The units of a class these players lost in fights: what the game answers Deaths of Men and the like from, whatever Set Deaths wrote. */
+  losses(owners: readonly number[], cls: number): number { return this.tally(this.lost, owners, cls); }
+  /** Of a class, the game has a total of men, one of buildings and one of factories; Any Unit is the first two together. */
+  private tally(counts: ReadonlyMap<number, number>, owners: readonly number[], asked: number): number {
+    const counted = (type: number) => (asked === 229 ? this.classOf(type, 230) || this.classOf(type, 231) : asked >= 230 && asked <= 232 ? this.classOf(type, asked) : type === asked);
     let n = 0;
-    for (const [key, count] of this.killed) if (owners.includes(key % 4096) && (type >= 229 && type <= 232 ? this.classOf(Math.floor(key / 4096), type) : Math.floor(key / 4096) === type)) n += count;
+    for (const [key, count] of counts) if (owners.includes(key % 4096) && counted(Math.floor(key / 4096))) n += count;
     return n;
+  }
+
+  /** A slot's ore and gas, to read or to write. */
+  stockOf(slot: number): [ore: number, gas: number] {
+    let r = this.stocks.get(slot);
+    if (!r) { r = [0, 0]; this.stocks.set(slot, r); }
+    return r;
+  }
+
+  /** The ore and gas of these players together. */
+  resources(owners: readonly number[]): [ore: number, gas: number] {
+    let ore = 0, gas = 0;
+    for (const p of owners) if (p < 12) { const s = this.stockOf(p); ore += s[0]; gas += s[1]; }
+    return [ore % U32, gas % U32];
   }
 
   /* ── conditions ── */
 
-  /** The number a unit condition compares, as `current` asks it; undefined for a condition that is not about units. */
+  /** The number a condition about units or resources compares, as `current` asks it; undefined for one about anything else. */
   quantity(c: ConditionRecord, current: number): number | undefined {
     const owners = this.players.of(c.player, current);
     switch (c.type) {
-      case ConditionType.Bring: return this.matching(owners, c.unitId, c.location).length;
+      case ConditionType.Bring: return this.touching(owners, c.unitId, c.location).length;
       case ConditionType.Command: return this.matching(owners, c.unitId).length;
       case ConditionType.Kill: return this.kills(owners, c.unitId);
+      case ConditionType.Accumulate: {
+        const [ore, gas] = this.resources(owners);
+        return c.resource === ResourceType.Ore ? ore : c.resource === ResourceType.Gas ? gas : (ore + gas) % U32;
+      }
       default: return undefined;
     }
   }
 
-  /** Whether a unit condition holds; undefined for a condition that is not about units. */
+  /** Whether a condition about units or resources holds; undefined for one about anything else. */
   holds(c: ConditionRecord, current: number): boolean | undefined {
     const n = this.quantity(c, current);
     if (n !== undefined) return compare(n, c.comparison, c.amount);
@@ -400,9 +470,9 @@ export class World {
     const least = c.type === ConditionType.CommandTheLeast || c.type === ConditionType.CommandTheLeastAt;
     if (!most && !least) return undefined;
     const at = c.type === ConditionType.CommandTheMostAt || c.type === ConditionType.CommandTheLeastAt ? c.location : undefined;
-    const mine = this.matching([current], c.unitId, at).length;
+    const mine = this.touching([current], c.unitId, at).length;
     // Against everyone else in the game; equal to the best of them is still the most.
-    return this.players.slots.filter((p) => p !== current).every((p) => { const theirs = this.matching([p], c.unitId, at).length; return most ? mine >= theirs : mine <= theirs; });
+    return this.players.slots.filter((p) => p !== current).every((p) => { const theirs = this.touching([p], c.unitId, at).length; return most ? mine >= theirs : mine <= theirs; });
   }
 
   /* ── actions ── */
@@ -413,7 +483,7 @@ export class World {
   }
 
   /**
-   * An action on units, done as `current`. True when it was one of the world's — the caller
+   * An action on units or resources, done as `current`. True when it was one of the world's — the caller
    * logs it either way. `made`, when given, receives the units a Create Unit made.
    */
   act(a: ActionRecord, current: number, made?: SimUnit[]): boolean {
@@ -430,30 +500,40 @@ export class World {
       }
       case ActionType.KillUnit: for (const u of this.matching(owners, a.unitId)) this.gone(u, true, undefined, false); return true;
       case ActionType.RemoveUnit: for (const u of this.matching(owners, a.unitId)) this.gone(u, false); return true;
-      case ActionType.KillUnitAt: for (const u of this.some(this.matching(owners, a.unitId, a.location), a.modifier)) this.gone(u, true, undefined, false); return true;
-      case ActionType.RemoveUnitAt: for (const u of this.some(this.matching(owners, a.unitId, a.location), a.modifier)) this.gone(u, false); return true;
+      case ActionType.KillUnitAt: for (const u of this.some(this.touching(owners, a.unitId, a.location), a.modifier)) this.gone(u, true, undefined, false); return true;
+      case ActionType.RemoveUnitAt: for (const u of this.some(this.touching(owners, a.unitId, a.location), a.modifier)) this.gone(u, false); return true;
       case ActionType.GiveUnits: {
         const to = this.players.of(a.target, current)[0];
-        if (to !== undefined && to < 12) for (const u of this.some(this.matching(owners, a.unitId, a.location), a.modifier)) this.setOwner(u, to);
+        if (to !== undefined && to < 12) for (const u of this.some(this.touching(owners, a.unitId, a.location), a.modifier)) this.setOwner(u, to);
         return true;
       }
       case ActionType.MoveUnit: {
         const { x, y } = this.centreOf(a.target);
-        for (const u of this.some(this.matching(owners, a.unitId, a.location), a.modifier)) { u.x = x; u.y = y; }
+        for (const u of this.some(this.touching(owners, a.unitId, a.location), a.modifier)) { u.x = x; u.y = y; }
         return true;
       }
       case ActionType.MoveLocation: {
         // Onto the first such unit where it is looked for, the one furthest left; with none there, onto the middle of where it was looked for.
-        const u = this.some(this.matching(owners, a.unitId, a.location), 1)[0];
+        const u = this.some(this.touching(owners, a.unitId, a.location), 1)[0];
         const p = u ?? this.centreOf(a.location);
         this.centre(a.target, p.x, p.y);
         return true;
       }
-      case ActionType.ModifyHitPoints: for (const u of this.some(this.matching(owners, a.unitId, a.location), a.modifier)) this.setPoints(u, share(u.maxHp, a.target)); return true;
-      case ActionType.ModifyShields: for (const u of this.some(this.matching(owners, a.unitId, a.location), a.modifier)) u.shields = Math.floor((u.maxShields * Math.min(100, a.target)) / 100); return true;
-      case ActionType.ModifyEnergy: for (const u of this.some(this.matching(owners, a.unitId, a.location), a.modifier)) u.energy = Math.floor((200 * Math.min(100, a.target)) / 100); return true;
-      case ActionType.ModifyResourceAmount: for (const u of this.some(this.matching(owners, a.unitId, a.location), a.modifier)) u.resources = Math.min(0xffff, a.target >>> 0); return true;
-      case ActionType.SetInvincibility: for (const u of this.matching(owners, a.unitId, a.location)) u.invincible = a.modifier === UnitState.Enable ? true : a.modifier === UnitState.Disable ? false : !u.invincible; return true;
+      case ActionType.ModifyHitPoints: for (const u of this.some(this.touching(owners, a.unitId, a.location), a.modifier)) this.setPoints(u, share(u.maxHp, a.target)); return true;
+      case ActionType.ModifyShields: for (const u of this.some(this.touching(owners, a.unitId, a.location), a.modifier)) u.shields = Math.floor((u.maxShields * Math.min(100, a.target)) / 100); return true;
+      case ActionType.ModifyEnergy: for (const u of this.some(this.touching(owners, a.unitId, a.location), a.modifier)) u.energy = Math.floor((200 * Math.min(100, a.target)) / 100); return true;
+      case ActionType.ModifyResourceAmount: for (const u of this.some(this.touching(owners, a.unitId, a.location), a.modifier)) u.resources = Math.min(0xffff, a.target >>> 0); return true;
+      case ActionType.SetResources: {
+        const n = a.target >>> 0;
+        const set = (cur: number) => (a.modifier === SetModifier.SetTo ? n : a.modifier === SetModifier.Add ? (cur + n) % U32 : Math.max(0, cur - n));
+        for (const slot of owners) if (slot < 12) {
+          const stock = this.stockOf(slot);
+          if (a.unitId === ResourceType.Ore || a.unitId === ResourceType.OreAndGas) stock[0] = set(stock[0]);
+          if (a.unitId === ResourceType.Gas || a.unitId === ResourceType.OreAndGas) stock[1] = set(stock[1]);
+        }
+        return true;
+      }
+      case ActionType.SetInvincibility: for (const u of this.touching(owners, a.unitId, a.location)) u.invincible = a.modifier === UnitState.Enable ? true : a.modifier === UnitState.Disable ? false : !u.invincible; return true;
       default: return false;
     }
   }

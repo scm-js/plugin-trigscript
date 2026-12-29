@@ -21,7 +21,7 @@ import type { At, Program, TableCell } from "./ir";
 import type { ScriptString } from "./runtime";
 import { Simulation } from "./simulate";
 import { FRAMES_PER_SECOND, ProgramSimulation } from "./simulateIr";
-import type { SimBounds, SimUnit, SimUnitInit, SimUnitProperties } from "./world";
+import type { SimBounds, SimUnit, SimUnitInit, SimUnitProperties, UnitStats } from "./world";
 
 /* ── What is registered ── */
 
@@ -108,7 +108,7 @@ export interface TestWorld {
   /** The computer players among `players`: a Transmission of theirs does nothing. */
   computers?: number[];
   /** By unit type. */
-  unitStats?: Record<number, { hp?: number; shields?: number; energy?: number; shielded?: boolean }>;
+  unitStats?: Record<number, UnitStats>;
   /**
    * What the game's tables start with, a list by index under the cell's name ("weapon.damage"), in the script's units: what
    * stats() reads before a program writes. Of a cell that is not in it the simulator says, where a program reads it, that it does not know.
@@ -260,6 +260,7 @@ export interface TestWorldLike {
   give(unit: SimUnit, to: number): this;
   morph(unit: SimUnit, type: number): this;
   move(unit: SimUnit, to: number | { x: number; y: number }): this;
+  setResources(player: number, amount: number, resource: "ore" | "gas"): this;
   press(key: string, player?: number): this;
   click(button?: "left" | "right" | "middle", player?: number): this;
   type(line: string, player?: number): this;
@@ -374,6 +375,31 @@ export function checkHit(amount: number, by: number | undefined, seen: boolean):
   if (by !== undefined && !(Number.isInteger(by) && by >= 0 && by < 12)) throw new ExpectError("hit: by is one player, P1 to P12: the one whose attack it is");
   if (!seen) throw new ExpectError("hit: the script has not seen this unit yet, so on.attacked() would miss the hit: run sim.frames(2) after the unit is made, then hit it");
 }
+/**
+ * What `sim.program(…)` gives, in both worlds: each variable by its name. One of the program's that is not declared yet is
+ * undefined; a name that is none of them is an error, for a slip of the hand not to be compared as undefined. `names`: the
+ * program's own, and with `theirs` the variables of the functions it calls too.
+ */
+export function readByName(program: string | number, lookup: (name: string) => unknown, names: (theirs: boolean) => string[]): Record<string, unknown> {
+  const get = (key: string): unknown => {
+    const value = lookup(key);
+    // (`then` and `toJSON` are asked by JavaScript itself, of anything; the rest every object has.)
+    if (value !== undefined || key === "then" || key === "toJSON" || key in Object.prototype || names(true).includes(key)) return value;
+    const own = names(false), first = own.slice(0, 12).join(", ") + (own.length > 12 ? ` and ${own.length - 12} more` : "");
+    throw new ExpectError(`sim.program(${program === 0 ? "" : brief(program)}).${key}: the test can read no variable of that name. ${own.length ? `It can read ${first}.` : "There is none to read."} Not among them are what never changes and is known when the script is built (declare it at the top of the file, and the test can use it by its name) and what a started or async function declares.`);
+  };
+  return new Proxy({}, { get: (_, key) => (typeof key === "string" ? get(key) : undefined), has: (_, key) => typeof key === "string" && lookup(key) !== undefined });
+}
+/** Said of a unit that is none, in both worlds: `sim.units(…)[0]` of an empty list. */
+export function unitGiven(unit: SimUnit | null | undefined, what: string): void {
+  if (!unit || typeof unit !== "object" || !("alive" in unit)) throw new ExpectError(`${what}: there is no such unit: what was given is ${unit === undefined ? "undefined" : brief(unit)}. sim.units(…)[0] is undefined when no unit matches, and sim.place(…) gives fewer units where there is no room.`);
+}
+/** The amount of a `sim.setResources`, in both worlds: a whole number from 0 up, of ore or of gas. */
+export function resourceAmount(amount: number, resource: string): number {
+  if (resource !== "ore" && resource !== "gas") throw new ExpectError(`setResources: the resource is "ore" or "gas", not ${brief(resource)}: sim.setResources(P1, 500, "ore")`);
+  if (typeof amount !== "number" || !Number.isInteger(amount) || amount < 0 || amount > 0xffffffff) throw new ExpectError(`setResources: the amount is a whole number from 0 up, not ${brief(amount)}`);
+  return amount;
+}
 /** The first frame the programs run in: a unit there before it has been seen after it. */
 export const FIRST_TURN = 2;
 
@@ -449,17 +475,19 @@ export class TestSim implements TestWorldLike {
   /** No room at a location: a Create Unit there makes nothing. */
   noRoom(at: number, full = true): this { this.world.game.full[full ? "add" : "delete"](at); return this; }
   /** What a fight is in a test. `by`: the player the kill is counted for. */
-  kill(unit: SimUnit, by?: number): this { this.world.game.slain(unit, by); return this; }
+  kill(unit: SimUnit, by?: number): this { unitGiven(unit, "kill"); this.world.game.slain(unit, by); return this; }
   hit(unit: SimUnit, amount: number, options: { by?: number } = {}): this {
+    unitGiven(unit, "hit");
     if (!unit.alive) return this;
     checkHit(amount, options.by, this.frame >= FIRST_TURN && this.there.has(unit));
     this.world.game.hit(unit, amount, options.by);
     return this;
   }
-  remove(unit: SimUnit): this { this.world.game.gone(unit, false); return this; }
-  give(unit: SimUnit, to: number): this { this.world.game.setOwner(unit, to); return this; }
+  remove(unit: SimUnit): this { unitGiven(unit, "remove"); this.world.game.gone(unit, false); return this; }
+  give(unit: SimUnit, to: number): this { unitGiven(unit, "give"); this.world.game.setOwner(unit, to); return this; }
   /** A unit turns into another type and stays the same unit: the new type's hit points and shields, in the same part of them. */
   morph(unit: SimUnit, type: number): this {
+    unitGiven(unit, "morph");
     if (!unit.alive) return this;
     const s = this.world.game.stats(type) ?? {};
     const maxHp = Math.max(1, s.hp ?? unit.maxHp), maxShields = this.world.game.shieldsOf(type);
@@ -470,8 +498,15 @@ export class TestSim implements TestWorldLike {
   }
   /** A unit to a location's centre, or to a point. */
   move(unit: SimUnit, to: number | { x: number; y: number }): this {
+    unitGiven(unit, "move");
     const p = typeof to === "number" ? this.world.game.centreOf(to) : to;
     if (unit.alive) { unit.x = p.x; unit.y = p.y; }
+    return this;
+  }
+
+  setResources(player: number, amount: number, resource: "ore" | "gas"): this {
+    const n = resourceAmount(amount, resource);
+    for (const slot of this.owners(player)) if (slot < 12) this.world.game.stockOf(slot)[resource === "ore" ? 0 : 1] = n;
     return this;
   }
 
@@ -508,7 +543,7 @@ export class TestSim implements TestWorldLike {
    * A program's variables by the names in the source: numbers, booleans, texts, arrays, a
    * record as an object, a unit (null for none). The program by its name (its `name`
    * option) or its place in the script; of a per-player program, `player`'s. A name the
-   * program does not have is undefined.
+   * program does not have is an error that says those it has.
    */
   program(name: string | number = 0, player?: number): Record<string, unknown> {
     const run = this.programs.runOf(name, player);
@@ -516,7 +551,7 @@ export class TestSim implements TestWorldLike {
       const runs = this.programs.runs.filter((r) => !r.program.first), known = [...new Set(runs.map((r) => r.program.name).filter(Boolean))];
       throw new Error(typeof name === "number" ? `There is no program ${name}: the script has ${new Set(runs.map((r) => r.index)).size}.` : `There is no program named "${name}"${player !== undefined ? ` that runs for P${player + 1}` : ""}. ${known.length ? `Named: ${known.join(", ")}.` : "A program is named by its option: program(() => { … }, { name: \"waves\" })."}`);
     }
-    return new Proxy({}, { get: (_, key) => (typeof key === "string" ? run.lookup(key) : undefined), has: (_, key) => typeof key === "string" && run.lookup(key) !== undefined });
+    return readByName(name, (key) => run.lookup(key), (theirs) => run.names(theirs));
   }
 
   /** What was shown, in order: to everybody, or what one player saw. */
@@ -535,7 +570,8 @@ export class TestSim implements TestWorldLike {
     const say = (action: ActionRecord, text?: string) => { const name = actionDef(action.type)?.name ?? `Action ${action.type}`; return text !== undefined ? `${name} — ${text}` : name; };
     this.world.events.forEach((e, i) => { const at = sourceOf(e.trigger); out.push({ frame: e.frame, order: i, player: e.player, text: say(e.action, e.text), ...(at ? { file: at.file, line: at.line } : {}) }); });
     this.programs.events.forEach((e, i) => out.push({ frame: e.frame, order: this.world.events.length + i, player: e.player, text: say(e.action, e.text), file: e.at.file, line: e.at.line }));
-    // (What the simulator does not know, where a program asked.)
+    // (What the simulator does not know, where a trigger or a program asked.)
+    this.world.notes.forEach((n) => { const at = sourceOf(n.trigger); out.push({ frame: n.frame, order: -1, player: n.player, text: n.message, ...(at ? { file: at.file, line: at.line } : {}) }); });
     this.programs.notes.forEach((n) => out.push({ frame: n.frame, order: -1, player: n.player, text: n.message, file: n.at.file, line: n.at.line }));
     return out.sort((a, b) => a.frame - b.frame || a.order - b.order).map(({ order: _order, ...e }) => e);
   }

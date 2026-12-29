@@ -5,9 +5,12 @@
  * lines, and reads a program's variables by the names in the source as the simulator's `ProgramRun.lookup` does.
  *
  * Two things differ from the simulator, both because the game has every cell from the start: a variable not yet
- * declared reads as its zero rather than as missing, and of two declarations with one name the later in the source
+ * declared reads as its zero rather than as undefined, and of two declarations with one name the later in the source
  * wins rather than the later to run. A list inside a list and a row of a grid are not read (a record of them is).
  */
+import { fixedValue } from "./fixedMath";
+import { readByName } from "./testing";
+import { variableNamesOf } from "./ir";
 import type { SimUnit } from "./world";
 
 export interface GameVariable {
@@ -17,6 +20,8 @@ export interface GameVariable {
   text?: "id" | "made" | null;
   bits?: 8 | 16 | null;
   unsigned: boolean;
+  /** A number with a fraction (`fixed`): the cell is the value times 65 536. */
+  fixed?: boolean;
   /** A parameter or a variable of a function that is called: the program's own of the same name is the one a test means. */
   inner?: boolean;
   /** A number or a boolean every program shares (`shared()` at the top of a file). */
@@ -41,6 +46,8 @@ export interface GameArray {
   kind: "number" | "boolean";
   bits?: 8 | 16 | null;
   unsigned: boolean;
+  /** Its cells are numbers with a fraction, as a variable's `fixed`. */
+  fixed?: boolean;
   length: number;
   rowed: boolean;
   /** Where the cells are; or, of one that grows, its handle's `ptr` (its block among the heap's cells) and `len`. */
@@ -119,7 +126,7 @@ export function programVariables(game: VariableReader, map: VariableMap, name: s
   const who = player ?? p.owners[0] ?? 0;
   const { m, u8 } = game;
   const raw = (at: number | null | undefined, rowed: boolean, stride = 4): number => (at == null ? 0 : m.getUint32(rowed ? at + stride * who : at, true));
-  const num = (v: number, t: { kind: string; bits?: number | null; unsigned: boolean }): number | boolean => (t.kind === "boolean" ? v !== 0 : t.bits || t.unsigned ? v >>> 0 : v | 0);
+  const num = (v: number, t: { kind: string; bits?: number | null; unsigned: boolean; fixed?: boolean }): number | boolean => (t.kind === "boolean" ? v !== 0 : t.fixed ? fixedValue(v | 0) : t.bits || t.unsigned ? v >>> 0 : v | 0);
   const cString = (at: number): string => { let end = at; while (end < u8.length && end - at < MOST_TEXT && u8[end] !== 0) end++; return utf8.decode(u8.subarray(at, end)); };
   // (A map of our own keeps where a unit or a made text is as an EPD: the address is the deaths table's plus four times it.)
   const where = (v: GameVariable, cell: number | null | undefined): number => { const x = raw(cell, v.rowed, v.stride); return x && v.epd ? (DEATHS + 4 * x) >>> 0 : x; };
@@ -168,7 +175,7 @@ export function programVariables(game: VariableReader, map: VariableMap, name: s
     for (const arr of p.arrays) { const f = field(arr.id); if (f) cells(arr).forEach((cell, i) => { (rows[i] ??= {})[f] = cell; }); }
     return rows.length ? rows : undefined;
   };
-  return new Proxy({}, { get: (_, key) => (typeof key === "string" ? lookup(key) : undefined), has: (_, key) => typeof key === "string" && lookup(key) !== undefined });
+  return readByName(name, lookup, (theirs) => variableNamesOf([...p.vars.filter((v) => theirs || !v.inner), ...p.arrays]));
 }
 
 /** Where each trigger the build made sits in the payload, and the line it came from. */

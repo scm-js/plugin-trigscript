@@ -72,8 +72,17 @@ describe("a program's variables read out of the game", () => {
     expect(k.who).toEqual({ alive: true, type: 0 });
     expect(k.seen).toEqual([1, 2, 3]);
     expect(k.queue).toEqual([5, 6]);
-    expect(k.nothing).toBeUndefined();
+    expect(() => k.nothing).toThrow(`sim.program("kinds").nothing: the test can read no variable of that name. It can read n, big, ok, title, said, pos, who, seen, queue.`);
+    expect("nothing" in k).toBe(false);
     expect("seen" in k).toBe(true);
+  });
+
+  it("a number with a fraction is the number, not its cell", () => {
+    const g = filled(), [kinds] = MAP.programs;
+    g.m.setInt32(0x140, -0x8000, true); g.m.setInt32(0x144, 6554, true); [0x4000, 0x18000].forEach((v, i) => g.m.setInt32(0x148 + 4 * i, v, true));
+    const fixed = { kind: "number" as const, unsigned: false, fixed: true, rowed: false };
+    const k = programVariables(g, { ...MAP, programs: [{ ...kinds, vars: [{ id: "speed#0", ...fixed, cells: { value: 0x140 } }, { id: "slow#1", ...fixed, cells: { value: 0x144 } }], arrays: [{ id: "list#0", ...fixed, length: 2, at: 0x148 }] }] }, "kinds");
+    expect([k.speed, k.slow, k.list]).toEqual([-0.5, 0.1, [0.25, 1.5]]);
   });
 
   it("a per-player program's row, by player; the first owner's by default", () => {

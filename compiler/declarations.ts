@@ -272,7 +272,7 @@ ${kw}interface Unit {
 ${kw}interface UnitFilter {
   type?: UnitType;
   owner?: Player;
-  /** Inside this location. */
+  /** Its centre is inside this location. */
   at?: Location;
 }
 /** A key keyPressed() knows. F2 to F6 are not among them: StarCraft: Remastered reports no press of them. */
@@ -446,7 +446,10 @@ ${kw}function minerals(player: Player): number;
 ${kw}function gas(player: Player): number;
 /** A player's minerals, gas, or both added up: what accumulate() compares. */
 ${kw}function resources(player: Player, resource: ResourceKind | number): number;
-/** How many units of a type a player has — at a location (what bring() compares) or anywhere (what command() compares). */
+/**
+ * How many units of a type a player has — at a location (what bring() compares) or anywhere (what command() compares). At a
+ * location counts every unit that touches it, one at its edge too; unitsAt() and first({ at }) take the units whose centre is inside.
+ */
 ${kw}function countUnits(player: Player, unit: UnitType, location?: Location): number;
 /** How many units of a type a player has killed: what kill() compares. */
 ${kw}function kills(player: Player, unit: UnitType): number;
@@ -497,13 +500,16 @@ ${kw}interface UnitSet extends Iterable<Unit> {
   reduce(fn: (so: number, unit: Unit) => number, start: number): number;
   reduce(fn: (so: boolean, unit: Unit) => boolean, start: boolean): boolean;
 }
-/** The units inside a location: \`for (const u of unitsAt(locations.Pen, { owner: P2 })) u.kill();\` */
+/**
+ * The units inside a location: \`for (const u of unitsAt(locations.Pen, { owner: P2 })) u.kill();\` A unit is inside when its
+ * centre is, so one just stepping in is counted by bring() and countUnits() a little before it is here.
+ */
 ${kw}function unitsAt(location: Location, filter?: Omit<UnitFilter, "at">): UnitSet;
 /** A player's units: \`for (const u of unitsOf(CurrentPlayer, { type: units.TerranMarine })) u.heal(10);\` */
 ${kw}function unitsOf(player: Player, filter?: Omit<UnitFilter, "owner">): UnitSet;
 /** Every unit on the map the filter matches. */
 ${kw}function allUnits(filter?: UnitFilter): UnitSet;
-/** The first unit the filter matches, or null; a set of units — \`first(unitsAt(locations.Base, { owner: P1 }))\` — is its filter. */
+/** The first unit the filter matches, or null; a set of units — \`first(unitsAt(locations.Base, { owner: P1 }))\` — is its filter. \`at\` goes by the unit's centre, as unitsAt() does. */
 ${kw}function first(filter?: UnitFilter | UnitSet): Unit | null;
 /** The unit of a type nearest to the centre of a location, or null; units.AnyUnit for any type. */
 ${kw}function nearest(unit: UnitType, location: Location, filter?: Omit<UnitFilter, "type">): Unit | null;
@@ -1301,6 +1307,8 @@ export interface Sim {
   morph(unit: SimUnit, type: UnitType): this;
   /** A unit to a location's centre, or to a point in pixels. */
   move(unit: SimUnit, to: Location | { x: number; y: number }): this;
+  /** A player has so much ore or gas from now on: \`sim.setResources(P1, 500, "ore")\`. Everybody starts with 0, unless the game gives the map's players their minerals. */
+  setResources(player: Player, amount: number, resource: "ore" | "gas"): this;
 
   /** Run the game for so many frames (24 a second at Fastest). */
   frames(n?: number): this;

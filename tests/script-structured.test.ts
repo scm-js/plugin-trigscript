@@ -1102,7 +1102,8 @@ describe("structured: actions with a variable amount", () => {
     `);
     const sim = run(r, 1);
     const created = eventsOf(sim, ActionType.CreateUnit);
-    expect(created.map((a) => [a.player, a.modifier])).toEqual([[1, 6], [2, 300], [3, 0]]);
+    // (A count that comes to 0: the action is not done.)
+    expect(created.map((a) => [a.player, a.modifier])).toEqual([[1, 6], [2, 300]]);
     expect(eventsOf(sim, ActionType.KillUnitAt).map((a) => a.modifier)).toEqual([7]);
     expect(value(sim, "n")).toBe(6);
     expect(value(sim, "big")).toBe(300);

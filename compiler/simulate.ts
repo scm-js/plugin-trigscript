@@ -76,6 +76,16 @@ export interface SimulationOptions extends WorldOptions {
   computers?: readonly number[];
 }
 
+/** What the conditions ask that no world here holds, in words. */
+const UNMODELLED: Readonly<Record<number, string>> = {
+  [ConditionType.CountdownTimer]: "the countdown timer", [ConditionType.Opponents]: "how many opponents are left",
+  [ConditionType.Score]: "a player's score", [ConditionType.HighestScore]: "who has the highest score", [ConditionType.LowestScore]: "who has the lowest score",
+  [ConditionType.MostKills]: "who has the most kills", [ConditionType.LeastKills]: "who has the least kills",
+  [ConditionType.MostResources]: "who has the most resources", [ConditionType.LeastResources]: "who has the least resources",
+};
+/** The words for a condition the simulator has no answer to, and what comes of it (`then`). Undefined for the kinds it knows, and for no condition of the game's. */
+export const unmodelled = (type: number, then: string): string | undefined => (UNMODELLED[type] ? `The simulator does not know ${UNMODELLED[type]}: ${then}.` : undefined);
+
 /** One player's copy of a trigger, as it stands between passes. */
 interface Copy {
   /** Its actions are under way: the next pass carries on at `at` without looking at the conditions. */
@@ -100,6 +110,8 @@ export class Simulation {
   readonly game: World;
   readonly events: SimulationEvent[] = [];
   readonly switches = new Uint8Array(SWITCH_COUNT);
+  /** The triggers' conditions nothing here answers (the countdown, scores), once each: they were taken as false. */
+  readonly notes: { trigger: number; frame: number; player: number; message: string }[] = [];
   private readonly deaths = new Map<number, number>();
   /** Trigger × player, for the triggers that ran without Preserve. */
   private readonly done = new Set<number>();
@@ -125,8 +137,9 @@ export class Simulation {
     this.game.onDeath = (u) => this.deaths.set(u.type * 4096 + u.owner, ((this.deaths.get(u.type * 4096 + u.owner) ?? 0) + 1) >>> 0);
   }
 
-  /** A player's deaths of a unit; a group's are its players' together. */
+  /** A player's deaths of a unit; a group's are its players' together. Of a class (Any Unit, Men, Buildings, Factories), the units lost in fights. */
   death(player: number, unit: number): number {
+    if (unit >= 229 && unit <= 232) return this.game.losses(this.game.players.of(player, this.current), unit);
     let n = 0;
     for (const p of this.game.players.of(player, this.current)) n += this.deaths.get(unit * 4096 + p) ?? 0;
     return n >>> 0;
@@ -196,7 +209,7 @@ export class Simulation {
         if (!this.game.players.owns(t.players, player)) continue;
         let copy = this.copies.get(key);
         if (!copy?.executing) {
-          if (!t.conditions.every((c) => this.condition(c))) continue;
+          if (!t.conditions.every((c) => this.condition(c, i))) continue;
           if (++runs > limit) throw new Error(`More than ${limit} trigger runs in one cycle.`);
           copy = { executing: true, at: 0, preserved: copy?.preserved || (t.flags & TriggerFlag.Preserve) !== 0, started: new Set() };
           this.copies.set(key, copy);
@@ -218,7 +231,7 @@ export class Simulation {
     if (this.options.everyFrame) this.countdown = 0;
   }
 
-  private condition(c: ConditionRecord): boolean {
+  private condition(c: ConditionRecord, trigger: number): boolean {
     if (c.flags & ConditionFlag.Disabled) return true;
     switch (c.type) {
       case ConditionType.Always: return true;
@@ -226,7 +239,12 @@ export class Simulation {
       case ConditionType.Deaths: return compare(this.death(c.player, c.unitId), c.comparison, c.amount);
       case ConditionType.Switch: return c.comparison === SwitchState.Set ? this.switches[c.resource] === 1 : this.switches[c.resource] === 0;
       case ConditionType.ElapsedTime: return this.options.condition?.(c, this) ?? compare(Math.floor(this.frame / 16), c.comparison, c.amount);
-      default: return this.options.condition?.(c, this) ?? this.game.holds(c, this.current) ?? false;
+      default: {
+        const held = this.options.condition?.(c, this) ?? this.game.holds(c, this.current);
+        const message = held === undefined ? unmodelled(c.type, "this is false here, and the game has an answer of its own") : undefined;
+        if (message && !this.notes.some((n) => n.trigger === trigger && n.message === message)) this.notes.push({ trigger, frame: this.frame, player: this.current, message });
+        return held ?? false;
+      }
     }
   }
 

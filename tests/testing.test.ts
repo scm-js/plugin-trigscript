@@ -205,7 +205,7 @@ test("as the first player", (sim) => {
   sim.type("-give 250").frames(2);
   expect(sim.resources(P1)).toEqual({ ore: 250, gas: 0 });
   expect(sim.program("input").gold).toBe(250);
-  expect(sim.program("input").nothing).toBeUndefined();
+  expect(() => sim.program("input").nothing).toThrow("no variable of that name. It can read pos, label, gold, give, seen.");
 });
 test("as the second", { as: P2 }, (sim) => {
   sim.type("-give 40").frames(2);
@@ -231,6 +231,75 @@ test("each player has a run of their own", (sim) => {
 });`, { world: { ...WORLD, players: [0, 2], forces: { 0: 0, 2: 1 } } });
     expect(r.diagnostics.map((d) => d.message)).toEqual([]);
     expect(outcome(r)).toEqual({ "each player has a run of their own": "passed" });
+  });
+
+  it("one set of resources: a trigger's, a program's and the test's own", () => {
+    const r = run(`import { test, expect, program, trigger, accumulate, setResources, preserveTrigger, displayText, minerals, gas, print, sleep, frames, P1, P2, AllPlayers } from "trigscript";
+trigger(P1, [accumulate(P1, ">=", 500, "ore")], [setResources(P1, "subtract", 500, "ore"), setResources(P1, "add", 7, "gas"), displayText("bought")]);
+trigger(P1, [accumulate(P1, "==", 99, "ore")], [displayText("ninety-nine")]);
+program(() => { while (true) { if (accumulate(P1, ">=", 40, "ore") && minerals(P1) < 50) print(\`\${minerals(P1)} and \${gas(P1)}\`); sleep(frames(1)); } }, { name: "shop" });
+test("bought", (sim) => {
+  sim.frames(2);
+  expect(sim.resources(P1)).toEqual({ ore: 0, gas: 0 });
+  sim.setResources(P1, 540, "ore").frames(3);
+  expect(sim.printed().slice(0, 2)).toEqual(["bought", "40 and 7"]);
+  expect(sim.resources(P1)).toEqual({ ore: 40, gas: 7 });
+  sim.setResources(P1, 99, "ore").frames(2);
+  expect(sim).toHavePrinted("ninety-nine");
+});
+test("a group", (sim) => { sim.setResources(AllPlayers, 5, "gas"); expect([sim.resources(P1).gas, sim.resources(P2).gas]).toEqual([5, 5]); });
+test("below nothing", (sim) => { sim.setResources(P1, -5, "ore"); });
+test("of what", (sim) => { sim.setResources(P1, 5, "both" as "ore"); });`, { world: { ...WORLD, players: [0, 1] } });
+    expect(r.diagnostics.map((d) => d.message)).toEqual([]);
+    expect(outcome(r)).toEqual({ bought: "passed", "a group": "passed", "below nothing": expect.stringContaining("the amount is a whole number from 0 up, not -5"), "of what": expect.stringContaining(`the resource is "ore" or "gas", not "both"`) });
+  });
+
+  it("what the simulator does not know is said once, at the line that asked", () => {
+    const r = run(`import { test, program, trigger, countdownTimer, countdown, score, displayText, print, sleep, frames, P1 } from "trigscript";
+trigger(P1, [countdownTimer("<=", 5)], [displayText("late")]);
+program(() => { while (true) { if (score(P1, "kills", ">=", 5)) print("a"); if (countdown() > 3) print("b"); sleep(frames(1)); } });
+test("asked", (sim) => { sim.frames(20); });`);
+    expect(r.diagnostics.map((d) => d.message)).toEqual([]);
+    const said = r.tests!.results[0].events.filter((e) => /does not know/.test(e.text)).map((e) => `${e.line} ${e.text}`).sort();
+    expect(said).toEqual([
+      "2 The simulator does not know the countdown timer: this is false here, and the game has an answer of its own.",
+      "3 The simulator does not know a player's score: this is false here, and the game has an answer of its own.",
+      "3 The simulator does not know the countdown timer: this reads 0, and the game has a number of its own.",
+    ]);
+  });
+
+  it("a program's variables: a number with a fraction is that number; a name it has not is an error, one not declared yet undefined", () => {
+    const r = run(`import { test, expect, program, sleep, frames } from "trigscript";
+program(async () => {
+  let speed = 0.5; let slow = 0.1; let wave = 1; let list = [0.25, 1.5]; let pos = { x: 1.5, y: 2 }; const START = 3;
+  while (wave < 9) { wave += START - 2; speed += 0.25; slow = 0 - slow; list[0] += 1; pos.x += 0.5; await sleep(frames(1)); }
+  let late = wave; late++;
+}, { name: "g" });
+test("values", (sim) => {
+  sim.frames(2);
+  const g = sim.program("g");
+  expect([g.speed, g.slow, g.list, g.pos, g.wave]).toEqual([0.75, -0.1, [1.25, 1.5], { x: 2, y: 2 }, 2]);
+  expect(g.late).toBe(undefined);
+  expect("wvae" in g).toBe(false);
+});
+test("a slip", (sim) => { sim.frames(1); expect(sim.program("g").wvae).toBe(undefined); });
+test("a const", (sim) => { sim.frames(1); expect(sim.program("g").START).toBe(3); });`);
+    expect(r.diagnostics.map((d) => d.message)).toEqual([]);
+    expect(outcome(r)).toEqual({
+      values: "passed", "a slip": expect.stringContaining('sim.program("g").wvae: the test can read no variable of that name. It can read speed, slow, wave, pos, late, list.'),
+      "a const": expect.stringContaining("known when the script is built"),
+    });
+  });
+
+  it("a unit that is none is said by the verb it is handed to", () => {
+    const r = run(`import { test, P2 } from "trigscript";
+test("kill", (sim) => { sim.kill(sim.units({ owner: P2 })[0]); });
+test("hit", (sim) => { sim.hit(sim.units({ owner: P2 })[0], 5); });
+test("remove", (sim) => { sim.remove(sim.units({ owner: P2 })[0]); });
+test("give", (sim) => { sim.give(sim.units({ owner: P2 })[0], P2); });
+test("move", (sim) => { sim.move(sim.units({ owner: P2 })[0], { x: 5, y: 5 }); });`);
+    expect(r.diagnostics.map((d) => d.message)).toEqual([]);
+    for (const [name, said] of Object.entries(outcome(r))) expect(said).toContain(`${name}: there is no such unit`);
   });
 
   it("random() is the same every run, and seed() makes it another", () => {

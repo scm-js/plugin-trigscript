@@ -224,9 +224,9 @@ describe("the numbers probe (probes/numbers.ts), which is played in the game, sa
     expect(lines).toContain("K: minus one");
     expect(lines).toContain("M: one of your Marines lost 1000 hit points: it DIED");
     expect(lines).toContain("N: Ann owes -5 (expect -5)");
-    // Ore was set from -50, which goes in as 0, then from 75; a count of -3 made no unit and a count of 2 made two.
+    // Ore was set from -50, which goes in as 0, then from 75; with a count of -3 createUnit is not done, and one of 2 made two.
     const ore = sim.events.filter((e) => e.action.type === 26).map((e) => e.action.target);
     expect(ore).toEqual([0, 75]);
-    expect(sim.events.filter((e) => e.action.type === 44).map((e) => e.action.modifier)).toEqual([0, 2]);
+    expect(sim.events.filter((e) => e.action.type === 44).map((e) => e.action.modifier)).toEqual([2]);
   });
 });

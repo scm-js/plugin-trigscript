@@ -378,6 +378,12 @@ describe("what the editor hands the simulator", () => {
     expect(startStats(api(true))[0]).toEqual({ hp: 55, shields: 100, shielded: false });
     expect(startStats(api(false))[0]).toEqual({ hp: 55, shields: 100 });
   });
+
+  it("and how large its box is, where the editor's data says", () => {
+    const with_ = api(true), side = (n: number) => new Uint16Array([n, n + 10]);
+    const sized = { ...with_, data: { ...with_.data, units: () => ({ ...units, extentLeft: side(8), extentUp: side(9), extentRight: side(8), extentDown: side(10) }) } } as unknown as typeof with_;
+    expect([startStats(sized)[0].size, startStats(sized)[1].size]).toEqual([[8, 9, 8, 10], [18, 19, 18, 20]]);
+  });
 });
 
 describe("sim.hit", () => {

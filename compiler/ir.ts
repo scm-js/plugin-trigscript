@@ -848,6 +848,13 @@ export function bodiesOf(program: Pick<Program, "body" | "functions">): Stmt[][]
   return [program.body, ...(program.functions ?? []).map((f) => f.body)];
 }
 
+/** The names in the source of what has these ids, a record's once: `pos` of `pos.x#5`. What the compiler made for itself has no such name. */
+export function variableNamesOf(ids: Iterable<{ id: string }>): string[] {
+  const out = new Set<string>();
+  for (const { id } of ids) { const name = /^[\p{L}_$][\p{L}\p{N}_$]*(?=$|[.#])/u.exec(id)?.[0]; if (name) out.add(name); }
+  return [...out];
+}
+
 /** Every declaration of a program: its body's, and each called function's parameters, result and body. */
 export function programDeclarations(program: Pick<Program, "body" | "functions" | "sharedVars">): VarDecl[] {
   return [...(program.sharedVars ?? []).map((s) => s.decl), ...declarations(program.body), ...functionDeclarations(program)];

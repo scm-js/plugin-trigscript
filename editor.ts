@@ -1239,9 +1239,10 @@ function createWorkspace(svc: ScriptService, options: OpenOptions, mode: Workspa
         el("span", { className: "where" }, where({ file: f.at.file, line: f.at.line }))));
     }
     if (faults.size > SIMULATE_FAULTS) list.append(el("li", { className: "tsd-plain" }, el("span", { className: "frame" }, "…"), el("span", { className: "msg" }, t("and {n} more lines with a fault", { n: faults.size - SIMULATE_FAULTS }))));
-    // What a program asked that the simulator does not know, and read as 0.
-    for (const n of (ps?.notes ?? []).slice(0, SIMULATE_FAULTS)) list.append(el("li", { title: n.message, onClick: () => goTo(n.at.file, n.at.line, n.at.column) },
-      el("span", { className: "frame" }, t("frame {n}", { n: n.frame })), shell.icon("warning"), el("span", { className: "msg" }, n.message), el("span", { className: "where" }, where({ file: n.at.file, line: n.at.line }))));
+    // What a trigger or a program asked that the simulator does not know, and read as 0 or false.
+    const asked = [...sim.notes.map((n) => ({ ...n, at: r.sources[n.trigger] ?? undefined })), ...(ps?.notes ?? [])];
+    for (const { at, ...n } of asked.slice(0, SIMULATE_FAULTS)) list.append(el("li", { title: n.message, onClick: () => { if (at) goTo(at.file, at.line, "column" in at ? at.column : 1); } },
+      el("span", { className: "frame" }, t("frame {n}", { n: n.frame })), shell.icon("warning"), el("span", { className: "msg" }, n.message), el("span", { className: "where" }, at ? where({ file: at.file, line: at.line }) : "")));
     // Hand triggers' events (trigger interpreter) and the programs' (program interpreter), in time order.
     // With several players in the game each line says whose it is, and what several of them did alike in a frame is one line.
     const several = sim.game.players.slots.length > 1;
