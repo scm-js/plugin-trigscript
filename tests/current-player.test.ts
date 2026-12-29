@@ -188,6 +188,19 @@ describe("a player of the program against CurrentPlayer", () => {
     each("const m = new Map<number, Player>(); m.set(1, P1); m.set(2, P2); let t = 0, s = \"\"; while (t < 3) { const w = m.get(t); if (w !== undefined) s += isMe(w) ? \"y\" : \"n\"; t++; } print(s);", ["yn"], ["ny"], top);
   });
 
+  it("is not so of a field of a row that is not there, read with ?. and handed on, and the line says so", () => {
+    const top = "type Row = { who: Player; at: { who: Player } };\nconst ROWS: Row[] = [{ who: P2, at: { who: P2 } }];\nclass Round { who?: Player; begin(p?: Player) { this.who = p; } }";
+    const before = "const rows: Row[] = [{ who: P2, at: { who: P2 } }], round = new Round(), order: Player[] = [], o: { w: Player } = { w: P2 }, m = new Map<number, Player>(); let t = 0, n = 0, w: Player | undefined = P2, a: Player = P2, b: Player = P2;\nconst tell = async (p?: Player) => { if (p === CurrentPlayer) n++; await nextFrame(); }, look = (i: number) => rows[i]?.who;";
+    const ways = (no: string) => [[`order.push(${no}!);`, "order[order.length - 1] === CurrentPlayer"], [`round.begin(${no});`, "round.who === CurrentPlayer"], [`o.w = ${no}!;`, "o.w === CurrentPlayer"], [`m.set(1, ${no}!);`, "m.get(1) === CurrentPlayer"], [`[a, b] = [${no}!, a];`, "a === CurrentPlayer"], [`w = ${no};`, "w === CurrentPlayer"], [`const c = ${no};`, "c === CurrentPlayer"], [`start(tell(${no}), { max: 4 });`, "n > 0"]];
+    for (const no of ["rows[t]?.who", "ROWS[t]?.who", "rows[t]?.at.who", "rows[t]?.at?.who", "rows[t]?.at!.who", "look(t)"]) {
+      const source = `${top}\nprogram(async () => { ${before} while (t < 3) { let s = "";\n${ways(no).map(([take, is]) => `{ ${take} s += ${is} ? "y" : "n"; }`).join("\n")}\nprint(s); t++; await nextFrame(); } });`;
+      expect([no, ...printed(source, true)]).toEqual([no, "nnnnnnnn", "nnnnnnnn", "nnnnnnnn"]);
+      expect(compile(source).hints.filter((h) => h.label === "false for Player 1").length, no).toBeGreaterThan(5);
+    }
+    // (With no `?.` JavaScript stops where there is no row: what is read is somebody.)
+    expect(forOne("const rows: { who: Player }[] = [{ who: P2 }]; rows.push({ who: P1 }); const order: Player[] = []; let t = 0; while (t < 2) { order.push(rows[t].who); print(`${order[t] === CurrentPlayer}`); t++; }")).toEqual(["false", "true"]);
+  });
+
   it("is not so of nobody put in as a key, when the keys are gone through", () => {
     const tables = (no: string) => [`const s = new Set<Player>(); s.add(${no}); for (const p of s)`, `const s = new Set<number>(); s.add(${no}); for (const n of s)`, `const s = new Map<Player, number>(); s.set(${no}, 5); for (const [p] of s)`, `const s = new Map<number, number>(); s.set(${no}, 5); for (const [n] of s)`];
     for (const no of ["q.shift()!", "q[0]", "o.w!"]) expect([no, ...forOne(`let k = 0, t = "", q: Player[] = [P2]; q.shift(); const o = { w: undefined as Player | undefined }; if (k) o.w = P2; ${tables(no).map((loop) => `{ ${loop} t += ${/\bp\b/.test(loop) ? "p" : "(n as Player)"} === CurrentPlayer ? "y" : "n"; }`).join(" ")} print(t); if (k) k++;`, "", true)]).toEqual([no, "nnnn"]);

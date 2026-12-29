@@ -1,7 +1,7 @@
 // on.attacked() beside a program that writes hit points of its own, a loop over units with guns, and a unit a program
 // has killed, in the lifted game and the simulator alike.
 //   npx tsx scripts/test-game.mts probes/game-attacked.ts
-import { test, expect, program, on, once, rose, start, nextFrame, print, first, unitsOf, modifyHitPoints, modifyShields, reserveLocation, centerLocation, locations, units, P1, P2, P3, P4, P8, type Player, type Unit } from "trigscript";
+import { test, expect, program, on, once, rose, start, nextFrame, print, first, unitsOf, countUnits, minerals, setResources, modifyHitPoints, modifyShields, reserveLocation, centerLocation, locations, units, P1, P2, P3, P4, P8, type Player, type Unit } from "trigscript";
 
 const SPOT = reserveLocation("spot");
 
@@ -155,4 +155,32 @@ test("the phases of a boss in one else if come once each, whoever hits him", (si
   sim.frames(3);
   for (let i = 0; i < 9; i++) sim.hit(boss, 19, { by: [P1, P2, P3][i % 3] }).frames(2);
   expect((sim.program("phases").log as number[]).join(" ")).toBe("0 1 202 302");
+});
+
+const CAMP = reserveLocation("camp"), CAMPS = [reserveLocation("camp 1"), reserveLocation("camp 2"), reserveLocation("camp 3")];
+const CAMP_X = [600, 1400, 2200, 0, 0, 0, 0, 0];
+
+program(async () => {
+  const camps: number[] = [], rich: number[] = [], loops: number[] = [], score = [0, 0, 0, 0, 0, 0, 0, 0];
+  CAMPS.forEach((camp, i) => centerLocation(camp, 600 + 800 * i, 1500, 300, 300));
+  on.killed({ owner: P8, type: units.ZergDrone }, (u, by) => {
+    centerLocation(CAMP, CAMP_X[by], 1500, 400, 400);
+    if (once(countUnits(P8, units.ZergDrone, CAMP) === 0)) camps.push(by);
+    score[by] += 1;
+    setResources(P4, "set", score[by], "ore");
+    if (once(minerals(P4) >= 2)) rich.push(by);
+    let n = 0;
+    while (n++ < score[by]) {}
+    if (once(n > 2)) loops.push(by);
+  });
+  while (true) await nextFrame();
+}, { owner: P1, name: "camps" });
+
+test("a once() of what the handler has written into the game for the killer, or counted up to a number of his, is each killer's own", (sim) => {
+  sim.frames(3);
+  const drones = CAMPS.map((camp) => sim.place(P8, units.ZergDrone, camp, 2));
+  sim.frames(3);
+  drones.forEach((two, i) => two.forEach((u) => sim.kill(u, [P1, P2, P3][i]).frames(2)));
+  const { camps, rich, loops } = sim.program("camps") as unknown as Record<string, number[]>;
+  expect([camps.join(" "), rich.join(" "), loops.join(" ")].join(", ")).toBe("0 1 2, 0 1 2, 0 1 2");
 });

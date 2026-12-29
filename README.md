@@ -193,22 +193,27 @@ change.
 - `by === CurrentPlayer` and `u.owner === CurrentPlayer` are now true for the player the
   program is running for. They were never true before, so what stood behind such an `if`
   now happens, and what stood behind `!==` no longer does for that player.
-- Where there may be nobody (an empty queue, a key a table does not have), Player 1 can
-  still get false for himself. The editor marks such a line "false for Player 1" and says
+- Where there may be nobody (an empty queue, a key a table does not have, a place past the end
+  of a list), Player 1 can still get false for himself. The editor marks such a line "false for Player 1" and says
   what to write.
 - `lives[CurrentPlayer]`, in a list the program changes, is now that player's own cell. It was
   refused. A list of texts used to give no text there; now it needs a cell for every player the
   program runs for.
 - As a number, `CurrentPlayer` is still 13: `CurrentPlayer + 1` is 14, and the editor says so
-  beside the line.
+  beside the line. A variable compared with it must be a `Player` to TypeScript, and
+  `let turn = shared(P1)` is a number. Write `let turn: Player = shared(P1)`.
 
 `once()` and `rose()`:
 
 - In an `on.killed()` handler that takes `by`, `once(…)` now comes once, whoever `by` is. It
   used to come once for each player. A condition that asks about `by`, such as
   `once(score[by] >= 10)`, still comes once for each. Where the compiler cannot tell, it stays
-  once for each player and the line is marked "for each player". `rose()` follows the same
+  once for each player and the line is marked "for each player". That is so of whatever reads
+  the game, such as `countUnits()`, `deaths()`, `minerals()` or `stats()`. Of a unit, only its
+  hit points, shields, type and owner are the same question for all. `rose()` follows the same
   rule. An `async` handler still has one for each of its tasks.
+- One case is not marked: after a call of a function that ends the handler with an error nobody
+  catches, for some players only, `once(…)` comes for the first player who gets past it.
 - Behind `&&` or `||`, as in `wave === 2 && once(t >= 5)`, they are now asked only when the
   first part lets them be. Before, the game could use up the one time while `wave` was still 1,
   and the line never came.
@@ -251,6 +256,10 @@ The language:
   table does not have.
 - `do { … } while (who === CurrentPlayer)`, where nothing in the loop changes `who` or waits, is
   now an error. It can be true now, and would freeze the game.
+
+`sim.faults` no longer tells of `queue.shift()!`, or of a place past the end of a list, in a
+program that runs for Player 1 and compares the player it gave with `CurrentPlayer`. What the
+program does is the same.
 
 Simulate and tests follow the game in more places, so a test may need another number:
 `on.created()` gets the units of one frame in the order they were made,

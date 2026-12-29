@@ -491,6 +491,10 @@ type Given = { value: NumExpr | BoolExpr; there: BoolExpr; who?: VarDecl } | nul
 /** Whether a value reads the variable `id`, of whichever kind it is. */
 /** Whether what a `once()` in a handler written out for each player asks is the same for all of them (`Structured.goesBy`), is the player's, or cannot be told. */
 type GoesBy = "same" | "unsure" | "player";
+/** The library's functions that ask nothing of the game but its clock: what one gives is the same for all where what it is given is. */
+const ASKS_NOTHING: ReadonlySet<string> = new Set(["clamp", "u32", "i32", "fixed", "seconds", "minutes", "frames", "cycles", "shared", "not", "always", "never", "elapsed", "elapsedTime"]);
+/** What a unit is, and what wears it down: one answer whoever asks, though the handler itself may have written it (a boss's phase comes once). */
+const THE_UNITS_OWN: ReadonlySet<string> = new Set(["hp", "maxHp", "shields", "maxShields", "type", "owner"]);
 const EDGES_REMEMBER = "rose() / once() remember what they saw, a call each";
 /** A place a `let` is given a number after its declaration. */
 interface PutInto { at: TS.Node; value?: TS.Expression }
@@ -10745,14 +10749,16 @@ export class Structured {
 
   /**
    * Whether what a `once()` asks in a handler written out for each player goes by that player. "same" is said only of what is known to be the
-   * same whoever he is: numbers, the library's names and calls, what else the handler is handed, a parameter given one of those, and a
-   * variable that is given nothing else. The rest is "unsure".
+   * same whoever he is: numbers, the library's names, what else the handler is handed, a parameter given one of those, and a variable
+   * that is given nothing else. The rest is "unsure", and so is all the handler reads of the game but a unit's own state (`THE_UNITS_OWN`):
+   * what stands there the handler may have written for him just before (`centerLocation(SPOT, x[by], …)`, then `countUnits(…, SPOT)`).
    */
   private goesBy(node: TS.Node, calls: readonly TS.Node[]): GoesBy {
     const { ts } = this, on = (n: TS.Node) => this.goesBy(n, calls), all = (ns: readonly TS.Node[]) => ns.map(on).reduce(worseOf, "same" as GoesBy);
     if (this.goesLeft-- <= 0) return "unsure";
     const e = ts.isExpression(node) ? this.unwrap(node) : node;
     if (ts.isNumericLiteral(e) || ts.isStringLiteralLike(e) || e.kind === ts.SyntaxKind.TrueKeyword || e.kind === ts.SyntaxKind.FalseKeyword || e.kind === ts.SyntaxKind.NullKeyword) return "same";
+    if ((ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) && this.readsGame(e)) return "unsure";
     if (ts.isIdentifier(e)) return e.text === "undefined" || libraryName(ts, this.c.checker, e) !== null ? "same" : this.nameGoesBy(declarationOf(ts, this.c.checker, e), calls);
     if (ts.isBinaryExpression(e)) return e.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && e.operatorToken.kind <= ts.SyntaxKind.LastAssignment ? "unsure" : all([e.left, e.right]);
     if (ts.isPrefixUnaryExpression(e)) return e.operator === ts.SyntaxKind.PlusPlusToken || e.operator === ts.SyntaxKind.MinusMinusToken ? "unsure" : on(e.operand);
@@ -10762,17 +10768,29 @@ export class Structured {
     if (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) {
       const parts = all(ts.isElementAccessExpression(e) ? [e.expression, e.argumentExpression] : [e.expression]);
       // (A cell or a field of the program's holds what anybody put there: only a unit's, and what is known when the script is built.)
-      return parts !== "same" || (ts.isPropertyAccessExpression(e) && (this.isUnitTyped(e.expression) || this.isHanded(e.expression, calls))) || this.evaluate(e) ? parts : "unsure";
+      return parts !== "same" || (ts.isPropertyAccessExpression(e) && (this.isUnitTyped(e.expression) ? THE_UNITS_OWN.has(e.name.text) || this.outsideHandler(e) : this.isHanded(e.expression, calls))) || this.evaluate(e) ? parts : "unsure";
     }
     if (ts.isCallExpression(e)) {
       const args = all(e.arguments);
       const name = ts.isIdentifier(e.expression) ? libraryName(ts, this.c.checker, e.expression) : null;
-      if (name !== "once" && name !== "rose") return name !== null ? args : worseOf(args, "unsure");
+      if (name !== "once" && name !== "rose") return name !== null && (ASKS_NOTHING.has(name) || this.outsideHandler(e)) ? args : worseOf(args, "unsure");
       // (Another of the handler's own: the same answer for all if it is one for all, which `shareLatches` sees to.)
       this.goesWith.add(e);
       return worseOf(args, this.askedOnce(e, () => (this.functionAround(e) === this.eachPlayer?.decl?.parent ? this.standsBy(e, calls) : "unsure")));
     }
     return "unsure";
+  }
+
+  /** Whether a name, or a field or cell of it, stands for something of the game (`const near = bring(…)`, `const zerg = unitsOf(P8)`), read wherever it is written. */
+  private readsGame(e: TS.Expression): boolean {
+    const v = this.outsideHandler(e) ? undefined : this.evaluate(e)?.value;
+    return isGameValue(v) || isCondition(v) || isUnitQuery(v) || (typeof v === "string" && hasTextMark(v));
+  }
+
+  /** Whether a place is in the body of a program or of another listener, which reads the game once whoever the handler runs for. */
+  private outsideHandler(e: TS.Node): boolean {
+    const home = this.functionAround(e), handler = this.eachPlayer?.decl?.parent;
+    return !!home && !!handler && home !== handler && this.runsByItself(home, handler);
   }
 
   /** How many more names and signs `goesBy` looks at for the question it is at: past that it cannot be told. */
@@ -10897,16 +10915,20 @@ export class Structured {
   private standsBy(node: TS.Node, calls: readonly TS.Node[], called = true): GoesBy {
     const { ts } = this, handler = this.eachPlayer?.decl?.parent;
     let goes: GoesBy = "same", loops = false, fn: TS.Node | undefined;
-    const by = (e: TS.Node | undefined) => { if (e) goes = worseOf(goes, this.askedOnce(e, () => this.goesBy(e, calls), this.goesAround)); };
+    const by = (e: TS.Node | undefined, find = () => this.goesBy(e!, calls)) => { if (e) goes = worseOf(goes, this.askedOnce(e, find, this.goesAround)); };
+    // (Each switch and each way out once a question: a handler of many stages has one of them for each, and every place a name is given a number asks for all.)
+    const once = (n: TS.Node, go: () => void) => by(n, () => { const was = goes; goes = "same"; go(); const its = goes; goes = was; return its; });
     const around = (from: TS.Node) => {
       for (let n = from, up = n.parent; up; n = up, up = n.parent) {
         if (ts.isFunctionLike(up)) { fn = up; return; }
-        if (ts.isIfStatement(up) || ts.isWhileStatement(up) || ts.isDoStatement(up)) { if (n !== up.expression) by(up.expression); }
+        if (ts.isIfStatement(up)) { if (n !== up.expression) by(up.expression); }
+        // (Also of what stands in the question itself: how often a loop asks it is up to its answer, `while (n++ < score[by])`.)
+        else if (ts.isWhileStatement(up) || ts.isDoStatement(up)) by(up.expression);
         else if (ts.isConditionalExpression(up)) { if (n !== up.condition) by(up.condition); }
         else if (ts.isBinaryExpression(up)) { if (n === up.right && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(up.operatorToken.kind)) by(up.left); }
         else if (ts.isForStatement(up)) { if (n !== up.initializer) by(up.condition); }
         else if (ts.isForOfStatement(up)) { if (n === up.statement) by(up.expression); }
-        else if (ts.isSwitchStatement(up)) { by(up.expression); for (const c of up.caseBlock.clauses) if (ts.isCaseClause(c)) by(c.expression); }
+        else if (ts.isSwitchStatement(up)) once(up, () => { by(up.expression); for (const c of up.caseBlock.clauses) if (ts.isCaseClause(c)) by(c.expression); });
         else if (ts.isCallExpression(up) ? !!up.questionDotToken : ts.isForInStatement(up) || ts.isTryStatement(up) || ts.isLabeledStatement(up)) goes = worseOf(goes, "unsure");
         loops ||= ts.isIterationStatement(up, false);
       }
@@ -10915,7 +10937,7 @@ export class Structured {
     const home = fn as TS.Node | undefined;
     if (!home) return goes;
     if (called && home !== handler && !calls.some((c) => ts.isCallExpression(c) && this.c.checker.getResolvedSignature(c)?.declaration === home)) return "unsure";
-    for (const n of this.waysOut(home)) if (loops || n.pos < node.pos) around(n);
+    for (const n of this.waysOut(home)) if (loops || n.pos < node.pos) once(n, () => around(n));
     return goes;
   }
 
@@ -14529,8 +14551,8 @@ export class Structured {
       if (b?.kind === "cell") {
         if (b.a.kind !== "number") { this.c.error(e, "This field is a boolean."); return null; }
         const cell = this.mark<NumExpr>({ kind: "element", array: b.a.id, index: b.index, at: this.at(e) }, e);
-        // (A field of a row: with no such row there is no field to read, and JavaScript stops.)
-        return ts.isElementAccessExpression(e) ? cell : note(cell, "in");
+        // (A field of a row: with no such row there is no field to read, and JavaScript stops. Not behind a `?.`, which says that the row may not be there.)
+        return ts.isElementAccessExpression(e) || e.flags & ts.NodeFlags.OptionalChain ? cell : note(cell, "in");
       }
       if (b?.kind === "var") {
         if (b.v.kind === "unit") { this.c.error(e, `${b.v.name} is a unit; use one of its fields: ${b.v.name}.hp.`); return null; }

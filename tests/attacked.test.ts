@@ -406,6 +406,31 @@ describe("once() in a handler that names the player", () => {
     expect([said(left), asked(left)]).toEqual([["2", "!3"], 0]);
   });
 
+  it("is each player's where it asks the game itself, which the handler may have written for him, and the line says so; a unit's hit points stay one for all", () => {
+    const by = [0, 0, 2, 0, 7, 2, 7], set = 'setDeaths(P1, units.TerranMarine, "set", s[by]);', men = "deaths(P1, units.TerranMarine)";
+    for (const body of [`${set} if (once(${men} >= 2))`, `${set} if (${men} < 2) return; if (once(total >= 0))`, `mark(s[by]); if (once(${men} >= 2))`, `${set} const n = ${men}; if (once(n >= 2))`, `${set} if (once(two))`,
+      "stats(units.TerranMarine).armor = s[by]; if (once(stats(units.TerranMarine).armor >= 2))"]) {
+      const r = kills(`const two = deaths(P1, units.TerranMarine, ">=", 2); on.killed((u, by) => { s[by] += 1; ${body} print(\`\${by}\`); });`, by, 'const mark = (n: number) => { setDeaths(P1, units.TerranMarine, "set", n); };\n');
+      expect([said(r), asked(r)], body).toEqual([["0", "2", "7"], 1]);
+    }
+    const boss = (body: string) => { const r = played(`program(async () => { let s = [0, 0, 0, 0, 0, 0, 0, 0]; on.attacked({ owner: P8 }, (u, amount, by) => { s[by] += 1; ${body} print(\`\${by}\`); }); });`, 16, (g) => { g.make(MARINE, 7, 100); }, (f, g) => { if (f > 2 && f - 3 < by.length) g.hit(0, by[f - 3], 10 * 256); }); return [said(r), asked(r)]; };
+    for (const body of ["u.kills = s[by]; if (once(u.kills >= 2))", "u.energy = s[by]; if (once(u.energy >= 2))"]) expect(boss(body), body).toEqual([["0", "2", "7"], 1]);
+    // (What wears the boss down is one phase, and what the program itself has read is one number.)
+    expect(boss("if (once(u.hp <= u.maxHp - 60 || u.hp <= 60 && u.type === units.TerranMarine && u.owner === P8))")[1]).toBe(0);
+    const seen = kills("let ore = 0; ore = minerals(P8); on.killed((u, by) => { if (once(ore >= 0 && clamp(total, 0, 5) >= 0)) print(`${by}`); });", [0, 1]);
+    expect([said(seen), asked(seen)]).toEqual([["0"], 0]);
+    expect(asked({ compiled: compile("program(async () => { on.killed((u, by) => { if (once(elapsed() >= 60)) print(`${by}`); }); });") })).toBe(0);
+  });
+
+  it("is each player's where a loop counts in its own condition up to a number of his, and the line says so", () => {
+    for (const body of ["let n = 0; while (n++ < s[by]) {} if (once(n > 2))", "a = 0; do {} while (a++ < s[by]); if (once(a > 2))", "a = 3; while (--a >= s[by]) {} if (once(a < 2))", "let n = 0; while ((n = n + 1) <= s[by]) {} if (once(n > 2))", "a = 0; while (a++ < s[by]) {} if (a > 2) if (once(total >= 0))"]) {
+      const r = kills(`on.killed((u, by) => { s[by] += 1; ${body} print(\`\${by}\`); });`, [0, 0, 2, 0, 7, 2, 7]);
+      expect([said(r), asked(r)], body).toEqual([["0", "2", "7"], 1]);
+    }
+    const all = kills("on.killed((u, by) => { total += 1; let n = 0; while (n < total) n++; if (once(n > 1)) print(`${by}`); });", [0, 1, 2, 3]);
+    expect([said(all), asked(all)]).toEqual([["1"], 0]);
+  });
+
   it("is one for all of them also under another that is, and after a way out by one", () => {
     const phases = (body: string) => { const r = played(`program(async () => { on.attacked({ owner: P8 }, (u, amount, by) => { ${body} }); });`, 16, (g) => { g.make(MARINE, 7, 100); }, (f, g) => { if (f > 2 && f < 12) g.hit(0, f % 3, 10 * 256); }); return [r.lines, asked(r)]; };
     // (Hit for 10 a frame by Players 1, 2 and 3 in turn.)
@@ -439,6 +464,18 @@ describe("once() in a handler that names the player", () => {
     time("");
     // (It was six times as long as without once().)
     expect(time("once") / time("")).toBeLessThan(3);
+  }, 60000);
+
+  it("takes no longer to compile for a handler of many stages, each with its way out", () => {
+    const time = (once: string) => {
+      const stages = Array.from({ length: 60 }, (_, i) => `case ${i}: if (${once}(total >= ${i * 3})) { print("Stage ${i}"); stage = ${i + 1}; } break;`).join("\n");
+      const from = performance.now(), r = raw(`program(async () => { let stage = 0, total = 0; on.killed((u, by) => { total++; switch (stage) {\n${stages}\n} }); });`);
+      expect(r.hints.filter((h) => h.label === "for each player")).toEqual([]);
+      return performance.now() - from;
+    };
+    time("");
+    // (It was fifteen times as long as without once(), and steeper with every stage.)
+    expect(time("once") / time("")).toBeLessThan(5);
   }, 60000);
 
   it("is one for all of them also in a function that is handed the player, and of what anybody's kills count up", () => {
