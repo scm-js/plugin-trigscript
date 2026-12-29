@@ -16770,6 +16770,11 @@ export class Structured {
     return this.mark<BoolExpr>({ kind: "call", call: { name: "(same)", ...where, params, result: { decl, kind: "boolean" }, body } }, at);
   }
 
+  /** Whether what an expression gives may be nothing, and it or the name it stands under says so: compared with another that may be, neither may be there, and they are the same. */
+  private maybeNone(x: TS.Expression): boolean {
+    return !!this.maybeOf(x) || (!this.ts.isIdentifier(this.unwrap(x)) && !this.evaluate(x) && this.missing.may(x));
+  }
+
   /** `u?.owner`: a field read with ?. of a unit that may not be there. */
   private optionalField(x: TS.Expression): TS.PropertyAccessExpression | undefined {
     const { ts } = this, e = this.unwrap(x);
@@ -16785,7 +16790,7 @@ export class Structured {
     const left = this.optionalField(e.left), right = this.optionalField(e.right), x = left ?? right;
     if (!x || (left && right)) return undefined;
     const other = left ? e.right : e.left, h = this.evaluate(other), nothing = !!h && (h.value === undefined || h.value === null);
-    if (h && !nothing && h.value !== false && h.value !== 0) return undefined;
+    if ((h && !nothing && h.value !== false && h.value !== 0) || this.maybeNone(other)) return undefined;
     const m = this.unitMember(x);
     if (!m) return FALSE;
     const at = this.at(e), label = this.label(e), flag = (UNIT_FLAGS as readonly string[]).includes(m.name), kind: Kind = flag ? "boolean" : "number";
@@ -16895,6 +16900,9 @@ export class Structured {
       if (m && (op === "==" || op === "!=")) {
         const other = lm ? e.right : e.left;
         if (nullish(other)) { const there = this.thereOf(m, e); return op === "!=" ? there : { kind: "not", expr: there }; }
+      }
+      if (m && (op === "==" || op === "!=") && !(!(lm && rm) && this.maybeNone(lm ? e.right : e.left))) {
+        const other = lm ? e.right : e.left;
         m = this.bothOf(m, e);
         const kindM: Kind = m.value.kind === "var" ? (m.value.v.kind as Kind) : m.value.kind === "cell" ? m.value.a.kind : "number";
         const mv = this.valueOf(m.value, kindM, e);
@@ -16926,8 +16934,8 @@ export class Structured {
       const { ts } = this;
       // (`first(…)?.type === units.TerranMarine`, `u?.owner === P1`, which are 0: a unit that is not there is of no type and nobody's. Compared with any other, what its field reads then is none of them.)
       const ofUnit = (u: TS.Expression) => ts.isPropertyAccessExpression(u) && this.isUnitTyped(u.expression);
-      const zero = (x: TS.Expression) => { const h = this.evaluate(x === e.left ? e.right : e.left); return h?.value === 0 || h?.value === false; };
-      const isGet = (x: TS.Expression) => { const u = this.unwrap(x); if (this.maybeKind(this.c.checker.getTypeAtLocation(x)) && !this.evaluate(x) && this.missing.may(x) && (!ofUnit(u) || zero(x))) return true; if (this.rowAsked(x)) return true; return ts.isCallExpression(u) && ts.isPropertyAccessExpression(u.expression) && u.expression.name.text === "get" && ["hash", "keyed"].includes(this.bindingOf(u.expression.expression)?.kind ?? ""); };
+      const zero = (x: TS.Expression) => { const y = x === e.left ? e.right : e.left, h = this.evaluate(y); return h?.value === 0 || h?.value === false || this.maybeNone(y); };
+      const isGet = (x: TS.Expression) => { const u = this.unwrap(x); if (this.maybeKind(this.c.checker.getTypeAtLocation(x)) && !this.evaluate(x) && this.missing.may(x) && (!ofUnit(u) || zero(x))) return true; if (this.rowAsked(x)) return true; if (this.maybeOf(x)) return true; return ts.isCallExpression(u) && ts.isPropertyAccessExpression(u.expression) && u.expression.name.text === "get" && ["hash", "keyed"].includes(this.bindingOf(u.expression.expression)?.kind ?? ""); };
       const other = isGet(e.left) ? e.right : isGet(e.right) ? e.left : undefined;
       const nothing = other && this.evaluate(other);
       const kindG = other && this.kindOf(this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(isGet(e.left) ? e.left : e.right)));

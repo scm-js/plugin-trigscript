@@ -658,3 +658,17 @@ describe("a look-up the script never asks about", () => {
     expect(vars("const x = PRICE[i]; if (x !== undefined) n = x;")).toMatch(/x \(there\)/);
   });
 });
+
+describe("two values that may both be missing", () => {
+  it("are the same when neither is there, whichever of them has a name", async () => {
+    const maps = "const m = new Map<number, number>([[1, 0], [2, 5]]), xs = [0, 0], rows = [{ n: 0 }, { n: 0 }]; xs.push(5); rows.push({ n: 5 });";
+    await same(`program(() => { ${maps} for (let i = 0; i < 5; i++) { const v = m.get(i), w: number | undefined = xs[i]; print(\`\${v === w} \${v === m.get(i + 3)} \${m.get(i) !== w} \${v === rows[i]?.n} \${rows[i]?.n === rows[i + 1]?.n} \${rows[i]?.n !== m.get(i)}\`); } });`);
+    await same("program(() => { const m = new Map<number, boolean>([[1, false], [2, true]]), xs = [false, false]; xs.push(true); for (let i = 0; i < 5; i++) { const v = m.get(i), w: boolean | undefined = xs[i]; print(`${v === w} ${v === m.get(i + 3)} ${m.get(i) !== w}`); } });");
+  });
+  it("are, of the fields of units that are not there", () => {
+    const r = compile("program(() => { const u = first({ owner: P1 }), v = first({ owner: P6 }), w = first({ owner: P7 }), m = new Map<number, Player>(), p = v?.owner, q = u?.owner; print(`${u?.owner === v?.owner} ${v?.type === u?.type} ${v?.owner === w?.owner} ${m.get(3) === u?.owner} ${m.get(3) === v?.owner} ${p === w?.owner} ${p === m.get(3)} ${p === q} ${q !== m.get(3)}`); });");
+    expect(r.diagnostics).toEqual([]);
+    const sim = simulatePrograms(r.ir, 5, { strings: r.strings, units: [{ type: 0, owner: 0, x: 100, y: 100 }] });
+    expect(sim.events.map((e) => e.text)).toEqual(["false false true false true true true false true"]);
+  });
+});
