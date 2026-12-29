@@ -389,6 +389,10 @@ describe("what is said", () => {
     const by3 = (rest: string) => messages(`program(async () => { let d = [0, 0, 0]; ${rest} });`);
     expect(by3("on.attacked({ owner: P8 }, (u, n, by) => { d[by] += n; });")).toEqual(["by can be any player from P1 to P8, and d has 3 cells: give it 8."]);
     expect(by3("on.killed({ owner: P8 }, (u, by) => { d[by]++; });")).toEqual(["by can be any player from P1 to P8, and d has 3 cells: give it 8."]);
+    // (Through a constant and a sum too; and a place he does not come into is the place's own fault.)
+    expect(by3("on.killed((u, by) => { const k = by; d[k] += 1; });")).toEqual(["by can be any player from P1 to P8, and d has 3 cells: give it 8."]);
+    expect(by3("on.killed((u, by) => { d[by + 1] += 1; });")).toEqual(["by can be any player from P1 to P8, and d has 3 cells, 0 … 2: for P3 this is d[3]. Give it a cell for each of them."]);
+    expect(by3("on.killed((u, by) => { d[4] += 1; });")).toEqual(["d has 3 cells, 0 … 2; there is no d[4]."]);
     expect(by3("on.attacked({ owner: P8, by: P2 }, (u, n, by) => { d[by] += n; });")).toEqual([]);
   });
   it("of a value the handler gives back", () => {
