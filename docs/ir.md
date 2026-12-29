@@ -32,7 +32,7 @@ Everything TypeScript-specific is gone by the time a program reaches the IR:
   are unrolled into an `unrolled` node: the body once per value.
 - `if (false)` and `while (false)` are pruned; `if (true)` keeps only its then side.
 - `once()` / `rose()` are `edge` expressions, a latch each; the copies of a handler for each player share one by its
-  number (`latch`), unless what it asks goes by the player; `random()` is a `random` expression;
+  number (`latch`) where what it asks is surely the same whoever he is, and a task has its own; `random()` is a `random` expression;
   `clamp(a, lo, hi)` is `min(max(a, lo), hi)`.
 - What a read reads is known: `minerals(P1)` and `deaths(P1, unit)` arrive as `read`
   nodes with the player, the unit and the location as numbers. `isHuman(p)` is a

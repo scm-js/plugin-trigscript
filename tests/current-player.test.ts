@@ -146,6 +146,22 @@ describe("a player of the program against CurrentPlayer", () => {
   it("is so of one of two that may be nobody, and takes from a queue only when that is the one", () => {
     each("const q: Player[] = [P3]; q.push(P1); q.push(P2); let t = 0, s = \"\"; let last: Player | undefined = undefined; while (t < 6) { const next = t % 2 == 1 ? q.shift()! : null; s += next === null ? \"-\" : next === CurrentPlayer ? \"me\" : \"no\"; s += `${q.length}`; last = t == 3 ? q[0] : undefined; if (last === CurrentPlayer) s += \"!\"; t++; } print(s);",
       ["-3no2-2me1-1no0"], ["-3no2-2no1!-1me0"]);
+    // (A Map's entry is found by its look-up, and that says whether there is one.)
+    const seats = "const seat = new Map<number, Player>(); seat.set(1, P2); seat.set(2, P1); let q: Player[] = [P2]; q.push(P1); let t = 0; while (t < 5) { t++;", say = "print(`${next === CurrentPlayer ? \"me\" : \"no\"} ${next ?? 9}`); }";
+    for (const next of ["const next = t > 3 ? q[1] : seat.get(t);", "let next = t <= 3 ? seat.get(t) : q[1];", "const next = t > 3 ? q[1] : t > 0 ? seat.get(t) : undefined;"]) each(`${seats} ${next} ${say}`, ["no 1", "me 0", "no 9", "me 0", "me 0"], ["me 1", "no 0", "no 9", "no 0", "no 0"], "", true);
+    each(`${seats} const next = t % 2 ? seat.get(t) : q[0]; print(\`\${next ?? 9}\`); } if (t > 90 && q[0] === CurrentPlayer) print("me");`, ["1", "1", "9", "1", "9"], ["1", "1", "9", "1", "9"]);
+  });
+
+  it("is not so of what is worked out from nobody, and the line says that it is false for Player 1", () => {
+    const body = (p: string) => `const slots: Player[] = [P2, P1]; let q: Player[] = [P2]; q.push(P1); let t = 0, s = ""; while (t < 4) { s += ${p} === CurrentPlayer ? "y" : "n"; t++; } print(s);`;
+    for (const p of ["(Math.min(q[t], 7) as Player)", "(Math.min(slots[t], 7) as Player)", "((slots[t] % 4) as Player)", "((q[t] + 0) as Player)", "(Math.abs(-q[t]) as Player)"]) {
+      expect([p, forOne(body(p), "", true)]).toEqual([p, ["nnnn"]]);
+      expect([p, forTwo(body(p), "", true)]).toEqual([p, ["ynnn"]]);
+      expect(compile(`program(() => { ${body(p)} });`).hints.filter((h) => h.label === "false for Player 1").length, p).toBe(1);
+    }
+    // (A count is somebody: a turn that goes round the players.)
+    each("let turn = 0, s = \"\"; while (s.length < 6) { s += turn as Player === CurrentPlayer ? \"y\" : \"n\"; turn = (turn + 1) % 3; } print(s);", ["ynnynn"], ["nynnyn"]);
+    expect(compile("program(() => { let turn = 0; while (turn < 9) { if ((turn % 3) as Player === CurrentPlayer) print(\"me\"); turn += 1; } });").hints.filter((h) => h.label === "false for Player 1")).toEqual([]);
   });
 
   it("is so of a value written as a player, and of one awaited; a player written as a number is one", () => {

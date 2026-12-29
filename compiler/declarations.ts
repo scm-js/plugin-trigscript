@@ -403,8 +403,8 @@ ${kw}function start(task: Promise<unknown> | (() => Promise<unknown>), options?:
 ${kw}function rose(condition: Condition | boolean): boolean;
 /**
  * True the first time its condition holds, never again. Inside program(), in an if. In an event's handler: once whoever
- * \`by\` is, or once for each player where the condition asks about \`by\`: \`once(score[by] >= 10)\`. Each run of an async
- * function has its own; keep a variable outside it instead.
+ * \`by\` is, or once for each player where the condition asks about \`by\`: \`once(score[by] >= 10)\`. In a task, once for
+ * each that can wait beside another, not each run: use a variable instead.
  */
 ${kw}function once(condition: Condition | boolean): boolean;
 /**

@@ -265,8 +265,9 @@ const TESTS: ReadonlySet<string> = new Set(["compare", "and", "or", "not", "test
 
 /** Whether a value is a list of statements (every member one). */
 function isStmtList(x: unknown): x is Stmt[] {
-  // (A block has no label; a call is a statement when it has one.)
-  return Array.isArray(x) && x.length > 0 && x.every((s) => s && typeof s === "object" && typeof (s as { kind?: unknown }).kind === "string" && (STATEMENT_KINDS.has((s as { kind: string }).kind) || ((s as { kind: string }).kind === "call" && "label" in s)));
+  // (A block has no label; a call and a pop are statements when they have one. The last two are what the texts' pass writes.)
+  return Array.isArray(x) && x.length > 0 && x.every((s) => s && typeof s === "object" && typeof (s as { kind?: unknown }).kind === "string"
+    && (STATEMENT_KINDS.has((s as { kind: string }).kind) || (["call", "pop"].includes((s as { kind: string }).kind) && "label" in s) || ["showText", "textBlock"].includes((s as { kind: string }).kind)));
 }
 
 /**
@@ -1006,9 +1007,9 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
   /**
    * The order Die: what kills a unit, as eudplib's `CUnit.die()`. With on.killed() in the map its last attacker is taken
    * back too, or a unit hit before and down to less than a point would be that player's kill. With on.attacked() it has nothing
-   * to lose any more, for what was in the air as it was killed to be no hit.
+   * to lose any more, for what was in the air as it was killed to be no hit, and the attacker the pass keeps of it is taken back as well.
    */
-  const die = (e: NumExpr): Stmt[] => [poke(of(e, ORDER.dword), k(0), ORDER.mask), ...keptAs(e, ["hp", "shields"], k(0)), ...(events?.sources.has("killed") ? [poke(of(e, LAST_ATTACKER.dword), k(NOBODY), LAST_ATTACKER.mask)] : [])];
+  const die = (e: NumExpr): Stmt[] => [poke(of(e, ORDER.dword), k(0), ORDER.mask), ...keptAs(e, ["hp", "shields"], k(0), !!events?.sources.has("killed")), ...(events?.sources.has("killed") ? [poke(of(e, LAST_ATTACKER.dword), k(NOBODY), LAST_ATTACKER.mask)] : [])];
   /**
    * The unit killed as `by` would have in a fight: no hit points, `by` its last attacker, so that on.killed() hears of it
    * — and counted, as the game counts nothing a program kills: a death of its owner's, a kill of `by`'s (its tables have
@@ -1037,11 +1038,12 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
    * is over, ahead of every program, so what the place holds and what the watch keeps of it are the value just written.
    * Its trigger is five quarters of the record's distance on (`EVEN_BYTES`).
    */
-  const keptAs = (e: NumExpr, name: "hp" | "shields" | ("hp" | "shields")[], value: NumExpr): Stmt[] => {
+  const keptAs = (e: NumExpr, name: "hp" | "shields" | ("hp" | "shields")[], value: NumExpr, nobodys = false): Stmt[] => {
     if (!events?.sources.has("attacked")) return [];
     const quarter = fresh("kq"), place = fresh("kp");
     return [dec(quarter, bin(">>>", ranged(bin("-", e, k(UNIT_TABLE)), 0, STRIDE * PLACES), k(2)), (STRIDE / 4) * PLACES), dec(place, bin("+", V(EV_KEPT_FIRST), bin("*", ranged(V(quarter), 0, (STRIDE / 4) * PLACES), k(5)))),
-      ...[name].flat().flatMap((n) => [poke(bin("+", V(place), k(keptAt(n))), value, 0xffffff00), poke(bin("+", V(place), k(keptAt(n) + SPARE)), value, 0xff)])];
+      ...[name].flat().flatMap((n) => [poke(bin("+", V(place), k(keptAt(n))), value, 0xffffff00), poke(bin("+", V(place), k(keptAt(n) + SPARE)), value, 0xff)]),
+      ...(nobodys ? [poke(bin("+", V(place), k(keptAt("mark") + SPARE)), k(NOBODY), 0xff)] : [])];
   };
 
   /** `u.hp = v` and the rest: nothing happens when the unit is none or gone. */

@@ -35,6 +35,11 @@ export function like<T extends object>(ir: T, value: object): T { return Object.
 /** Why a number may be nobody's: it stands beside a `there` that is false; a nobody was kept as 0; a place that is not there was read. */
 const BESIDE = 1, KEPT = 2, PAST = 4;
 
+/** The numbers worked out from others. */
+const WORKED: ReadonlySet<string> = new Set(["binary", "unary", "intrinsic"]);
+/** The numbers that are nobody else's: counts, chance, and what the game itself says. Any kind not named here or below may be nobody. */
+const OF_ITS_OWN: ReadonlySet<string> = new Set(["randomInt", "length", "read", "tableRead", "input", "unitDistance", "textLength", "textIndexOf", "textCode", "taskHandle"]);
+
 type Node = Record<string, unknown>;
 const isNode = (x: unknown): x is Node => !!x && typeof x === "object";
 /** The counters of the loops the lowering writes over a list, by what it calls them: they stay inside it. */
@@ -123,8 +128,9 @@ export function settleNobody(programs: readonly Followed[]): At[] {
         : x.kind === "cast" ? why(x.expr as Node, names)
         : x.kind === "unitField" ? (x.field === "owner" && !x.none ? said0 : 0)
         : x.kind === "call" ? at(names.of(((x.call as Node).result as { decl: { id: string } }).decl.id))
-        // (What is worked out is a number of its own.)
-        : 0;
+        // (Worked out from a number that may be nobody's, it may be his too, and what says so is not beside it any more.)
+        : WORKED.has(x.kind as string) ? ((x.kind === "intrinsic" ? x.args as Node[] : x.kind === "unary" ? [x.expr as Node] : [x.left as Node, x.right as Node]).some((y) => why(y, names)) ? KEPT : 0)
+        : OF_ITS_OWN.has(x.kind as string) ? 0 : KEPT;
       return said === "in" ? found & ~PAST : said === "set" ? found & ~(PAST | BESIDE) : said === "bare" && found & BESIDE ? (found & ~BESIDE) | KEPT : found;
     };
     for (let more = true; more;) {

@@ -3983,7 +3983,7 @@ the ledger is the list it can be written again from at 4.0.
   mod's data set in a game (compile tests only).
   *`CurrentPlayer` is 13, as on 4.8.0,* but where the program compares it with a player or finds a place by it (*`CurrentPlayer` compared, and as a
   place* below, which lists what stays). A reader may meet: a comparison the script's own function makes as the script is built (`const isMe = (p: Player) => p === CurrentPlayer`
-  given a player known then, as `by` is in a handler that is not async, or `BOSS === CurrentPlayer` with `const BOSS = P2`) is false, while `isMe(p)` of a `let` is right;
+  given a player known then, as `by` is in every `on.killed()` handler, async too, and in an `on.attacked()` one that is not async, `u.owner` under a filter that names one owner, or `BOSS === CurrentPlayer` with `const BOSS = P2`) is false, while `isMe(p)` of a `let` is right;
   `case CurrentPlayer`, `includes(CurrentPlayer)`, `indexOf()` and a Map's or a Set's key; a list the program never changes
   (`const START = [10, 20]`), which has nothing at 13; a list that grows, where 13 is past the end; `let p = CurrentPlayer` as a place, `lives[p]`,
   and compared with another variable, `p === q`. `who !== undefined` or `who ?? P2` of a name that a function beside it, or a pattern, set to nobody
@@ -4023,6 +4023,15 @@ the ledger is the list it can be written again from at 4.0.
   dying). The events of one frame come in the order of the game's list, which is not the order things happened in once a place in the unit table is used
   again: the game's newest unit may be heard first (said in the hover of `on.attacked()`). `killUnitAt()` and `giveUnits()` with a count take the
   newest units in the game and the oldest in the simulator: the simulator's list wants the game's order, a day with what else reads it.
+  *Faults of 4.8.0 met in the last look at the whole (2026-12-29) and left:* a look-up a constant record or Map has not got is 0 once it is kept in a name:
+  with `const x = PRICE[i]`, `x ?? 9` gives 0 and `x === undefined` is false, where `PRICE[i] ?? 9` in place gives 9 (the name wants the `there` beside
+  it that an optional variable has: half a day). `on.morphed()` hands on a Siege Tank's guns as a second unit, before the tank, when it sieges and
+  when it unsieges (`on.created()`'s test of the type, made there too, and `was` read of the hull). `u.give()` of a unit that is first in its old or its new owner's
+  list writes the head of that list (`0x6283f8 + 4 × player`), which Remastered does nothing with, while the links between the units are
+  written: what a player sees of it is not known, so it goes on the probe map (give away a player's newest unit, then `killUnit()` and count
+  his others), and if it shows, the game's own Give Units at a location on the unit does it. `sync()` in a block that begins with a call of a function, `xs.pop()` or a
+  `print()` of a text that was made is refused ("our build does not take this: sync()"): `input.ts` tells a list of statements by its
+  first one, and does not know these three; put another line first, or the test of `units.ts` in its place.
   *The simulator:* `stats()` of what the host does not give (cooldown, minimum range, factor, upgrade, sight, size, supply) reads 0, and says so.
   *`u?.owner == P1`* is true when there is no unit. `for (const t of [A, B] as const)` over constants of the script is refused ("A is not a
   variable of the program"); without `as const` it works. `entries()` over a list of the program's own is refused.
@@ -8009,9 +8018,9 @@ not give it reads 0, and a line says so: a weapon's cooldown, minimum range, fac
 
 ### Checked
 
-The whole suite: 2,082 tests, the ledger's four with its 918 rows among them, none wrong. `probes/game-combat.ts` has the event, the weapons and the table in
+The whole suite: 2,087 tests, the ledger's four with its 918 rows among them, none wrong. `probes/game-combat.ts` has the event, the weapons and the table in
 one script, with a program that writes hit points every frame ahead of the listener and a test of two players: 8 of 8
-in the lifted game. `probes/game-weapons.ts` 13 of 13, `probes/game-hits.ts` 12 of 12, `probes/game-current-player.ts` 4 of 4, `probes/game-attacked.ts` 3 of 3; the other
+in the lifted game. `probes/game-weapons.ts` 13 of 13, `probes/game-hits.ts` 12 of 12, `probes/game-current-player.ts` 4 of 4, `probes/game-attacked.ts` 5 of 5; the other
 probes as they were at 4.8.0. 240 seeds of random programs agree, and 200 random scripts of the events, six drives each. Held against Remastered's allowlist, `game-combat.ts` and the ten example
 scripts the user approved touch nothing that ends the game and nothing unseen. In fights of eight kinds the event
 heard what the units lost (2,421 of 2,417 points with Marines against Hydralisks; the script's sums cover two more frames).
@@ -8040,7 +8049,7 @@ weapon. More than 256 lines of a script may need `CurrentPlayer`'s answer as the
   compiler, and an optional field compared with `CurrentPlayer` inside `+=` was "no" for Player 1. `const next = ready ? queue.shift()! : null` took from the queue though `ready` was false.
 - *`once()` and `rose()` in the later part of `&&` or `||`* were asked in the map also when that part was not, and used up their one time; the simulator had it right. As old as `once()`.
 - *`once()` in a handler that takes `by`* was once for each of the eight players, so a boss's phase began again for the next player who hit him. It is one for all, but
-  where its question goes by the player (`once(score[by] >= 10)`). That is so of `on.killed()` too, which had eight on 4.8.0.
+  where its question goes by the player (`once(score[by] >= 10)`). That is so of `on.killed()` too, which had eight on 4.8.0. (Narrowed since: below.)
 - *`xs[random(3)] += 1`* drew twice, and read one place and wrote another (4.8.0 too). `PRICE[u.type] ?? 1` over a table of the script gave 0 for a key it has not (4.8.0 too).
 - *`on.created()`* handed on the guns of a tank or a Goliath as a unit of their own (4.8.0 too). A listener that names their type still gets them.
 - *A sight range over 11 tiles* ends the game as such a unit comes onto the map: refused where it is known, cut to 11 where the program works it out.
@@ -8048,6 +8057,21 @@ weapon. More than 256 lines of a script may need `CurrentPlayer`'s answer as the
   Schezar looks 8 tiles and that every weapon of Fenix's reaches 2 further.
 - *Checked:* 2,720 random scripts (the reviewer's kind and one about these repairs), 5,720 runs for one player and for two, on both trees: the walked map and the simulator the same in each,
   none worse than on 4.8.0 and no wrong answer without its hint. The probes and the ten approved example scripts were run in the lifted 1.16.1 game (not Remastered).
+
+*The last look at the whole (2026-12-29)* found 12 more. Seven are mended, each with a test that failed before; three as old as 4.8.0 are in the Open list, and two were sentences.
+- *`once()` and `rose()` in a handler that takes `by`, once for all of them,* is now done only where it is sure to be the same question whoever he is (`goesBy` in `structured.ts`): numbers,
+  the library's names and calls, the unit handed on, a parameter that was given one of these, a variable that is given nothing else, and no condition around it or way out before it
+  that asks about him. Anywhere else each player has his own, as on 4.8.0, and the line says so ("for each player") unless it plainly asks about him. Before, a pattern (`const { kills } = rec[by]`), a `let` set later and a
+  loop over the other players were one for all and lost what 4.8.0 had; and a function that was handed `by` and never asks about him was once for each.
+- *A handler that waits,* and a `start()` in one that does not, keeps what each task has seen, as on 4.8.0. The built map had one for all tasks, which the simulator did not show.
+- *`c ? map.get(k) : list[i]`* asked whether there is an entry before it had looked for it, in any script that names `CurrentPlayer`: the simulator stopped and the map lost the entry.
+- *What is worked out from a number that may be nobody's* (`Math.min(q[t], 7) as Player`) may be nobody's too, and so is any kind of number `nobody.ts` does not name: 4.8.0's "no" for Player 1, with the hint.
+- *A unit the script itself finishes* with less than a point left is nobody's kill with `on.attacked()` in the map too.
+- *A text made longer, or a list popped, under `if (unit)`* and then a field of the unit in the same block (4.8.0 too): the block was taken for an expression, its text came out
+  empty or in pieces and its sum wrong, without a word (`isStmtList` in `units.ts`).
+- *Checked:* 180 random scripts of players and look-ups, each for P1, P2, both and three owners, and 120 of events, on both trees: none worse than on 4.8.0, but for `on.killed()`'s once for all. 40 random event scripts,
+  six drives each, in the lifted 1.16.1 game (not Remastered) and the simulator: 28 the same, 12 differ in the order of the events of one frame (the Open list). No file of 4.8.0's `examples/`, `probes/` and
+  `ledger/` builds another map than before this look, so 48 still differ from 4.8.0's.
 
 **Costs (Remastered's weights, not timed there):**
 
@@ -8066,7 +8090,7 @@ weapon. More than 256 lines of a script may need `CurrentPlayer`'s answer as the
 **A probe map before release:** the reset of `+0x90` in a large fight (never played); two players on one boss; a healing
 program above the listener; Storm, Irradiate, Plague, an ally's splash; a building burnt down; `damage` with `by` and the kill count; defined
 weapons on Photon Cannon, Sunken, Spore, Missile Turret and a moving unit; a map with `on.killed()` or `on.created()` and no `on.attacked()`, whose
-watch has a new layout too; every projectile; the whole damage table. Then
+watch has a new layout too; every projectile; the whole damage table; a player's newest unit given away, his others counted after. Then
 two computers to the end, the replay, a saved game, and an ordinary game straight after, for the damage table put back.
 
 What is left is in the Open list (*The ledger* → *Open*).
