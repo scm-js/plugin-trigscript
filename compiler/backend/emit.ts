@@ -417,7 +417,7 @@ export const TRIGGER_LISTS = 0x51a280;
 const CURRENT_PLAYER_ADDRESS = 0x6509b0;
 /** The game's unit table: its places, how far apart, where the first one is (`watch`). */
 const UNIT_PLACES = 1700, UNIT_STRIDE = 336, UNIT_TABLE_ADDRESS = 0x59cca8, UNIT_TABLE_EPD = (UNIT_TABLE_ADDRESS - 0x58a364) / 4;
-/** The events pass's variables the watch writes (`units.ts`'s): the record's EPD, the trigger's first condition's number, the boundary. */
+/** The events pass's variables the watch writes (`units.ts`'s): the record's EPD, the boundary. */
 const EVENT_RECORD = "@ev.e", EVENT_BOUNDARY = "@ev.be";
 /** The watch's (`walk`): the EPD of the place's first kept number, and of place 0's. */
 const EVENT_KEPT = "@ev.wk", EVENT_KEPT_FIRST = "@ev.w0";
@@ -1270,8 +1270,6 @@ class Emitter {
   frames: { result?: { id: string; kind: string }; end: string }[] = [];
   /** Where an error thrown here goes: the `catch` of each `try` around, in the function being laid out, innermost last. */
   handlers: string[] = [];
-  /** The variables whose cells nothing reads: a label or a pointer set for them is set at their other places only. */
-  cellless = new Set<string>();
   /** The runs of triggers laid out at an even distance (`Graph.even`). */
   even: string[][] = [];
   /**
@@ -2604,7 +2602,7 @@ class Emitter {
   watch(s: Extract<Stmt, { kind: "watch" }>): void {
     const entry = this.label("ev");
     // (Of a map with on.attacked(), for the programs' own writes: they tell the watch what they wrote.)
-    if (s.even) { this.push({ conds: [], items: [{ act: { dword: { var: EVENT_KEPT_FIRST }, modifier: "set", value: { epd: { at: `${this.key}:w0`, field: { cond: 0 } } } } }] }); this.walk(s, entry); return; }
+    if (s.kept) { this.push({ conds: [], items: [{ act: { dword: { var: EVENT_KEPT_FIRST }, modifier: "set", value: { epd: { at: `${this.key}:w0`, field: { cond: 0 } } } } }] }); this.walk(s, entry); return; }
     // The gate (`s.gate`: no orders or types watched): one trigger before the walk whose conditions hold when nothing
     // can have changed since the watch last ran — the head of the game's list of free places and the place behind it
     // (a place handed out moves one or the other: every unit made pops the head, a place freed goes in behind it), and
@@ -2637,7 +2635,6 @@ class Emitter {
         // (The group's numbers as variables of the watch's own, each a place of a condition's field and nothing else.)
         for (const [id, cond, part, add] of g.fields) {
           this.own.add(id);
-          this.cellless.add(id);
           this.placesOf(id).push({ dword: { at: i ? g.label + "t" : g.label, field: { cond, part } }, scale: 1, add });
         }
       });
@@ -2722,8 +2719,9 @@ class Emitter {
     // (Their cells are whole now: into the places that read them.)
     this.open().items.push({ copy: EVENT_RECORD }, { copy: EVENT_KEPT });
     this.stmts(s.handler);
-    // The boundary, as the other watch keeps it: the walk starts, and goes on now, at the place handed out after this
-    // one — 1 699 after 0, then down; none after 1, and no place's number is the boundary from then on.
+    // The place the game hands out next is the boundary (`EVENT_BOUNDARY` its distance from place 0, 0 to begin with). When
+    // it is handed out, the walk starts from now on, and goes on now, at the place handed out after it: 1 699 after 0, then
+    // down; none after 1, and no place's number is the boundary from then on.
     const zero = this.label("e0"), one = this.label("e1");
     this.jump({ kind: "compare", op: "==", left: { kind: "var", id: EVENT_RECORD }, right: { kind: "binary", op: "+", left: { kind: "var", id: EVENT_BOUNDARY }, right: { kind: "const", value: UNIT_TABLE_EPD }, at: this.at!, label: "" }, at: this.at!, label: "" }, false, stays, this.at);
     this.branch([{ dword: place, compare: "atMost", value: 0 }], zero, this.at);
@@ -4357,7 +4355,7 @@ class Emitter {
         else if ("fill" in it) pieces.push({ fill: it.fill });
         else if ("route" in it) pieces.push({ route: it.route });
         else if ("label" in it) {
-          for (const pl of this.placesOf(it.label.target).slice(this.cellless.has(it.label.target) ? 1 : 0)) {
+          for (const pl of this.placesOf(it.label.target)) {
             if (!pl.dword || pl.scale !== 1 || pl.add !== 0) throw new Error(`emitter: a place of ${it.label.target} that is no dword of its own`);
             acts().push({ dword: pl.dword, modifier: "set", value: { label: to(it.label.to) } });
           }

@@ -4107,7 +4107,7 @@ the ledger is the list it can be written again from at 4.0.
   nothing else says so. The gate's numbers hold in Remastered (played 2026-10-23: the probe's events came on the frame).
   The handler reads a changed place's values a bit at a time, about 4 µs for a unit made: through the current player,
   pointed at the record once, instead of a copy of the record's EPD for every read. The 1,700 places are two triggers
-  each (1.84 MB against eudplib's 1.27 for the probe without `on.order`): a stub of fewer actions packs tighter.
+  each; since 2026-12-28 the second holds two actions and not six (`Emitter.walk`; `probes/own-events.ts` 1.84 to 1.33 MB).
 - **Input on a map of our own (step 12), what is left:** a carrier the map kills — a "Kill Unit for
   Player 12" of a map's own triggers would — is not made again (MSQC's QCDebug respawns; ours should watch one
   carrier a human a frame). Typed lines lean on the text ring's byte (0x640B58) moving with every line shown; if
@@ -7850,7 +7850,7 @@ Reviewed twice (2026-12-27), each finding run on main, on the branch and on the 
   4.8.0 and against plain JavaScript; none of them that compiled on 4.8.0 is refused. What they do is what 4.8.0's did but for 29 of the 10,497 programs, where a comparison
   is now JavaScript's answer (21 by what they print, 8 by the deaths they set); 169 programs that were refused are taken with JavaScript's answer, and three read
   a place past a list's end through a variable that holds 13 (the Open list). 200 random scripts written for the two rules,
-  all as JavaScript has them. The 1,064 files of `examples/`, `probes/` and `ledger/` build the maps of 4.8.0 byte for byte but for fourteen, none for `CurrentPlayer`. In the
+  all as JavaScript has them. No file of `examples/`, `probes/` and `ledger/` builds another map than 4.8.0's for `CurrentPlayer` (which do, and why: *Checked* below). In the
   lifted 1.16.1 game (not Remastered) the probe, and a script of every kind of place and comparison for P1, for P2 and for both, agree with the simulator.
 - *Different from 4.8.0 beyond the rule's words,* each a read or write past a list's end there: a list of texts at `CurrentPlayer`, which 4.8.0 took and read as no
   text, and a function called with other players first and `CurrentPlayer` after (`b.take(P3); b.take(CurrentPlayer)`), which 4.8.0 took and gave 0. And `case by === CurrentPlayer:`
@@ -7889,7 +7889,7 @@ players' attacks only, no attacking unit, the six effect names, and `lives[Curre
 - *The filter* is a unit filter and `{ by }`. A weapon or an attacking type in it, and an assignment to `amount`, get a
   sentence of their own.
 
-*How (`backend/units.ts`, `evenPass`; docs/ir.md, Events).* A map with a listener has its own watch: type, whole hit points,
+*How (`backend/units.ts`, `attackedPass`; docs/ir.md, Events).* A map with a listener has its own watch: type, whole hit points,
 whole shields (only types with the flag at `0x6647B0`) and `+0x90`, more conditions than a trigger of 220 bytes has room for.
 Its triggers are 420 bytes apart (`Graph.even`, `EVEN_BYTES`), wherever they are laid out, so a program's own write finds
 the kept number of a place by its distance from the first one's, whichever program comes first. The stubs hold only the place's
@@ -7978,9 +7978,10 @@ probes as they were at 4.8.0. 240 seeds of random programs agree. Held against R
 scripts the user approved touch nothing that ends the game and nothing unseen. In fights of eight kinds the event
 heard what the units lost (2,421 of 2,417 points with Marines against Hydralisks; the script's sums cover two more frames).
 
-A script that uses none of it builds the same map byte for byte: of 1,064 in `examples/`, `probes/` and `ledger/` fourteen differ, all
-by a fault closed above (five have `on.killed`, four read shields, five call `u.damage()`,
-which now asks whether what dies is a turret).
+A script that uses none of it builds the same map byte for byte: of 1,064 in `examples/`, `probes/` and `ledger/` 34 differ. 25 hear the
+events of units, whose watch is laid out anew (`autoMining()` and `markIdleWorkers()` listen too), and are half a megabyte smaller in
+memory. Nine differ by a fault closed above: five call `u.damage()`, which now asks whether what dies is a turret, three read shields, and
+`probes/own-units.ts` does both.
 
 *Four reviews (2026-12-28)* found 36 faults, by random scripts and by fights in the lifted game; what they changed is in the sections
 above, and what they left is in the Open list. `probes/game-attacked.ts` holds what a program's own writes, a tank's guns and a unit
@@ -8008,7 +8009,8 @@ some players only gets one sentence, through a constant or a sum too. 200 random
 
 **A probe map before release:** the reset of `+0x90` in a large fight (never played); two players on one boss; a healing
 program above the listener; Storm, Irradiate, Plague, an ally's splash; a building burnt down; `damage` with `by` and the kill count; defined
-weapons on Photon Cannon, Sunken, Spore, Missile Turret and a moving unit; every projectile; the whole damage table. Then
+weapons on Photon Cannon, Sunken, Spore, Missile Turret and a moving unit; a map with `on.killed()` or `on.created()` and no `on.attacked()`, whose
+watch has a new layout too; every projectile; the whole damage table. Then
 two computers to the end, the replay, a saved game, and an ordinary game straight after, for the damage table put back.
 
 What is left is in the Open list (*The ledger* → *Open*).

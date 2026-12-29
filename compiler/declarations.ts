@@ -1251,8 +1251,6 @@ interface ArrayConstructor {
 }
 `;
 
-/** In the full declarations alone: nothing a language model has to read. */
-
 /**
  * The tests' names: in the module only, never globals — a script may well have a `test` or an `expect` of its own.
  * They are Vitest's, so there is nothing to learn but `sim`.

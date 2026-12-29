@@ -782,9 +782,9 @@ export type Stmt =
    * A map of our own only (`compiler/backend/units.ts`): the events pass's watch of the game's unit places — a trigger
    * for each, whose conditions read `fields` of the unit record where it is (`dword` into it, `mask`) against what the
    * trigger saw there last, its own numbers. A place as it was goes on to the next; one that changed runs `handler`,
-   * with `@ev.e` the record's EPD and the current player at the trigger's first condition's number (`emit.ts`).
+   * with `@ev.e` the record's EPD and `@ev.wk` that of the first number the trigger keeps (`emit.ts`).
    */
-  | { kind: "watch"; fields: { dword: number; mask?: number; compare: "atLeast" | "exactly" }[]; handler: Stmt[]; gate?: boolean; /** In a map with on.attacked(): the programs' own writes find what a place's trigger keeps. */ even?: boolean; at: At; label: string };
+  | { kind: "watch"; fields: { dword: number; mask?: number; compare: "atLeast" | "exactly" }[]; handler: Stmt[]; gate?: boolean; /** In a map with on.attacked(): the programs' own writes find what a place's trigger keeps. */ kept?: boolean; at: At; label: string };
 
 export interface SharedVar { decl: VarDecl; start: number | boolean }
 

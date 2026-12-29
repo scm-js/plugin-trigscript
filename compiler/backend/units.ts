@@ -134,28 +134,26 @@ export const UNIT_END = "@unit.end";
 const MADE = "@ev.made", GONE = "@ev.gone", TURNED = "@ev.turned", TURNED_WAS = "@ev.turnedWas", CHANGED = "@ev.changed", CHANGED_WAS = "@ev.changedWas";
 const MADE_N = "@ev.madeN", GONE_N = "@ev.goneN", TURNED_N = "@ev.turnedN", CHANGED_N = "@ev.changedN";
 /**
- * What the watch hands its handler: the record's EPD, and the number of the watch trigger's first condition (its next
- * ones five dwords on); the distance from place 0 of the place the game hands out next.
+ * What the watch hands its handler: the record's EPD; the EPD of the first number the watch's trigger keeps of the place (the
+ * next ones five dwords on), and that of place 0's (`emit.ts`'s `walk`). And the distance from place 0 of the place the game
+ * hands out next.
  */
-const EV_RECORD = "@ev.e", EV_BOUNDARY = "@ev.be";
+const EV_RECORD = "@ev.e", EV_KEPT = "@ev.wk", EV_KEPT_FIRST = "@ev.w0", EV_BOUNDARY = "@ev.be";
 /**
  * For the watch's gate (`emit.ts`): whether the handler found a unit come on or gone this frame, and a bit for each
  * player (0 to 11) that had one — whose counts the gate reads again.
  */
 const EV_TOUCHED = "@ev.touch", EV_OWNERS = "@ev.own";
-/**
- * on.attacked()'s: the units hit, what each lost with who hit it (`ATTACK_AMOUNT`, `ATTACK_BY`), and how many; the EPD of
- * the first number the watch keeps of the place its handler is at, and of place 0's (`emit.ts`'s `walk`).
- */
-const HIT = "@ev.hit", HIT_WAS = "@ev.hitWas", HIT_N = "@ev.hitN", EV_KEPT = "@ev.wk", EV_KEPT_FIRST = "@ev.w0";
+/** on.attacked()'s: the units hit, what each lost with who hit it (`ATTACK_AMOUNT`, `ATTACK_BY`), and how many. */
+const HIT = "@ev.hit", HIT_WAS = "@ev.hitWas", HIT_N = "@ev.hitN";
 /** Whether a program killed or removed units with an action since the pass before: what reaches those as they die is no hit. */
 const EV_SLEW = "@ev.slew";
 /**
- * The even watch's conditions, in order, each one's number five dwords past the one before's. The shields last, for a unit
- * whose type has none to have one condition fewer.
+ * The conditions of the watch of a map with on.attacked(), in order, each one's number five dwords past the one before's.
+ * The shields last, for a unit whose type has none to have one condition fewer.
  */
-const EVEN_FIELDS = ["uid", "order", "type", "hp", "mark", "shields"] as const;
-const keptAt = (name: (typeof EVEN_FIELDS)[number]) => 5 * EVEN_FIELDS.indexOf(name);
+const ATTACKED_FIELDS = ["uid", "order", "type", "hp", "mark", "shields"] as const;
+const keptAt = (name: (typeof ATTACKED_FIELDS)[number]) => 5 * ATTACKED_FIELDS.indexOf(name);
 /** A condition's byte the game reads nothing of (its resource, for a Deaths), two dwords on from its number: what a masked number leaves out is kept there. */
 const SPARE = 2;
 /** A condition's kind, the top byte of the dword after its number: a Deaths, or 0, where the conditions end. */
@@ -626,6 +624,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
    */
   const pass = (sources: Set<EventSource>): Stmt[] => {
     here = AT0;
+    if (sources.has("attacked")) return attackedPass(sources);
     const died = sources.has("died") || sources.has("killed"), ordered = sources.has("ordered"), morphed = sources.has("morphed");
     // The gate (`emit.ts`): the watch passed by on a frame when no unit can have come on or gone — only when neither
     // orders nor types are watched, which change with nothing else of the game's to show for it.
@@ -643,7 +642,6 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     const step = (by: number): Stmt => ({ kind: "action", record: { location: 0, text: 0, wav: 0, time: 0, player: 0, target: by, unitId: 0, type: 45, modifier: 8, flags: 0, padding: 0, mask: 0 }, variables: [{ field: "player", bits: 32, name: "at", expr: k(CURRENT) }], ...at() } as Stmt);
     const out: Stmt[] = [set(MADE_N, k(0))];
     if (gate) out.push(set(EV_TOUCHED, k(0)), set(EV_OWNERS, k(0)));
-    if (sources.has("attacked")) return evenPass(sources);
     if (died) out.push(set(GONE_N, k(0)));
     if (ordered) out.push(set(TURNED_N, k(0)));
     if (morphed) out.push(set(CHANGED_N, k(0)));
@@ -685,8 +683,8 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
   };
 
   /**
-   * The events pass of a map with on.attacked(): what `pass` watches, and each unit's type, whole
-   * hit points, whole shields and last attacker. The game writes that one at every attack of another player's that
+   * The events pass of a map with on.attacked(): what `pass` watches, and each unit's type, whole hit points, whole shields
+   * and last attacker. The game writes that one at every attack of another player's that
    * reaches the unit, and never takes it back: the handler does, to nobody, once it has read it, so the player it finds
    * there attacked since the pass before. A unit found so with less than it had was hit; what it lost, rounded up to
    * whole points, and the player are listed. (Whole points, for a unit that regenerates not to come here every frame:
@@ -698,7 +696,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
    *
    * With the list full a unit attacked is left whole for the next frame's pass, its attacker with it.
    */
-  const evenPass = (sources: Set<EventSource>): Stmt[] => {
+  const attackedPass = (sources: Set<EventSource>): Stmt[] => {
     const died = sources.has("died") || sources.has("killed"), ordered = sources.has("ordered"), morphed = sources.has("morphed");
     const e = V(EV_RECORD), F = V(EV_KEPT), WHOLE = 0xffffff00;
     const here_ = (mask = 0xffffffff, shift = 0) => peek(k(CURRENT_PLAYER), mask, shift), write_ = (v: NumExpr, mask?: number) => poke(k(CURRENT_PLAYER), v, mask);
@@ -774,7 +772,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
         ]),
       ]),
     ];
-    const watched: Record<(typeof EVEN_FIELDS)[number], { dword: number; mask: number; compare: "atLeast" | "exactly" }> = {
+    const watched: Record<(typeof ATTACKED_FIELDS)[number], { dword: number; mask: number; compare: "atLeast" | "exactly" }> = {
       uid: { dword: UID.dword, mask: UID.mask, compare: "exactly" },
       order: { dword: ORDER.dword, mask: ORDER.mask, compare: ordered ? "exactly" : "atLeast" },
       type: { dword: TYPE.dword, mask: TYPE.mask, compare: "exactly" },
@@ -784,7 +782,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     };
     return [
       ...[MADE_N, HIT_N, ...(died ? [GONE_N] : []), ...(ordered ? [TURNED_N] : []), ...(morphed ? [CHANGED_N] : [])].map((n) => set(n, k(0))),
-      { kind: "watch", fields: EVEN_FIELDS.map((f) => watched[f]), handler: h, even: true, ...at() } as Stmt,
+      { kind: "watch", fields: ATTACKED_FIELDS.map((f) => watched[f]), handler: h, kept: true, ...at() } as Stmt,
       set(EV_SLEW, k(0)),
     ];
   };
