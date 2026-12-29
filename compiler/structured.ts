@@ -393,7 +393,7 @@ const NO_UNIT: UnitExpr = { kind: "unitNull" };
 const MISSING = new WeakMap<TS.TypeChecker, Missing>();
 const MOVED = new WeakMap<TS.TypeChecker, Moved>();
 /** The properties a script assigns, by the checker that read it. */
-const WRITTEN = new WeakMap<TS.TypeChecker, Set<TS.Symbol>>();
+const WRITTEN = new WeakMap<TS.TypeChecker, { given: Set<TS.Symbol>; none: Set<TS.Symbol> }>();
 /** Whether a unit is to be worked out once however often it is read: one a call gives, or that a value of the program picks. */
 const worksOnce = (u: UnitExpr): boolean => isOnce(u) || (u.kind === "pick" && u.by === "random");
 /** The actions that make units. */
@@ -1252,7 +1252,10 @@ export class Structured {
     if (ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e)) return { value: e.text };
     if (ts.isPropertyAccessExpression(e)) {
       // A field of a record of the program that is known when the script is built: what on.died({ owner: P8 }, …) says of `u.owner`.
-      if (ts.isIdentifier(e.expression)) {
+      // (`r.pos.h`, a record inside another, too.)
+      let of = e.expression;
+      while (ts.isPropertyAccessExpression(of)) of = of.expression;
+      if (ts.isIdentifier(of) && (of === e.expression || this.bindingOf(of)?.kind === "record")) {
         const r = this.bindingOf(e.expression);
         if (r?.kind === "record") { const f = r.fields.get(e.name.text) ?? this.leftOut(r, e); return f?.kind === "value" ? { value: f.value } : undefined; }
       }
@@ -1875,11 +1878,12 @@ export class Structured {
     if (clockCall(this.ts, this.c.checker, this.unwrap(expr))) return;
     const call = this.unwrap(expr);
     if (this.ts.isCallExpression(call) && this.ts.isPropertyAccessExpression(call.expression) && (this.goesOnWithUnit(call) || this.sharesIn(call) || this.asksInField(call))) { this.keptInField(call, call.expression); return; }
-    // `WAVES.find((w) => w.id === k)?.hp ?? 0`: a row that may not be there is asked for by a name of its own.
-    const from = this.ts.isPropertyAccessExpression(call) ? this.unwrap(call.expression) : call;
+    // `WAVES.find((w) => w.id === k)!.costs[0]`: a list in what is found is reached by a name of its own.
+    let from = call;
+    while (this.ts.isPropertyAccessExpression(from) || this.ts.isElementAccessExpression(from)) from = this.unwrap(from.expression);
     if (from !== call && this.ts.isCallExpression(from) && this.ts.isPropertyAccessExpression(from.expression) && ["find", "findLast"].includes(from.expression.name.text) && this.overOf(from.expression.expression)) {
-      const name = from.expression.name.text, field = (call as TS.PropertyAccessExpression).name.text;
-      this.c.error(expr, `Give what ${name}(…) finds a name first, and read it from there: const found = ${from.expression.expression.getText(this.body.sf).replace(/\s+/g, " ")}.${name}(…); then found?.${field} ?? 0 where it is used.`);
+      const name = from.expression.name.text, short = (x: TS.Node) => x.getText(this.body.sf).replace(/\s+/g, " ");
+      this.c.error(expr, `Give what ${name}(…) finds a name first, and read it from there: const found = ${short(from.expression.expression)}.${name}(…); then found${short(call).slice(short(from).length).replace(/^!?\??/, "!")} where it is used.`);
       return;
     }
     if (this.ts.isCallExpression(call) && this.changesOutside(call)) return;
@@ -3668,12 +3672,12 @@ export class Structured {
       const t = checker.getTypeOfSymbol(p);
       // `#hp` is kept under the name it is written with, not the one the checker makes of it.
       const key = d && (ts.isPropertyDeclaration(d) || ts.isParameter(d)) ? this.memberKey(d.name as TS.PropertyName) ?? p.name : p.name;
-      const kind = this.kindOf(t);
+      const held = this.kindOf(t), kind = held === "boolean" && this.nullable(t) ? null : held;
       if (kind === "number" || kind === "boolean") { fields.set(key, { kind, width: kind === "number" ? this.widthOf(t) : {} }); continue; }
       const maybe = kind ? null : this.maybeKind(t);
       if (maybe) { fields.set(key, { kind: "maybe", of: maybe, width: maybe === "number" ? this.widthOf(checker.getNonNullableType(t)) : {} }); continue; }
       if (kind === "unit") { fields.set(key, { kind: "unit" }); continue; }
-      if (this.isTextType(t)) { fields.set(key, { kind: "text" }); continue; }
+      if (this.isTextType(t)) { fields.set(key, { kind: "text", ...(this.nullable(t) ? { none: true } : {}) }); continue; }
       if (checker.isArrayType(t) || checker.isTupleType(t)) {
         const el = checker.getIndexTypeOfType(t, ts.IndexKind.Number);
         const of = el ? this.kindOf(el) : null;
@@ -3713,7 +3717,7 @@ export class Structured {
       switch (f.kind) {
         case "unit": return UNIT_PARTS.map((part) => ({ key: `${key} ${part}`, kind: "number" as const, width: { unsigned: true } }));
         case "list": return handle(key);
-        case "text": return TEXT_PARTS.map((part) => ({ key: `${key} ${part}`, kind: "number" as const, width: { unsigned: true } }));
+        case "text": return [...TEXT_PARTS.map((part) => ({ key: `${key} ${part}`, kind: "number" as const, width: { unsigned: true } })), ...(f.none ? [{ key: `${key} there`, kind: "boolean" as const, width: {} }] : [])];
         case "squad": return UNIT_PARTS.flatMap((part) => handle(`${key} ${part}`));
         case "record": return this.columnsOf(f.shape, `${key} `);
         case "maybe": return [{ key, kind: f.of, width: f.width }, { key: `${key} there`, kind: "boolean" as const, width: {} }];
@@ -3876,7 +3880,7 @@ export class Structured {
     if (!this.rowField(row.of.name, key, f, src, out, at)) return false;
     // An array's handle and a text's cells are nothing in a new row, and are filled below: only what is a value is stored.
     const fresh = row.index.kind === "var" && this.freshRows.has(row.index.id);
-    if (f.kind !== "list" && f.kind !== "squad" && f.kind !== "text") for (const [column, value] of out.cells) { const st = this.emit({ kind: "store", array: row.of.fields.get(column)!.id, index: row.index, value, at: this.at(at), label: this.label(at) }, at); if (fresh) this.freshStores.add(st); }
+    if (f.kind !== "list" && f.kind !== "squad") for (const [column, value] of out.cells) if (f.kind !== "text" || column.endsWith(" there")) { const st = this.emit({ kind: "store", array: row.of.fields.get(column)!.id, index: row.index, value, at: this.at(at), label: this.label(at) }, at); if (fresh) this.freshStores.add(st); }
     return out.fill.every((fill) => fill(row.of, row.index));
   }
 
@@ -3905,10 +3909,11 @@ export class Structured {
    * as the values of its columns; an array it holds is filled once the row is there (`fill`), since it is reached
    * through the row. False with a diagnostic.
    */
-  private rowField(name: string, key: string, f: RowField, src: FieldSource | undefined, out: RowValues, at: TS.Node): boolean {
+  private rowField(name: string, key: string, f: RowField, given: FieldSource | undefined, out: RowValues, at: TS.Node): boolean {
     const { ts } = this;
     const field = key.replace(/ /g, ".");
-    if (!src) { this.c.error(at, `${name}: ${field} is missing.`); return false; }
+    let src = given!;
+    if (!given) { this.c.error(at, `${name}: ${field} is missing.`); return false; }
     const where = "expr" in src ? src.expr : at;
     const zero = (k: string) => HANDLE_PARTS.forEach((part) => out.cells.set(`${k} ${part}`, num(0)));
     switch (f.kind) {
@@ -3948,10 +3953,20 @@ export class Structured {
         for (const part of TEXT_PARTS) out.cells.set(`${key} ${part}`, num(0));
         // One that reads cells (`n${rs.length}`), or beside something that does: made before the row is there, or its old fields are gone.
         let held: VarDecl | undefined, early: TextExpr | null = null;
+        // `note?: string`: whether there is one, beside it.
+        const there = (is: BoolExpr) => { if (f.none) out.cells.set(`${key} there`, out.acts ? this.heldCell(is, where, { kind: "boolean" }) : is); };
+        const known = "value" in src ? src : "binding" in src ? (src.binding.kind === "value" ? src.binding : undefined) : this.evaluate(src.expr);
+        if (f.none && known && (known.value === undefined || known.value === null)) { there(FALSE); return true; }
+        if ("binding" in src && src.binding.kind === "maybe") { const both = this.bothOf(src.binding, where, true); there(this.thereOf(both, where)); src = { binding: both.value }; }
+        else if (!("expr" in src && f.none && this.nullable(this.c.checker.getTypeAtLocation(src.expr)))) there(TRUE);
         if ("expr" in src) {
-          early = this.text(src.expr);
+          const given = f.none && this.nullable(this.c.checker.getTypeAtLocation(src.expr)) ? this.textOrNone(src.expr) : undefined;
+          if (given === null) return false;
+          if (given) there(given.there);
+          early = given ? given.value : this.text(src.expr);
           if (!early) return false;
-          if (readsCells(early) || ((ts.isObjectLiteralExpression(at) || ts.isNewExpression(at)) && this.does(at))) {
+          // (Working the text out is what says whether there is one.)
+          if ((given && given.there.kind !== "const") || readsCells(early) || ((ts.isObjectLiteralExpression(at) || ts.isNewExpression(at)) && this.does(at))) {
             held = this.newVar(`(${field})`, "text", this.at(where), { temp: true, text: "made" });
             this.emit({ kind: "declare", decl: held, init: early, at: this.at(where), label: this.label(where) }, where);
           }
@@ -4362,7 +4377,8 @@ export class Structured {
       };
       switch (f.kind) {
         case "number": return [[key, one("number", f.width)]];
-        case "boolean": case "unit": case "text": return [[key, one(f.kind)]];
+        case "boolean": case "unit": return [[key, one(f.kind)]];
+        case "text": return [[key, f.none ? { kind: "maybe", value: one("text"), there: one("boolean") } : one("text")]];
         case "maybe": return [[key, { kind: "maybe", value: one(f.of, f.of === "number" ? f.width : {}), there: one("boolean") }]];
         case "record": return [[key, { kind: "record", fields: own(f.shape, full), ...(f.cls ? { cls: f.cls } : {}) }]];
         // (An array of the row's goes with the row.)
@@ -4525,7 +4541,7 @@ export class Structured {
       switch (f.kind) {
         case "unit": return [name, { kind: "unitAt", ptr: place(`${key} ptr`), epd: place(`${key} epd`), uid: place(`${key} uid`) }];
         case "list": return [name, { kind: "inner", lists: this.listsAt(of, key, f), index }];
-        case "text": return [name, this.textCells(of, key, index)];
+        case "text": return [name, f.none ? { kind: "maybe", value: this.textCells(of, key, index), there: { kind: "cell", a: of.fields.get(`${key} there`)!, index } } : this.textCells(of, key, index)];
         case "squad": { const [ptr, epd, uid] = UNIT_PARTS.map((part) => this.listsAt(of, `${key} ${part}`, { of: "number", width: { unsigned: true } })); return [name, { kind: "innerUnits", name: `${of.name}[…].${key.replace(/ /g, ".")}`, ptr, epd, uid, index }]; }
         case "record": return [name, { kind: "record", fields: build(f.shape, `${key} `), ...(f.cls ? { cls: f.cls } : {}), ...(f.typeArgs ? { typeArgs: f.typeArgs } : {}) }];
         case "maybe": return [name, { kind: "maybe", value: { kind: "cell", a: of.fields.get(key)!, index }, there: { kind: "cell", a: of.fields.get(`${key} there`)!, index } }];
@@ -4613,7 +4629,7 @@ export class Structured {
     const out: RowValues = { cells: new Map(), fill: [], ...(this.does(literal) ? { acts: true } : {}) };
     for (const [field, f] of this.asWritten(literal, shape)) {
       // An optional field left out (B9) is undefined; a field of another kind of a union of records, empty.
-      const src = from(field) ?? (f.kind === "maybe" ? { value: undefined } : this.unionShapes.has(shape) ? this.emptyField(f) : undefined);
+      const src = from(field) ?? (f.kind === "maybe" || (f.kind === "text" && f.none) ? { value: undefined } : this.unionShapes.has(shape) ? this.emptyField(f) : undefined);
       if (!src) { this.c.error(literal, `${name}: a record has ${[...shape.keys()].join(", ")}; ${field} is missing.`); return null; }
       if (!this.rowField(name, field, f, src, out, literal)) return null;
     }
@@ -5867,6 +5883,7 @@ export class Structured {
     if (b.kind === "record") return { kind: "record", fields: new Map([...b.fields].map(([field, inner]) => [field, this.fieldCopy(inner, `${name}.${field}`, at)])) };
     if (b.kind === "maybe") return { kind: "maybe", value: this.fieldCopy(b.value, name, at), there: this.fieldCopy(b.there, `${name} (there)`, at) };
     if (b.kind !== "value") return this.takenCopy(b, name, at);
+    if (b.value === undefined) return b;
     if (typeof b.value === "string") {
       const text = this.newVar(name, "text", this.sourceOf(at), { text: "made" });
       this.emit({ kind: "declare", decl: text, init: this.literalText(b.value, at) ?? { kind: "text", text: "" }, at: this.at(at), label: this.label(at) }, at);
@@ -7647,34 +7664,45 @@ export class Structured {
     // An optional field left out (`{ n: 1 }` for `{ n: number; w?: number }`): undefined, and a variable where something gives it a value.
     if (ok && this.plainRecordType(type)) for (const prop of type.getProperties()) {
       if (fields.has(prop.name) || !(prop.flags & ts.SymbolFlags.Optional)) continue;
-      const ft = this.c.checker.getTypeOfSymbol(prop), maybe = this.maybeKind(ft), given = maybe && this.propertyWritten(prop) ? this.declareMaybe(`${name}.${prop.name}`, maybe, ft, undefined, at) : undefined;
-      if (given) fields.set(prop.name, given);
-      else if (!this.propertyWritten(prop)) fields.set(prop.name, { kind: "value", value: undefined });
+      const ft = this.c.checker.getTypeOfSymbol(prop), maybe = this.maybeKind(ft), full = `${name}.${prop.name}`;
+      const given = !this.propertyWritten(prop) ? null : maybe ? this.declareMaybe(full, maybe, ft, undefined, at) : this.isTextType(ft) ? this.declareMaybeText(full, undefined, at) : undefined;
+      if (given !== undefined) fields.set(prop.name, given ?? { kind: "value", value: undefined });
     }
     return ok ? { kind: "record", fields } : null;
   }
 
-  /** Whether the script gives a property a value by an assignment anywhere. */
-  private propertyWritten(prop: TS.Symbol): boolean {
+  /**
+   * Whether the script gives a property a value by an assignment anywhere: to it (`r.note = …`), or to a record that has
+   * it (`r = { … }`). `none`: one that may leave it with none.
+   */
+  private propertyWritten(prop: TS.Symbol, none = false): boolean {
     const { ts, checker } = this.c;
     let written = WRITTEN.get(checker);
     if (!written) {
-      const found = written = new Set<TS.Symbol>();
-      const target = (e: TS.Expression): void => {
-        const x = this.unwrap(e);
-        if (ts.isPropertyAccessExpression(x)) { const s = checker.getSymbolAtLocation(x.name); if (s) found.add(s); }
+      const found = written = { given: new Set<TS.Symbol>(), none: new Set<TS.Symbol>() };
+      // A record given whole: every optional field of it, and of the records in it.
+      const whole = (type: TS.Type, depth = 0): void => {
+        if (depth < 9 && this.plainRecordType(type)) for (const p of type.getProperties()) {
+          const held = checker.getTypeOfSymbol(p);
+          if (this.nullable(held)) { found.given.add(p); found.none.add(p); } else whole(held, depth + 1);
+        }
+      };
+      const target = (e: TS.Expression, given?: TS.Expression): void => {
+        const x = this.unwrap(e), s = ts.isPropertyAccessExpression(x) ? checker.getSymbolAtLocation(x.name) : ts.isIdentifier(x) ? checker.getSymbolAtLocation(x) : undefined;
+        if (s && ts.isPropertyAccessExpression(x)) { found.given.add(s); if (given && this.nullable(checker.getTypeAtLocation(given))) found.none.add(s); }
+        if (s) whole(checker.getNonNullableType(checker.getTypeOfSymbol(s)));
         else if (ts.isArrayLiteralExpression(x)) x.elements.forEach((y) => target(ts.isSpreadElement(y) ? y.expression : y));
         else if (ts.isObjectLiteralExpression(x)) x.properties.forEach((y) => { if (ts.isPropertyAssignment(y)) target(y.initializer); });
       };
       const look = (n: TS.Node): void => {
-        if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) target(n.left);
+        if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) target(n.left, n.right);
         if (ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) target(n.operand);
         ts.forEachChild(n, look);
       };
       (this.c.files ?? [this.c.body.sf]).forEach(look);
       WRITTEN.set(checker, found);
     }
-    return written.has(prop);
+    return (none ? written.none : written.given).has(prop);
   }
 
   /**
@@ -7705,6 +7733,9 @@ export class Structured {
     }
     if (this.isTextType(ft)) {
       // `name: "Boss"`: a text variable the record's name leads to, kept by what `p.name = …` anywhere gives it.
+      const first = init && this.evaluate(init), none = first ? first.value === undefined || first.value === null : !init;
+      // `note?: string`: the text and whether there is one, where there may be none.
+      if (this.nullable(ft) && (none || (prop && this.propertyWritten(prop, true)))) return this.declareMaybeText(full, none ? undefined : init, at);
       // Handed to a function (`say(P1, talk, …)`), the record may be given a made text there, where this cannot look: made.
       const handed = this.handedToCall(at);
       // A field of a class is written in the class's own methods too, wherever the class is declared.
@@ -7715,7 +7746,7 @@ export class Structured {
       this.emit({ kind: "declare", decl: v, init: { kind: "text", text: "" }, at: this.at(at), label: this.label(at) }, at);
       return { kind: "var", v };
     }
-    const kind = this.kindOf(ft);
+    const held = this.kindOf(ft), kind = held === "boolean" && this.nullable(ft) ? null : held;
     // `cooldown?: number` (B9): the value and whether there is one.
     // (And one the script asks about all the same, given a look-up: `{ cost: PRICE[i] }`, `r.cost ?? 9`.)
     const maybe = kind ? (prop?.valueDeclaration && this.plainKind(ft) && this.missing.lost(prop.valueDeclaration) ? this.plainKind(ft) : null) : this.maybeKind(ft);
@@ -13277,7 +13308,9 @@ export class Structured {
       this.emit({ kind: "declare", decl: v, init: this.literalText(from.value, p), at: this.at(p), label: this.label(p) }, p);
       return { kind: "var", v };
     }
-    const kind = this.kindOf(type);
+    const kind = this.kindOf(type), none = from.value === undefined || from.value === null, may = this.maybeKind(type);
+    // `constructor(public armor?: number)`, called with none or with a number: the value, and whether there is one.
+    if (may ? none || typeof from.value === may : none && this.nullable(type) && this.isTextType(type)) return this.fieldCopy({ kind: "maybe", value: { kind: "value", value: !none ? from.value : may === "number" ? 0 : may ? false : "" }, there: { kind: "value", value: !none } }, full, p);
     if (kind === "unit" && (from.value === null || from.value === undefined)) {
       const v = this.newVar(full, "unit", this.sourceOf(p.name));
       this.emit({ kind: "declare", decl: v, init: NO_UNIT, at: this.at(p), label: this.label(p) }, p);
@@ -13439,6 +13472,12 @@ export class Structured {
     return !!decl && (ts.isObjectLiteralExpression(decl) || ts.isTypeLiteralNode(decl) || (ts.isInterfaceDeclaration(decl) && !decl.getSourceFile().isDeclarationFile));
   }
 
+  /** The type a record written out is given to (`return { a: 1 }` of a function that gives a `Row`), with the optional fields it leaves out; its own where that is no one record's. */
+  private writtenAs(e: TS.ObjectLiteralExpression): TS.Type {
+    const { checker } = this.c, wanted = checker.getContextualType(e), type = wanted && checker.getNonNullableType(this.awaited(wanted));
+    return type && !type.isUnion() && this.plainRecordType(type) ? type : checker.getTypeAtLocation(e);
+  }
+
   /** `return [a, b]`: an array of numbers or booleans made where the return is. */
   private returnedArray(given: TS.ArrayLiteralExpression, name: string): Binding | null {
     const a = this.declareArray(name, given, this.c.checker.getTypeAtLocation(given), given);
@@ -13465,7 +13504,7 @@ export class Structured {
   /** What `return …` gives of a function that gives a record or an instance: one it makes, itself, or one it was handed. */
   private madeInstance(given: TS.Expression, name: string): Binding | null | undefined {
     const { ts } = this;
-    if (ts.isObjectLiteralExpression(given)) return this.declareRecord(name, given, this.c.checker.getTypeAtLocation(given), given);
+    if (ts.isObjectLiteralExpression(given)) return this.declareRecord(name, given, this.writtenAs(given), given);
     if (ts.isCallExpression(given) && this.isFind(given)) {
       const list = (given.expression as TS.PropertyAccessExpression).expression, all = this.overOf(list), over = all?.kind === "values" ? this.recordTable(list) : all;
       if (over?.kind === "records") return this.foundRow(given, over, name, given);
@@ -14153,6 +14192,7 @@ export class Structured {
           continue;
         }
         if (f.kind !== "number" && f.kind !== "boolean" && f.kind !== "unit" && f.kind !== "text") { this.c.error(node, `${name} is given one record or another, and ${full.slice(name.length + 1)} is an array: give the record its fields one by one.`); return null; }
+        if (f.kind === "text" && f.none) { fields.set(key, this.declareMaybeText(full, undefined, node)!); continue; }
         const v = this.newVar(full, f.kind, this.sourceOf(node), f.kind === "number" ? f.width : f.kind === "text" ? { text: "made" } : {});
         this.emit({ kind: "declare", decl: v, init: f.kind === "number" ? num(0) : f.kind === "boolean" ? FALSE : f.kind === "unit" ? NO_UNIT : { kind: "text", text: "" }, at: this.at(node), label: this.label(node) }, node);
         fields.set(key, { kind: "var", v });
@@ -14192,7 +14232,7 @@ export class Structured {
     switch (f.kind) {
       case "number": return { value: 0 };
       case "boolean": return { value: false };
-      case "text": return { value: "" };
+      case "text": return { value: f.none ? undefined : "" };
       case "unit": return { value: null };
       case "list": case "squad": return { value: [] };
       case "maybe": return { value: undefined };
@@ -14203,9 +14243,9 @@ export class Structured {
   /** A record or an instance as a value of its own, fields that nothing else will change: what is copied into another. */
   private wholeValue(e: TS.Expression): Instance | null {
     const { ts } = this;
-    if (ts.isObjectLiteralExpression(e)) return this.declareRecord("(value)", e, this.c.checker.getTypeAtLocation(e), e) as Instance | null;
+    if (ts.isObjectLiteralExpression(e)) return this.declareRecord("(value)", e, this.writtenAs(e), e) as Instance | null;
     if (ts.isNewExpression(e) && this.classOf(e.expression) && !this.isRefClass(this.classOf(e.expression))) return this.instantiate(e, "(value)");
-    const made = ts.isCallExpression(e) ? this.instanceCall(e, "(value)") : this.bindingOf(e);
+    const made = ts.isCallExpression(e) ? this.instanceCall(e, "(value)") : this.bindingOf(e) ?? this.knownRecord(e);
     // What a call gives may be its own `this`, or what it was handed — the very fields being given a value: copied first.
     if (made?.kind === "record") return this.recordCopy(made, "(value)", e);
     if (made !== null) this.c.error(e, "A record is given a record: one written out ({ x: 1, y: 2 }), one made (new Vec(…)), what a call gives, or another record.");
@@ -14220,7 +14260,8 @@ export class Structured {
       case "record": {
         if (src.kind !== "record") { this.c.error(node, "A record is given a record."); return false; }
         for (const [key, t] of target.fields) {
-          const s = src.fields.get(key);
+          // (An optional field left out is undefined.)
+          const s: Binding | undefined = src.fields.get(key) ?? (t.kind === "maybe" ? { kind: "value", value: undefined } : undefined);
           if (!s) { this.c.error(node, `What is given has no ${key}.`); return false; }
           if (!this.storeInto(t, s, node)) return false;
         }
@@ -14258,6 +14299,7 @@ export class Structured {
       }
       case "maybe": {
         if (src.kind === "maybe") return this.storeInto(target.value, src.value, node) && this.storeInto(target.there, src.there, node);
+        if (src.kind === "value" && (src.value === undefined || src.value === null)) return this.storeInto(target.there, { kind: "value", value: false }, node);
         return this.storeInto(target.value, src, node) && this.storeInto(target.there, { kind: "value", value: true }, node);
       }
       default:
@@ -14332,6 +14374,11 @@ export class Structured {
   private maybeText(b: Extract<Binding, { kind: "maybe" }>, e: TS.Expression): TextExpr | null {
     const text = e.getText(this.body.sf);
     const may = this.membersOf(this.c.checker.getTypeAtLocation(e)).some((t) => t.flags & (this.ts.TypeFlags.Null | this.ts.TypeFlags.Undefined));
+    // `${x.note}`: the word JavaScript writes where there is none.
+    if (may && (this.ts.isTemplateSpan(e.parent) || (this.ts.isBinaryExpression(e.parent) && e.parent.operatorToken.kind === this.ts.SyntaxKind.PlusToken))) {
+      const both = this.bothOf(b, e), whenTrue = this.valueText(both.value, e), word = this.membersOf(this.c.checker.getTypeAtLocation(e)).some((t) => t.flags & this.ts.TypeFlags.Undefined) ? "undefined" : "null";
+      return whenTrue && this.mark<TextExpr>({ kind: "textTernary", cond: this.thereOf(both, e), whenTrue, whenFalse: { kind: "text", text: word }, at: this.at(e), label: this.label(e) }, e);
+    }
     if (may && !this.ts.isNonNullExpression(e.parent)) { this.c.error(e, `${text} may be undefined here: test it first (if (x !== undefined) …), or say what it is then — ${text} ?? "".`); return null; }
     return this.valueText(b.value, e);
   }
@@ -14360,7 +14407,7 @@ export class Structured {
    * comes first, whether there is one — or the value, `valueFirst` — and the other reads at that place.
    */
   private bothOf(b: Extract<Binding, { kind: "maybe" }>, at: TS.Node, valueFirst = false): Extract<Binding, { kind: "maybe" }> {
-    if ((b.value.kind !== "cell" && b.value.kind !== "textOf") || b.there.kind !== "cell" || !isOnce(b.value.index)) return b;
+    if ((b.value.kind !== "cell" && b.value.kind !== "textOf" && b.value.kind !== "textAt") || b.there.kind !== "cell" || !isOnce(b.value.index)) return b;
     const [first, again] = this.twice(b.value.index, at);
     return { kind: "maybe", value: { ...b.value, index: valueFirst ? first : again }, there: { ...b.there, index: valueFirst ? again : first } };
   }

@@ -239,9 +239,12 @@ describe("a value that may be missing", () => {
     await same(`program(() => { let u: number | undefined = undefined; const [c = 4] = [u]; print(\`\${c}\`); u = 3; });`);
     await same(`program(() => { let u: number | undefined = undefined, k = 1; k++; const set = () => { u = 9; }; if (k > 1) set(); const [a = 1, b = 2] = [k, u]; print(\`\${a} \${b}\`); });`);
   });
-  it("says to name what find() found before it is read", async () => {
+  it("is read from what find() found, and a list in it by a name of its own", async () => {
     const T = `const T = [{ id: 1, xp: 5 }, { id: 2, xp: 9 }];\n`;
-    expect(refused(`${T}program(() => { let k = 1; k++; print(\`\${T.find((t) => t.id === k)?.xp ?? 1}\`); });`)).toEqual(["2: Give what find(…) finds a name first, and read it from there: const found = T.find(…); then found?.xp ?? 0 where it is used."]);
+    await same(`${T}program(() => { let k = 1; k++; print(\`\${T.find((t) => t.id === k)?.xp ?? 1}\`); });`);
+    const LISTS = `const T = [{ id: 1, tags: [5, 6] }, { id: 2, tags: [7] }];\n`;
+    expect(refused(`${LISTS}program(() => { let k = 1; k++; print(\`\${T.find((t) => t.id === k)!.tags[0]}\`); });`)).toEqual(["2: Give what find(…) finds a name first, and read it from there: const found = T.find(…); then found!.tags[0] where it is used."]);
+    await same(`${LISTS}program(() => { let k = 1; k++; const found = T.find((t) => t.id === k); print(\`\${found!.tags[0]}\`); });`);
     await same(`${T}program(() => { let k = 1; for (let i = 0; i < 3; i++) { const found = T.find((t) => t.id === k); print(\`\${found?.xp ?? 1}\`); k++; } });`);
   });
 });
