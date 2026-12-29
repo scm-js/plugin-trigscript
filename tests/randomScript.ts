@@ -72,6 +72,8 @@ export type Stmt =
   | { k: "fassign"; rec: string; field: string; op: "=" | "+="; e: NExpr }
   | { k: "if"; c: BExpr; then: Stmt[]; else?: Stmt[] }
   | { k: "for"; i: string; bound: NExpr; body: Stmt[] }
+  /** A loop over a list written there, which the build writes out turn by turn: a number set, counted up in the turns not left before, and asked about after. */
+  | { k: "each"; as: "value" | "entry" | "fields" | "counter"; names: [string, string]; rows: [number, number][]; body: Stmt[]; count?: { name: string; from: number; than: number; label: string } }
   | { k: "while"; c: BExpr; guard: string; body: Stmt[] }
   | { k: "do"; body: Stmt[]; c: BExpr; guard: string }
   | { k: "switch"; e: NExpr; cases: { v: number; body: Stmt[] }[]; def: Stmt[] }
@@ -114,15 +116,17 @@ interface Scope {
   textsRead?: boolean;
   /** Inside a `finally`: no `return` leaves it. */
   finally?: boolean;
+  /** Loops over lists written there are made, and left early. */
+  turns?: boolean;
   fn?: Func;
 }
 
 /** One program of the seed: `label` tells its lines apart from the other programs' of a batch. */
-export function randomProgram(r: Rng, label: string, common?: Decl[]): ProgramTree {
+export function randomProgram(r: Rng, label: string, common?: Decl[], turns = false): ProgramTree {
   let names = 0;
   const fresh = (p: string) => `${p}${names++}`;
   const decls: Decl[] = [];
-  const scope: Scope = { nums: [], bools: [], texts: [], fixed: [], growing: [], records: [], calls: [], ro: [], loop: false, tried: false, top: true };
+  const scope: Scope = { nums: [], bools: [], texts: [], fixed: [], growing: [], records: [], calls: [], ro: [], loop: false, tried: false, top: true, ...(turns ? { turns } : {}) };
   const guard = () => { const g = fresh("g"); decls.push({ name: g, kind: "number", init: 0 }); return g; };
   let prints = 0;
 
@@ -284,6 +288,15 @@ export function randomProgram(r: Rng, label: string, common?: Decl[]): ProgramTr
     if (s.fn && s.fn.returns !== "void" && !s.finally && r.chance(0.15)) choices.push(() => ({ k: "return", e: s.fn!.returns === "number" ? num(s, 2) : bool(s, 2) }));
     if (depth > 0 && budget.n > 0) {
       const inner = (over: Partial<Scope>) => block({ ...s, ...over }, depth - 1, budget, 1 + r.int(3));
+      if (s.turns) choices.push(...[0, 1, 2].map(() => (): Stmt => {
+        const as = r.pick(["value", "entry", "fields", "counter"] as const), names: [string, string] = [fresh("i"), fresh("v")];
+        const rows = Array.from({ length: 1 + r.int(5) }, (): [number, number] => [r.chance(0.7) ? r.int(20) : r.pick(EDGES), r.int(9)]);
+        const mine = as === "value" ? [names[1]] : as === "counter" ? [names[0]] : names, body = r.chance(0.5) ? inner({ loop: true, ro: [...s.ro, ...mine] }) : [];
+        if (!targets.length) return { k: "each", as, names, rows, body };
+        const name = r.pick(targets), leave: Stmt = { k: "if", c: { k: "cmp", op: r.pick(["<", ">", "<=", ">="]), l: { k: "var", name: r.pick([...mine, name]) }, r: { k: "const", v: r.int(20) } }, then: [{ k: r.pick(["break", "continue"]) }] };
+        const count: Stmt = { k: "assign", name, op: r.pick(["+=", "+=", "-=", "="]), e: r.chance(0.5) ? { k: "const", v: 1 + r.int(4) } : { k: "var", name: r.pick(mine) } };
+        return { k: "each", as, names, rows, body: [...(r.chance(0.3) ? [count] : []), leave, count, ...body], count: { name, from: r.int(6), than: r.int(30) - 5, label: `${label}.${prints++}` } };
+      }));
       choices.push(
         () => ({ k: "if", c: bool(s, 2, true), then: inner({}), ...(r.chance(0.5) ? { else: inner({}) } : {}) }),
         () => { const i = fresh("i"); const b = inner({ loop: true, ro: [...s.ro, i] }); return { k: "for", i, bound: r.chance(0.5) ? { k: "const", v: 1 + r.int(6) } : { k: "bin", op: "&", l: num(s, 1), r: { k: "const", v: 7 } }, body: b }; },
@@ -351,7 +364,7 @@ export function randomProgram(r: Rng, label: string, common?: Decl[]): ProgramTr
 }
 
 /** `programs` programs of one seed, in one script (one compile, one map, their lines told apart by `p<index>`). `shared`: with variables they share, and some of them run for two players. */
-export function randomScript(seed: number, programs = 3, frames = 12, shared = false): Generated {
+export function randomScript(seed: number, programs = 3, frames = 12, shared = false, turns = false): Generated {
   const r = rng(seed * 7919 + 17);
   if (shared) {
     const common: Decl[] = [
@@ -361,7 +374,7 @@ export function randomScript(seed: number, programs = 3, frames = 12, shared = f
     ];
     return { seed, shared: common, programs: Array.from({ length: programs }, (_, i) => randomProgram(r, `s${seed}p${i}`, common)), frames };
   }
-  return { seed, programs: Array.from({ length: programs }, (_, i) => randomProgram(r, `s${seed}p${i}`)), frames };
+  return { seed, programs: Array.from({ length: programs }, (_, i) => randomProgram(r, `s${seed}p${i}`, undefined, turns)), frames };
 }
 
 // ── rendered as TrigScript and as JavaScript ──
@@ -447,6 +460,12 @@ function rs(s: Stmt, m: Mode, ind: string): string {
     case "if": return `${ind}if (${rb(s.c, m)}) ${blk(s.then)}${s.else ? ` else ${blk(s.else)}` : ""}\n`;
     // (The bound first: `i < (` would read as a generic call to TypeScript's parser.)
     case "for": return `${ind}for (let ${s.i} = 0; ${rn(s.bound, m)} > ${s.i}; ${s.i}++) ${blk(s.body)}\n`;
+    case "each": {
+      const [i, v] = s.names, at = s.as === "counter" ? `let ${i} = 0; ${i} < ${s.rows.length}; ${i}++` : s.as === "value" ? `const ${v} of [${s.rows.map((x) => x[0]).join(", ")}]`
+        : s.as === "entry" ? `const [${i}, ${v}] of [${s.rows.map((x) => x[0]).join(", ")}].entries()` : `const { a: ${i}, b: ${v} } of [${s.rows.map(([a, b]) => `{ a: ${a}, b: ${b} }`).join(", ")}]`;
+      const n = s.count, loop = `${ind}for (${at}) ${blk(s.body)}\n`;
+      return n ? `${ind}${n.name} = ${n.from};\n${loop}${ind}if (${n.name} > ${n.than}) ${m === "ts" ? "print" : "__print"}(\`${n.label} past \${${n.name}}\`); else ${m === "ts" ? "print" : "__print"}("${n.label} not");\n` : loop;
+    }
     case "while": return `${ind}while (${rb(s.c, m)}) {\n${ind}  ${s.guard} += 1;\n${ind}  if (${s.guard} > 12) break;\n${s.body.map((x) => rs(x, m, ind + "  ")).join("")}${ind}}\n`;
     case "do": return `${ind}do {\n${ind}  ${s.guard} += 1;\n${ind}  if (${s.guard} > 12) break;\n${s.body.map((x) => rs(x, m, ind + "  ")).join("")}${ind}} while (${rb(s.c, m)});\n`;
     case "switch": {
@@ -541,7 +560,7 @@ function* bodies(p: ProgramTree): Generator<Stmt[]> {
     yield b;
     for (const s of b) {
       if (s.k === "if") { yield* walk(s.then); if (s.else) yield* walk(s.else); }
-      else if (s.k === "for" || s.k === "while" || s.k === "do") yield* walk(s.body);
+      else if (s.k === "for" || s.k === "each" || s.k === "while" || s.k === "do") yield* walk(s.body);
       else if (s.k === "switch") { for (const c of s.cases) yield* walk(c.body); yield* walk(s.def); }
       else if (s.k === "try") { yield* walk(s.body); yield* walk(s.catch); if (s.finally) yield* walk(s.finally); }
     }
@@ -575,8 +594,8 @@ export function reduce(g: Generated, fails: (g: Generated) => boolean): Generate
           if (fails(cur)) { changed = true; continue; }
           b.splice(i, 0, ...removed);
           // A compound statement replaced by its first body.
-          const inner = s.k === "if" ? s.then : s.k === "for" || s.k === "while" || s.k === "do" ? s.body : s.k === "try" ? s.body : s.k === "switch" ? s.def : null;
-          if (inner && inner.every((x) => x.k !== "break" && x.k !== "continue" && x.k !== "throw") && !(s.k === "for" && JSON.stringify(inner).includes(`"${s.i}"`))) {
+          const inner = s.k === "if" ? s.then : s.k === "for" || s.k === "each" || s.k === "while" || s.k === "do" ? s.body : s.k === "try" ? s.body : s.k === "switch" ? s.def : null;
+          if (inner && inner.every((x) => x.k !== "break" && x.k !== "continue" && x.k !== "throw") && !(s.k === "for" && JSON.stringify(inner).includes(`"${s.i}"`)) && !(s.k === "each" && s.names.some((n) => JSON.stringify(inner).includes(`"${n}"`)))) {
             b.splice(i, 1, ...inner);
             if (fails(cur)) { changed = true; continue; }
             b.splice(i, inner.length, s);

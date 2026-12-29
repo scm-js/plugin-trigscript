@@ -90,6 +90,25 @@ describe("value ranges", () => {
   });
 });
 
+describe("a loop written out turn by turn and left early", () => {
+  const printed = (code: string) => {
+    const r = compile({ "main.ts": `import { program, print } from "trigscript";\nconst COSTS = [3, 5, 8, 13], WAVES = [{ n: 3, on: true }, { n: 8, on: false }, { n: 12, on: true }];\nprogram(() => {\n${code}\n});` });
+    expect(r.diagnostics).toEqual([]);
+    return simulatePrograms(r.ir, 3, { strings: r.strings }).events.map((e) => e.text);
+  };
+  it("is asked about afterwards as each way out left it", () => {
+    expect(printed("let found = -1; for (let i = 0; i < COSTS.length; i++) if (COSTS[i] > 6) { found = i; break; } if (found === 2) print(\"two\"); else print(\"other\");")).toEqual(["two"]);
+    expect(printed("let total = 0; for (const w of WAVES) { if (!w.on) continue; total += w.n; } if (total > 20) print(\"many\"); else print(\"few\");")).toEqual(["few"]);
+    expect(printed("let k = 3, c = 0; for (let i = 0; i < 3; i++) k += i; for (const x of [1, 6, 5]) { if (k === x) break; c += 2; } print(`${Math.min(c, 5)} ${c > 5}`);")).toEqual(["2 false"]);
+    expect(printed("let q = 0; for (const { n, on } of WAVES) { if (!on) break; q += n; } for (const [i, x] of COSTS.entries()) { if (q > 5) continue; if (i > 2) break; q += x; } print(q > 11 ? \"big\" : `small ${q}`);")).toEqual(["small 6"]);
+  });
+
+  it("leaves a turn by a switch in it, and a loop inside has jumps of its own", () => {
+    expect(printed("let k = 3, s = 0; for (let i = 0; i < 2; i++) k++; for (const x of COSTS) { switch (k) { case 5: if (x > 3) continue; break; default: s += 50; } s += x; } if (s > 20) print(\"all\"); else print(`${s}`);")).toEqual(["3"]);
+    expect(printed("let k = 3, s = 0; for (let i = 0; i < 2; i++) k++; for (const x of COSTS) { for (const y of [1, 2, 3]) { if (y === k - 3) break; s += y; } if (s === 2) break; s++; } if (s > 4) print(\"on\"); else print(`${s}`);")).toEqual(["on"]);
+  });
+});
+
 describe("value ranges change nothing a program does", () => {
   const dir = join(import.meta.dirname, "..", "probes");
   const probes = readdirSync(dir).filter((f) => /^game-.*\.tsx?$/.test(f));

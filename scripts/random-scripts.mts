@@ -6,6 +6,7 @@
  *
  *   npx tsx scripts/random-scripts.mts [--seeds=1..200] [--programs=3] [--frames=12] [--game [--batch=8]]
  *   … --shared            programs that share variables, some of them run for two players
+ *   … --turns             programs with loops over a list written there, left early or gone on with
  *   npx tsx scripts/random-scripts.mts --show=SEED            the script as TrigScript
  *   npx tsx scripts/random-scripts.mts --reduce=SEED          the smallest script that still fails the same way
  *
@@ -24,7 +25,7 @@ const args = process.argv.slice(2);
 const flag = (n: string) => { const f = args.find((a) => a === `--${n}` || a.startsWith(`--${n}=`)); return f === undefined ? undefined : f.includes("=") ? f.slice(f.indexOf("=") + 1) : ""; };
 const programs = Number(flag("programs") ?? 3), frames = Number(flag("frames") ?? 12);
 const sharing = flag("shared") !== undefined;
-const make = (seed: number) => randomScript(seed, programs, frames, sharing);
+const make = (seed: number) => randomScript(seed, programs, frames, sharing, flag("turns") !== undefined);
 
 if (flag("show") !== undefined) {
   process.stdout.write(renderScript(make(Number(flag("show")))));
