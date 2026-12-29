@@ -558,7 +558,7 @@ program(async () => {
     heardKills[2] = killedHere[3]; killers[2] = killedBy[3];
     heardAt[1] = hits[2]; heardAt[2] = hits[3];
     // While the Depot burns: a unit a Vulture has hit once, and hits again when it is no longer there. No attacker
-    // is left to name then: on.killed() goes by who hit the unit before.
+    // is left in the unit's record then: on.killed() goes by whose count of kills went up.
     await goneShooter(x + 240, y);
     let waited = 0;
     while (depot && depot.hp > 0 && waited < 480) { await wait(1); waited++; if (waited % 8 == 0) measure(); }

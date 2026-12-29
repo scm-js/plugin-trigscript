@@ -292,6 +292,56 @@ describe("damage() in a loop over the units", () => {
   });
 });
 
+describe("on.killed() goes by the player whose count of kills went up", () => {
+  /** A unit struck dead, `mark` left in its record, and counted as `counted`'s kill as the game counts it. */
+  const struck = (g: Units, n: number, mark: number, counted?: number) => {
+    if (mark !== NOBODY) g.field(n, 0x90, 8, mark);
+    g.field(n, 0x08, 32, 0); g.die(n);
+    if (counted !== undefined) { const cell = KILLS + 4 * (12 * g.field(n, 0x64, 16) + counted); g.game.write(cell, g.game.read(cell) + 1); }
+  };
+  const heard = (more: string, put: (g: Units) => void, turn: (f: number, g: Units) => void) => played(`program(async () => { ${more} on.killed((u, by) => print(\`\${u.type} by \${by}\`)); });`, 14, put, turn).lines;
+  for (const [name, more] of [["", ""], [", with on.attacked() in the map", "let hits = 0; on.attacked(() => { hits++; });"]]) {
+    it(`a shot that lands after its shooter is gone is its owner's, whoever hit the unit before, or nobody${name}`, () => {
+      expect(heard(more, (g) => { for (let i = 0; i < 4; i++) g.make(MARINE, 1, 40); }, (f, g) => {
+        if (f === 3) { g.hit(0, 2, 256); g.hit(2, 2, 256); }
+        if (f === 5) struck(g, 0, NOBODY, 0);
+        if (f === 6) struck(g, 1, NOBODY, 0);
+        // (A unit with the last attacker's own kill, and one of a player with a kill already.)
+        if (f === 7) struck(g, 2, NOBODY, 2);
+        if (f === 9) struck(g, 3, NOBODY, 7);
+      })).toEqual(["5:0 by 0", "6:0 by 0", "7:0 by 2", "9:0 by 7"]);
+    });
+    it(`several dead of one type in a frame are shared out as the game counted them${name}`, () => {
+      const lines = heard(more, (g) => { for (let i = 0; i < 6; i++) g.make(MARINE, 1, 40); g.make(ZERGLING, 1, 35); }, (f, g) => {
+        if (f === 3) for (const n of [0, 1, 2, 6]) g.hit(n, 2, 256);
+        // (Two that Player 3 hit before: one is his, one Player 1's shot out of nowhere. Another nobody hit, Player 6's. And a Zergling of Player 3's.)
+        if (f === 5) { struck(g, 0, NOBODY, 0); struck(g, 1, 2, 2); struck(g, 3, NOBODY, 5); struck(g, 6, 2, 2); }
+      });
+      expect(lines.map((l) => l.split(":")[1]).sort()).toEqual(["0 by 0", "0 by 2", "0 by 5", "37 by 2"]);
+    });
+    it(`the last attacker stays where nobody's count went up: a hallucination, a kill of a player who has left; and a script's own kill of a unit is still nobody's${name}`, () => {
+      expect(heard(more, (g) => { for (let i = 0; i < 4; i++) g.make(MARINE, 1, 40); }, (f, g) => {
+        if (f === 3) for (const n of [0, 1, 2]) g.hit(n, 2, 256);
+        if (f === 4) { g.field(0, 0xdc, 32, 0x40000000); struck(g, 0, NOBODY); }
+        if (f === 6) { struck(g, 1, NOBODY); g.field(2, 0x90, 8, NOBODY); g.die(2); }
+        if (f === 8) struck(g, 3, NOBODY);
+      })).toEqual(["4:0 by 2", "6:0 by 2"]);
+    });
+  }
+  it("the filter { by } and the { by } of kill() and damage() go by it too, and a count a script put back to 0 is no kill", () => {
+    const { lines } = played(`program(async () => { on.killed({ by: P1 }, (u) => print(\`P1 \${u.owner}\`)); on.killed({ by: P3 }, (u) => print(\`P3 \${u.owner}\`)); let n = 0; while (true) { n++; if (n == 7) first({ owner: P8 })?.kill({ by: P3 }); await nextFrame(); } });`, 14,
+      (g) => { g.make(MARINE, 1, 40); g.make(MARINE, 7, 40); g.make(MARINE, 1, 40); g.make(MARINE, 1, 40); }, (f, g) => {
+        if (f === 3) { g.hit(0, 2, 256); g.hit(2, 2, 256); }
+        if (f === 5) struck(g, 0, NOBODY, 0);
+        if (f === 8) g.die(1);
+        if (f === 9) g.game.write(KILLS, 0);
+        if (f === 10) struck(g, 2, NOBODY);
+        if (f === 12) struck(g, 3, NOBODY, 0);
+      });
+    expect(lines).toEqual(["5:P1 1", "8:P3 7", "10:P3 1", "12:P1 1"]);
+  });
+});
+
 describe("on.killed() beside Medics", () => {
   it("hears a unit a Medic healed in the frame it died, and none a script killed", () => {
     const { lines } = played(`program(async () => { on.killed((u, by) => print(\`\${u.type} by \${by}\`)); on.died((u) => print("died")); let n = 0; while (true) { n++; if (n == 5) for (const u of unitsOf(P3)) u.kill(); await nextFrame(); } });`, 9,

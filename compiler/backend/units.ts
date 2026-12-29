@@ -179,6 +179,10 @@ const GUNS = Object.values(TURRET);
 const BURNT_A_FRAME = 20, FIRST_BUILDING = 106;
 /** The most units of each kind a pass hands on in a frame, as the Python side's. */
 const EVENT_CAP = 512;
+/** on.killed()'s: the game's counts of kills as the pass last found them, eight players a type, the types up to 227. */
+const KILLS_SEEN = "@ev.kills";
+/** The game's counts of kills, a dword a player, twelve a type. It counts none of players 9 to 12, a hallucination, or a player's own unit. */
+const KILL_COUNTS = epd(0x5878a4), COUNTED_TYPES = 228;
 /** The sources a piece of the IR loops over the events pass's units of. */
 export function eventSources(x: unknown, out = new Set<EventSource>()): Set<EventSource> {
   if (Array.isArray(x)) { x.forEach((y) => eventSources(y, out)); return out; }
@@ -682,7 +686,64 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     });
     h.push(back());
     out.push({ kind: "watch", fields: fields.map(({ dword, mask, compare }) => ({ dword, ...(mask !== undefined ? { mask } : {}), compare })), handler: h, ...(gate ? { gate } : {}), ...at() } as Stmt);
+    if (sources.has("killed")) out.push(...credited());
     return out;
+  };
+
+  /**
+   * Whose kills the frame's dead are, for on.killed(), which goes by the last attacker in the unit's record. An attack whose unit is gone when
+   * it lands (a grenade in the air, a storm) leaves no attacker there, but the game counts the kill as its owner's. So a unit
+   * whose attacker's count of kills of that type did not go up is the kill of a player whose count did, and that player is written
+   * into its record. Where nobody's went up (a hallucination, a killer who has left or lost, a hit of nobody's) the last attacker stays.
+   *
+   * Each kill found is taken off what a count went up by, so that several dead of one type in a frame are shared out as the
+   * game counted them: first those whose attacker has one to show, then the others, marked in the record until then (`OWED`). (Of
+   * two such units it may be the wrong way round which is whose.) What is left after that is no unit's of this frame, a
+   * transport's passengers for one, and is let go.
+   */
+  const credited = (): Stmt[] => {
+    const OWED = 16, left = fresh("owed"), rows = 8 * COUNTED_TYPES;
+    const mark = (e: NumExpr, value: NumExpr): Stmt => poke(of(e, LAST_ATTACKER.dword), value, LAST_ATTACKER.mask);
+    const over = (body: (e: NumExpr, last: NumExpr) => Stmt[]): Stmt[] => {
+      const I = fresh("ci"), E = fresh("ce"), last = fresh("last");
+      return [dec(I, k(0)), { kind: "for", cond: cmp("<", V(I), V(GONE_N)), update: [set(I, bin("+", V(I), k(1)))],
+        body: [dec(E, element(GONE, V(I))), dec(last, k(0), 255), ...readInto(last, V(E), LAST_ATTACKER), ...body(V(E), ranged(V(last), 0, 255))], ...at() } as Stmt];
+    };
+    const owed = (last: NumExpr, then: Stmt[]) => when(cmp(">=", last, k(OWED)), then);
+    /** The unit's type, when it is one the game counts. */
+    const counted = (e: NumExpr, then: (type: NumExpr) => Stmt[]): Stmt[] => {
+      const ty = fresh("ty"), type = ranged(V(ty), 0, COUNTED_TYPES - 1);
+      return [dec(ty, k(0), 0xffff), ...readInto(ty, e, TYPE), ...when(cmp("<", ranged(V(ty), 0, 0xffff), k(COUNTED_TYPES)), then(type))];
+    };
+    /** A player's count of kills of the type, its low 16 bits (it is seen every frame somebody dies), and the place of what it was when last seen. */
+    const count = (type: NumExpr, player: NumExpr, then: (now: NumExpr, cell: NumExpr) => Stmt[]): Stmt[] => {
+      const now = fresh("now"), cell = fresh("cell");
+      return [dec(now, k(0), 0xffff), dec(cell, bin("+", bin("*", type, k(8)), player), rows - 1), ...through(bin("+", bin("+", bin("*", type, k(12)), player), k(KILL_COUNTS)), (h) => [set(now, h(0xffff))]),
+        ...then(ranged(V(now), 0, 0xffff), ranged(V(cell), 0, rows - 1))];
+    };
+    /** `more`: it went up. One that went down (a script wrote it) is taken as it is. */
+    const asked = (type: NumExpr, player: NumExpr, more: Stmt[], none: Stmt[] = []): Stmt[] => count(type, player, (now, cell) => {
+      const seen = fresh("seen"), was = ranged(V(seen), 0, 0xffff);
+      return [dec(seen, element(KILLS_SEEN, cell), 0xffff), ...when(cmp(">", now, was), [store(KILLS_SEEN, cell, bin("+", was, k(1))), ...more], [...when(cmp("<", now, was), [store(KILLS_SEEN, cell, now)]), ...none])];
+    });
+    const eachPlayer = (body: (p: NumExpr) => Stmt[]): Stmt[] => {
+      const P = fresh("cp");
+      return [dec(P, k(0), 8), { kind: "for", cond: cmp("<", V(P), k(8)), update: [set(P, bin("+", V(P), k(1)))], body: body(ranged(V(P), 0, 7)), ...at() } as Stmt];
+    };
+    const fought = (e: NumExpr) => cmp("<", peek(of(e, HP)), k(LESS_THAN_A_POINT));
+    const owe = (e: NumExpr, last: NumExpr): Stmt[] => [set(left, k(1)), mark(e, bin("+", last, k(OWED)))];
+    return [
+      dec(left, k(0), 1),
+      ...over((e, last) => when(fought(e), counted(e, (type) => when(cmp("<=", last, k(7)), asked(type, ranged(last, 0, 7), [], owe(e, last)), owe(e, last))),
+        when(cmp("==", peek(of(e, STATUS), FLAG_BITS.inTransport), k(FLAG_BITS.inTransport!)), counted(e, () => owe(e, last))))),
+      ...when(cmp(">=", V(left), k(1)), [
+        ...over((e, last) => owed(last, when(all([fought(e), cmp("==", peek(of(e, STATUS), FLAG_BITS.hallucinated), k(0))]), counted(e, (type) => {
+          const owner_ = fresh("ow");
+          return [dec(owner_, k(0), 255), ...readInto(owner_, e, OWNER), ...eachPlayer((p) => when(cmp("!=", ranged(V(owner_), 0, 255), p), asked(type, p, [mark(e, bin("+", p, k(OWED))), brk()])))];
+        })))),
+        ...over((e, last) => owed(last, [mark(e, bin("-", last, k(OWED))), ...counted(e, (type) => eachPlayer((p) => count(type, p, (now, cell) => [store(KILLS_SEEN, cell, now)])))])),
+      ]),
+    ];
   };
 
   /**
@@ -787,6 +848,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
       ...[MADE_N, HIT_N, ...(died ? [GONE_N] : []), ...(ordered ? [TURNED_N] : []), ...(morphed ? [CHANGED_N] : [])].map((n) => set(n, k(0))),
       { kind: "watch", fields: ATTACKED_FIELDS.map((f) => watched[f]), handler: h, kept: true, ...at() } as Stmt,
       set(EV_SLEW, k(0)),
+      ...(sources.has("killed") ? credited() : []),
     ];
   };
 
@@ -1601,7 +1663,8 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
   const sources = events?.sources ?? new Set<EventSource>();
   const passed = events?.pass && sources.size ? { pass: pass(sources) } : {};
   const lists = sources.size ? [MADE, ...(sources.has("attacked") ? [HIT, HIT_WAS] : []), ...(sources.has("died") || sources.has("killed") ? [GONE] : []), ...(sources.has("ordered") ? [TURNED, TURNED_WAS] : []), ...(sources.has("morphed") ? [CHANGED, CHANGED_WAS] : [])] : [];
-  const arrays = [...(program.arrays ?? []), ...lists.map((id): ArrayDecl => ({ id, name: "(events)", kind: "number", length: EVENT_CAP, shared: true, at: AT0 }))];
+  const arrays = [...(program.arrays ?? []), ...lists.map((id): ArrayDecl => ({ id, name: "(events)", kind: "number", length: EVENT_CAP, shared: true, at: AT0 })),
+    ...(events?.pass && sources.has("killed") ? [{ id: KILLS_SEEN, name: "(events)", kind: "number", length: 8 * COUNTED_TYPES, shared: true, at: AT0 } as ArrayDecl] : [])];
   if (usesMe) body.unshift(dec(ME_ID, peek(k(CURRENT))));
   return { ...program, body, ...(program.functions ? { functions: rewritten } : {}), ...passed, ...(lists.length ? { arrays } : {}) };
 }

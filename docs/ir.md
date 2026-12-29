@@ -270,7 +270,9 @@ The other three sources (version 19):
   the unit gives it 200 in the frame it dies all the same) and one of the eight players as the
   last whose attack hurt the unit (+0x90, a byte; 8 when none has). That is what a death in a fight leaves; Kill
   Unit, Remove Unit, a program's `kill()` and a unit that went down with its transport leave the hit points and,
-  unless the unit was hurt before, 8. `was` is that player. `event.by`: only the units that player killed (13,
+  unless the unit was hurt before, 8. `was` is that player. In a map the pass first holds the byte against the game's
+  own counts of kills, which it keeps a copy of (`credited` in `backend/units.ts`): where the count of the player it names did not go up
+  and another's did, that one is written into the record. An attack whose unit is gone when it lands leaves no player there. `event.by`: only the units that player killed (13,
   the current player). The front end copies the handler for each of the eight killers when it takes the killer,
   so that it is a value of the script in each copy.
 - `ordered` and `morphed`: when the IR has either, the pass first walks the whole visible list and holds each
@@ -293,9 +295,9 @@ type that has them — and the player times `ATTACK_BY` (0x2000000) above it. `e
   their turn before the others, so a unit's last hit is heard before its death.
 - A unit a trigger of the script kills or removes in the frame it was hit is on the list. One a program killed or removed is
   hit no more as it dies.
-- A unit that dies of a hit without an attacker (a shot whose unit is gone when it lands) is `killed` by the last player who
-  hit it before, as the game's byte says, and by nobody when none had; the simulator does the same. The game's own counts of kills
-  have the owner of such a shot all the same. They have nobody only for a test's `sim.hit()` without `by`.
+- A unit that dies of a hit without an attacker is `killed` by the last player who hit it before, as the game's byte says, and by
+  nobody when none had; the simulator does the same. But a shot whose unit is gone when it lands is its owner's kill: the game counts
+  it (0x5878A4), and a map's pass goes by the count (*`killed`*, above). A test's `sim.hit()` without `by` is counted for nobody.
 - What burning takes in a frame is no hit. A building with less than a point left is given its last attacker back, for
   the game reads the byte again when it burns down and makes the kill that player's.
 - With 512 on the list the units left are left as they are, their attackers with them, for the next frame.

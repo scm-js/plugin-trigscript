@@ -890,9 +890,10 @@ ${kw}const on: {
   died(filter: UnitType | UnitFilter, handler: (unit: DeadUnit) => void, options?: EventOptions): Task;
   /**
    * A unit is killed in a fight — shot, burned, caught in a storm — and the function is handed what it was, where, and
-   * the player whose attack killed it. A unit a trigger or a program kills or removes, or one that goes down with its
-   * transport, has no killer and is not handed on (on.died() hears every one); nor does one its own player killed (a
-   * storm on your own units), for which the game keeps no attacker, as it counts no kill.
+   * the player whose attack killed it, also when that attack lands after the unit that fired it is gone. A unit a trigger
+   * or a program kills or removes, one that goes down with its transport, or one Spawn Broodlings takes is not
+   * handed on (on.died() hears every one); nor is one its own player killed (a storm on your own units), for which the
+   * game keeps no attacker, as it counts no kill.
    * \`on.killed({ owner: P8, by: P1 }, (u, by) => setResources(by, "add", 25, "ore"))\`
    */
   killed(handler: (unit: DeadUnit, by: Player) => void, options?: EventOptions): Task;
@@ -925,7 +926,7 @@ ${kw}const on: {
    *
    * It does not run for: healing, Stim, burning, Plague's ticks, EMP, the owner's own fire, what a script does to a unit
    * (damage(), \`u.hp = …\`), a hit in the frame the unit comes onto the map, and one whose attacker is gone: a Scourge,
-   * a storm that outlives its owner. (on.killed() has the kill, if an attacker was known.) A trigger() that gives hit
+   * a storm that outlives its owner. (on.killed() has the kill and whose it is.) A trigger() that gives hit
    * points back every frame hides every hit; a program hides none.
    *
    * A list looked up with \`by\` has 8 cells, P1 to P8. An async handler is a task for each hit; if 16 are still waiting,

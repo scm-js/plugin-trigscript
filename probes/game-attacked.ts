@@ -184,3 +184,31 @@ test("a once() of what the handler has written into the game for the killer, or 
   const { camps, rich, loops } = sim.program("camps") as unknown as Record<string, number[]>;
   expect([camps.join(" "), rich.join(" "), loops.join(" ")].join(", ")).toBe("0 1 2, 0 1 2, 0 1 2");
 });
+
+const NORTH = reserveLocation("north"), EAST = reserveLocation("east");
+program(async () => {
+  centerLocation(NORTH, 1500, 1640, 64, 64); centerLocation(EAST, 1640, 1560, 64, 64);
+  const vultures = [0, 0, 0, 0, 0, 0, 0, 0], all = [0, 0, 0, 0, 0, 0, 0, 0];
+  on.killed((u, by) => { all[by] += 1; if (u.type == units.TerranVulture) vultures[by] += 1; });
+  while (true) await nextFrame();
+}, { owner: P1, name: "kills" });
+
+test("in a fight whose shooters are taken away with their shots in the air, on.killed() has every kill the game counts, and whose it is", (sim) => {
+  sim.frames(3);
+  const add = () => { for (const [p, at] of [[P1, SPOT], [P2, NORTH], [P3, EAST]] as const) { sim.place(p, units.TerranVulture, at, 16); sim.place(p, p == P2 ? units.ZergHydralisk : units.ProtossDragoon, at, 12); } };
+  const was = new Map<unknown, number>();
+  let fired = 0;
+  for (let i = 0; i < 600; i++) {
+    if (i % 250 == 0) add();
+    sim.frames(1);
+    for (const u of sim.units({ type: units.TerranVulture }).concat(sim.units({ type: units.ProtossDragoon }))) {
+      const now = (u as unknown as { cooldown: number }).cooldown;
+      if (now > (was.get(u) ?? 0) && ++fired % 2 == 0) sim.remove(u);
+      was.set(u, now);
+    }
+  }
+  sim.frames(2);
+  const { vultures, all } = sim.program("kills") as { vultures: number[]; all: number[] }, players = [P1, P2, P3], types = Array.from({ length: 228 }, (_, t) => t as never);
+  expect(vultures.slice(0, 3)).toEqual(players.map((p) => sim.kills(p, units.TerranVulture)));
+  expect(all.slice(0, 3)).toEqual(players.map((p) => types.reduce((n: number, t) => n + sim.kills(p, t), 0)));
+});
