@@ -200,7 +200,7 @@ program(async () => {
         {done > 1 && <line>Attacks. Storm (expect 112 in 8): {lostAt[5]} in {heardAt[5]}  {verdict(shown[5])}</line>}
         {done > 1 && <line>Irradiate (expect about 56 in 16): {lostAt[6]} in {heardAt[6]}  {verdict(shown[6])}</line>}
         {done > 1 && <line>An ally's splash (10 a hit): {lostAt[7]} in {heardAt[7]}, by Player {byAt[7]}  {verdict(shown[7])}</line>}
-        {done > 1 && <line>{done > 2 ? `Stim Pack (10 each): ${lostAt[4]} lost, ${heardAt[4]} heard  ${silent(shown[4])}` : "\x04The Marine is selected. Press T (Stim Pack), three times."}</line>}
+        {done > 1 && <line>{done > 2 ? `Stim Pack (10 each): ${lostAt[4]} lost, ${heardAt[4]} heard  ${silent(shown[4])}` : "\x04Your Marine is selected (see the panel). Press T, Stim Pack, 3 times."}</line>}
       </>}
       {begun && at == 3 && <>
         <line>8 Marines of yours on the left, 8 of Player 3's, your ally{allied ? "" : "  \x06NOT ALLIED"}</line>
@@ -235,7 +235,7 @@ program(async () => {
         <line>The same gun with six other shots. Page {done + 1 > 3 ? 3 : done + 1} of 3, left to right:</line>
         <line>{PAGE_NAMES[done > 2 ? 2 : done]}</line>
         <line>Hits, 10 each: {shots[0]}  {shots[1]}  {shots[2]}  {shots[3]}  {shots[4]}  {shots[5]}</line>
-        <line>Does each look and sound like its name?</line>
+        <line>Does each look and sound like its name?{done == 1 ? " (The Glave Wurm bounces.)" : ""}</line>
       </>}
       {begun && at == 7 && <>
         <line>One shot at a small, a medium, a large unit: found (expected)</line>
