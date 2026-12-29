@@ -498,7 +498,7 @@ class ProgramRun {
     }
     const length = a.decl.dynamic ? a.cells.length : a.decl.length;
     if (i >= 0 && i < length) return { ...a, i };
-    this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a.decl.name}[${i}] is past the end of the array (its length is ${length}): ${what}.` });
+    this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a.decl.name.replace(/ \((?:has|there)\)$/, "")}[${i}] is past the end of the array (its length is ${length}): ${what}.` });
     return undefined;
   }
 

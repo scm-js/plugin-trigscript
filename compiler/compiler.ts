@@ -38,6 +38,7 @@ import { declarations, programDeclarations, type Program, type VarDecl } from ".
 import { LowerError, PLAYER_SLOTS } from "./lower";
 import { allTables, type ScriptNames } from "./names";
 import { Collector, createRuntime, type GameFunctionValue, type ProgramDescriptor, type ScriptString } from "./runtime";
+import { settleNobody, type Followed } from "./nobody";
 import { newBody, Structured, type Body, type StructuredContext, type TaskRef } from "./structured";
 import { english, type Translate } from "../i18n";
 import type { ClipFile } from "./sound";
@@ -800,6 +801,8 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
   const variables: VariableInfo[] = [];
   const hints: LineHint[] = [];
   const ir: Program[] = [];
+  // Every program is walked first, and then worked out: who may be nobody is known when all of them are there.
+  const followed: Followed[] = [], workedOut: (() => void)[] = [];
   let syncSlots = 0;
   for (const entry of collector.entries) {
     const from = sourceOf(entry.kind === "trigger" ? entry.at : entry.descriptor.at);
@@ -843,6 +846,8 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     // A program given no owner is the map's own: it does not stop when Player 1 is not in the game.
     const always = !entry.options.owned;
     if (always) emitted.program.always = true;
+    followed.push(emitted);
+    workedOut.push(() => {
     // What every number is read as, written into the operations that care, before anything looks at the program.
     const mixes = typeNumbers(emitted.program);
     // The values each number can take, for the lowering to take only the bits a value has.
@@ -868,7 +873,15 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
       diagnostics.push({ file: d.at.file, line: d.at.line, column: d.at.column, endLine: d.at.line, endColumn: d.at.column + 1, message: d.message, source: "compiler" });
     }
     hints.push(...check.hints, ...currentPlayerHints(ts, checker, body.plan.body));
+    });
   }
+  const told = new Set<string>();
+  for (const at of settleNobody(followed)) {
+    if (told.has(`${at.file}:${at.line}`)) continue;
+    told.add(`${at.file}:${at.line}`);
+    hints.push({ file: at.file, line: at.line, label: "false for Player 1", note: "In a run for Player 1 this comparison with CurrentPlayer is false even when it is him: the player may come from a place with nobody in it, which reads 0 as Player 1's number does. Compare the list's or the table's own cell (owners[i] === CurrentPlayer), or keep it in a const and compare that." });
+  }
+  for (const work of workedOut) work();
   // The weapons defined at the top of a file: a program of the build's own, last in the list (a program keeps its place) and first to run.
   const weaponsAt = (at: { file: string; line: number }, message: string) => { diagnostics.push({ file: at.file, line: at.line, column: 1, endLine: at.line, endColumn: 2, message, source: "compiler" }); };
   const defining = weaponProgram(collector.weapons, ir, names, weaponsAt);

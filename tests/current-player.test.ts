@@ -95,6 +95,31 @@ describe("a player of the program against CurrentPlayer", () => {
       "const mine = (p: Player) => p === CurrentPlayer;\nfunction far(p: Player) { return mine(p); }", true);
   });
 
+  it("is not so of nobody in a name or a field that may hold nothing, by whichever way he gets there, and is so of Player 1 the same way", () => {
+    const next = "let cur: Player | undefined = q[0];", say = "let s = \"\"; const ask = (b: boolean) => { s += b ? \"y\" : \"n\"; };";
+    const both = (body: string, first: string, second: string, top = "") => each(`${say} const q: Player[] = [P2]; q.length = 0; q.push(P1); ${body} print(s);`, [first], [second], top, true);
+    both(`${next} ask(cur === CurrentPlayer); q.shift(); cur = q[0]; ask(cur === CurrentPlayer); q.push(P2); cur = q[0]; ask(cur === CurrentPlayer); cur = undefined; ask(cur === CurrentPlayer); cur = P1; ask(cur === CurrentPlayer);`, "ynnny", "nnynn");
+    both("const [a] = q; ask(a === CurrentPlayer); q.shift(); const [b] = q; ask(b === CurrentPlayer);", "yn", "nn");
+    both("const st: { turn: Player | undefined } = { turn: undefined }; for (let i = 0; i < 3; i++) { ask(st.turn === CurrentPlayer); st.turn = q.shift(); }", "nyn", "nnn");
+    both("const g = new Game(); g.next(q); ask(g.mine()); g.next(q); ask(g.mine());", "yn", "nn", "class Game { turn: Player | undefined; next(q: Player[]) { this.turn = q.shift(); } mine() { return this.turn === CurrentPlayer; } }");
+    both("let k = 0; for (; k < 5; k++) { const h = k > 1 ? HERO[k] : q[0]; ask(h === CurrentPlayer); }", "yynyn", "nnynn", "const HERO: Record<number, Player> = { 2: P2, 3: P1 };");
+    both("let k = 0; for (; k < 6; k++) ask(HERO[k] === CurrentPlayer);", "nnnynn", "nnynnn", "const HERO: Record<number, Player> = { 2: P2, 3: P1 };");
+  });
+
+  it("stays false for nobody and for Player 1 alike, and says so on the line, where a place does not say whether there is one", () => {
+    const top = "const at = (q: Player[], i: number): Player => q[i];", body = "const q: Player[] = [P2]; q.push(P1); let i = 0; for (; i < 4; i++) print(`${at(q, i) === CurrentPlayer}`); const r = { who: at(q, i) }; r.who = q[i]; print(`${r.who === CurrentPlayer}`);";
+    for (const owner of ["P1", "P2", "[P1, P2]"]) {
+      const r = compile(`${top}\nprogram(() => { ${body} }, { owner: ${owner} });`);
+      expect(r.hints.filter((h) => h.label === "false for Player 1").length).toBe(owner === "P2" ? 0 : 1);
+    }
+    for (const [run, player] of [[forOne, 0], [forTwo, 1]] as const) for (const [i, line] of run(body, top, true).entries()) if (line === "true") expect([i, player]).toEqual([0, 1]);
+  });
+
+  it("asks a table with gaps nothing past its last key", () => {
+    // (No fault in the simulator either: `printed` allows none here.)
+    each("let k = 0; for (; k < 8; k += 2) { print(`${BOSS[k + 1] === CurrentPlayer}`); }", ["false", "true", "false", "false"], ["false", "false", "true", "false"], "const BOSS: Record<number, Player> = { 3: P1, 5: P2 };");
+  });
+
   it("asks for a place once", () => {
     each("let q: Player[] = [P2], n = 0; q.push(P1); const at = () => { n++; return n - 2; }; for (let i = 0; i < 4; i++) print(`${q[at()] === CurrentPlayer} ${n}`);",
       ["false 1", "false 2", "true 3", "false 4"], ["false 1", "true 2", "false 3", "false 4"], "", true);

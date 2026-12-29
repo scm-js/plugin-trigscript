@@ -508,8 +508,9 @@ export type BoolExpr =
   /**
    * `unsigned` true: both sides are read as `u32`s (or neither can be below zero, which comes to the same and costs less).
    * "left" / "right": that side is a `u32` and the other a signed number, compared exactly — a number below zero is smaller than any `u32`.
+   * `mine`: the left side is a player and the right the one the program runs for; settled and taken off (`nobody.ts`) before anything else reads the program.
    */
-  | { kind: "compare"; op: CompareOp; left: NumExpr; right: NumExpr; unsigned?: boolean | "left" | "right"; at: At; label: string }
+  | { kind: "compare"; op: CompareOp; left: NumExpr; right: NumExpr; unsigned?: boolean | "left" | "right"; mine?: true | "beside"; at: At; label: string }
   | { kind: "and"; items: BoolExpr[] }
   | { kind: "or"; items: BoolExpr[] }
   | { kind: "not"; expr: BoolExpr }
