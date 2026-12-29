@@ -66,6 +66,9 @@ export interface SimUnitProperties {
   cloaked?: boolean; burrowed?: boolean; hallucinated?: boolean; invincible?: boolean;
 }
 
+/** A percentage of a type's hit points in the game's 256ths, a whole number of them and never none. */
+const share = (maxHp: number, percent: number): number => Math.max(1, Math.floor((maxHp * 256 * Math.min(100, Math.max(0, percent))) / 100));
+
 /** The production buildings a trigger's "Factories" class counts. */
 const FACTORIES: ReadonlySet<number> = new Set([106, 111, 113, 114, 131, 132, 133, 154, 155, 160, 167]);
 const inClass = (type: number, cls: number): boolean => (cls === 229 ? true : cls === 230 ? type < 106 : cls === 231 ? type >= 106 && type <= 202 : FACTORIES.has(type));
@@ -207,16 +210,17 @@ export class World {
     const s = this.stats(type) ?? {};
     const maxHp = Math.max(1, s.hp ?? 1);
     const maxShields = this.shieldsOf(type);
-    const part = (max: number, percent: number | undefined, least: number) => (percent === undefined ? max : Math.max(least, Math.ceil((max * Math.min(100, Math.max(0, percent))) / 100)));
-    return this.make({
+    const { hpPercent, shieldPercent } = properties ?? {};
+    const unit = this.make({
       type, owner, x, y, maxHp, maxShields,
-      hp: part(maxHp, properties?.hpPercent, 1),
-      shields: part(maxShields, properties?.shieldPercent, 0),
+      shields: shieldPercent === undefined ? maxShields : Math.floor((maxShields * Math.min(100, Math.max(0, shieldPercent))) / 100),
       energy: properties?.energyPercent === undefined ? s.energy ?? 0 : Math.floor((200 * Math.min(100, Math.max(0, properties.energyPercent))) / 100),
       resources: properties?.resources ?? 0,
       cloaked: properties?.cloaked ?? false, burrowed: properties?.burrowed ?? false,
       hallucinated: properties?.hallucinated ?? false, invincible: properties?.invincible ?? false,
     });
+    if (unit && hpPercent !== undefined) this.setPoints(unit, share(maxHp, hpPercent));
+    return unit;
   }
 
   /**
@@ -403,9 +407,9 @@ export class World {
 
   /* ── actions ── */
 
-  /** The first `count` of a list; 0 is all of them. */
-  private some<T>(list: T[], count: number): T[] {
-    return count > 0 ? list.slice(0, count) : list;
+  /** The first `count` of the units at a location, as the game takes them: from left to right, whatever their age; 0 is all of them. */
+  private some(list: SimUnit[], count: number): SimUnit[] {
+    return count > 0 ? [...list].sort((a, b) => a.x - b.x).slice(0, count) : list;
   }
 
   /**
@@ -439,14 +443,14 @@ export class World {
         return true;
       }
       case ActionType.MoveLocation: {
-        // Onto the first such unit where it is looked for; with none there, onto the middle of where it was looked for.
-        const u = this.matching(owners, a.unitId, a.location)[0];
+        // Onto the first such unit where it is looked for, the one furthest left; with none there, onto the middle of where it was looked for.
+        const u = this.some(this.matching(owners, a.unitId, a.location), 1)[0];
         const p = u ?? this.centreOf(a.location);
         this.centre(a.target, p.x, p.y);
         return true;
       }
-      case ActionType.ModifyHitPoints: for (const u of this.some(this.matching(owners, a.unitId, a.location), a.modifier)) u.hp = Math.max(1, Math.ceil((u.maxHp * Math.min(100, a.target)) / 100)); return true;
-      case ActionType.ModifyShields: for (const u of this.some(this.matching(owners, a.unitId, a.location), a.modifier)) u.shields = Math.ceil((u.maxShields * Math.min(100, a.target)) / 100); return true;
+      case ActionType.ModifyHitPoints: for (const u of this.some(this.matching(owners, a.unitId, a.location), a.modifier)) this.setPoints(u, share(u.maxHp, a.target)); return true;
+      case ActionType.ModifyShields: for (const u of this.some(this.matching(owners, a.unitId, a.location), a.modifier)) u.shields = Math.floor((u.maxShields * Math.min(100, a.target)) / 100); return true;
       case ActionType.ModifyEnergy: for (const u of this.some(this.matching(owners, a.unitId, a.location), a.modifier)) u.energy = Math.floor((200 * Math.min(100, a.target)) / 100); return true;
       case ActionType.ModifyResourceAmount: for (const u of this.some(this.matching(owners, a.unitId, a.location), a.modifier)) u.resources = Math.min(0xffff, a.target >>> 0); return true;
       case ActionType.SetInvincibility: for (const u of this.matching(owners, a.unitId, a.location)) u.invincible = a.modifier === UnitState.Enable ? true : a.modifier === UnitState.Disable ? false : !u.invincible; return true;

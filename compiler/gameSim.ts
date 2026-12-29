@@ -531,7 +531,8 @@ export class GameSim implements TestWorldLike {
   }
   units(filter: { owner?: number; type?: number; at?: number } = {}): SimUnit[] {
     const owners = filter.owner === undefined ? null : this.owners(filter.owner);
-    return [...this.slots()].sort((a, b) => a - b).map((s) => this.unit(s))
+    // The oldest first, as the simulator has them and a program's loop goes: place 0, then from the last place down, until a place is used again.
+    return [...this.slots()].sort((a, b) => (a === 0 ? -1 : b === 0 ? 1 : b - a)).map((s) => this.unit(s))
       .filter((u) => (owners === null || owners.includes(u.owner)) && this.typed(u.type, filter.type) && (filter.at === undefined || this.within(u, filter.at)));
   }
   count(player: number, type: number, at?: number): number { return this.units({ owner: player, type, at }).length; }

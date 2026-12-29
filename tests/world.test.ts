@@ -47,6 +47,21 @@ describe("units are made", () => {
     expect(sim.units[0]).toMatchObject({ hp: 20, maxHp: 40, invincible: true });
   });
 
+  it("killUnitAt() and the like with a count take the units from left to right, and moveLocation() goes to the first of them, as the game does", () => {
+    const at = [140, 60, 180, 100, 20], start = at.map((x) => ({ type: MARINE, owner: 0, x, y: 100, hp: 40, maxHp: 40 }));
+    const left = (body: string) => { const sim = run(body, 1, { units: start, locations: { ...LOCATIONS, 1: { left: 0, top: 0, right: 200, bottom: 200 } } }); return sim; };
+    expect(left(`killUnitAt(P1, units.TerranMarine, 2, ${HOME});`).units.filter((u) => u.alive).map((u) => u.x)).toEqual([140, 180, 100]);
+    expect(left(`giveUnits(P1, P2, units.TerranMarine, 3, ${HOME});`).units.filter((u) => u.owner === 1).map((u) => u.x)).toEqual([60, 100, 20]);
+    expect(left(`moveLocation(P1, units.TerranMarine, ${HOME}, (2 as Location));`).locations.get(2)).toMatchObject({ left: 20 - (LOCATIONS[2].right - LOCATIONS[2].left) / 2 });
+  });
+
+  it("a percentage of hit points keeps its part of a point, and one of shields is whole points", () => {
+    const body = `const u = first({ owner: P1 }); if (u) { modifyHitPoints(P1, units.AnyUnit, 50, "All", ${HOME}); print(\`\${u.hp}\`); u.damage({ percent: 7 }); print(\`\${u.hp}\`); modifyShields(P1, units.AnyUnit, 33, "All", ${HOME}); print(\`\${u.shields}\`); }`;
+    // 17.5 of 35, less 2.45, is 15.05; and 33 % of 50 is 16.5.
+    expect(shown(run(body, 1, { units: [{ type: MARINE, owner: 0, x: 100, y: 100, hp: 35, maxHp: 35, shields: 50, maxShields: 50 }] }))).toEqual(["18", "16", "16"]);
+    expect(shown(run(body.replace("percent: 7", "percent: 8"), 1, { units: [{ type: MARINE, owner: 0, x: 100, y: 100, hp: 35, maxHp: 35, shields: 50, maxShields: 50 }] }))).toEqual(["18", "15", "16"]);
+  });
+
   it("the conditions that count units answer from the table", () => {
     const sim = run(`let seen = 0; while (true) { if (bring(P1, units.TerranMarine, ${HOME}, ">=", 2) && command(P1, units.Men, "==", 2) && !bring(P2, units.AnyUnit, ${HOME}, ">=", 1)) seen++; createUnit(P1, units.TerranMarine, 1, ${HOME}); sleep(frames(1)); }`, 4);
     // True on the frame that starts with two Marines, and on no other.
