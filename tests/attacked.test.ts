@@ -292,6 +292,56 @@ describe("damage() in a loop over the units", () => {
   });
 });
 
+describe("on.killed() goes by the player whose count of kills went up", () => {
+  /** A unit struck dead, `mark` left in its record, and counted as `counted`'s kill as the game counts it. */
+  const struck = (g: Units, n: number, mark: number, counted?: number) => {
+    if (mark !== NOBODY) g.field(n, 0x90, 8, mark);
+    g.field(n, 0x08, 32, 0); g.die(n);
+    if (counted !== undefined) { const cell = KILLS + 4 * (12 * g.field(n, 0x64, 16) + counted); g.game.write(cell, g.game.read(cell) + 1); }
+  };
+  const heard = (more: string, put: (g: Units) => void, turn: (f: number, g: Units) => void) => played(`program(async () => { ${more} on.killed((u, by) => print(\`\${u.type} by \${by}\`)); });`, 14, put, turn).lines;
+  for (const [name, more] of [["", ""], [", with on.attacked() in the map", "let hits = 0; on.attacked(() => { hits++; });"]]) {
+    it(`a shot that lands after its shooter is gone is its owner's, whoever hit the unit before, or nobody${name}`, () => {
+      expect(heard(more, (g) => { for (let i = 0; i < 4; i++) g.make(MARINE, 1, 40); }, (f, g) => {
+        if (f === 3) { g.hit(0, 2, 256); g.hit(2, 2, 256); }
+        if (f === 5) struck(g, 0, NOBODY, 0);
+        if (f === 6) struck(g, 1, NOBODY, 0);
+        // (A unit with the last attacker's own kill, and one of a player with a kill already.)
+        if (f === 7) struck(g, 2, NOBODY, 2);
+        if (f === 9) struck(g, 3, NOBODY, 7);
+      })).toEqual(["5:0 by 0", "6:0 by 0", "7:0 by 2", "9:0 by 7"]);
+    });
+    it(`several dead of one type in a frame are shared out as the game counted them${name}`, () => {
+      const lines = heard(more, (g) => { for (let i = 0; i < 6; i++) g.make(MARINE, 1, 40); g.make(ZERGLING, 1, 35); }, (f, g) => {
+        if (f === 3) for (const n of [0, 1, 2, 6]) g.hit(n, 2, 256);
+        // (Two that Player 3 hit before: one is his, one Player 1's shot out of nowhere. Another nobody hit, Player 6's. And a Zergling of Player 3's.)
+        if (f === 5) { struck(g, 0, NOBODY, 0); struck(g, 1, 2, 2); struck(g, 3, NOBODY, 5); struck(g, 6, 2, 2); }
+      });
+      expect(lines.map((l) => l.split(":")[1]).sort()).toEqual(["0 by 0", "0 by 2", "0 by 5", "37 by 2"]);
+    });
+    it(`the last attacker stays where nobody's count went up: a hallucination, a kill of a player who has left; and a script's own kill of a unit is still nobody's${name}`, () => {
+      expect(heard(more, (g) => { for (let i = 0; i < 4; i++) g.make(MARINE, 1, 40); }, (f, g) => {
+        if (f === 3) for (const n of [0, 1, 2]) g.hit(n, 2, 256);
+        if (f === 4) { g.field(0, 0xdc, 32, 0x40000000); struck(g, 0, NOBODY); }
+        if (f === 6) { struck(g, 1, NOBODY); g.field(2, 0x90, 8, NOBODY); g.die(2); }
+        if (f === 8) struck(g, 3, NOBODY);
+      })).toEqual(["4:0 by 2", "6:0 by 2"]);
+    });
+  }
+  it("the filter { by } and the { by } of kill() and damage() go by it too, and a count a script put back to 0 is no kill", () => {
+    const { lines } = played(`program(async () => { on.killed({ by: P1 }, (u) => print(\`P1 \${u.owner}\`)); on.killed({ by: P3 }, (u) => print(\`P3 \${u.owner}\`)); let n = 0; while (true) { n++; if (n == 7) first({ owner: P8 })?.kill({ by: P3 }); await nextFrame(); } });`, 14,
+      (g) => { g.make(MARINE, 1, 40); g.make(MARINE, 7, 40); g.make(MARINE, 1, 40); g.make(MARINE, 1, 40); }, (f, g) => {
+        if (f === 3) { g.hit(0, 2, 256); g.hit(2, 2, 256); }
+        if (f === 5) struck(g, 0, NOBODY, 0);
+        if (f === 8) g.die(1);
+        if (f === 9) g.game.write(KILLS, 0);
+        if (f === 10) struck(g, 2, NOBODY);
+        if (f === 12) struck(g, 3, NOBODY, 0);
+      });
+    expect(lines).toEqual(["5:P1 1", "8:P3 7", "10:P3 1", "12:P1 1"]);
+  });
+});
+
 describe("on.killed() beside Medics", () => {
   it("hears a unit a Medic healed in the frame it died, and none a script killed", () => {
     const { lines } = played(`program(async () => { on.killed((u, by) => print(\`\${u.type} by \${by}\`)); on.died((u) => print("died")); let n = 0; while (true) { n++; if (n == 5) for (const u of unitsOf(P3)) u.kill(); await nextFrame(); } });`, 9,
@@ -647,5 +697,88 @@ describe("what is said", () => {
   it("of a player that is none", () => {
     expect(messages(`on.attacked((u) => { u.damage(3, { by: P9 }); });`)[0]).toContain("damage()'s option is { by: P1 }");
     expect(messages(`on.attacked((u) => { u.kill({ by: P9 }); });`)[0]).toContain("kill()'s option is { by: P1 }");
+  });
+});
+
+describe("a Goliath, a Siege Tank and their guns", () => {
+  const TANK = 5, TANK_GUNS = 6, SIEGED = 30, SIEGED_GUNS = 31, AT = 0x70;
+  /** The game's two records: each points at the other. */
+  const armed = (g: Units, hull: number, guns: number, owner: number): number => {
+    const h = g.make(hull, owner, 100), t = g.make(guns, owner, 0);
+    g.field(t, 0x08, 32, 1); g.field(h, AT, 32, place(t)); g.field(t, AT, 32, place(h));
+    // units.dat's flags: Men, both.
+    for (const type of [hull, guns, MARINE]) g.memory.set(0x6637a0 + (type & ~3), (g.memory.get(0x6637a0 + (type & ~3)) ?? 0) | (0x0a << (8 * (type & 3))));
+    return h;
+  };
+  const both = (g: Units) => { armed(g, GOLIATH, TURRET, 1); armed(g, TANK, TANK_GUNS, 1); g.make(MARINE, 1, 40); };
+
+  it("are one unit to a loop, a pick and a class, and the guns are found by their own type", () => {
+    const { lines } = played(`const each = (p: Player, seen: (u: Unit) => void) => { for (const u of unitsOf(p)) seen(u); };
+    program(async () => { await sleep(frames(2));
+      let n = 0, men = 0, guns = 0; each(P2, (u) => { n += 1; }); for (const u of unitsOf(P2, { type: units.Men })) men += 1;
+      for (const u of unitsOf(P2, { type: units.GoliathTurret })) { guns += 1; print(\`\${u.type}\`); }
+      for (const u of unitsOf(P2)) print(\`\${u.type}\`);
+      const f = first({ owner: P2 }); if (f) print(\`first \${f.type}\`);
+      print(\`\${n} \${men} \${guns}\`);
+    });`, 5, both, () => {});
+    expect(lines.map((l) => l.split(":")[1])).toEqual(["4", "3", "5", "0", "first 3", "3 3 1"]);
+  });
+
+  it("a unit of the guns' type with no hull is a unit, as a mod may have it", () => {
+    const { lines } = played(`program(async () => { await sleep(frames(2)); let n = 0; for (const u of unitsOf(P2)) n += 1; print(\`\${n}\`); });`, 5, (g) => { both(g); g.make(TURRET, 1, 80); }, () => {});
+    expect(lines).toEqual(["3:4"]);
+  });
+
+  it("what is written to the hull reaches the guns, whether it was looped over, picked or handed on, and the hull's own does not", () => {
+    const writes = `u.lockdown = 9; u.stasis = 8; u.maelstrom = 7; u.stim = 6; u.ensnare = 5; u.cooldown = 4; u.hallucinated = true; u.plague = 3; u.kills = 2; u.give(P3);`;
+    for (const [name, body] of [["a loop", `for (const u of unitsOf(P2)) { ${writes} }`], ["its type", `for (const u of unitsOf(P2, { type: units.TerranGoliath })) { ${writes} }`], ["a pick", `const u = first({ type: units.TerranGoliath }); if (u) { ${writes} }`],
+      ["a function", `const all = (u: Unit) => { ${writes} }; const g = first({ type: units.TerranGoliath }); if (g) { await nextFrame(); if (g) all(g); }`]]) {
+      const { units } = played(`program(async () => { await sleep(frames(2)); ${body} });`, 8, both, () => {}, () => {});
+      const read = (n: number) => [units.field(n, 0x117, 8), units.field(n, 0x119, 8), units.field(n, 0x124, 8), units.field(n, 0x115, 8), units.field(n, 0x116, 8), units.field(n, 0x55, 8), units.field(n, 0x56, 8), (units.field(n, 0xdc, 32) >>> 30) & 1, units.field(n, 0x4c, 8)];
+      expect([name, read(0), read(1)]).toEqual([name, [9, 8, 7, 6, 5, 4, 4, 1, 2], [9, 8, 7, 6, 5, 4, 4, 1, 2]]);
+      expect([name, units.field(1, 0x8f, 8)]).toEqual([name, 0]);
+    }
+  });
+
+  it("a unit whose guns are written to by hand keeps its hull as it was, and a cooldown read is the guns'", () => {
+    const { lines, units } = played(`program(async () => { await sleep(frames(2)); const g = first({ type: units.GoliathTurret }); if (g) { g.lockdown = 9; g.give(P3); }
+      const u = first({ type: units.TerranGoliath }); if (u) print(\`\${u.cooldown}\`); for (const m of unitsOf(P2)) print(\`\${m.cooldown}\`); });`, 5, (g) => { both(g); g.field(1, 0x55, 8, 17); g.field(3, 0x55, 8, 3); }, () => {}, () => {});
+    expect(lines.map((l) => l.split(":")[1])).toEqual(["17", "17", "3", "0"]);
+    expect([units.field(0, 0x117, 8), units.field(0, 0x4c, 8), units.field(1, 0x117, 8), units.field(1, 0x4c, 8)]).toEqual([0, 1, 9, 2]);
+  });
+
+  it("one order and one morph are heard, and the guns' by a listener that names them", () => {
+    const { lines } = played(`program(async () => {
+      on.order((u) => print(\`order \${u.type}\`)); on.order({ type: units.Men, owner: P2 }, async (u) => { await nextFrame(); print(\`men \${u.type}\`); }); on.order(units.SiegeTankTurretTankMode, (u) => print(\`guns \${u.type}\`));
+      on.morphed((u, was) => print(\`\${was} to \${u.type}\`)); on.morphed(units.SiegeTankTurretSiegeMode, (u, was) => print(\`guns \${was} to \${u.type}\`)); on.morphed(units.TerranSiegeTankSiegeMode, () => print("sieged"));
+    });`, 10, both, (f, g) => {
+      if (f === 4) { g.field(2, 0x4d, 8, 10); g.field(3, 0x4d, 8, 19); }
+      if (f === 7) { g.field(2, 0x64, 16, SIEGED); g.field(3, 0x64, 16, SIEGED_GUNS); }
+    });
+    expect(lines).toEqual(["4:order 5", "4:guns 6", "5:men 5", "7:5 to 30", "7:guns 6 to 31", "7:sieged"]);
+  });
+});
+
+describe("a field read with ?. of a unit that is not there", () => {
+  // (Every field of no unit reads 0, which is Player 1, a Marine and no hit points; the map's one Marine is Player 1's.)
+  const SAID = `const who = (u: Unit | null) => (u?.owner == P1 ? "y" : "n");
+    program(async () => { await sleep(frames(2));
+      const one = first({ type: units.TerranMarine }), none = first({ type: units.TerranGoliath });
+      for (let i = 0; i < 2; i++) {
+        let u = one; if (i === 1) u = none;
+        const owner = u?.owner, hp = u?.hp, burrowed = u?.burrowed;
+        print(\`\${who(u)}\${u?.owner === P1 ? "y" : "n"}\${P1 != u?.owner ? "n" : "y"}\${u?.type == units.TerranMarine ? "y" : "n"}\${u?.burrowed === false ? "y" : "n"}\${u?.hp === undefined ? "n" : "y"}\${owner == P1 ? "y" : "n"}\${owner === undefined ? "n" : "y"}\${hp !== undefined ? "y" : "n"}\${burrowed === false ? "y" : "n"}\`);
+      }
+      print(\`\${first({ type: units.TerranGoliath })?.owner == P1 ? "y" : "n"}\${first({ type: units.TerranMarine })?.owner == P1 ? "y" : "n"}\`);
+      let asked = 0; const mine = () => { asked += 1; return P1 as Player; };
+      print(\`\${none?.owner == mine() ? "y" : "n"}\${one?.owner == mine() ? "y" : "n"} \${asked}\`);
+      const before = one?.owner; one?.remove(); print(\`\${one?.owner == P1 ? "y" : "n"}\${before == P1 ? "y" : "n"}\`);
+    });`;
+  const WANT = ["yyyyyyyyyy", "nnnnnnnnnn", "ny", "ny 2", "ny"];
+  it("is no player, no type and not false, in place and kept in a name", () => {
+    const { lines, compiled } = played(SAID, 6, (g) => { g.make(MARINE, 0, 40); }, () => {});
+    expect(lines.map((l) => l.split(":").slice(1).join(":"))).toEqual(WANT);
+    const sim = new ProgramSimulation(compiled.ir, { strings: compiled.strings, units: [{ type: MARINE, owner: 0, hp: 40 }] }).run(6);
+    expect(sim.events.filter((e) => e.text !== undefined && /^[yn]/.test(e.text)).map((e) => e.text)).toEqual(WANT);
   });
 });

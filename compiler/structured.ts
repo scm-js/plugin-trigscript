@@ -12984,10 +12984,24 @@ export class Structured {
         }
       }
     }
+    // `const who = u?.owner`: there while there is a unit, which is worked out once.
+    let alive: BoolExpr | undefined, pinned: TS.Node | undefined;
+    if (this.optionalField(e)) {
+      const of = (e as TS.PropertyAccessExpression).expression;
+      let unit = this.pinnedUnits.get(this.unwrap(of)) ?? this.unitExpr(of);
+      if (!unit) return null;
+      if (unit.kind !== "unitVar") {
+        const u = this.newVar("(unit)", "unit", at, { temp: true });
+        this.emit({ kind: "declare", decl: u, init: unit, at, label }, e);
+        this.pinnedUnits.set(pinned = this.unwrap(of), unit = unitRef(u));
+      }
+      alive = this.mark<BoolExpr>({ kind: "unitAlive", unit, at, label }, e);
+    }
     const held = apart && kind === "number" ? this.mayBeNobody(expr) : undefined;
     const value = held !== undefined ? held && held.value : kind === "number" ? this.num(e) : this.boolValue(e);
+    if (pinned) this.pinnedUnits.delete(pinned);
     const truth = this.foundBase(e);
-    return value ? { value, there: truth ? boolRef(truth) : TRUE, ...(held?.who ? { who: held.who } : {}) } : null;
+    return value ? { value, there: alive ?? (truth ? boolRef(truth) : TRUE), ...(held?.who ? { who: held.who } : {}) } : null;
   }
 
   /** `c ? unit.owner : null`, where one of the two may be nobody: each worked out only when it is the one (`c ? queue.shift()! : null`), and who it is kept in one variable. */
@@ -15885,6 +15899,41 @@ export class Structured {
     return this.mark<BoolExpr>({ kind: "call", call: { name: "(same)", ...where, params, result: { decl, kind: "boolean" }, body } }, at);
   }
 
+  /** `u?.owner`: a field read with ?. of a unit that may not be there. */
+  private optionalField(x: TS.Expression): TS.PropertyAccessExpression | undefined {
+    const { ts } = this, e = this.unwrap(x);
+    return ts.isPropertyAccessExpression(e) && e.questionDotToken && ([...UNIT_NUM_FIELDS, ...UNIT_FLAGS] as readonly string[]).includes(e.name.text) && this.isUnitTyped(e.expression)
+      && this.membersOf(this.c.checker.getTypeAtLocation(e)).some((t) => t.flags & ts.TypeFlags.Undefined) ? e : undefined;
+  }
+
+  /**
+   * `u?.owner == P1`, `u?.type === units.TerranMarine` of a unit that may not be there: there is one, and it is that. Undefined where
+   * neither side is such a field, and against a number other than 0, which a field of no unit does not read as anyway.
+   */
+  private unitFieldIs(e: TS.BinaryExpression, depth: number): BoolExpr | undefined {
+    const left = this.optionalField(e.left), right = this.optionalField(e.right), x = left ?? right;
+    if (!x || (left && right)) return undefined;
+    const other = left ? e.right : e.left, h = this.evaluate(other), nothing = !!h && (h.value === undefined || h.value === null);
+    if (h && !nothing && h.value !== false && h.value !== 0) return undefined;
+    const m = this.unitMember(x);
+    if (!m) return FALSE;
+    const at = this.at(e), label = this.label(e), flag = (UNIT_FLAGS as readonly string[]).includes(m.name), kind: Kind = flag ? "boolean" : "number";
+    const there = (unit: UnitExpr) => this.mark<BoolExpr>({ kind: "unitAlive", unit, at, label }, e);
+    if (nothing) return { kind: "not", expr: there(m.unit) };
+    const is = flag ? this.boolInner(other, depth + 1) : this.num(other);
+    if (!is) return FALSE;
+    const same = (unit: UnitExpr, is: NumExpr | BoolExpr): BoolExpr | null => {
+      const value = flag ? this.mark<BoolExpr>({ kind: "unitFlag", unit, flag: m.name as UnitFlag, at, label }, x) : this.unitField(x, { ...m, unit });
+      if (value && !flag) note(value as NumExpr, "given");
+      return value && { kind: "and", items: [there(unit), this.sameValue(value, is, kind, e)] };
+    };
+    // (The unit and the other side are worked out once each, whether or not there is a unit.)
+    const once = (unit: UnitExpr) => (isOnce(is) ? this.eachOnce([[is, kind, flag ? undefined : this.widthOf(this.c.checker.getTypeAtLocation(other))]], e, ([b]) => same(unit, b) ?? FALSE) : same(unit, is) ?? FALSE);
+    if (!worksOnce(m.unit)) return once(m.unit);
+    const u = this.newVar("(unit)", "unit", at, { temp: true }), decl = this.newVar("(same)", "boolean", at, { temp: true }), value = once(unitRef(u));
+    return this.mark<BoolExpr>({ kind: "call", call: { name: "(same)", at, label, params: [{ decl: u, init: m.unit, label }], result: { decl, kind: "boolean" }, body: [{ kind: "return", value, at, label } as Stmt] } }, e);
+  }
+
   private comparison(e: TS.BinaryExpression, op: CompareOp, depth: number): BoolExpr {
     // Units: `target != null`, `u == target`.
     if (this.isUnitTyped(e.left) || this.isUnitTyped(e.right)) {
@@ -15928,6 +15977,10 @@ export class Structured {
         const is = this.isCurrentPlayer(current, e);
         return !is ? FALSE : op === "==" ? is : { kind: "not", expr: is };
       }
+    }
+    if (op === "==" || op === "!=") {
+      const asked = this.unitFieldIs(e, depth);
+      if (asked) return op === "==" ? asked : { kind: "not", expr: asked };
     }
     // A number or nothing (B9): against undefined, whether there is one; against a value, there is one and it is that.
     {
