@@ -9,6 +9,8 @@ import { compileScript } from "../compiler/compiler";
 import { defaultScriptNames } from "../compiler/names";
 import { simulatePrograms } from "../compiler/simulateIr";
 import { buildOwnMap, isRefused } from "../compiler/backend/build";
+import { emitBody } from "../compiler/backend/emit";
+import type { VarDecl } from "../compiler/ir";
 import { defaultLib } from "../bundle/lib.mjs";
 import { OWN } from "./randomRun";
 import { scenario } from "./ownScenario";
@@ -80,5 +82,79 @@ describe("the size of a map of our own", () => {
     expect(bytes(order)).toBeLessThan(1_000_000);
     // (A map that hears less is no larger: on.killed() alone was half a megabyte more than with on.attacked() beside it.)
     expect(bytes(killed)).toBeLessThan(1.01 * bytes(killed + attacked));
+  });
+
+  // ── scripts that came to maps of tens and hundreds of megabytes, or to no map at all ──
+
+  const size = (source: string): number => { const out = buildOwnMap({ chk: scenario(), compiled: compiled(source) }); if (isRefused(out)) throw new Error(out.refused); return out.stats.payloadBytes; };
+
+  it("a unit kept from one kill to the next, in a handler that waits, whose fields the next one reads", () => {
+    // (25 MB, and 13 s to compile: a write of `other` in each of 128 copies filled each of 769 places that read it.)
+    expect(size(`program(async () => { let boss = null as Unit | null; let other = null as Unit | null; let n = 0;
+      on.killed(async (u, by) => { print((other ? other.owner === P1 : false) ? "yes" : "no"); if (n > 3) boss = first({ owner: P3 }); await sleep(frames(2)); other = boss; });
+      while (true) { await nextFrame(); n += 1; } }, { owner: P1 });`)).toBeLessThan(6_000_000);
+  });
+
+  it("a product of what one handler works out from what another keeps", () => {
+    // (268 MB: `u.type` had 209,305 places.)
+    expect(size(`program(async () => { let x = 0, y = 0, z = 0;
+      on.killed((u, by) => { for (let i = 0; i < 3; i++) { z = u.type; } });
+      on.killed((u, by) => { y = x - z; x = z % 2; for (let i = 0; i < 4; i++) { if (y * y !== 0) x++; } }); }, { owner: P1 });`)).toBeLessThan(3_000_000);
+  });
+
+  it("a product worked out in each turn of a loop that is written out", () => {
+    // (17 MB: each of 300 products went into each of 301 places.)
+    const { bytes } = built(`program(async () => { let n = 0, k = 1;
+      for (const c of [1, 2, 3]) for (const a of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) for (const b of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) { k *= n + b; if (a === 10 && b === 10) print(\`\${c} \${k}\`); }
+      while (true) { n += k; print(\`\${n}\`); await sleep(frames(1)); } }, { owner: P1 });`, 4);
+    expect(bytes).toBeLessThan(2_000_000);
+  });
+
+  it("centerLocation() and a list of rows in a handler that waits", () => {
+    // (31 MB and 90 MB: written out in each of the 128 copies.)
+    const handler = (body: string) => `const HERE = 3 as Location; const pot = shared([0, 0, 0, 0, 0, 0, 0, 0]); program(async () => { let n = 0; const rows: { u: Unit | null; hp: number }[] = [];
+      on.killed(async (u, by) => { ${body} }); }, { owner: P1 });`;
+    expect(size(handler("for (const d of [0, 1, 2]) { centerLocation(HERE, u.x + d, u.y); pot[by] += 1; await sleep(frames(2)); }"))).toBeLessThan(8_000_000);
+    expect(size(handler("for (const d of [0, 1, 2]) { if (rows.length < 20) rows.push({ u: null, hp: d }); rows[n % 4].hp += d; } await sleep(frames(2)); rows.shift(); n += 1;"))).toBeLessThan(16_000_000);
+  });
+
+  it("what tasks do between their waits, laid out once for all their slots: each has its own numbers", () => {
+    const steps = (n: number) => Array.from({ length: n }, (_, i) => `
+        { const was = mine; mine += marks[(id + ${i}) % 5] * ${i + 1}; if (mine > ${40 * i + 20}) { late = !late; mine -= id; } else if (late) { total += mine; marks[id % 5] += 1; }
+          for (let k = 0; k < 3; k++) { if (k === 1) continue; mine += k * id; if (mine % 7 === 3) break; }
+          switch (mine % 3) { case 0: total += 1; break; case 1: mine += 2; default: total += id; }
+          const next = mine - was; if (next > 0) most = Math.max(most, next); print(\`\${id}: \${mine} \${late} \${next}\`); }
+        await sleep(frames(1 + (id % 3)));
+        if (late) mine += total % 11;`).join("");
+    const source = (n: number) => `program(async () => { let total = 0, most = -5; const marks = [3, 1, 4, 1, 5];
+      const work = async (id: number) => { let mine = id * 10; let late = id % 2 === 0; ${steps(n)} print(\`\${id} ends \${mine} \${total}\`); };
+      let i = 0; while (i < 6) { i++; start(work(i), { max: 100 }); if (i % 2) await nextFrame(); }
+      await sleep(frames(40)); print(\`\${total} \${most} \${marks.join(",")}\`); }, { owner: P1 });`;
+    const { lines, bytes } = built(source(6), 48);
+    expect(lines).toHaveLength(6 * 6 + 6 + 1);
+    expect(bytes).toBeLessThan(6_000_000);
+  });
+
+  it("numbers below zero in a text, the lowest of them too", () => {
+    const { lines } = built(`program(() => { let n = 5, k = -2147483640; while (n > -4) n -= 3; while (k > -2147483648) { k -= 4; print(\`\${n} \${k}\`); } print(\`\${n * -1}\${k + 1}\`); });`, 2);
+    expect(lines).toEqual(["-4 -2147483644", "-4 -2147483648", "4-2147483647"]);
+  });
+
+  it("loops in loops that are written out into too many statements are refused where they stand", () => {
+    const ten = "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]";
+    const r = compileScript(ts, { "main.ts": `program(async () => {\n  let n = 0;\n  ${"abcde".split("").map((v) => `for (const ${v} of ${ten}) `).join("")}\n    n += a * e;\n  print(\`\${n}\`);\n});` }, NAMES, { lib: LIB, own: OWN });
+    expect(r.diagnostics.map((d) => `${d.line}: ${d.message}`)).toEqual([expect.stringMatching(/^4: The program is more than 30,000 statements once its loops and calls are written out\. .*Loop over a variable instead/)]);
+  });
+
+  it("a program of too many triggers says which task they are, and what makes fewer", () => {
+    const refused = (source: string, room: number) => {
+      const [program] = compiled(source).ir, decls = new Map<string, VarDecl>();
+      const find = (x: unknown): void => { if (!x || typeof x !== "object") return; const d = (x as { decl?: VarDecl }).decl; if (d?.id) decls.set(d.id, d); Object.values(x).forEach(find); };
+      find(program);
+      return emitBody(program.body, decls, "own", undefined, undefined, undefined, 0, undefined, undefined, undefined, undefined, room);
+    };
+    const tasks = `program(async () => { let n = 0;\n  const work = async (id: number) => { n += id; await sleep(frames(2)); n -= id; await sleep(frames(id)); n += 3; };\n  while (true) { n += 1;\n    start(work(n), { max: 40 }); await nextFrame(); } });`;
+    expect(refused(tasks, 200)).toBe("a program of more than 400,000 triggers, most of them this task's: it is laid out 40 times, once for each run of it that can wait at the same time. Give it a smaller { max: … }, or fewer waits, line 4");
+    expect(refused("program(() => { let n = 0; while (n < 4) { n++; if (n === 2) n += 1; } });", 3)).toBe("a program of more than 400,000 triggers: make it shorter, or loop over a variable where a loop over a list is written out, line 1");
   });
 });
