@@ -579,12 +579,12 @@ class Scope {
       case "cond":
         if (e.epd) {
           const l = linear(e.epd);
-          if (!l || l.terms.length > 1 || !l.terms.every((t) => this.ok(t.id))) return this.no("a condition's player it does not lower");
+          if (!l || l.terms.length > 1 || !l.terms.every((t) => this.ok(t.id))) return this.no("a condition's player our build cannot make yet");
           for (const t of l.terms) this.read.add(t.id);
         }
         if (e.amount) {
           const l = linear(e.amount.expr);
-          if (!l || l.terms.length > 1 || !l.terms.every((t) => this.ok(t.id))) return this.no("a condition's amount it does not lower");
+          if (!l || l.terms.length > 1 || !l.terms.every((t) => this.ok(t.id))) return this.no("a condition's amount our build cannot make yet");
           for (const t of l.terms) this.read.add(t.id);
         }
         if (COUNTING.has(e.record.type)) this.counts = true;
@@ -781,12 +781,12 @@ class Scope {
   printed(p: TextPart): boolean {
     if (p.kind === "text") return true;
     if (p.kind === "pick") {
-      if ((p.by.kind !== "var" && p.by.kind !== "const") || !p.cases.every((c) => c.when.kind === "const" && (!c.upTo || c.upTo.kind === "const")) || !this.lowers(p.by)) return this.no("a printed text picked by a value it does not lower");
+      if ((p.by.kind !== "var" && p.by.kind !== "const") || !p.cases.every((c) => c.when.kind === "const" && (!c.upTo || c.upTo.kind === "const")) || !this.lowers(p.by)) return this.no("a printed text picked by a value our build cannot make yet");
       this.num(p.by);
       return true;
     }
     if (p.kind !== "number" && p.kind !== "char") return this.no(`a printed ${p.kind === "value" ? "text of the program's" : p.kind === "name" ? "player's name" : "player's colour"}`);
-    if (!this.lowers(p.expr)) return this.no("a printed value it does not lower");
+    if (!this.lowers(p.expr)) return this.no("a printed value our build cannot make yet");
     this.num(p.expr);
     this.prints = true;
     return true;
@@ -799,8 +799,8 @@ class Scope {
   returned(s: Extract<Stmt, { kind: "return" }>): boolean {
     const kind = this.returning[this.returning.length - 1];
     if (s.value === undefined || kind === "void") return true;
-    if (kind === "boolean") return this.test(s.value as BoolExpr) || this.no("a value given back that it does not lower");
-    if (kind !== "number" || !this.lowers(s.value as NumExpr)) return this.no("a value given back that it does not lower");
+    if (kind === "boolean") return this.test(s.value as BoolExpr) || this.no("a value given back that our build cannot make yet");
+    if (kind !== "number" || !this.lowers(s.value as NumExpr)) return this.no("a value given back that our build cannot make yet");
     this.num(s.value as NumExpr);
     return true;
   }
@@ -1025,7 +1025,7 @@ class Scope {
         const a = this.arrays.get(s.array);
         if (!a || !nativeArray(a) || a.slice || a.values) return this.refuse(s);
         for (const v of [...(s.init ?? []), ...(s.fill ? [s.fill] : [])]) {
-          if (!this.lowers(v as NumExpr)) return this.no("a cell's value it does not lower") || this.refuse(s);
+          if (!this.lowers(v as NumExpr)) return this.no("a cell's value our build cannot make yet") || this.refuse(s);
           this.num(v as NumExpr);
         }
         return true;
@@ -6366,7 +6366,7 @@ function emitGraph(body: Stmt[], decls: Map<string, VarDecl>, key: string, funct
     // all players the front end adds, say, after a closure it cannot keep.)
     const refused = [...scope.refused];
     const first = refused.find((s) => scope.whyOf.get(s)?.never) ?? refused[0];
-    return `${scope.whyOf.get(first)?.why || `a ${first.kind} it does not lower`}${refusedAt(first.at)}`;
+    return `${scope.whyOf.get(first)?.why || `a statement our build cannot make yet (${first.kind})`}${refusedAt(first.at)}`;
   }
   const make = (forced: Set<string>, unguarded = new Set<Stmt>()): { e: Emitter; g: Graph | string } => {
     const e = new Emitter(key, scope);
