@@ -3986,9 +3986,12 @@ the ledger is the list it can be written again from at 4.0.
   given a player known then, as `by` is in a handler that is not async, or `BOSS === CurrentPlayer` with `const BOSS = P2`) is false, while `isMe(p)` of a `let` is right;
   `case CurrentPlayer`, `includes(CurrentPlayer)`, `indexOf()` and a Map's or a Set's key; a list the program never changes
   (`const START = [10, 20]`), which has nothing at 13; a list that grows, where 13 is past the end; `let p = CurrentPlayer` as a place, `lives[p]`,
-  and compared with another variable, `p === q`; a `let` that a function beside it, or a pattern, sets to nobody (`set = () => { who = queue[0]; }`), or a name that a function kept in a list holds,
-  which is Player 1 when the queue is empty (`queue[0]` itself, a `const` and a `let` set where it is declared are nobody); and `who !== undefined` or
-  `who ?? P2` of such a name, which 4.8.0 answered wrong too.
+  and compared with another variable, `p === q`. `who !== undefined` or `who ?? P2` of a name that a function beside it, or a pattern, set to nobody
+  (`set = () => { who = queue[0]; }`) is wrong as on 4.8.0.
+  *Where Player 1 gets 4.8.0's "no" though he is the one:* a number that may be nobody's and has nothing beside it that says so is compared with 13 alone in a run for him
+  (`nobody.ts`), and the line gets a hint, "false for Player 1", with what to write. The ways known: a field that is not optional given a look-up (`{ who: queue[0] }`), a function
+  that is not copied and gives one back (`const top = (q: Player[]) => q[0]`, `ownerOf(i)`), `let [a, b] = queue`, and two places of a list exchanged through variables.
+  Each wants the `who` beside it that a `let` has; the first two are a day together.
   *Two functions that call each other:* whether a parameter of the first is asked about `CurrentPlayer` is known when its body has been walked, and the call
   back to it stands in the second. With `even(n, p) { return n === 0 ? p === P1 : odd(n - 1, p); }` and `odd()` its mirror, `odd(1, CurrentPlayer)` in Player 1's
   program is false when only other players were given before it. To be sure, the bodies would be walked twice: half a day.
@@ -4002,7 +4005,7 @@ the ledger is the list it can be written again from at 4.0.
   *A unit a program kills* keeps its numbers in the game for the eight frames or more it is dying, and a reference kept over frames reads them;
   the simulator reads 0 from the next frame on. `u.hp = 0` reads the old number in the game in that frame and 0 in the simulator. Both want the
   simulator to keep the dying: half a day.
-  *Loops over units* have the guns of a Goliath or a Siege Tank as a unit of their own, as on 4.8.0: a count has the tank twice, and `u.type` is 6. Leaving
+  *Loops over units* have the guns of a Goliath or a Siege Tank as a unit of their own, as on 4.8.0: a count has the tank twice, and `u.type` is 6 (damage() and a write of `hp` leave them alone). Leaving
   them out was built and taken back: `u.give(p)` in a loop then left the guns to the old owner and the tank never fired again, and
   `u.cooldown`, `u.stim` and the like have to reach the guns to do anything. It needs those verbs and writes to follow a hull to its guns
   (`+0x70`) first: two days.
@@ -7845,8 +7848,12 @@ Reviewed twice (2026-12-27), each finding run on main, on the branch and on the 
   built is asked too where the program does the asking, as `by` is in a handler written out for each player (`knownOfPlayer`).
 - *In a program for several, a known player's answer is not known as the script is built.* Where the line needs it (`p === CurrentPlayer ? "add" : "set"` as a modifier,
   `setAllianceStatus()`, `print()`'s `to`, a list of one of two lengths) the line, or the rest of the block when it declares something, is written once for each
-  answer in an `if` (`eachWay`), at most `MAX_WAYS` times a script. A function kept as a value that needs it is refused.
-- *Nobody is not Player 1:* the owner of no unit reads 0, so the question reads it with 255 for none (`unitField.none`). `pop()`, `at()`, a Map's `get()`, a place past
+  answer in an `if` (`eachWay`), at most `MAX_WAYS` tries for each outermost statement. A function kept as a value that needs it is refused.
+- *Nobody is not Player 1, by whichever way he comes.* Every number such a comparison reads is followed through the IR of all the programs to where it is from (`nobody.ts`,
+  run once after all of them are lowered, before anything else reads the IR). Where nobody may have come in as a 0 — through a `let … | undefined`, a field, `?:`, a function's result —
+  a run for Player 1 compares with 13 alone, which is 4.8.0's answer, and the line gets a hint. A way that is forgotten there counts as nobody, so the fault it can have is 4.8.0's "no" and never a new "yes".
+  It goes over the IR and changes only these comparisons.
+- *How nobody is told apart:* the owner of no unit reads 0, so the question reads it with 255 for none (`unitField.none`). `pop()`, `at()`, a Map's `get()`, a place past
   a list's end and a key that a constant Map, a constant record or a record of the program's has not got give -1 (`orNobody`; `gaps` holds which cells of a table were
   set). A name given one of these has a variable beside it that says so (`who`), which goes with it into a function that asks. All of it only where Player 1 may be the one who asks.
 - *A place:* a list, a record over players, a row of a grid, of records, of lists or of texts, `shared()` too, met at that same constant with no cell 13
@@ -7982,6 +7989,15 @@ not give it reads 0, and a line says so: a weapon's cooldown, minimum range, fac
   a list of the script's.
 - `u.damage(1)` in a loop over a player's units ended a Goliath or a Siege Tank whole: its guns are a unit of the game's of their own
   with 1/256 of a point. Damage does nothing to them now.
+- `u.hp -= 1` in such a loop did the same, and does not now. `u.hp = 0` ends the Goliath, whose guns go with it.
+- A loop over a known list written out turn by turn kept, after a `break` or a `continue`, what only the last turn knew of a variable, and a test after it could be settled wrongly as
+  the map was built (`ranges.ts`). What holds after it is now what every way out of it left.
+- `return` at the top of a program ran none of the `finally` blocks it left.
+- `on.killed`, `on.died` and `on.created` could come 1 to 18 frames late after a unit had changed hands: two counts moved and only those of the players something was heard
+  of were read again, so that a unit given to a player made up for one of his killed later. After the watch every group of the gate that does not hold is read again, in the same frame.
+- A handler that waits was refused with "a branch with too many actions" when it put a unit's variable back to null under a condition: an `if` that does not fit one trigger is laid out as a
+  branch, but the build found them one at a time, sixteen at the most, and there is one for each of the hundred tasks. It finds them all at once now, and the refusal, should it come, names the line.
+- In the simulator `u.damage({ percent })` lost the parts of a point the game keeps, and a type without shields had them.
 - An event's filter given a list, a key there is none of or a value of the wrong kind, and `stats()` of a weapon picked in the game,
   each have a sentence.
 
@@ -7994,10 +8010,10 @@ probes as they were at 4.8.0. 240 seeds of random programs agree, and 200 random
 scripts the user approved touch nothing that ends the game and nothing unseen. In fights of eight kinds the event
 heard what the units lost (2,421 of 2,417 points with Marines against Hydralisks; the script's sums cover two more frames).
 
-A script that uses none of it builds the same map byte for byte: of 1,064 in `examples/`, `probes/` and `ledger/` 35 differ. 25 hear the
+A script that uses none of it builds the same map byte for byte: of 1,064 in `examples/`, `probes/` and `ledger/` 45 differ. 25 hear the
 events of units, whose watch is laid out anew (`autoMining()` and `markIdleWorkers()` listen too), and are half a megabyte smaller in
-memory. Ten differ by a fault closed above: five call `u.damage()`, which now asks whether what dies is a turret, three read shields,
-`probes/own-units.ts` does both, and `ledger/language/return-at-the-top.ts` ends at its `return`.
+memory. Twenty differ by a fault closed above: five call `u.damage()` and ten write `u.hp`, which now ask whether what dies is a turret (up to 6 KB more, before packing, for a write
+in a small script), three read shields, `probes/own-units.ts` does all of it, and `ledger/language/return-at-the-top.ts` ends at its `return`.
 
 *Four reviews (2026-12-28)* found 36 faults, by random scripts and by fights in the lifted game; what they changed is in the sections
 above, and what they left is in the Open list. `probes/game-attacked.ts` holds what a program's own writes, a tank's guns and a unit
@@ -8008,6 +8024,10 @@ files are modules only where they were. A script's own `damageTable` or `defineW
 declaration is left out for it (`declarationsFor`). `once()` and `rose()` in a waiting `for` of an async handler are one a turn again. A list with a cell for
 some players only gets one sentence, through a constant or a sum too. 200 random event scripts, 1,200 drives, hear the same in the lifted
 1.16.1 game and the simulator (13 of the first 30 scripts did not).
+
+*The last recheck (2026-12-28/29)* found 13 more, three of them wrong answers: the known list above, nobody taken for Player 1 through a `let`, and a constant table with holes asked past its last
+key, which stopped the simulator. All 13 are mended, each with a test. No warning any more about the radii of a nuclear strike, EMP and the spells, or a High Templar's, a Defiler's and an Unclean One's
+weapon. More than 256 lines of a script may need `CurrentPlayer`'s answer as the map is built. `defineWeapon()` with a value of the program inside a program says what to write.
 
 **Costs (Remastered's weights, not timed there):**
 
