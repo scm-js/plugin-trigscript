@@ -10,8 +10,8 @@
  *
  * `knownTexts` rewrites a program's IR so; what it does not take it leaves as it was, for the emitter to refuse.
  */
-import { HEAP_CELLS, acrossWaits, declarations, eachStart, isOnce as once, isTextExpr, isUnitExpr, programDeclarations, type ArrayDecl, type Call, type FuncDecl, type At, type BoolExpr, type CompareOp, type NumExpr, type Program, type Stmt, type TextExpr, type TextPart, type UnitExpr, type VarDecl } from "../ir";
-import { refusedAt } from "./emit";
+import { HEAP_CELLS, CENTRE_TEXT_BYTES, TEXT_FIELD_BYTES, acrossWaits, declarations, eachStart, isOnce as once, isTextExpr, isUnitExpr, programDeclarations, type ArrayDecl, type Call, type FuncDecl, type At, type BoolExpr, type CompareOp, type NumExpr, type Program, type Stmt, type TextExpr, type TextPart, type UnitExpr, type VarDecl } from "../ir";
+import { CENTRE_BYTES, CENTRE_LINE, centreBytes, refusedAt } from "./emit";
 
 /** The most texts one choice may be: past it, part 2's way. */
 const MOST_CHOICES = 16;
@@ -722,6 +722,31 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
     }
     return out;
   });
+  /**
+   * A number with a fraction (16.16) at the cursor (`X`), as `fixedText` writes it: its whole part, and up to four places
+   * of the rest rounded half up, the zeros at their end left off; the minus sign unless what is shown is 0.
+   */
+  const fixed = (): Stmt => fn("fixed", () => {
+    const m = G("fm"), below = G("fneg"), whole = G("fw"), rest = G("fr"), d = G("fd");
+    // (The places from 1000 down, each put and the next asked only while something is left.)
+    const places = (p: number): Stmt[] => [
+      set(d, k(48)),
+      ...[8, 4, 2, 1].map((n) => when(cmp(">=", V(rest), k(n * 10 ** p)), [add(rest, -n * 10 ** p), add(d, n)])),
+      ...putChar(V(d)),
+      ...(p ? [when(cmp("!=", V(rest), k(0)), places(p - 1))] : []),
+    ];
+    return [
+      set(m, V(X)), set(below, k(0)),
+      when(cmp("<", V(m), k(0)), [set(m, bin("-", k(0), V(m))), set(below, k(1))]),
+      set(whole, bin(">>>", V(m), k(16))),
+      set(rest, bin("&", V(m), k(0xffff))),
+      set(rest, bin(">>>", bin("+", bin("*", V(rest), k(10000)), k(32768)), k(16))),
+      when(cmp("==", V(rest), k(10000)), [add(whole, 1), set(rest, k(0))]),
+      when(all(cmp("==", V(below), k(1)), any(cmp("!=", V(whole), k(0)), cmp("!=", V(rest), k(0)))), writeConst("-")!),
+      set(X, V(whole)), number(true),
+      when(cmp("!=", V(rest), k(0)), [...writeConst(".")!, ...places(3)]),
+    ];
+  });
   /** The player whose name or colour is put at the cursor (0 to 7). */
   const PL = G("pl");
   const N: Reader = { se: G("ne"), so: G("no"), i: G("ni"), b: G("nb") };
@@ -924,7 +949,7 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
     for (const p of parts) {
       let part: Writing | null;
       if (p.kind === "text") { const body = writeConst(p.text); part = body ? { pre: [], body } : null; }
-      else if (p.kind === "number") part = p.fixed ? null : { pre: [], body: [set(X, num(p.expr)), number(!!p.unsigned)] };
+      else if (p.kind === "number") part = { pre: [], body: [set(X, num(p.expr)), p.fixed ? fixed() : number(!!p.unsigned)] };
       else if (p.kind === "value") part = write(p.text);
       else if (p.kind === "char") part = { pre: [], body: [set(B, bin("+", num(p.expr), k(0))), when(cmp("!=", V(B), k(0)), [put(), add(CC, 1)])] };
       else if (p.kind === "name" || p.kind === "color") {
@@ -952,6 +977,46 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
   const blockOf = (m: Made): Stmt[] => {
     blocks.set(m.block, m);
     return [];
+  };
+  /** The text at `SE` cut to what fits where it is copied to, never inside a character: `SN`, the bytes of it. */
+  const fit = (most: number): Stmt => fn(`fit${most}`, () => {
+    const b = G("cutb"), e = G("cute"), o = G("cuto");
+    // (Back from the first byte left out while that is one a character goes on with.)
+    return [when(cmp(">", V(SN), k(most), true), [
+      set(SN, k(most + 1)), set(b, k(0x80)),
+      loop({ kind: "not", expr: starts(b) }, [add(SN, -1), set(e, bin("+", V(SE), bin(">>>", V(SN), k(2)))), set(o, bin("&", V(SN), k(3))), ...readByte(b, e, o)]),
+    ])];
+  });
+  /** A made text copied to a place of `most` bytes and the 0 after them, cut to it: `to`, the place's EPD. */
+  const copyInto = (from: { e: string; n: string; c: string }, to: NumExpr, most: number): Stmt[] => [
+    set(SE, V(from.e)), set(SN, V(from.n)), set(SC, V(from.c)), fit(most), ...begin(to), copyText(), set(BLK, to), end(),
+  ];
+  /**
+   * The strings the game reads again whenever it draws — the objectives, a leaderboard's label, a unit type's name — and
+   * a transmission's, which are made into a block of their own (`TEXT_FIELD_BYTES`), which nothing else writes until the
+   * action runs again: one for each such kind, since a player has one of it at a time, and one for each unit type; one
+   * for each Transmission written in the script, since one may be waiting for another's time to be over.
+   */
+  const fieldBlocks = new Map<string, string>();
+  const fieldBlock = (what: string): string => {
+    const id = `@text.field.${what}`;
+    fieldBlocks.set(id, `${id}@e`);
+    return id;
+  };
+  /** A made text in such a block; null when it is of a kind this does not make. */
+  const intoField = (t: TextExpr, block: string): Stmt[] | null => {
+    const as = madeOf(t), body = as ? [] : make(t, SCRATCH);
+    return body && [...blockOf(as ?? SCRATCH), ...body, ...copyInto(as ?? SCRATCH, V(fieldBlocks.get(block)!), TEXT_FIELD_BYTES)];
+  };
+  /** Whether a text is made while the game runs, in a way an action's own template (`Emitter.template`) does not hold. */
+  const blockMade = (t: TextExpr | undefined): boolean => {
+    switch (t?.kind) {
+      case undefined: case "text": case "textOf": return false;
+      case "textVar": return madeVars.has(t.id);
+      case "textTernary": return blockMade(t.whenTrue) || blockMade(t.whenFalse) || t.whenTrue.kind === "template" || t.whenFalse.kind === "template";
+      case "template": return !t.parts.every((p) => p.kind === "text" || p.kind === "number" || p.kind === "char");
+      default: return true;
+    }
   };
   /** Whether a text reads a variable. */
   const mentions = (x: unknown, id: string): boolean => {
@@ -1552,8 +1617,9 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
       return [{ ...s, cond: undefined, body: [...pre, when({ kind: "not", expr: bool(cond) }, [{ kind: "break", at: here, label: "" } as Stmt]), ...stmts(s.body)], update: stmts(s.update) }];
     }
     const pre: Stmt[] = [];
-    // (A printed text is written at one place, as any made one.)
-    const t = fields(s, pre, s.kind === "print" || s.kind === "buildText") as Stmt;
+    // (A printed text is written at one place, as any made one; so is an action's, whose other fields may call a
+    // function that writes there too.)
+    const t = fields(s, pre, s.kind === "print" || s.kind === "buildText" || (s.kind === "action" && blockMade(s.text))) as Stmt;
     return [...pre, ...stmt(t)];
   });
   /** How many cells an array of made texts has: fixed, or its length as it is. */
@@ -1713,19 +1779,44 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
           ]),
         ];
       }
+      case "tableWrite": {
+        if (s.cell.special !== "name" || !isTextExpr(s.value as { kind: string }) || (s.value as TextExpr).kind === "text") break;
+        const named = nameWrite(s);
+        if (!named) break;
+        return named;
+      }
       case "action": {
         if (!s.text) break;
         const c = choice(s.text);
-        if (!c || c.texts.length === 1) break;
         // The text field from the value: the string its number names. (The rest rewritten first: the choice's numbers
         // are the pool's to fill in, and a copy of them would not be.)
-        const { text: _, ...rest } = s;
-        void _;
+        const { text, ...rest } = s;
+        if (!c) {
+          // Made while the game runs: numbers alone in it, the action's own template; anything else, a block of its own.
+          if (!blockMade(text)) break;
+          const type = s.record.type, block = fieldBlock(type === MISSION_OBJECTIVES ? "objectives" : type === TRANSMISSION ? `said${fieldBlocks.size}` : "label");
+          const made = intoField(text, block);
+          if (!made) break;
+          return [...made, { ...(walk(rest) as Extract<Stmt, { kind: "action" }>), shows: block }];
+        }
         const done = walk(rest) as Extract<Stmt, { kind: "action" }>;
+        if (c.texts.length === 1) {
+          // (One text it can be: its number in a variable, so that the field is a place of it as any other's.)
+          const one = fresh("one");
+          return [dec(one, c.expr), { ...done, variables: [...(done.variables ?? []), { field: "text", bits: 32, name: "text", expr: { kind: "binary", op: "+", left: V(one), right: k(base), at: s.at, label: s.label } }] }];
+        }
         return [{ ...done, variables: [...(done.variables ?? []), { field: "text", bits: 32, name: "text", expr: { kind: "binary", op: "+", left: c.expr, right: k(base), at: s.at, label: s.label } }] }];
       }
     }
     return [walk(s) as Stmt];
+  };
+  /** A unit type's name that is not one text known when built: the number of the one it is, or of the block it is made into. */
+  const nameWrite = (s: Extract<Stmt, { kind: "tableWrite" }>): Stmt[] | null => {
+    const t = s.value as TextExpr, c = choice(t);
+    if (c?.texts.length === 1 && !once(c.expr)) return [{ ...s, value: { kind: "text", text: c.texts[0] } }];
+    if (c) return [{ ...s, cell: { ...s.cell, special: undefined }, value: { kind: "binary", op: "+", left: c.expr, right: k(base), at: s.at, label: s.label } }];
+    const block = fieldBlock(`name${s.cell.index}`), made = intoField(t, block);
+    return made && [...made, { ...s, value: { kind: "text", text: "" }, shows: block }];
   };
 
   /**
@@ -1743,6 +1834,18 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
       const body = make({ kind: "template", parts: s.parts, at: s.at, label: s.label }, SCRATCH);
       if (!body) return [walk(s) as Stmt];
       return [...blockOf(SCRATCH), ...body, { kind: "showText", block: SCRATCH.block, bytes: BLOCK, to: s.to, at: s.at }];
+    }
+    if (s.position === "center") {
+      const varied = s.parts.some((p, i) => p.kind !== "text" && !(parts[i]?.texts.length === 1));
+      if (varied && !centreHolds(s.parts, parts)) {
+        // At the centre, what a template does not hold — a made text, a name, more than fits the line for certain: made
+        // first, then copied into the game's line, cut to it, on the computers of those who see it.
+        const [first] = s.parts, as = s.parts.length === 1 && first.kind === "value" ? madeOf(first.text) : undefined;
+        const body = as ? [] : make({ kind: "template", parts: s.parts, at: s.at, label: s.label }, SCRATCH);
+        if (!body) return [walk(s) as Stmt];
+        const from = as ?? SCRATCH, kept = { e: G("lne"), n: G("lnn"), c: G("lnc") };
+        return [...blockOf(from), ...body, set(kept.e, V(from.e)), set(kept.n, V(from.n)), set(kept.c, V(from.c)), { ...s, parts: [], fill: copyInto(kept, k((CENTRE_LINE - DEATHS) / 4), CENTRE_TEXT_BYTES) }];
+      }
     }
     if (!parts.some((c) => c && c.texts.length > 1)) {
       // (A choice that comes to one text — `f() ? t : t` — still asks its test: a call in it runs, for what it does.)
@@ -1779,6 +1882,18 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
     };
     out.push(...nest(0, new Map()));
     return out;
+  };
+
+  /** Whether the line at the centre holds a text whatever its values are, as the emitter writes one there (`Emitter.template`): each choice as long as its longest text. */
+  const centreHolds = (given: TextPart[], choices: (Choice | null)[]): boolean => {
+    if (given.some((p, i) => (p.kind === "value" && !choices[i]) || p.kind === "name" || p.kind === "color")) return false;
+    // (Printed once for each text, or in a field that takes the longest: `print`, below.)
+    const picked = choices.reduce((m, c) => m * (c?.texts.length ?? 1), 1) > MOST_PRINTS;
+    return centreBytes(given.map((p, i): TextPart => {
+      const texts = choices[i]?.texts;
+      if (!texts) return p;
+      return picked && texts.length > 1 ? { kind: "pick", by: k(0), cases: texts.map((text) => ({ when: k(0), text })) } : { kind: "text", text: texts.reduce((a, b) => (enc.encode(b).length > enc.encode(a).length ? b : a)) };
+    })) <= CENTRE_BYTES;
   };
 
   /**
@@ -1882,6 +1997,7 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
       { kind: "textBlock", decl: { id: P.empty, name: "(text)", kind: "number", shared: false, at: here, routed: true }, block: "@text.empty", bytes: 4, at: here } as Stmt,
     ] : []),
     ...[...known].map(([text, id]) => ({ kind: "textBlock", decl: { id: `${id}@e`, name: "(text)", kind: "number", shared: false, at: here, routed: true }, block: id, bytes: enc.encode(text).length + 1, text, at: here }) as Stmt),
+    ...[...fieldBlocks].map(([block, e]) => ({ kind: "textBlock", decl: { id: e, name: "(text)", kind: "number", shared: false, at: here, routed: true }, block, bytes: TEXT_FIELD_BYTES + 1, at: here }) as Stmt),
     ...[...blocks.values()].flatMap((m) => {
       const task = taskOf.has(m.block) ? { task: taskOf.get(m.block)! } : {};
       const length = (id: string): Stmt => { const s = dec(id, k(0)) as Extract<Stmt, { kind: "declare" }>; return { ...s, decl: { ...s.decl, ...task } }; };
@@ -1914,7 +2030,7 @@ const COLOUR_CODES = [
 ];
 /** The most a made text holds, in bytes (`compiler/ir.ts` has the same). */
 const TEXT_BYTES = 1023;
-const DISPLAY_TEXT = 9;
+const DISPLAY_TEXT = 9, MISSION_OBJECTIVES = 12, TRANSMISSION = 7;
 // (`call` and `pop` are numbers too: a list of numbers that starts with one is walked as statements, which does to
 // each what walking it as a number would.)
 const STMT_KINDS = new Set(["action", "assign", "assignBool", "assignText", "assignUnit", "block", "break", "buildText", "call", "cancel", "centerLocation", "continue", "copyCells", "declare", "declareArray", "do", "for", "if", "parallel", "pop", "print", "push", "releaseText", "remark", "return", "select", "setLength", "sleep", "start", "store", "storeText", "switch", "syncSend", "tableWrite", "textLoop", "throw", "try", "uncaught", "unitDo", "unitLoop", "unitWrite", "unrolled", "watch", "while"]);

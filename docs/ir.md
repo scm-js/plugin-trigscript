@@ -672,13 +672,19 @@ variable another text.
 
 A `print`'s and a `template`'s parts gain `{ kind: "value", text }`. An `action` may carry
 `text`, the program's text for its text field: an id goes into the action; a made text is
-written over a string the build keeps for that *kind* of field (`ForceAddString`, 255 bytes:
+written over a string the build keeps for that *kind* of field (255 bytes:
 `TEXT_FIELD_BYTES`) — the objectives, a leaderboard's label, a transmission — just before
-the action runs, and only on the computer whose player the program is running as
-(`IsUserCP`), because the game reads such a string again whenever it draws. The front end
+the action runs, because the game reads such a string again whenever it draws. The front end
 lets a made text into those actions only. A `tableWrite` of a unit type's name takes a
 `TextExpr`: an id is written as it is, a made text goes over a string kept for that unit
-type, on every computer. The places a `textSlice` is given are inside 0 … the length
+type. In a map of our own `backend/texts.ts` does this: the text is made as any other, cut
+to 255 bytes at the end of a character, and copied into a block of 256 (one for the
+objectives and one for the labels in each player's run, one for each Transmission written in
+the script, one for each unit type), which the statement then names: `shows`. A text of
+written pieces and numbers alone keeps the action's own template, and shows whole. A `print`
+at the centre whose text the line's template does not hold (a made text, a name, one that may
+be past the line's `CENTRE_TEXT_BYTES`, 217) is made the same way and carries `fill`, the
+statements that copy it into the game's line, run on the viewers' own computers. The places a `textSlice` is given are inside 0 … the length
 already: the front end counts from the end and clamps.
 
 ### Texts put together a piece at a time

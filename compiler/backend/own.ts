@@ -239,7 +239,7 @@ function renamed(g: Graph, suffix: string, name: (id: string) => string): Graph 
   const num = (v: Num): Num => (typeof v === "number" ? v : "epdOf" in v ? { epdOf: name(v.epdOf), plus: v.plus } : { addrOf: name(v.addrOf), plus: v.plus });
   const value = (v: Value): Value => (typeof v === "object" && "label" in v ? { label: label(v.label) } : typeof v === "object" && "epd" in v ? { epd: dword(v.epd) } : num(v));
   const cond = (c: Cond): Cond => ({ ...c, dword: dword(c.dword) });
-  const act = (a: Act): Act => ({ ...a, dword: dword(a.dword), value: value(a.value), ...(a.show !== undefined ? { show: a.show + suffix } : {}), ...(a.textOf !== undefined ? { textOf: a.textOf + suffix } : {}) });
+  const act = (a: Act): Act => ({ ...a, dword: dword(a.dword), value: value(a.value), ...(a.show !== undefined ? { show: a.show + suffix } : {}), ...(a.textOf !== undefined ? { textOf: a.textOf + suffix } : {}), ...(a.amountText?.block !== undefined ? { amountText: { ...a.amountText, block: a.amountText.block + suffix } } : {}) });
   const trigger = (t: Trigger): Trigger => ({
     ...t,
     label: label(t.label),

@@ -102,9 +102,9 @@ export interface Cond { dword: Dword; compare: Compare; value: number; mask?: nu
 /**
  * `textOf`: an action of the game's whose text is a printed text's template (`Graph.templates`), filled before it.
  * `amountText`: a Set Deaths whose amount is a text's number among the map's strings, times 2^`shift` (a unit type's
- * name written).
+ * name written); `block`: the string of that block among the templates, for a name made while the game runs.
  */
-export interface Act { dword: Dword; modifier: Modifier; value: Value; mask?: number; at?: At; display?: string; show?: string; randomize?: number; record?: ActionRecord; strings?: { text?: ScriptString; wav?: ScriptString }; textOf?: string; amountText?: { text: string; shift: number } }
+export interface Act { dword: Dword; modifier: Modifier; value: Value; mask?: number; at?: At; display?: string; show?: string; randomize?: number; record?: ActionRecord; strings?: { text?: ScriptString; wav?: ScriptString }; textOf?: string; amountText?: { text: string; block?: string; shift: number } }
 
 /** Where the game keeps its 256 switches: a bit each, 32 to a dword. */
 export const SWITCHES = 0x58dc40;
