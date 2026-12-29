@@ -266,7 +266,8 @@ ${kw}interface Unit {
 }
 /**
  * Which units a loop or a pick looks at; a part left out matches all. units.Men, units.Buildings and units.Factories
- * work as a type.
+ * work as a type. A Siege Tank or a Goliath is one unit, though the game keeps its guns as a second one: only a filter that
+ * names the guns' type (units.GoliathTurret) finds them.
  */
 ${kw}interface UnitFilter {
   type?: UnitType;
