@@ -1017,6 +1017,8 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && ARRAY_WRITERS.has(node.expression.name.text)) target = node.expression;
     while (target && (ts.isParenthesizedExpression(target) || ts.isNonNullExpression(target))) target = target.expression;
     store(target);
+    // `deck = []`, `foes = foes.filter(…)`: a list given whole may be of another length.
+    if (target && ts.isIdentifier(target) && ts.isBinaryExpression(node) && checker.isArrayType(checker.getTypeAtLocation(target))) writeTo(target, true, "length", false);
     // `add(names, t)` where add pushes to its parameter: the array handed over is written, as if the push were here.
     if (ts.isCallExpression(node)) node.arguments.forEach((arg, i) => {
       const how = ts.isIdentifier(arg) ? parameterWrite(node, i) : undefined;
