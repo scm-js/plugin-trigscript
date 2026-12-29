@@ -7867,7 +7867,8 @@ Reviewed twice (2026-12-27), each finding run on main, on the branch and on the 
   all as JavaScript has them. No file of `examples/`, `probes/` and `ledger/` builds another map than 4.8.0's for `CurrentPlayer` (which do, and why: *Checked* below). In the
   lifted 1.16.1 game (not Remastered) the probe, and a script of every kind of place and comparison for P1, for P2 and for both, agree with the simulator.
 - *Checked again after the last review* (nobody, a known player's answer, a helper over a short list): 2,891 of those scripts on both trees, each for P1, for P2 and for
-  both. None that compiled on 4.8.0 is refused, and every other run prints the same. The probe has a third test for them, played in the lifted 1.16.1 game (not Remastered).
+  both. None that compiled on 4.8.0 is refused, and a run differs only where it compares a player with `CurrentPlayer`, where a function
+  that other players were given before is given him, and where a program returns before its first wait. The probe has a third test for them, played in the lifted 1.16.1 game (not Remastered).
 - *Different from 4.8.0 beyond the rule's words,* each a read or write past a list's end there: a list of texts at `CurrentPlayer`, which 4.8.0 took and read as no
   text, and a function called with other players first and `CurrentPlayer` after (`b.take(P3); b.take(CurrentPlayer)`), which 4.8.0 took and gave 0.
 
@@ -7993,10 +7994,10 @@ probes as they were at 4.8.0. 240 seeds of random programs agree, and 200 random
 scripts the user approved touch nothing that ends the game and nothing unseen. In fights of eight kinds the event
 heard what the units lost (2,421 of 2,417 points with Marines against Hydralisks; the script's sums cover two more frames).
 
-A script that uses none of it builds the same map byte for byte: of 1,064 in `examples/`, `probes/` and `ledger/` 34 differ. 25 hear the
+A script that uses none of it builds the same map byte for byte: of 1,064 in `examples/`, `probes/` and `ledger/` 35 differ. 25 hear the
 events of units, whose watch is laid out anew (`autoMining()` and `markIdleWorkers()` listen too), and are half a megabyte smaller in
-memory. Nine differ by a fault closed above: five call `u.damage()`, which now asks whether what dies is a turret, three read shields, and
-`probes/own-units.ts` does both.
+memory. Ten differ by a fault closed above: five call `u.damage()`, which now asks whether what dies is a turret, three read shields,
+`probes/own-units.ts` does both, and `ledger/language/return-at-the-top.ts` ends at its `return`.
 
 *Four reviews (2026-12-28)* found 36 faults, by random scripts and by fights in the lifted game; what they changed is in the sections
 above, and what they left is in the Open list. `probes/game-attacked.ts` holds what a program's own writes, a tank's guns and a unit
