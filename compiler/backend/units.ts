@@ -137,7 +137,7 @@ const MADE_N = "@ev.madeN", GONE_N = "@ev.goneN", TURNED_N = "@ev.turnedN", CHAN
  * What the watch hands its handler: the record's EPD, and the number of the watch trigger's first condition (its next
  * ones five dwords on); the distance from place 0 of the place the game hands out next.
  */
-const EV_RECORD = "@ev.e", EV_FIELDS = "@ev.wf", EV_BOUNDARY = "@ev.be";
+const EV_RECORD = "@ev.e", EV_BOUNDARY = "@ev.be";
 /**
  * For the watch's gate (`emit.ts`): whether the handler found a unit come on or gone this frame, and a bit for each
  * player (0 to 11) that had one — whose counts the gate reads again.
@@ -145,7 +145,7 @@ const EV_RECORD = "@ev.e", EV_FIELDS = "@ev.wf", EV_BOUNDARY = "@ev.be";
 const EV_TOUCHED = "@ev.touch", EV_OWNERS = "@ev.own";
 /**
  * on.attacked()'s: the units hit, what each lost with who hit it (`ATTACK_AMOUNT`, `ATTACK_BY`), and how many; the EPD of
- * the first number the even watch keeps of the place its handler is at, and of place 0's (`emit.ts`'s `evenWatch`).
+ * the first number the watch keeps of the place its handler is at, and of place 0's (`emit.ts`'s `walk`).
  */
 const HIT = "@ev.hit", HIT_WAS = "@ev.hitWas", HIT_N = "@ev.hitN", EV_KEPT = "@ev.wk", EV_KEPT_FIRST = "@ev.w0";
 /** Whether a program killed or removed units with an action since the pass before: what reaches those as they die is no hit. */
@@ -162,7 +162,7 @@ const SPARE = 2;
 const KIND = 1, KIND_BITS = 0xff000000, IS_DEATHS = 0x0f000000;
 const AT0 = { file: "", line: 0, column: 0 };
 /** The pass's variables, one each for the map, which no program declares; and its lists, the map's (a program's events read them). */
-export const EVENT_GLOBALS: readonly VarDecl[] = [MADE_N, GONE_N, TURNED_N, CHANGED_N, EV_RECORD, EV_BOUNDARY, EV_FIELDS, EV_TOUCHED, EV_OWNERS, HIT_N, EV_KEPT, EV_KEPT_FIRST, EV_SLEW].map((id) => ({ id, name: "(events)", kind: "number", shared: true, ...(id === EV_FIELDS ? {} : { routed: true }), global: true, at: AT0 }));
+export const EVENT_GLOBALS: readonly VarDecl[] = [MADE_N, GONE_N, TURNED_N, CHANGED_N, EV_RECORD, EV_BOUNDARY, EV_TOUCHED, EV_OWNERS, HIT_N, EV_KEPT, EV_KEPT_FIRST, EV_SLEW].map((id) => ({ id, name: "(events)", kind: "number", shared: true, routed: true, global: true, at: AT0 }));
 export const isEventGlobal = (id: string): boolean => id.startsWith("@ev.");
 /** The last player whose attack reached a unit: 8 when none has. */
 const LAST_ATTACKER = word(0x90, 1), NOBODY = 8;
@@ -649,7 +649,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     if (morphed) out.push(set(CHANGED_N, k(0)));
     const h: Stmt[] = [];
     // What the watch saw, its conditions' numbers five dwords apart.
-    h.push(poke(k(CURRENT), V(EV_FIELDS)));
+    h.push(poke(k(CURRENT), V(EV_KEPT)));
     fields.forEach((f, i) => { if (i) h.push(step(5)); h.push(dec(old(f.name), peek(k(CURRENT_PLAYER), f.read))); });
     h.push(back());
     // What the place holds now.
@@ -673,7 +673,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     // in its place is news: the second condition's kind (the top byte of its dword after the number) is 0 then, and
     // the game reads no further.
     const seen: Record<string, NumExpr> = { uid: V(now("uid")), order: ordered ? V(now("order")) : k(0), alive: bin("*", V(ALIVE), k(0x100)), type: morphed ? V(now("type")) : k(0) };
-    h.push(poke(k(CURRENT), V(EV_FIELDS)));
+    h.push(poke(k(CURRENT), V(EV_KEPT)));
     fields.forEach((f, i) => {
       if (i) h.push(step(i === 2 ? 4 : 5));
       h.push(poke(k(CURRENT_PLAYER), seen[f.name]));
@@ -685,7 +685,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
   };
 
   /**
-   * The events pass of a map with on.attacked() (`Emitter.evenWatch`): what `pass` watches, and each unit's type, whole
+   * The events pass of a map with on.attacked(): what `pass` watches, and each unit's type, whole
    * hit points, whole shields and last attacker. The game writes that one at every attack of another player's that
    * reaches the unit, and never takes it back: the handler does, to nobody, once it has read it, so the player it finds
    * there attacked since the pass before. A unit found so with less than it had was hit; what it lost, rounded up to

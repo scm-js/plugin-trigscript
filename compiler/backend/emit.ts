@@ -418,8 +418,8 @@ const CURRENT_PLAYER_ADDRESS = 0x6509b0;
 /** The game's unit table: its places, how far apart, where the first one is (`watch`). */
 const UNIT_PLACES = 1700, UNIT_STRIDE = 336, UNIT_TABLE_ADDRESS = 0x59cca8, UNIT_TABLE_EPD = (UNIT_TABLE_ADDRESS - 0x58a364) / 4;
 /** The events pass's variables the watch writes (`units.ts`'s): the record's EPD, the trigger's first condition's number, the boundary. */
-const EVENT_RECORD = "@ev.e", EVENT_FIELDS = "@ev.wf", EVENT_BOUNDARY = "@ev.be";
-/** The even watch's (`evenWatch`): the EPD of the place's first kept number, and of place 0's. */
+const EVENT_RECORD = "@ev.e", EVENT_BOUNDARY = "@ev.be";
+/** The watch's (`walk`): the EPD of the place's first kept number, and of place 0's. */
 const EVENT_KEPT = "@ev.wk", EVENT_KEPT_FIRST = "@ev.w0";
 /** The handler's word to the watch's gate (`units.ts`'s): how many units came on, whether any came on or went, and a bit for each player that had one. */
 const EVENT_MADE_N = "@ev.madeN", EVENT_TOUCHED = "@ev.touch", EVENT_OWNERS = "@ev.own";
@@ -1116,7 +1116,7 @@ interface Store { array: ArrayDecl; index: Linear; reads: CellRead[]; value: Lin
 /** (`at` on a copy or a call: the statement it is for, when its trigger is another's.) */
 /** (`label`: every place of `target` set to where `to` is — where a function that calls itself goes back to.) */
 /** (`route`: a variable's cell into these dwords, and nothing else of its places.) */
-type Item = { act: Act } | { write: Write } | { fill: { temp: string; target: string; apart?: boolean; top?: number } } | { copy: string; at?: At } | { bump: { target: string; add: number } } | { label: { target: string; to: string } } | { pointer: { target: string; to: Dword } } | { route: { from: string; into: Dword[]; add?: number } };
+type Item = { act: Act } | { write: Write } | { fill: { temp: string; target: string; apart?: boolean; top?: number } } | { copy: string; at?: At } | { bump: { target: string; add: number } } | { label: { target: string; to: string } } | { route: { from: string; into: Dword[]; add?: number } };
 /**
  * `keep`: an empty trigger that stays (a jump whose next pointer a place sets). `guarded`: an `if` in one trigger (its
  * conditions, its statements' actions), which may be followed by the copies of what it writes — a copy whether or not
@@ -2597,15 +2597,14 @@ class Emitter {
    * place's record where it is against what the trigger saw there last — its own conditions' numbers, 0 for a place
    * never handed out. They are walked from the place the game will hand out next (the entry's next pointer, moved down
    * as places are first handed out) up to place 1 699 and then to place 0: the places the game has handed out, newest
-   * first. A place as it was is the one trigger: its conditions hold, and it puts the trigger before it back and goes
-   * on to the next. One that changed goes to its stub — the record's EPD into `@ev.e`, the trigger's first condition's
-   * number into `@ev.wf`, where to go on into `RET`, the place handed out after it into `NEXT` — and to the handler,
-   * laid out once, after which the boundary's check moves the entry down when the place was the one handed out next.
+   * first (`walk`). A place as it was is the one trigger: its conditions hold, and it puts the trigger before it back and
+   * goes on to the next. One that changed goes to its stub, and from there to the handler, laid out once, after which the
+   * boundary's check moves the entry down when the place was the one handed out next.
    */
   watch(s: Extract<Stmt, { kind: "watch" }>): void {
-    if (s.even) { this.evenWatch(s); return; }
-    const W = (k: number) => `${this.key}:w${k}`, S = (k: number) => `${this.key}:s${k}`;
-    const entry = this.label("ev"), handler = this.label("eh"), back = this.label("er"), exit = this.label("ex"), stays = this.label("eb"), move = this.label("emv");
+    const entry = this.label("ev");
+    // (Of a map with on.attacked(), for the programs' own writes: they tell the watch what they wrote.)
+    if (s.even) { this.push({ conds: [], items: [{ act: { dword: { var: EVENT_KEPT_FIRST }, modifier: "set", value: { epd: { at: `${this.key}:w0`, field: { cond: 0 } } } } }] }); this.walk(s, entry); return; }
     // The gate (`s.gate`: no orders or types watched): one trigger before the walk whose conditions hold when nothing
     // can have changed since the watch last ran — the head of the game's list of free places and the place behind it
     // (a place handed out moves one or the other: every unit made pops the head, a place freed goes in behind it), and
@@ -2643,48 +2642,7 @@ class Emitter {
         }
       });
     }
-    // (Variables whose places are next pointers and numbers, their cells read by nothing: what a stub sets is the
-    // places. Where the handler goes on to, and the place handed out after this one: the numbers of the two actions of
-    // `move` that point the walk's start and the handler's way on at it.)
-    const RET = `${this.key}.evRet`, NEXT = `${this.key}.evNext`;
-    for (const v of [RET, NEXT]) this.own.add(v);
-    for (const v of [RET, NEXT, EVENT_FIELDS]) this.cellless.add(v);
-    this.placesOf(RET).push({ dword: nextOf(back), scale: 1, add: 0 });
-    this.placesOf(NEXT).push({ dword: { at: move, field: { act: 0, part: "value" } }, scale: 1, add: 0 }, { dword: { at: move, field: { act: 1, part: "value" } }, scale: 1, add: 0 });
-    // (After place k in the walk: k + 1, then 0 after 1 699, the end after 0; before it, k − 1, and 1 699 before 0.)
-    const after = (k: number) => (k === 0 ? exit : k === UNIT_PLACES - 1 ? W(0) : W(k + 1));
-    const before = (k: number) => (k === 0 ? UNIT_PLACES - 1 : k - 1);
-    // (The place handed out after it: 1 699 after 0, then down; none after 1.)
-    const handedNext = (k: number) => (k === 0 ? UNIT_PLACES - 1 : Math.max(1, k - 1));
-    const putBack = (k: number): Item => ({ act: { dword: nextOf(W(k)), modifier: "set", value: { label: S(k) } } });
-    // (Kept, though empty: their next pointers are written.)
-    this.push({ label: entry, conds: [], items: [], next: W(0), keep: true });
-    for (let k = 0; k < UNIT_PLACES; k++) {
-      const record = UNIT_TABLE_ADDRESS + UNIT_STRIDE * k;
-      this.push({ label: W(k), conds: s.fields.map((f): Cond => ({ dword: { game: record + 4 * f.dword }, compare: f.compare, value: 0, ...(f.mask !== undefined ? { mask: f.mask } : {}) })), items: [putBack(before(k)), { act: { dword: nextOf(W(k)), modifier: "set", value: { label: after(k) } } }], next: S(k) });
-      const items: Item[] = [putBack(before(k))];
-      this.write(EVENT_RECORD, { c: UNIT_TABLE_EPD + (UNIT_STRIDE / 4) * k, terms: [] }, true, items);
-      items.push({ pointer: { target: EVENT_FIELDS, to: { at: W(k), field: { cond: 0 } } } }, { label: { target: RET, to: after(k) } }, { label: { target: NEXT, to: W(handedNext(k)) } });
-      this.push({ label: S(k), conds: [], items, next: handler });
-    }
-    this.land(handler);
-    this.stmts(s.handler);
-    // The place the game hands out next is the boundary (`EVENT_BOUNDARY` its distance from place 0, 0 to begin with):
-    // when it is handed out, the walk starts at the next one from now on, and goes on from there now — it was not
-    // walked in this frame.
-    const record: BoolExpr = { kind: "compare", op: "==", left: { kind: "var", id: EVENT_RECORD }, right: { kind: "binary", op: "+", left: { kind: "var", id: EVENT_BOUNDARY }, right: { kind: "const", value: UNIT_TABLE_EPD }, at: this.at!, label: "" }, at: this.at!, label: "" };
-    this.jump(record, false, stays, this.at);
-    this.push({ label: move, conds: [], items: [{ act: { dword: nextOf(entry), modifier: "set", value: 0 } }, { act: { dword: nextOf(back), modifier: "set", value: 0 } }] });
-    const first = this.label("e0"), moved = this.label("em");
-    this.jump({ kind: "compare", op: "==", left: { kind: "var", id: EVENT_RECORD }, right: { kind: "const", value: UNIT_TABLE_EPD }, at: this.at!, label: "" }, true, first, this.at);
-    this.write(EVENT_BOUNDARY, { c: u(-UNIT_TABLE_EPD - UNIT_STRIDE / 4), terms: [{ id: EVENT_RECORD, k: 1 }] });
-    this.goto(moved);
-    this.land(first);
-    this.write(EVENT_BOUNDARY, { c: (UNIT_STRIDE / 4) * (UNIT_PLACES - 1), terms: [] });
-    this.land(moved);
-    this.land(stays);
-    this.push({ label: back, conds: [], items: [], next: W(0), keep: true });
-    this.push({ label: exit, conds: [], items: [putBack(0)] });
+    this.walk(s, entry);
     if (gated) {
       // The gate's numbers read again from the game, as far as this frame's changes reach.
       const WHOLE: ConditionRecord = { location: 0, player: 0, amount: 0, unitId: 0, comparison: 0, type: DEATHS_TYPE, resource: 0, flags: 0, mask: 0 };
@@ -2729,16 +2687,15 @@ class Emitter {
   }
 
   /**
-   * The same watch in a map with on.attacked(), whose conditions are more than a trigger of 220 bytes has room for: a
-   * place's trigger is at an even distance from the one before it (`EVEN_BYTES`, `Graph.even`), and its stub, put in
-   * the same distance, says only which place it was. The rest is worked out from that number, once, ahead of the
-   * handler: the record's EPD, where the trigger keeps what it saw (`EVENT_KEPT`, the EPD of its first condition's
-   * number) and where to go on. (A stub that wrote all of these held six actions, and with what the handler read
-   * through them a map of 2.5 MB.) `EVENT_KEPT_FIRST` is the first place's, for the programs' own writes.
+   * The watch's walk of the places. A place's trigger is at an even distance from the one before it (`EVEN_BYTES`,
+   * `Graph.even`), and its stub, put in the same distance, says only which place it was. The rest is worked out from that
+   * number, once, ahead of the handler: the record's EPD, where the trigger keeps what it saw (`EVENT_KEPT`, the EPD of
+   * its first condition's number) and where to go on. (A stub that wrote all of these held six actions: half a megabyte
+   * more for a map with on.killed(), before it is packed.) `EVENT_KEPT_FIRST` is the first place's.
    */
-  private evenWatch(s: Extract<Stmt, { kind: "watch" }>): void {
+  private walk(s: Extract<Stmt, { kind: "watch" }>, entry: string): void {
     const W = (k: number) => `${this.key}:w${k}`, S = (k: number) => `${this.key}:s${k}`;
-    const entry = this.label("ev"), handler = this.label("eh"), back = this.label("er"), exit = this.label("ex"), stays = this.label("eb");
+    const handler = this.label("eh"), back = this.label("er"), exit = this.label("ex"), stays = this.label("eb");
     const place: Dword = { data: `${this.key}.evK` };
     const LAST_PLACE = UNIT_PLACES - 1, after = (k: number) => (k === 0 ? exit : k === LAST_PLACE ? W(0) : W(k + 1)), before = (k: number) => (k === 0 ? LAST_PLACE : k - 1);
     const putBack = (k: number): Item => ({ act: { dword: nextOf(W(k)), modifier: "set", value: { label: S(k) } } });
@@ -2748,7 +2705,6 @@ class Emitter {
       for (let bit = 1; bit < UNIT_PLACES; bit *= 2) this.push({ conds: [{ dword: place, compare: "atLeast", value: bit, mask: bit }], items: into.map(([dword, times]) => ({ act: { dword, modifier: "add", value: times * bit } })) });
     };
     const first: Value = { epd: { at: W(0), field: { cond: 0 } } };
-    this.push({ conds: [], items: [setTo({ var: EVENT_KEPT_FIRST }, first)] });
     // (Kept, though empty: its next pointer is written.)
     this.push({ label: entry, conds: [], items: [], next: W(0), keep: true });
     for (let k = 0; k < UNIT_PLACES; k++) {
@@ -4404,13 +4360,6 @@ class Emitter {
           for (const pl of this.placesOf(it.label.target).slice(this.cellless.has(it.label.target) ? 1 : 0)) {
             if (!pl.dword || pl.scale !== 1 || pl.add !== 0) throw new Error(`emitter: a place of ${it.label.target} that is no dword of its own`);
             acts().push({ dword: pl.dword, modifier: "set", value: { label: to(it.label.to) } });
-          }
-        }
-        else if ("pointer" in it) {
-          // (Every place of a variable set to a dword's EPD: the events pass's, `watch`.)
-          for (const pl of this.placesOf(it.pointer.target).slice(this.cellless.has(it.pointer.target) ? 1 : 0)) {
-            if (!pl.dword || pl.scale !== 1 || pl.add !== 0) throw new Error(`emitter: a place of ${it.pointer.target} that is no dword of its own`);
-            acts().push({ dword: pl.dword, modifier: "set", value: { epd: it.pointer.to } });
           }
         }
         else if ("copy" in it) {
