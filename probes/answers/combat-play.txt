@@ -158,5 +158,6 @@ No error, every line "works" but one at stop 2.
 6.  All 18 look like their names. The sounds were not judged. Page 1 to 5 hits each, page 2 up to 10, page 3 ran on.
 7.  All as expected.
 8.  41 ms and 47 the longest, without the fight and in it. No stutter in the recording. 7172 and 7172, 173 and 173.
-9.  18 at the stop. The ordinary game after it is not in the recording.
+9.  18 at the stop. Second recording (11.37.32), the ordinary game after it in the same session: the SCV that was hit stood at 50 of 60,
+    two hits of 5. The numbers did not stay.
 10. Not tried.

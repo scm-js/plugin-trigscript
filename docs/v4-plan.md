@@ -3979,7 +3979,7 @@ the ledger is the list it can be written again from at 4.0.
 *Open:*
 - Step 2 of the powers round, combat (built 2026-12-28, *Step 2 of the powers round: combat*; the faults of 4.8.0 that stood
   here are closed there). *Played in Remastered 2026-12-29:* the probe map that section lists. *Not played there:* the healing program above the listener,
-  `on.killed()` or `on.created()` without `on.attacked()`, two computers, the replay, and an ordinary game after the damage table was left changed. *Not run anywhere:* Bunkers and
+  `on.killed()` or `on.created()` without `on.attacked()`, two computers and the replay. *Not run anywhere:* Bunkers and
   transports, attackers owned by Players 9 to 12 (8 is Player 9 and "nobody"), a player leaving, saved games, `defineWeapon()` with a
   mod's data set in a game (compile tests only).
   *`CurrentPlayer` is 13, as on 4.8.0,* but where the program compares it with a player or finds a place by it (*`CurrentPlayer` compared, and as a
@@ -8159,7 +8159,9 @@ a Vulture taken away while its shot is in the air, and `damage(1)` to a sieged t
 - *Damage table:* all 12 cells before and after as expected.
 - *152 against 152:* 41 ms a frame and 47 the longest, with the fight and without; no picture stood longer than two of the video's 60 a second.
   7172 points and 7172, 173 kills and 173.
-- *Not seen:* whether the damage table stays changed in the next game of the same session (stop 9 showed 18; the recording ends at the menu), and the replay.
+- *The next game has its own damage table again* (second recording, 11.37.32): the map left at stop 9 with 300 percent on small units, then a melee game in
+  the same session. An SCV hit by another stood at 50 of 60, two hits of 5; with the map's table a hit takes 15.
+- *Not seen:* the replay.
 
 What is left is in the Open list (*The ledger* → *Open*).
 
