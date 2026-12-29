@@ -138,6 +138,10 @@ describe("units: in the simulated game", () => {
     const sim = run(`for (const u of unitsOf(P1, { type: units.TerranMarine })) { u.damage({ percent: 50 }); } const cc = first({ type: units.TerranCommandCenter }); if (cc) { cc.damage(2000); } const z = first({ owner: P2 }); if (z) { z.damage(5); z.heal(100); }`);
     expect(sim.units.map((u) => [u.hp, u.alive])).toEqual([[20, true], [5, true], [35, true], [35, true], [0, false]]);
   });
+  it("a unit in hand keeps its hit points through a killing damage(), as in the game, and has none a frame later", () => {
+    const sim = run(`let now = 0; let later = 9; const z = first({ owner: P2 }); let kept = z; if (z) { z.hp = 3; z.damage(3); now = z.hp; } sleep(frames(1)); later = kept ? kept.hp : 0;`, 3);
+    expect([sim.value("now"), sim.value("later")]).toEqual([3, 0]);
+  });
   it("fields stop at what the game's cell holds", () => {
     const sim = run(`const u = first(); if (u) { u.energy = 900; u.kills += 300; u.stim = 1000; u.invincible = true; u.cooldown = 24; }`);
     expect(sim.units[0]).toMatchObject({ energy: 255, kills: 255, stim: 255, invincible: true, cooldown: 24 });
