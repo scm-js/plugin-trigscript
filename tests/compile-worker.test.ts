@@ -159,10 +159,10 @@ describe("a check that says its errors first", () => {
     const posted: { result?: import("../compiler/compiler").CompileResult; rest?: Partial<import("../compiler/compiler").CompileResult> }[] = [];
     const self: { ts: unknown; onmessage?: (e: { data: unknown }) => Promise<void> } = { ts };
     new Function("self", "importScripts", "postMessage", "fetch", "__import", WORKER_SOURCE.replace("import(moduleUrl)", "__import(moduleUrl)"))(self, () => {}, (m: never) => posted.push(m), async () => ({ ok: true, text: async () => defaultLib() }), async () => real);
-    const files = { "main.ts": `import { test, expect, program, displayText, wait } from "trigscript";\nprogram(() => { displayText("a"); wait(500); });\ntest("a", (sim) => { sim.frames(3); expect(sim).toHavePrinted("a"); });` };
+    const files = { "main.ts": `import { test, expect, program, displayText, print, P9 } from "trigscript";\nprogram(() => { displayText("a"); print("x", { to: P9 }); });\ntest("a", (sim) => { sim.frames(3); expect(sim).toHavePrinted("a"); });` };
     await self.onmessage!({ data: { id: 1, moduleUrl: "c", libUrl: "l", files, names: defaultScriptNames(), tests: {}, pause: 1 } });
     expect([posted.length, posted[0].result?.ok, posted[0].result?.tests?.results.map((t) => t.status)]).toEqual([2, true, ["passed"]]);
-    expect(posted[1].rest).toMatchObject({ ok: false, diagnostics: [{ file: "main.ts", line: 2, message: expect.stringMatching(/^wait\(\) is for trigger\(\)/) }] });
+    expect(posted[1].rest).toMatchObject({ ok: false, diagnostics: [{ file: "main.ts", line: 2, message: expect.stringMatching(/^print\(\) shows a text to one of P1 to P8/) }] });
   });
 
   it("does not ask when a newer check came in the pause, when there are errors or no programs, or when nobody waits for the first answer", async () => {

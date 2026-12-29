@@ -26,6 +26,7 @@ export function sayRefusal(reason: string): string {
   const cannot = (what: string) => `${what} The map cannot be built with it.`;
   if (reason.startsWith("the action Wait")) return cannot("wait() is for trigger(): a program waits with sleep(), as in sleep(seconds(1)).");
   if ((m = /^a program owned by (.+): a program runs for/.exec(reason))) return cannot(`A program runs for players 1 to 8, All Players or a force, and this one is owned by ${m[1]}: give it another owner, as in { owner: P1 }.`);
+  if (reason.startsWith("a text shown to a group of players")) return cannot("print() shows a text to one of P1 to P8, to All Players or to a force, and its { to: … } names somebody else.");
   if (/^a text at the centre longer/.test(reason)) return cannot("This text is longer than the line at the centre of the screen, which holds 217 bytes (a letter is 1, a Korean character 3): make it shorter, or print it in the chat area.");
   if (/^a text with a call after it/.test(reason)) return cannot("A text here is followed by a call that may change it: put the text, or what the call gives, in a const of its own on the line before, and use that.");
   if (/^a \?: of texts with a call/.test(reason)) return cannot("A ?: between texts has a call in one side: write it as an if and an else.");

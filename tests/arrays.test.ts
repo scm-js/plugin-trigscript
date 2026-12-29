@@ -222,7 +222,7 @@ describe("tables keyed by an id of the game: Record, Map, Set", () => {
     const { r, sim } = withUnit("let a = 0; let b = 0; let c = false; const u = first(); if (u) { a = price[u.type]; b = cost.get(u.type) ?? 1; c = elite.has(u.type); }", before);
     expect([sim.value("a"), sim.value("b"), sim.value("c")]).toEqual([50, 5, true]);
     expect(r.ir[0].arrays.every((x) => x.values !== undefined)).toBe(true);
-    expect(messages("const u = first(); if (u) cost.set(u.type, 1);", before)[0]).toMatch(/was made when the script was built and is only read/);
+    expect(messages("const u = first(); if (u) cost.set(u.type, 1);", before)[0]).toMatch(/cost was made when the script was built, and a program cannot change it/);
   });
   it("for…of goes through the keys that are there: a Set's keys, a Map's [key, value], keys() and values()", () => {
     const sim = run("const seen = new Set<UnitType>([units.TerranMarine, units.ZergZergling]); const lost = new Map<UnitType, number>([[units.TerranMarine, 5], [units.ProtossZealot, 7]]); let keys = 0; let pairs = 0; let ks = 0; let vs = 0; let turns = 0; for (const k of seen) { keys = keys * 100 + k; seen.delete(k); } for (const [k, v] of lost) { pairs += k * v; if (k == units.TerranMarine) continue; turns++; } for (const k of lost.keys()) ks += k; for (const v of lost.values()) vs += v; let left = 9; left = seen.size;");

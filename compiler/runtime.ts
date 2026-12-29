@@ -145,6 +145,10 @@ const MARK = /\uE000([nc])(\d+)\uE001/g;
 export const hasTextMark = (text: string): boolean => text.includes(MARK_OPEN);
 const textMark = (letter: "n" | "c", player: number): string => `${MARK_OPEN}${letter}${player}${MARK_CLOSE}`;
 
+/** What JavaScript writes for a record, and what a script whose text has it is told. */
+export const NO_TEXT = "[object Object]";
+export const NO_TEXT_SAID = "This text would show \"[object Object]\": what is put in it is a record, a condition or something else that has no text of its own. Show one of its fields, or a number.";
+
 /** A text as the parts a `print` has: written text, and the names and colours marked in it. */
 export function textParts(text: string): TextPart[] {
   const out: TextPart[] = [];
@@ -446,6 +450,7 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
     t.actions = items(actions, isAction, "trigger: actions", isCondition, "conditions").map((a) => ({ ...a.record }));
     for (const a of t.actions) {
       const s = a.text > 0 ? collector.strings[a.text - 1] : undefined;
+      if (s && "text" in s && s.text.includes(NO_TEXT)) throw new ScriptError(NO_TEXT_SAID);
       if (s && "text" in s && hasTextMark(s.text)) throw new ScriptError("name() and color() are filled in by a program while the game runs; a trigger's text is fixed when the script is built. Show this text from inside program().");
     }
     if (t.conditions.length > MAX_CONDITIONS) throw new ScriptError(`A trigger holds at most ${MAX_CONDITIONS} conditions (got ${t.conditions.length}).`);
@@ -851,7 +856,9 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
             const owners = playersOf(value, "program: owner");
             if (owners.length === 0) throw new ScriptError("program: owner is a player, All Players, a force, or a list of players.");
             const groups: number[] = [PlayerGroup.AllPlayers, PlayerGroup.Force1, PlayerGroup.Force2, PlayerGroup.Force3, PlayerGroup.Force4];
-            for (const o of owners) if (o >= PLAYER_SLOTS && !groups.includes(o)) throw new ScriptError(`program: the owner is a player (P1 … P${PLAYER_SLOTS}), AllPlayers, a force (players.Force1), or a list of players — the program runs once for each of them, with CurrentPlayer as that player.`);
+            // (Players 9 to 12 are nobody at a computer, and the game runs no triggers for them.)
+            for (const o of owners) if (o >= 8 && o < PLAYER_SLOTS) throw new ScriptError(`program: Player ${o + 1} runs no program: the owner is one of P1 … P8, AllPlayers or a force. A program of any of them can use what P${o + 1} owns — unitsOf(P${o + 1}), createUnit(P${o + 1}, …) — and one with no owner is the map's own.`);
+            for (const o of owners) if (o >= PLAYER_SLOTS && !groups.includes(o)) throw new ScriptError(`program: the owner is a player (P1 … P8), AllPlayers, a force (players.Force1), or a list of players — the program runs once for each of them, with CurrentPlayer as that player.`);
             out.owners = [...new Set(owners)];
             out.perPlayer = out.owners.length > 1 || out.owners[0] >= PLAYER_SLOTS;
             out.owned = true;

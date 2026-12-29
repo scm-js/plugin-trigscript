@@ -184,7 +184,7 @@ export function twice() { return score * 2; }`;
   it("make each file a scope of its own; without them a file with no import line gives the others its types, as before", () => {
     const waves = "const waves: Wave[] = [{ n: 1 }, { n: 2 }];\nprogram(() => { for (const w of waves) print(`${w.n}`); });", types = "interface Wave { n: number }";
     expect(printed({ "main.ts": waves, "types.ts": types })).toEqual(["1", "2"]);
-    expect(said({ "main.ts": `let score = shared(0);\n${waves}`, "types.ts": types })).toEqual(["main.ts:2: Cannot find name 'Wave'.\nWave is declared in types.ts: write export before it there, and import it here."]);
+    expect(said({ "main.ts": `let score = shared(0);\n${waves}`, "types.ts": types })).toEqual(["main.ts:2: Cannot find name 'Wave'. Wave is declared in types.ts: write export before it there, and import it here."]);
     expect(printed({ "main.ts": "import \"./b\";\nlet score = shared(1);\nprogram(() => { score++; print(`${score}`); });", "b.ts": "let score = shared(5);\nprogram(() => { score++; print(`${score}`); });" }).sort()).toEqual(["2", "6"]);
     const language = new ScriptLanguage(ts, { lib: LIB });
     language.setFile("main.ts", waves); language.setFile("types.ts", types);

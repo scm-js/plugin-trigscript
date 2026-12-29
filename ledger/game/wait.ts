@@ -1,5 +1,6 @@
-// ledger: step 5, refused: the action Wait
-// The action Wait, inside a program: the trigger waits so many milliseconds.
+// ledger: step 5, takes
+// The action Wait, in a trigger of the script's beside a program: a program itself waits with sleep().
+trigger(P1, [always()], [wait(500), displayText("half a second")]);
 program(() => {
-  wait(500);
+  print("beside it");
 });

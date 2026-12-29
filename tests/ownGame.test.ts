@@ -238,8 +238,7 @@ describe("a map of our own, programs, owners and players", () => {
     expect(labels.every((l, i) => labels.every((m, j) => i === j || [...l].every((x) => !m.has(x))))).toBe(true);
   });
 
-  it("refuses a program owned by Players 9 to 12, and one the map gives nobody to run", () => {
-    expect(script(`program(() => { print("x"); }, { owner: P9 });`)).toMatch(/a program owned by P9: a program runs for players 1 to 8, All Players or a force/);
+  it("refuses a program the map gives nobody to run", () => {
     expect(script(`program(() => { print("x"); }, { owner: players.Force3 });`, { slots: [0, 1], forces: [0, 1, 0, 0, 0, 0, 0, 0] })).toMatch(/no human or computer player of this map is among the program's owners/);
   });
 

@@ -142,6 +142,6 @@ describe("a condition outside the programs", () => {
   });
   it("is one in a trigger's list, behind a constant that says whether it is there too, and a read compared is none", () => {
     expect(refused(`const HARD: boolean = true; const both = (p: Player) => [bring(p, units.Men, locations.Shop, ">=", 1), ${IS}]; trigger(P1, [HARD && ${IS}, both(P1)], [HARD && victory()]);`)).toEqual([]);
-    expect(refused("trigger(P1, [countUnits(P1, units.Men) >= 3], [victory()]);")[0]).toContain("Type 'boolean' is not assignable to type");
+    expect(refused("trigger(P1, [countUnits(P1, units.Men) >= 3], [victory()]);")[0]).toMatch(/^1: This is a yes or no worked out in a program, which a trigger cannot do\. Write one of the game's conditions here/);
   });
 });

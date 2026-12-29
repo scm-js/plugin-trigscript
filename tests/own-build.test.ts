@@ -134,20 +134,20 @@ describe("the build in the editor", () => {
   it("refuses what a map of our own does not take, in the compile too, with the line and the file", () => {
     lib ??= defaultLib();
     const OWN = { players: { slots: [0, 1], forces: [0, 1, 0, 0, 0, 0, 0, 0] }, humans: [0], width: 64 * 32, height: 64 * 32 };
-    const r = compileScript(ts, { "main.ts": `program(() => { while (true) { wait(500); sleep(frames(1)); } });` }, defaultScriptNames(), { lib: lib!, own: OWN });
+    const r = compileScript(ts, { "main.ts": `program(() => { while (true) { print("x", { to: P9 }); sleep(frames(1)); } });` }, defaultScriptNames(), { lib: lib!, own: OWN });
     expect(r.ok).toBe(false);
-    expect(r.diagnostics.map((d) => [d.file, d.line, d.message])).toEqual([["main.ts", 1, "wait() is for trigger(): a program waits with sleep(), as in sleep(seconds(1)). The map cannot be built with it."]]);
-    expect(r.ownRefusal).toMatch(/^the action Wait \(.*\), line 1$/);
+    expect(r.diagnostics.map((d) => [d.file, d.line, d.message])).toEqual([["main.ts", 1, expect.stringMatching(/^print\(\) shows a text to one of P1 to P8/)]]);
+    expect(r.ownRefusal).toMatch(/^a text shown to a group of players other than .*, line 1$/);
     const out = buildOwnMap({ chk: scenario(), compiled: r });
     expect(isRefused(out) && out.refused).toBe(r.ownRefusal);
     // The entry file's name is left out; another file's is said.
-    const other = compileScript(ts, { "main.ts": `import "./waves";`, "waves.ts": `program(() => {\n  while (true) { wait(500); sleep(frames(1)); }\n});` }, defaultScriptNames(), { lib: lib!, own: { players: { slots: [0], forces: [0, 0, 0, 0, 0, 0, 0, 0] }, humans: [0], width: 2048, height: 2048 } });
+    const other = compileScript(ts, { "main.ts": `import "./waves";`, "waves.ts": `program(() => {\n  while (true) { print("x", { to: P9 }); sleep(frames(1)); }\n});` }, defaultScriptNames(), { lib: lib!, own: { players: { slots: [0], forces: [0, 0, 0, 0, 0, 0, 0, 0] }, humans: [0], width: 2048, height: 2048 } });
     expect(other.diagnostics).toMatchObject([{ file: "waves.ts", line: 2, column: 3 }]);
-    expect(other.ownRefusal).toMatch(/^the action Wait \(.*\), line 2 of waves\.ts$/);
+    expect(other.ownRefusal).toMatch(/^a text shown to a group of players other than .*, line 2 of waves\.ts$/);
     // Asked for no map in particular, it is refused all the same, its tests listed and not run; not asked, nothing is said.
-    const tested = { "main.ts": `import { test, expect, program, displayText, wait } from "trigscript"; program(() => { displayText("a"); wait(500); });\ntest("says a", (sim) => { sim.frames(3); expect(sim).toHavePrinted("a"); });` };
+    const tested = { "main.ts": `import { test, expect, program, displayText, print, P9 } from "trigscript"; program(() => { displayText("a"); print("x", { to: P9 }); });\ntest("says a", (sim) => { sim.frames(3); expect(sim).toHavePrinted("a"); });` };
     const any = compileScript(ts, tested, defaultScriptNames(), { lib: lib!, tests: {} });
-    expect(any.diagnostics).toMatchObject([{ line: 1, message: expect.stringMatching(/^wait\(\)/) }]);
+    expect(any.diagnostics).toMatchObject([{ line: 1, message: expect.stringMatching(/^print\(\) shows a text to one of P1 to P8/) }]);
     expect([any.tests?.list.length, any.tests?.results]).toEqual([1, []]);
     const later = compileScript(ts, tested, defaultScriptNames(), { lib: lib!, tests: {}, own: false });
     expect([later.ok, later.ownRefusal, later.tests?.results.map((t) => t.status)]).toEqual([true, undefined, ["passed"]]);
@@ -155,7 +155,7 @@ describe("the build in the editor", () => {
     expect([whole.ok, whole.diagnostics, whole.ownRefusal]).toEqual([false, any.diagnostics, any.ownRefusal]);
     // An owner no program runs for, said at the program.
     const twelve = compileScript(ts, { "main.ts": `\nprogram(() => { displayText("a"); }, { owner: P12 });` }, defaultScriptNames(), { lib: lib! });
-    expect(twelve.diagnostics).toMatchObject([{ line: 2, message: expect.stringMatching(/^A program runs for players 1 to 8.*owned by P12/) }]);
+    expect(twelve.diagnostics).toMatchObject([{ line: 2, message: expect.stringMatching(/^program: Player 12 runs no program/) }]);
     // No programs, or taken: nothing said, and the same result.
     const taken = compileScript(ts, { "main.ts": PROGRAM }, defaultScriptNames(), { lib: lib!, own: false });
     expect(withRefusal(taken, { "main.ts": PROGRAM }, OWN)).toBe(taken);
@@ -166,8 +166,8 @@ describe("the build in the editor", () => {
     expect(nobody.diagnostics).toEqual([]);
     expect(nobody.ownRefusal).toBe("no human or computer player of this map is among the program's owners");
     // (The script's own fault goes before the map's.)
-    const both = compileScript(ts, { "main.ts": `program(() => { wait(1); }, { owner: players.Force4 });` }, defaultScriptNames(), { lib: lib!, own: { players: { slots: [0, 1], forces: [0, 1, 0, 0, 0, 0, 0, 0] }, humans: [0], width: 2048, height: 2048 } });
-    expect(both.diagnostics).toMatchObject([{ line: 1, message: expect.stringMatching(/^wait\(\)/) }]);
+    const both = compileScript(ts, { "main.ts": `program(() => { print("x", { to: P9 }); }, { owner: players.Force4 });` }, defaultScriptNames(), { lib: lib!, own: { players: { slots: [0, 1], forces: [0, 1, 0, 0, 0, 0, 0, 0] }, humans: [0], width: 2048, height: 2048 } });
+    expect(both.diagnostics).toMatchObject([{ line: 1, message: expect.stringMatching(/^print\(\) shows a text to one of P1 to P8/) }]);
   });
 
   it("the settings reach the build: a stack past what the map lays out is refused, and a lower depth takes", () => {

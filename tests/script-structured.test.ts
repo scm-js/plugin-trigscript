@@ -170,7 +170,7 @@ describe("structured: loops and branches", () => {
   });
 
   it("a loop that would never give the frame back is an error, said at the loop", () => {
-    const endless = compile(program("\n  while (true) { wait(100); }\n"));
+    const endless = compile(program('\n  while (true) { displayText("x"); }\n'));
     expect(endless.diagnostics).toEqual([expect.objectContaining({ line: 2, source: "compiler", message: expect.stringMatching(/^A loop without an end needs a sleep\(\) on every path around it/) })]);
     expect(messagesOf(program('let n = 0; while (n < 3) { displayText("x"); }'))).toEqual([expect.stringMatching(/^This loop's condition never changes inside it/)]);
     // A sleep on only one path is not enough; on every path it is.
@@ -525,13 +525,13 @@ describe("structured: diagnostics", () => {
     // Dividing by a variable is fine now.
     expect(msgs.some((m) => m.startsWith("4:"))).toBe(false);
     expect(msgs).toContain("5:The power is known when the script is built: a ** 2, Math.pow(a, 3). For one the game works out, multiply in a loop.");
-    expect(msgs).toContain("6:wait's milliseconds must be known when the script is built. A player, a location, a unit type, a unit count (createUnit, killUnitAt, removeUnitAt, giveUnits) and an amount with a modifier (setResources, setDeaths, setScore, setCountdownTimer) can be a variable of the program.");
+    expect(msgs).toContain("6:wait() is for a trigger: it holds the player's triggers, and a program would run on past it. In a program write sleep(seconds(1)).");
     expect(msgs.some((m) => m.startsWith("7:Variables hold numbers, booleans, texts, units of the game or records of them ({ lives: 3 }); s is symbol"))).toBe(true);
     expect(msgs.some((m) => m.startsWith("8:f calls itself on every path through it"))).toBe(true);
     expect(msgs).toContain("10:A condition's amount is known when the script is built. To compare with a variable of the program, read the value and compare it yourself: bring(…) >= x, without the comparison and the amount inside the call.");
     // A text with a number of the program in it is printed.
     expect(msgs.some((m) => m.startsWith("11:"))).toBe(false);
-    expect(msgs).toContain("13:A case value must be known when the script is built, but y is a variable of the program. Compare or assign variables in the program's own statements instead.");
+    expect(msgs).toContain("13:A case value must be known when the script is built, but y is a variable of the program. Write it as an if: if (… === y) …");
   });
 
   it("a const computed from the variables is a variable the checker keeps constant", () => {
@@ -649,7 +649,7 @@ describe("structured: diagnostics", () => {
   it("what belongs outside a program, and options the run rejects", () => {
     expect(messages(`program(() => {\n  let x = 1;\n  if (x) { trigger(P1, [], []); }\n});`)).toEqual(["3:trigger() defines triggers of its own and cannot be used inside program(); inside, write conditions in an if and actions as statements."]);
     expect(messages(`program(() => {\n  program(() => {});\n});`)).toEqual(["2:program() defines triggers of its own and cannot be used inside program(); inside, write conditions in an if and actions as statements."]);
-    expect(messages(`program(() => {}, { owner: players.Foes });`)).toEqual(["1:program: the owner is a player (P1 … P12), AllPlayers, a force (players.Force1), or a list of players — the program runs once for each of them, with CurrentPlayer as that player."]);
+    expect(messages(`program(() => {}, { owner: players.Foes });`)).toEqual(["1:program: the owner is a player (P1 … P8), AllPlayers, a force (players.Force1), or a list of players — the program runs once for each of them, with CurrentPlayer as that player."]);
     expect(messages(`const body = () => {};\nprogram(body);`)).toEqual(["2:program() takes an arrow function written directly in the call: program(() => { … })."]);
     expect(messages(`program(() => {\n  const f = () => { let n = 0; n++; };\n  let m = 0;\n  const g = () => m;\n  [1].flatMap(() => m++);\n});`)).toEqual(["5:flatMap() is not one of the methods a program has that take a function: forEach, map, filter, find, findIndex, findLast, findLastIndex, some, every, reduce and sort."]);
     expect(messages(`program(() => {\n  displayText("x");\n  random();\n});`)).toEqual(["3:random() does nothing on its own; test it in an if, or assign it to a variable."]);
@@ -1106,7 +1106,6 @@ describe("structured: actions with a variable amount", () => {
     expect(eventsOf(sim, ActionType.KillUnitAt).map((a) => a.modifier)).toEqual([7]);
     expect(value(sim, "n")).toBe(6);
     expect(value(sim, "big")).toBe(300);
-    expect(compile(program("let n = 0; wait(n);")).diagnostics[0].message).toMatch(/^wait's \w+ must be known/);
     expect(compile(program('let a = 0; let b = 0; setResources(P1, "add", a, b);')).diagnostics[0].message).toMatch(/must be known when the script is built/);
   });
 });

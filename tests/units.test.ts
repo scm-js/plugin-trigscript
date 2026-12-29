@@ -101,7 +101,7 @@ describe("units: the front end", () => {
   });
   it("a unit needs its null check, as TypeScript has it", () => {
     const r = compileFile(`program(() => { const u = first(); u.kill(); });`);
-    expect(r.diagnostics.map((d) => d.message).join("\n")).toMatch(/possibly 'null'/);
+    expect(r.diagnostics.map((d) => d.message).join("\n")).toBe("u may be no unit at all: ask first, if (u) { … }.");
   });
 });
 

@@ -71,7 +71,7 @@ program(() => { const near = () => bring(P1, units.TerranMarine, locations.Anywh
   it("stays a condition where it gives one", () => {
     const has = `const has = (p: Player = P1) => bring(p, units.TerranMarine, locations.Anywhere, ">=", 1);\n`;
     expect(simulated(`${has}program(() => { if (has() || !has()) print("asked"); print(has() ? "some" : "none"); }, { owner: P1 });`)).toEqual(["asked", "none"]);
-    expect(refused(`${has}program(() => { let p: Player = P1, k = 0; k++; if (k > 3) p = P2; if (has(p)) print("some"); }, { owner: P1 });`).join()).toContain("without the comparison and the amount inside the call");
+    expect(refused(`${has}program(() => { let p: Player = P1, k = 0; k++; if (k > 3) p = P2; if (has(p)) print("some"); }, { owner: P1 });`).join()).toContain("bring()'s player must be known when the script is built, but p is a variable of the program. Write the line for each player it may be, with who in the place of p: for (const who of [P1, P2]) if (who === p) …");
   });
 });
 
