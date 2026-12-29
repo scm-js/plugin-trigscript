@@ -4004,7 +4004,7 @@ the ledger is the list it can be written again from at 4.0.
   loop there since the review (62.8 to 7.6 MB of map before packing, 37 to 2 s, for ten turns and `max: 100`); one whose variable is
   read is still written out. One body for all the tasks needs their variables in arrays: days.
   *`on.attacked()`, small:* a hit in the very frame a unit comes onto the map is not heard; half-point hits on a unit that regenerates are partly
-  missed (6 of 9 on an Overlord with armor 40); a hallucination attacking a burning building gives events of 1 point though it
+  missed (6 of 9 on an Overlord with armor 40, before any loss counted as a hit; since then 1 of 659 in a bombardment of Protoss units); a hallucination attacking a burning building gives events of 1 point though it
   does no damage; a hit on a burning building can come out up to a point high; an attack that finishes a building with 20/256 of a point or less left is taken
   for burning (the kill is still credited); a handler that is not async and takes `by` is eight copies, as `on.killed()`'s is.
   *The simulator:* `stats()` of what the host does not give (cooldown, minimum range, factor, upgrade, sight, size, supply) reads 0, and says so.
@@ -7959,7 +7959,7 @@ not give it reads 0, and a line says so: a weapon's cooldown, minimum range, fac
 
 ### Checked
 
-The whole suite: 2,007 tests and the ledger's 917 rows, none wrong. `probes/game-combat.ts` has the event, the weapons and the table in
+The whole suite: 2,034 tests and the ledger's 917 rows, none wrong. `probes/game-combat.ts` has the event, the weapons and the table in
 one script, with a program that writes hit points every frame ahead of the listener and a test of two players: 8 of 8
 in the lifted game. `probes/game-weapons.ts` 13 of 13, `probes/game-hits.ts` 12 of 12, `probes/game-current-player.ts` 1 of 1; the other
 probes as they were at 4.8.0. 240 seeds of random programs agree. Held against Remastered's allowlist, `game-combat.ts` and the ten example
@@ -7980,6 +7980,7 @@ killed by the script do, in the game and the simulator alike.
   units and 69 µs for 704, about 100 ns a unit; 60 units fighting 45 to 62 µs a frame, 128 to 140 at worst; all 60 hurt in one frame 0.77 to
   0.81 ms, about 13 µs a hit. A frame in which 600 units come onto the map costs 5.6 ms.
 - *`defineWeapon()`:* the first is 1 KB of map (the trial's 14), fourteen are 8 KB (209), run once in frame 2.
+- *`u.damage()`* asks whether what dies is a turret: 3.5 KB of map before packing for the first call in a script.
 - *Reading `u.shields`* looks at the type first: the ledger's script for it grew from 209 to 219 KB.
 - *`CurrentPlayer` as a value* is a constant in each player's run.
 
