@@ -2911,8 +2911,10 @@ export class Structured {
         continue;
       }
       // `const w = make(3)`, `const sum = v.add(w)`: the instance the call gives, under this name when the call makes it.
-      if (ts.isCallExpression(init)) {
-        const given = this.instanceCall(init, d.name.text);
+      // (`const r = await duel(2)` too: the function runs here, however long it waits.)
+      const calls = ts.isAwaitExpression(init) ? this.unwrap(init.expression) : init;
+      if (ts.isCallExpression(calls) && (calls === init || this.givesRecord(calls))) {
+        const given = this.instanceCall(calls, d.name.text);
         if (given !== undefined) { if (given) this.scope.bind(d, this.givenUnder(d, given)); continue; }
       }
       // `const r = c ? { x: 1 } : { x: 2 }`, `const v = c ? a.add(b) : a` (B9): a record made empty, and one or the other copied in.
@@ -4361,6 +4363,8 @@ export class Structured {
         continue;
       }
       const literal = this.unwrap(item as TS.Expression);
+      // (`[a, b]` of instances that have names: the same ones, so their class is kept by reference.)
+      if (cls && !ts.isNewExpression(literal) && this.needRef(this.instanceClasses(this.instanceType(cls)) ?? [cls])) { this.c.error(literal, `${name} is given an instance that has a name: its class is kept by reference.`); return null; }
       if (!ts.isNewExpression(literal) && !ts.isObjectLiteralExpression(literal)) { this.c.error(item as TS.Expression, `${name} is written out record by record: [{ … }, { … }].`); return null; }
       const row = ts.isNewExpression(literal) ? this.newRow({ name, cls }, literal, shape) : this.rowValues(name, literal, shape);
       if (!row) return null;
@@ -5605,7 +5609,8 @@ export class Structured {
     if (ts.isCallExpression(e) && (this.isLibraryCall(e, "mouse") || this.isLibraryCall(e, "chatted"))) return this.declareInput("(taken)", e, at);
     const called = this.rowOfCall(e);
     if (called) return this.rowGiven(called, "(taken)", at);
-    if (ts.isCallExpression(e)) { const given = this.instanceCall(e, "(taken)"); if (given !== undefined) return given; }
+    const calls = ts.isAwaitExpression(e) ? this.unwrap(e.expression) : e;
+    if (ts.isCallExpression(calls) && (calls === e || this.givesRecord(calls))) { const given = this.instanceCall(calls, "(taken)"); if (given !== undefined) return given; }
     const b = this.listOf(init);
     if (b) return this.heldNow(b, init);
     this.c.error(init, "Only a record, an array, or what mouse() and chatted() give can be taken apart in a program.");
@@ -5635,6 +5640,12 @@ export class Structured {
     if (b.kind === "record") return { kind: "record", fields: new Map([...b.fields].map(([field, inner]) => [field, this.fieldCopy(inner, `${name}.${field}`, at)])) };
     if (b.kind === "maybe") return { kind: "maybe", value: this.fieldCopy(b.value, name, at), there: this.fieldCopy(b.there, `${name} (there)`, at) };
     if (b.kind !== "value") return this.takenCopy(b, name, at);
+    if (typeof b.value === "string") {
+      const text = this.newVar(name, "text", this.sourceOf(at), { text: "made" });
+      this.emit({ kind: "declare", decl: text, init: this.literalText(b.value, at) ?? { kind: "text", text: "" }, at: this.at(at), label: this.label(at) }, at);
+      return { kind: "var", v: text };
+    }
+    if (isRow(b.value)) { const field = name.split(".").pop()!; this.c.error(at, `${field} is a record of its own, which { ... } does not copy: both would have the same one. Write it out: { ..., ${field}: { ...DEFAULTS.${field} } }, with the name of yours.`); return { kind: "record", fields: new Map() }; }
     const kind: Kind = typeof b.value === "boolean" ? "boolean" : "number";
     const v = this.newVar(name, kind, this.sourceOf(at));
     const n = kind === "number" ? this.constOf({ value: b.value }, at) : null;
@@ -7345,7 +7356,9 @@ export class Structured {
         // `{ ...p, y: 9 }`: every field of p copied, as JavaScript copies them; what is written after it replaces its own.
         const from = this.spreadFields(p.expression);
         if (!from) { ok = false; continue; }
-        for (const [field, b] of from) fields.set(field, this.fieldCopy(b, `${name}.${field}`, p));
+        // (A record in it that is written out after it is not asked for.)
+        const later = (field: string) => p.parent.properties.some((x) => x.pos > p.pos && !!x.name && (ts.isIdentifier(x.name) || ts.isStringLiteralLike(x.name)) && x.name.text === field);
+        for (const [field, b] of from) if (b.kind !== "value" || !isRow(b.value) || !later(field)) fields.set(field, this.fieldCopy(b, `${name}.${field}`, p));
         continue;
       }
       else { this.c.error(p, "A record's fields are plain values: { lives: 3, alive: true }."); ok = false; continue; }
@@ -13038,7 +13051,7 @@ export class Structured {
    */
   private instanceCall(e: TS.CallExpression, name: string, into?: Stmt[]): Binding | null | undefined {
     const { ts } = this;
-    const type = this.c.checker.getTypeAtLocation(e);
+    const type = this.awaited(this.c.checker.getTypeAtLocation(e));
     // A reference (B9) is a number a call gives, as any number is.
     if (this.refClasses(type)) return undefined;
     // (`const get = (id: number) => items.find((i) => i.id === id)`: the row found, and whether one was.)
@@ -13110,6 +13123,12 @@ export class Structured {
   private returnedArray(given: TS.ArrayLiteralExpression, name: string): Binding | null {
     const a = this.declareArray(name, given, this.c.checker.getTypeAtLocation(given), given);
     return a ? { kind: "array", a } : null;
+  }
+
+  /** Whether an async function of the script's gives a record, an instance or an array once it is done. */
+  private givesRecord(e: TS.CallExpression): boolean {
+    const to = this.c.checker.getResolvedSignature(e)?.declaration, type = this.awaited(this.c.checker.getTypeAtLocation(e));
+    return !!to && !to.getSourceFile().isDeclarationFile && !this.kindOf(type) && (!!this.classOfType(type) || this.plainRecordType(type) || this.c.checker.isArrayType(type) || this.c.checker.isTupleType(type));
   }
 
   private isFind(e: TS.CallExpression): boolean { return this.ts.isPropertyAccessExpression(e.expression) && (e.expression.name.text === "find" || e.expression.name.text === "findLast"); }
@@ -16200,6 +16219,7 @@ export class Structured {
   }
   private numOf(expr: TS.Expression): NumExpr | null {
     const called = this.rowCalled(expr);
+    if (this.recordSearched(expr)) return null;
     if (called) return this.ownCall("(row)", "number", expr, () => this.atRow(called, () => this.numOf(expr)), this.widthOf(this.c.checker.getTypeAtLocation(expr)));
     const either = this.eitherRow(expr, () => this.numOf(expr), (cond, whenTrue, whenFalse): NumExpr => ({ kind: "ternary", cond, whenTrue, whenFalse, at: this.at(expr), label: this.label(expr) }));
     if (either !== undefined) return either;
@@ -17304,6 +17324,7 @@ export class Structured {
     if (depth > 64) { this.c.error(e, "The condition nests too deeply."); return FALSE; }
     const found = this.foundAsk(e, depth);
     if (found) return found;
+    if (this.recordSearched(e)) return FALSE;
     const called = this.rowCalled(e);
     if (called) return this.ownCall("(row)", "boolean", e, () => this.atRow(called, () => this.boolInner(e, depth))) ?? FALSE;
     // (`a && b` of two units has a unit's type too, and is a test of each.)
@@ -17583,9 +17604,34 @@ export class Structured {
     return there && (op === "!=" ? there : { kind: "not", expr: there });
   }
 
+  /** `foes.indexOf(f)`, `foes.includes(f)` of records or instances: said, or their class kept by reference. */
+  private recordSearched(x: TS.Expression): boolean {
+    const { ts } = this, e = this.unwrap(x);
+    if (!ts.isCallExpression(e) || !ts.isPropertyAccessExpression(e.expression) || !["indexOf", "lastIndexOf", "includes"].includes(e.expression.name.text) || !e.arguments.length) return false;
+    const list = e.expression.expression, of = this.bindingOf(list);
+    if (of?.kind !== "records" || this.evaluate(e)) return false;
+    if (of.cls && !of.table && this.needRef(this.instanceClasses(this.instanceType(of.cls)) ?? [of.cls])) { this.c.error(e, "Which instance this is, is asked: its class is kept by reference."); return true; }
+    const name = list.getText(), first = [...this.rowShape(of).keys()][0];
+    this.c.error(e, `${e.expression.name.text}() looks for the same record, and records are not compared as objects here. Look for a field that tells them apart, such as an id: ${name}.findIndex((r) => r.${first} === …), which is -1 when there is none.`);
+    return true;
+  }
+
+  /** Whether two records, or two instances of a class not kept by reference, are asked to be the same one; said, and the class kept by reference from the next walk on. */
+  private instancesHere(a: TS.Expression, b: TS.Expression, e: TS.Node, records: string): boolean {
+    const { checker } = this.c, types = [a, b].map((x) => checker.getNonNullableType(checker.getTypeAtLocation(x)));
+    if (types.some((t) => this.kindOf(t) || this.refClasses(t)) || [a, b].some((x) => { const h = this.evaluate(x); return !!h && !isRow(h.value); }) || (this.evaluate(a) && this.evaluate(b))) return false;
+    const classes = types.flatMap((t) => this.instanceClasses(t) ?? []);
+    if (classes.length) { if (!this.needRef(classes)) return false; this.c.error(e, "Which instance this is, is asked: its class is kept by reference."); return true; }
+    if (!types.every((t) => this.plainRecordType(t))) return false;
+    this.c.error(e, records);
+    return true;
+  }
+
   private comparison(e: TS.BinaryExpression, op: CompareOp, depth: number): BoolExpr {
     const asked = this.asksWhether(e, op);
     if (asked !== undefined) return asked ?? FALSE;
+    // `a === b` of two instances: which ones they are is what a reference says. Of two records nothing does.
+    if ((op === "==" || op === "!=") && this.instancesHere(e.left, e.right, e, "Two records are not compared as objects here. Compare a field that tells them apart, such as an id: a.id === b.id.")) return FALSE;
     // Units: `target != null`, `u == target`.
     if (this.isUnitTyped(e.left) || this.isUnitTyped(e.right)) {
       if (op !== "==" && op !== "!=") { this.c.error(e, "Units compare with == and != only."); return FALSE; }
