@@ -12,7 +12,7 @@
  * (`variableNote`), which takes a `Translate`.
  */
 import type * as TS from "typescript";
-import { compileScript, filesAreModules, LIB_FILE, normalizePath, scriptCompilerOptions, usableLibraries, variableNote, type CompileResult, type ScriptFiles, type SourceRange } from "./compiler/compiler";
+import { compileScript, declarationsFor, filesAreModules, LIB_FILE, normalizePath, scriptCompilerOptions, usableLibraries, variableNote, type CompileResult, type ScriptFiles, type SourceRange } from "./compiler/compiler";
 import { DECLARATIONS_FILE, generateDeclarations } from "./compiler/declarations";
 import { libraryName } from "./compiler/hoist";
 import { isMediaFile } from "./compiler/media";
@@ -166,6 +166,8 @@ export class ScriptLanguage {
   private readonly others = new Map<string, Held>();
   private readonly starts = new Map<string, { version: number; starts: number[] }>();
   private names: ScriptNames;
+  /** What `generateDeclarations` made of the names, whole. */
+  private declarations: string;
   private libraries: ScriptLibraries = {};
   private places: readonly Place[];
   private options: TS.CompilerOptions;
@@ -184,7 +186,8 @@ export class ScriptLanguage {
     this.places = options.places ?? [];
     this.options = withBase(scriptCompilerOptions(ts, {}));
     this.put(this.others, LIB_FILE, options.lib);
-    this.put(this.others, DECLARATIONS_FILE, generateDeclarations(this.names));
+    this.declarations = generateDeclarations(this.names);
+    this.declare();
     for (const name of Object.keys(STDLIB)) this.put(this.others, stdlibPath(name), STDLIB[name]);
     this.setLibraries(options.libraries ?? {});
     const held = (path: string) => this.scripts.get(path) ?? this.others.get(path);
@@ -199,7 +202,7 @@ export class ScriptLanguage {
       getScriptKind: (path) => (path.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS),
       getCurrentDirectory: () => "",
       // (Whether each file is a module of its own goes by what the files hold now.)
-      getCompilationSettings: () => { const force = filesAreModules([...this.scripts].filter(([p]) => !isMediaFile(p)).map(([, h]) => h.text)); return force ? this.options : (this.plain ??= { ...this.options, moduleDetection: ts.ModuleDetectionKind.Auto }); },
+      getCompilationSettings: () => { const force = filesAreModules(this.texts()); return force ? this.options : (this.plain ??= { ...this.options, moduleDetection: ts.ModuleDetectionKind.Auto }); },
       getDefaultLibFileName: () => LIB_FILE,
       fileExists: (path) => held(path) !== undefined,
       readFile: (path) => held(path)?.text,
@@ -215,6 +218,15 @@ export class ScriptLanguage {
     this.service = ts.createLanguageService(host, ts.createDocumentRegistry(true, ""));
   }
 
+  /** The declarations as the script's files take them (`declarationsFor`): without a name a file has of its own. */
+  private declare() {
+    this.put(this.others, DECLARATIONS_FILE, declarationsFor(this.declarations, this.texts()));
+  }
+  /** The script's files' texts, those that are TypeScript. */
+  private texts(): string[] {
+    return [...this.scripts].filter(([p]) => !isMediaFile(p)).map(([, h]) => h.text);
+  }
+
   private put(into: Map<string, Held>, path: string, text: string) {
     const was = into.get(path);
     if (was && was.text === text) return;
@@ -225,10 +237,12 @@ export class ScriptLanguage {
   /** A file of the script, new or changed (`main.ts`, `ai/waves.ts`; a `.video` or a `.notes` is kept for the compiler). */
   setFile(path: string, text: string): void {
     this.put(this.scripts, normalizePath(path), text);
+    this.declare();
   }
 
   deleteFile(path: string): void {
     if (this.scripts.delete(normalizePath(path))) this.project++;
+    this.declare();
   }
 
   /** The script's files as the compiler takes them. */
@@ -240,7 +254,8 @@ export class ScriptLanguage {
   setNames(names: ScriptNames, places: readonly Place[] = this.places): void {
     this.names = names;
     this.places = places;
-    this.put(this.others, DECLARATIONS_FILE, generateDeclarations(names));
+    this.declarations = generateDeclarations(names);
+    this.declare();
   }
 
   /** The libraries the script may import, by id: what was there before and is not now goes. */

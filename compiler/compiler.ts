@@ -367,18 +367,36 @@ export function scriptCompilerOptions(ts: typeof TS, libraries: ScriptLibraries 
 
 /**
  * Whether every file of a script is a module of its own, by the files' texts. Not when a file with no import or export
- * line declares types: the other files have them from it, as they always had. Yes even so when one has a
- * `let score = shared(0)` at its top, which is a name of that file's and no other's; and when it is the only file, so that
- * a name of its own (`const damageTable`) is not taken for the library's.
+ * line declares types: the other files have them from it, as they always had, and `interface Array<T> { sum(): number }`
+ * adds to the library's. Yes even so when one has a `let score = shared(0)` at its top, which is a name of that file's and no other's.
  */
 export function filesAreModules(scripts: Iterable<string>): boolean {
-  let types = false, files = 0;
+  let types = false;
   for (const text of scripts) {
-    files++;
     if (/^(?:export +)?let\b[^;\n]*=\s*[(\s]*(?:\w+\.)?shared\s*\(/m.test(text)) return true;
     if (/^(?:declare +)?(?:interface|type|const +enum) +\w/m.test(text) && !/^(?:import|export)\b/m.test(text)) types = true;
   }
-  return !types || files === 1;
+  return !types;
+}
+
+/** The names that came with 4.9: a script from before it may have its own at the top of a file. */
+const NEW_NAMES = ["damageTable", "defineWeapon"] as const;
+/**
+ * The declarations (`generateDeclarations`) for a script's files. In a file that is no module (`filesAreModules`) a
+ * `const damageTable` of the script's own would be a second one of the library's name, as `const units` always was: the library's
+ * global of that name is left out then. `import { damageTable } from "trigscript"` has it still.
+ */
+export function declarationsFor(declarations: string, scripts: Iterable<string>): string {
+  const texts = [...scripts];
+  if (filesAreModules(texts)) return declarations;
+  const plain = texts.filter((t) => !/^(?:import|export)\b/m.test(t));
+  for (const name of NEW_NAMES) {
+    const own = new RegExp(`^(?:declare +)?(?:(?:(?:const +)?enum|async +function\\*?|function\\*?|class|namespace|const|let|var) +${name}\\b|(?:const|let|var)\\b.*, *${name} *(?::[^,=]+)?=(?![=>]))`, "m");
+    if (!plain.some((t) => own.test(t))) continue;
+    // (With what is said of it: a comment left behind would be the next name's.)
+    declarations = declarations.replace(new RegExp(`^/\\*\\*(?:(?!\\*/)[^])*\\*/\ndeclare (?:const ${name}: \\{[^]*?^\\} \\};|function ${name}\\(.*;)\n`, "m"), "");
+  }
+  return declarations;
 }
 
 /** The other plugins' libraries a script may import: by a valid id, never the standard library's own name. */
@@ -457,7 +475,7 @@ function compilePass(ts: typeof TS, files: ScriptFiles, names: ScriptNames, opti
     return result();
   }
   const fileNames = [...scripts.keys()];
-  const texts = new Map<string, string>([...scripts, [DECLARATIONS_FILE, generateDeclarations(names)], [LIB_FILE, options.lib]]);
+  const texts = new Map<string, string>([...scripts, [DECLARATIONS_FILE, declarationsFor(generateDeclarations(names), scripts.values())], [LIB_FILE, options.lib]]);
 
   /* ── Check ── */
   const compilerOptions = scriptCompilerOptions(ts, libraries, scripts.values());

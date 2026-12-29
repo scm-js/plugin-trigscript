@@ -97,12 +97,30 @@ program(() => { stats(units.ProtossPhotonCannon).groundWeapon = tower; });`, [[A
   });
 
   it("leaves a script's own names alone: each new one, as a type, as a value and beside a type", () => {
-    const names = ["AttackFilter", "DamageStats", "WeaponStats", "EventOptions", "KillFilter"];
+    const names = ["AttackFilter", "DamageStats"];
     for (const name of names) {
       expect(errors(`type ${name} = { min: number };\nconst a: ${name} = { min: 2 };\nprogram(() => { print(\`\${a.min}\`); });`), name).toEqual([]);
       expect(errors(`interface ${name} { min: number }\nconst a: ${name} = { min: 2 };\nprogram(() => { print(\`\${a.min}\`); });`), name).toEqual([]);
     }
+    // (A file of its own with an interface of the library's name adds to it, as it always did.)
+    expect(errors("interface WeaponStats { mine?: number }\nprogram(() => { stats(weapons.GaussRifle).damage = 2; });")).toEqual([]);
     expect(errors("interface Mine { n: number }\nconst damageTable: Mine = { n: 3 };\nfunction defineWeapon(m: Mine) { return m.n; }\nprogram(() => { print(`${damageTable.n} ${defineWeapon(damageTable)}`); });")).toEqual([]);
+  });
+
+  it("of a data table or a function of the script's own, also beside a second file, and where a file that imports the library's still has it", () => {
+    const files = (f: Record<string, string>) => compileScript(ts, f, NAMES, { lib: LIB, own: OWN }).diagnostics.map((d) => `${d.file}:${d.line} ${d.message}`);
+    const test = `import { test } from "trigscript";\ntest("t", (sim) => { sim.frames(2); });`;
+    expect(files({ "main.ts": "type Row = { a: number };\nconst damageTable: Row = { a: 5 };\nprogram(() => { print(`${damageTable.a}`); });", "main.test.ts": test })).toEqual([]);
+    expect(files({ "main.ts": "type Row = { a: number };\nfunction defineWeapon(n: Row) { return n.a + 1; }\nprogram(() => { print(`${defineWeapon({ a: 2 })}`); });", "main.test.ts": test })).toEqual([]);
+    expect(files({ "main.ts": "type Row = { a: number };\nconst n = 1, damageTable: Row[] = [{ a: 5 }];\nprogram(() => { print(`${damageTable[0].a + n}`); });", "main.test.ts": test })).toEqual([]);
+    expect(files({ "main.ts": "type Row = { a: number };\nconst damageTable: Row = { a: 5 };\nprogram(() => { print(`${damageTable.a}`); });\nprogram(() => { stats(defineWeapon2).damage = 3; });\nconst defineWeapon2 = weapons.GaussRifle;", "b.ts": `import { damageTable, defineWeapon, program, weapons } from "trigscript";\nconst w = defineWeapon({ from: weapons.GaussRifle });\nprogram(() => { damageTable.normal.small = 50; });` })).toEqual([]);
+    // (One that only uses the library's has it.)
+    expect(files({ "main.ts": "type Row = { a: number };\nconst gun = defineWeapon({ from: weapons.GaussRifle });\nconst r: Row = { a: 5 };\nprogram(() => { damageTable.normal.small = r.a; stats(units.TerranMarine).groundWeapon = gun; });", "main.test.ts": test })).toEqual([]);
+  });
+
+  it("a borrowed shot: what the hover says of a Mutalisk's", () => {
+    const doc = TABLE_FIELDS.weapon.find((f) => f.name === "projectile")!.doc;
+    expect(doc).toContain("weapons.GlaveWurm's bounces to two more units.");
   });
 
   it("is called by where it was defined", () => {
