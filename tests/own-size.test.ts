@@ -135,6 +135,21 @@ describe("the size of a map of our own", () => {
     expect(bytes).toBeLessThan(6_000_000);
   });
 
+  it("an error out of a function called between a task's waits: what was written before it is kept", () => {
+    const { lines, bytes } = built(`const check = (v: number) => { if (v > 40) throw new Error(\`big \${v}\`); return v + 1; };
+      program(async () => { let n = 0; while (n < 3) n++; let total = 0;
+        const go = async (id: number, k: number) => {
+          for (let w = 0; w < 3; w++) {
+            ${[1, 2, 3, 4, 5, 6].map((i) => `try { k += ${i}; total += check(k * ${i % 3 + 1} - id * 2); k += w; } catch (e) { print(\`\${id} \${k} \${(e as Error).message}\`); k -= ${i}; }`).join("\n            ")}
+            await nextFrame();
+          }
+          print(\`end \${id} \${k}\`);
+        };
+        for (let i = 0; i < n; i++) { start(go(i, i * 7)); await nextFrame(); } for (let i = 0; i < 6; i++) await nextFrame(); print(\`\${total}\`); });`, 14);
+    expect(lines.filter((l) => l.includes("big")).length).toBeGreaterThan(10);
+    expect(bytes).toBeLessThan(9_000_000);
+  });
+
   it("numbers below zero in a text, the lowest of them too", () => {
     const { lines } = built(`program(() => { let n = 5, k = -2147483640; while (n > -4) n -= 3; while (k > -2147483648) { k -= 4; print(\`\${n} \${k}\`); } print(\`\${n * -1}\${k + 1}\`); });`, 2);
     expect(lines).toEqual(["-4 -2147483644", "-4 -2147483648", "4-2147483647"]);
