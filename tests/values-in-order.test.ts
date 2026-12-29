@@ -167,6 +167,23 @@ print(\`\${solve(n)} \${left}\`); });`)).toEqual(["true 3"]);
     expect(lines(`program(() => { let n = 0; while (n < 3) n++; const none = String(n).slice(1); let t = "abc" + none; let c2 = "x";
 for (const ch of t) { print(ch); t = "q" + ch; } const ns = ["abc" + none]; for (const ch of ns[0]) { print(ch); ns[0] = "zz" + ch; } });`)).toEqual(["a", "b", "c", "a", "b", "c"]);
   });
+  it("begin at the first line that does something, whatever empty loops stand before it", () => {
+    const top = "const STEPS = [1, 2, 3], TESTING: boolean = false, PLAYERS: Player[] = [P1, P2];\n";
+    expect(lines(`${top}program(() => { for (const s of STEPS) if (s === 9) print("nine"); for (const s of STEPS) { if (s < 3) break; print(\`step \${s}\`); } });`)).toEqual([]);
+    expect(lines(`${top}program(() => { for (const s of STEPS) { if (TESTING) print(\`t \${s}\`); } for (const s of STEPS) { if (s !== 1) print(\`s \${s}\`); } });`)).toEqual(["s 2", "s 3"]);
+    expect(lines(`${top}program(() => { for (const p of PLAYERS) { if (TESTING) print("t"); } for (const p of PLAYERS) { if (p !== CurrentPlayer) print(\`foe \${p}\`); } }, { owner: P2 });`)).toEqual(["foe 0"]);
+  });
+  it("end the program at a return of its own, before any wait and after one", () => {
+    expect(lines(`program(() => { print("a"); if (deaths(P1, units.TerranGhost) === 0) return; print("b"); });`)).toEqual(["a"]);
+    expect(lines(`program(() => { for (const t of [1, 2, 3]) { if (t !== 2) continue; print(\`tier \${t}\`); return; } print("none"); });`)).toEqual(["tier 2"]);
+    expect(lines(`program(async () => { print("a"); await sleep(frames(2)); if (deaths(P1, units.TerranGhost) === 0) return; print("b"); });`)).toEqual(["a"]);
+  });
+  it("go on with a kept generator where it was, and through a list's own iterator from where it stands", () => {
+    expect(lines(`function* waves() { yield 3; yield 5; yield 8; }
+const LEFT = waves(), VALUES = [1, 2, 3].values();
+program(() => { let first = 0, rest = 0; for (const n of LEFT) first += n; for (const n of LEFT) rest += n; print(\`\${first} \${rest}\`); let a = 0, b = 0; for (const n of VALUES) a += n; for (const n of VALUES) b += n; print(\`\${a} \${b}\`); });`)).toEqual(["16 0", "6 0"]);
+    expect(lines(`const M = new Map([["a", 1], ["b", 2]]); program(() => { let n = 0; for (let i = 0; i < 2; i++) for (const [, v] of M.entries()) n += v; print(\`\${n}\`); });`)).toEqual(["6"]);
+  });
 });
 
 describe("texts and maps", () => {

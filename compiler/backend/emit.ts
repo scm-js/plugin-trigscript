@@ -2531,7 +2531,7 @@ class Emitter {
   ret(s: Extract<Stmt, { kind: "return" }>): void {
     const frame = this.frames[this.frames.length - 1];
     // At the top of the program: its end, for good.
-    if (!frame) { this.goto(END); return; }
+    if (!frame) { this.co.end(); return; }
     const r = frame.result;
     if (r && r.kind === "boolean" && s.value !== undefined) this.setBool(r.id, s.value as BoolExpr);
     else if (r) this.write(r.id, s.value === undefined ? { c: 0, terms: [] } : linear(s.value as NumExpr)!);
@@ -4257,6 +4257,8 @@ class Emitter {
       while (alias.has(l)) l = alias.get(l)!;
       return l;
     };
+    // (Nor when the empty ones after it lead elsewhere than to the first that stays: two loops with nothing left in them, and then a branch not taken.)
+    if (kept.length && alias.has(this.protos[0].label) && resolve(this.protos[0].label) !== kept[0].label) { alias.delete(this.protos[0].label); kept.unshift(this.protos[0]); }
     // Routed variables: a variable whose writes would each be copied into its places (a call's result, one an island
     // writes, one copied for a loop of reads) is instead read where it is used — the dwords a trigger is about to read
     // refreshed from its cell just before it — when that is cheaper: its reads against its writes times its places,
@@ -4568,6 +4570,7 @@ class Emitter {
     });
     if (on.size) {
       const past = (l: string): string => { while (on.has(l)) l = on.get(l)!; return l; };
+      if (on.has(triggers[0].label) && past(triggers[0].label) !== triggers.find((t) => !on.has(t.label))!.label) on.delete(triggers[0].label);
       const left = triggers.filter((t) => !on.has(t.label));
       // (One at a time: a call takes only so many arguments, and a program can have more triggers than that.)
       triggers.length = 0;
