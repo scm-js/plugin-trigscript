@@ -10899,6 +10899,7 @@ export class Structured {
     const e = ts.isExpression(node) ? this.unwrap(node) : node;
     if (ts.isNumericLiteral(e) || ts.isStringLiteralLike(e) || e.kind === ts.SyntaxKind.TrueKeyword || e.kind === ts.SyntaxKind.FalseKeyword || e.kind === ts.SyntaxKind.NullKeyword) return "same";
     if ((ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) && this.readsGame(e)) return "unsure";
+    if (ts.isExpression(e) && this.knownToAll(e)) return "same";
     if (ts.isIdentifier(e)) return e.text === "undefined" || libraryName(ts, this.c.checker, e) !== null ? "same" : this.nameGoesBy(declarationOf(ts, this.c.checker, e), calls);
     if (ts.isBinaryExpression(e)) return e.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && e.operatorToken.kind <= ts.SyntaxKind.LastAssignment ? "unsure" : all([e.left, e.right]);
     if (ts.isPrefixUnaryExpression(e)) return e.operator === ts.SyntaxKind.PlusPlusToken || e.operator === ts.SyntaxKind.MinusMinusToken ? "unsure" : on(e.operand);
@@ -10919,6 +10920,29 @@ export class Structured {
       return worseOf(args, this.askedOnce(e, () => (this.functionAround(e) === this.eachPlayer?.decl?.parent ? this.standsBy(e, calls) : "unsure")));
     }
     return "unsure";
+  }
+
+  /**
+   * Whether the script knows a value when it is built from names declared outside every function a handler runs, so that it is one in all
+   * eight copies: `BOSS.phases.two`, `PHASES[0].at`, `Math.max(...LIMITS)`. (`ROWS[by].at` is known in each copy too, and another in each.)
+   */
+  private knownToAll(e: TS.Expression): boolean {
+    const { ts } = this, handler = this.eachPlayer?.decl?.parent, value = this.evaluate(e)?.value;
+    if (!handler || value === undefined || value === null || typeof value === "function" || (typeof value === "string" && hasTextMark(value)) || (typeof value === "object" && !ts.isIdentifier(e) && !ts.isPropertyAccessExpression(e) && !ts.isElementAccessExpression(e))) return false;
+    const outside = (n: TS.Node): boolean => {
+      if (n.kind === ts.SyntaxKind.ThisKeyword) return false;
+      if (ts.isPropertyAccessExpression(n)) return outside(n.expression);
+      if (ts.isPropertyAssignment(n)) return outside(n.initializer);
+      if (ts.isIdentifier(n)) {
+        const d = declarationOf(ts, this.c.checker, n);
+        if (!d) return false;
+        if (d.getSourceFile().isDeclarationFile || (d.pos >= e.pos && d.end <= e.end && d.getSourceFile() === e.getSourceFile())) return true;
+        const home = this.functionAround(d);
+        return !home || (home !== handler && this.runsByItself(home, handler));
+      }
+      return !ts.forEachChild(n, (c) => !outside(c) || undefined);
+    };
+    return outside(e);
   }
 
   /** Whether a name, or a field or cell of it, stands for something of the game (`const near = bring(…)`, `const zerg = unitsOf(P8)`), read wherever it is written. */

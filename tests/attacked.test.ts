@@ -478,6 +478,17 @@ describe("once() in a handler that names the player", () => {
     expect(time("once") / time("")).toBeLessThan(2.5);
   }, 60000);
 
+  it("is one for all where the limit is a constant of the script, however deep it stands or it is worked out, and each player's where he picks it", () => {
+    const top = `const BOSS = { hp: 100, phases: { two: 60 } }, PHASES = [{ at: 60, name: "two" }, { at: 30, name: "three" }], ROWS = [60, 60, 60, 60, 60, 60, 60, 60].map((at) => ({ deep: { at } }));
+      const made = (n: number) => ({ list: [n, n / 2] }), MADE = made(60), HALF = Math.round(BOSS.hp * 0.6); enum Phase { Two = 60 }\n`;
+    const boss = (body: string) => { const r = played(`${top}program(async () => { const own = { deep: { at: 60 } }; on.attacked({ owner: P8 }, (u, amount, by) => { ${body} }); });`, 16, (g) => { g.make(MARINE, 7, 100); }, (f, g) => { if (f > 2 && f < 9) g.hit(0, f % 3, 10 * 256); }); return [said(r), asked(r)]; };
+    for (const limit of ["BOSS.phases.two", "PHASES[0].at", "MADE.list[0]", "HALF", "Math.max(BOSS.phases.two, PHASES[1].at)", "PHASES.length * 30", "Phase.Two", "own.deep.at"]) expect(boss(`if (once(u.hp < ${limit})) print(\`${"${by}"}\`);`), limit).toEqual([["1"], 0]);
+    expect(boss("for (const p of PHASES) if (once(u.hp < p.at + 5)) print(`${p.name} ${by}`);")).toEqual([["two 0"], 0]);
+    for (const limit of ["ROWS[by].deep.at", "PHASES[by === P1 ? 0 : 1].at + 30"]) expect(boss(`if (once(u.hp < ${limit})) print(\`${"${by}"}\`);`)[1], limit).toBe(0);
+    expect(boss("if (once(u.hp < ROWS[by].deep.at)) print(`${by}`);")[0]).toEqual(["1", "2"]);
+    expect(boss("const mine = { deep: { at: by === P2 ? 60 : 55 } }; if (once(u.hp < mine.deep.at)) print(`${by}`);")[0]).toEqual(["1", "2"]);
+  });
+
   it("is each player's after a call that may stop the handler with an error for some of them, and the line says which call", () => {
     const top = `const chk = (n: number) => { if (n < 2) throw new Error("few"); };
       const deep = (n: number) => { chk(n); }; const each = (n: number, f: (n: number) => void) => { f(n); };
