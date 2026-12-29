@@ -10777,9 +10777,10 @@ export class Structured {
    * what a `once()` in it has seen is each task's own.
    */
   private forEachPlayer(name: string, decl: TS.Node | undefined, copy: (player: number) => void, tasks = false) {
-    const was = this.eachPlayer, chain = this.handlerCalls, found = this.edgesFound, met = this.edgesMet;
+    const was = this.eachPlayer, chain = this.handlerCalls, found = this.edgesFound, met = this.edgesMet, known = this.edgesKnown;
     const copies: Stmt[][] = [];
     this.edgesFound = new Map();
+    this.edgesKnown = new Map();
     try {
       for (let p = 0; p < 8; p++) {
         this.eachPlayer = { name, player: p, decl };
@@ -10787,7 +10788,7 @@ export class Structured {
         this.edgesMet = new Map();
         copies.push(this.collect(() => copy(p)));
       }
-    } finally { this.eachPlayer = was; this.handlerCalls = chain; this.edgesFound = found; this.edgesMet = met; }
+    } finally { this.eachPlayer = was; this.handlerCalls = chain; this.edgesFound = found; this.edgesMet = met; this.edgesKnown = known; }
     if (!tasks) this.shareLatches(copies, name);
     for (const s of copies.flat()) this.out.push(s);
   }
@@ -10899,7 +10900,11 @@ export class Structured {
     const e = ts.isExpression(node) ? this.unwrap(node) : node;
     if (ts.isNumericLiteral(e) || ts.isStringLiteralLike(e) || e.kind === ts.SyntaxKind.TrueKeyword || e.kind === ts.SyntaxKind.FalseKeyword || e.kind === ts.SyntaxKind.NullKeyword) return "same";
     if ((ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) && this.readsGame(e)) return "unsure";
-    if (ts.isExpression(e) && this.knownToAll(e)) return "same";
+    if (ts.isExpression(e)) {
+      let known = this.edgesKnown.get(e);
+      if (known === undefined) this.edgesKnown.set(e, known = this.knownToAll(e));
+      if (known) return "same";
+    }
     if (ts.isIdentifier(e)) return e.text === "undefined" || libraryName(ts, this.c.checker, e) !== null ? "same" : this.nameGoesBy(declarationOf(ts, this.c.checker, e), calls);
     if (ts.isBinaryExpression(e)) return e.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && e.operatorToken.kind <= ts.SyntaxKind.LastAssignment ? "unsure" : all([e.left, e.right]);
     if (ts.isPrefixUnaryExpression(e)) return e.operator === ts.SyntaxKind.PlusPlusToken || e.operator === ts.SyntaxKind.MinusMinusToken ? "unsure" : on(e.operand);
@@ -10974,8 +10979,12 @@ export class Structured {
     of.set(n, "same");
     const goes = find();
     of.set(n, goes);
+    if (goes === "same" && of === this.goesAround) this.goesNowhere.add(n);
     return goes;
   }
+  /** The ways out and conditions that were found the same for all, to the end; and of each function, how many of its first ways out are. */
+  private goesNowhere = new Set<TS.Node>();
+  private goesPast = new Map<TS.Node, number>();
 
   private nameGoesBy(d: TS.Declaration | undefined, calls: readonly TS.Node[]): GoesBy {
     const handed = this.eachPlayer?.decl;
@@ -11101,7 +11110,12 @@ export class Structured {
     const home = fn as TS.Node | undefined;
     if (!home) return goes;
     if (called && home !== handler && !calls.some((c) => ts.isCallExpression(c) && this.c.checker.getResolvedSignature(c)?.declaration === home)) return "unsure";
-    for (const n of this.waysOut(home)) if (loops || n.pos < node.pos) once(n, () => around(n));
+    // (From the first of them that is not known to be the same: every place in a handler of many stages comes by here.)
+    const outs = this.waysOut(home);
+    let past = this.goesPast.get(home) ?? 0;
+    while (past < outs.length && this.goesNowhere.has(outs[past])) past++;
+    this.goesPast.set(home, past);
+    for (; past < outs.length && (loops || outs[past].pos < node.pos); past++) { const n = outs[past]; once(n, () => around(n)); }
     return goes;
   }
 
@@ -15549,6 +15563,8 @@ export class Structured {
   /** What was found out about each `once()` in the first of a handler's eight copies, by its place, a turn each of a loop written out; and how often each place was met in the copy that is walked. */
   private edgesFound = new Map<string, EdgePlace[]>();
   private edgesMet = new Map<string, number>();
+  /** What `knownToAll` said of each expression in the handler, which no turn of a loop changes. */
+  private edgesKnown = new Map<TS.Node, boolean>();
 
   /** Where a `once()` stands and whose question it is: worked out in the first copy for all of them, which ask the same words in the same places. */
   private edgePlace(call: TS.CallExpression, calls: readonly TS.Node[]): EdgePlace {
@@ -15559,6 +15575,8 @@ export class Structured {
     this.goesLeft = 2000;
     this.goesAsked = new Map();
     this.goesAround = new Map();
+    this.goesNowhere = new Set();
+    this.goesPast = new Map();
     this.goesWith = new Set();
     const asks = this.goesBy(call.arguments[0], calls);
     let goes = asks === "player" || [...calls, call].every((c) => this.standsBy(c, calls) === "same") ? asks : "unsure";
