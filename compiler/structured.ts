@@ -214,6 +214,9 @@ const LOST = "This function shows a line or makes actions, which only the progra
 const LABEL_LENGTH = 48;
 /** The most iterations a `for` is unrolled to. */
 export const MAX_UNROLL = 256;
+/** The most statements a program has with every turn of a loop that is written out, and every call that is a copy, counted: loops in loops come to millions. */
+export const MAX_STATEMENTS = 30_000;
+const WRITTEN_OUT = `The program is more than ${MAX_STATEMENTS.toLocaleString("en-US")} statements once its loops and calls are written out. A loop over a list, or with a bound known when the script is built, is a copy of its body for each turn, a call of a function that waits is a copy of the function, and those inside one another multiply. Loop over a variable instead — let i = 0; while (i < n) { …; i++ } — or call such a function in fewer places.`;
 /** Actions whose unit count may be a variable: doing them with n is doing them bit by bit. */
 /** The actions whose text may be one made while the map is played: played 2026-09-19, each shows a string written over just before it runs. */
 const MADE_TEXT_ACTIONS: ReadonlySet<number> = new Set([ActionType.SetMissionObjectives, ActionType.Transmission, ActionType.LeaderboardControl, ActionType.LeaderboardControlAt, ActionType.LeaderboardResources, ActionType.LeaderboardKills, ActionType.LeaderboardPoints, ActionType.LeaderboardGoalControl, ActionType.LeaderboardGoalControlAt, ActionType.LeaderboardGoalResources, ActionType.LeaderboardGoalKills, ActionType.LeaderboardGoalPoints, ActionType.LeaderboardGreed]);
@@ -1783,11 +1786,18 @@ export class Structured {
     this.scope = outer;
   }
 
+  /** The statements walked so far, one in a loop written out or a function inlined once for each copy. */
+  private statementsWalked = 0;
+
   /** The statements of a block, one after another in the scope that is now. */
   private inTurn(statements: readonly TS.Statement[], ctx: Ctx) {
     // For which players each statement asked whether the program runs for him, where the answer is not the same for all it may run for.
     const several = this.selves().length > 1, asked: { players: Set<number>; out: number; names: number }[] = [], before = this.unsettled;
     for (const [i, s] of statements.entries()) {
+      if (this.statementsWalked++ >= MAX_STATEMENTS) {
+        if (this.statementsWalked === MAX_STATEMENTS + 1) this.c.error(s, WRITTEN_OUT);
+        return;
+      }
       asked.push({ players: this.unsettled = new Set(), out: this.out.length, names: this.scope.size });
       const said: Parameters<StructuredContext["error"]>[] = [], { error } = this.c;
       if (several) this.hold((...what) => { said.push(what); });
