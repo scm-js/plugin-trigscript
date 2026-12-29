@@ -1708,6 +1708,7 @@ export class Structured {
   private helperTakes(call: TS.Expression): void {
     const { ts } = this;
     if (ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.expression) && this.sharesIn(call)) this.keptInField(call, call.expression);
+    else if (ts.isCallExpression(call) && libraryCallName(ts, this.c.checker, call) === "defineWeapon") this.c.error(call, "defineWeapon() goes at the top of a file, outside the programs, with what is known when the script is built: const w = defineWeapon({ from: weapons.GaussRifle, damage: 5 }); — and what a program works out is written in the program: stats(w).damage = d;");
     else this.c.error(call, "This helper is computed when the script is built and cannot take a variable of the program. Write it as a game() function to run it in the game.");
   }
 
@@ -1797,6 +1798,8 @@ export class Structured {
   private eachWay(statements: readonly TS.Statement[], from: number, to: number, player: number, was: { out: number; names: number }, ctx: Ctx): "rest" | true | Parameters<StructuredContext["error"]>[] | undefined {
     const { ts } = this, node = statements[from];
     const rest = statements.slice(from, to + 1).some((s) => !ts.isExpressionStatement(s) && !ts.isBlock(s) && !ts.isIfStatement(s) && !ts.isIterationStatement(s, false));
+    // (Counted within one statement: one inside another is what doubles, and three hundred lines, one after the other, are three hundred.)
+    if (!this.runsFor) this.waysTried = 0;
     if (this.waysTried >= MAX_WAYS || (rest && (this.boxed.size || statements.some((s) => ts.isFunctionDeclaration(s))))) return undefined;
     this.waysTried++;
     const part = statements.slice(from, rest ? undefined : to + 1), scope = this.scope, { error } = this.c, all = this.selves(), were = this.runsFor;

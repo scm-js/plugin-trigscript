@@ -120,6 +120,11 @@ describe("a player of the program against CurrentPlayer", () => {
     each("let k = 0; for (; k < 8; k += 2) { print(`${BOSS[k + 1] === CurrentPlayer}`); }", ["false", "true", "false", "false"], ["false", "false", "true", "false"], "const BOSS: Record<number, Player> = { 3: P1, 5: P2 };");
   });
 
+  it("is known on each side of three hundred lines that need it, one after the other", () => {
+    const r = compile(`const ROWS: { p: Player; n: number }[] = []; for (let i = 0; i < 300; i++) ROWS.push({ p: (i % 2) as Player, n: 1 });\nprogram(() => { for (const r of ROWS) setDeaths(r.p, units.ZergDrone, r.p === CurrentPlayer ? "add" : "subtract", r.n); }, { owner: [P1, P2] });`);
+    expect(r.diagnostics.map((d) => d.message)).toEqual([]);
+  });
+
   it("asks for a place once", () => {
     each("let q: Player[] = [P2], n = 0; q.push(P1); const at = () => { n++; return n - 2; }; for (let i = 0; i < 4; i++) print(`${q[at()] === CurrentPlayer} ${n}`);",
       ["false 1", "false 2", "true 3", "false 4"], ["false 1", "true 2", "false 3", "false 4"], "", true);

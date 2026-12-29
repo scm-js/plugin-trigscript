@@ -209,6 +209,12 @@ describe("damageTable", () => {
     expect(errors("program(() => { damageTable.normal.small = -5; damageTable.normal.small = 20000; });")).toEqual(["damageTable.normal.small is a percentage from 0 to 10000, not -5.", "damageTable.normal.small is a percentage from 0 to 10000, not 20000."]);
     expect(errors("damageTable.normal.small = 150;")).toEqual(["damageTable.normal.small is written while the game runs: inside program(), program(() => { damageTable.normal.small = 150; })."]);
   });
+
+  it("goes at the top of a file, a value of the program in it or not", () => {
+    for (const body of ["let d = 5; d += random(5); const w = defineWeapon({ from: weapons.GaussRifle, damage: d }); stats(units.TerranMarine).groundWeapon = w;", "stats(units.TerranMarine).groundWeapon = defineWeapon({ from: weapons.GaussRifle, damage: 30 });"])
+      expect(errors(`program(() => { ${body} });`)[0]).toMatch(/^defineWeapon\(\) goes at the top of a file, outside the programs/);
+    expect(errors("program(() => { let d = 5; d++; const w = defineWeapon({ from: weapons.GaussRifle, damage: d }); });")[0]).toContain("stats(w).damage = d;");
+  });
 });
 
 describe("warnings", () => {

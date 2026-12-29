@@ -646,10 +646,10 @@ class ProgramRun {
       case "damage": case "heal": {
         // In the game's own units, 256 to a point, as the lowering computes it.
         const step = verb.percent ? Math.floor((u.maxHp * 256 * amount) / 100) : amount * 256;
-        const raw = verb.do === "damage" ? Math.max(0, u.hp * 256 - step) : Math.min(u.maxHp * 256, u.hp * 256 + step);
+        const had = this.sim.game.points(u), raw = verb.do === "damage" ? Math.max(0, had - step) : Math.min(u.maxHp * 256, had + step);
         // (One it kills still reads its own hit points in the turn that has it in hand, as in the game, unless it is somebody's kill.)
         u.hadHp = raw > 0 || by !== undefined ? undefined : u.hp;
-        u.hp = Math.ceil(raw / 256);
+        this.sim.game.setPoints(u, raw);
         this.sim.wrote(u);
         if (u.hp === 0) { this.sim.game.gone(u, true, by, by !== undefined); this.sim.felled.add(u); this.sim.unitEvent(this, ActionType.KillUnit, u, at); }
         break;
@@ -1156,6 +1156,10 @@ class ProgramRun {
         const value = yield* this.amount(s.value as NumExpr);
         if (!u?.alive) return "next";
         (u as unknown as Record<string, number>)[field] = Math.min(value, UNIT_FIELD_MAX[field as UnitNumField] ?? 0xffff_ffff);
+        // (Whole points are written, whatever part of one a hit had left.)
+        if (u.part && (field === "hp" || field === "shields")) u.part = { ...u.part, ...(field === "hp" ? { under: 0 } : { over: 0 }) };
+        // (And a type without shields has none, whatever is written: it reads 0, as in the game.)
+        if (field === "shields" && !u.maxShields) u.shields = 0;
         if (field === "hp" || field === "shields") this.sim.wrote(u);
         if (field === "matrix") u.matrixLeft = value > 0 ? 250 * 256 : 0;
         if (field === "hp" && u.hp === 0) { this.sim.game.gone(u, true, undefined, false); this.sim.unitEvent(this, ActionType.KillUnit, u, s.at); }

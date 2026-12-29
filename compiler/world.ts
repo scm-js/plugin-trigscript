@@ -262,6 +262,14 @@ export class World {
     const { under, over } = this.partsOf(unit);
     return 256 * unit.hp - under + (unit.maxShields > 0 ? 256 * unit.shields + over : 0);
   }
+  /** Its hit points in the game's 256ths, of which `hp` shows the points begun. */
+  points(unit: SimUnit): number { return unit.hp * 256 - this.partsOf(unit).under; }
+  /** The same written, by a program that takes some or gives some back. */
+  setPoints(unit: SimUnit, raw: number): void {
+    const { over } = this.partsOf(unit);
+    unit.hp = Math.ceil(raw / 256);
+    unit.part = { hp: unit.hp, under: unit.hp * 256 - raw, shields: unit.shields, over };
+  }
   /** The parts of a point the last `hit` left, none where the hit points or the shields have been written since. */
   private partsOf(unit: SimUnit): { under: number; over: number } {
     const p = unit.part;
