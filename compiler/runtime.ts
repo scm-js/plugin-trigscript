@@ -26,6 +26,7 @@ import type { RaceId, ReadSource, TableCell, TextPart, KnownFilter } from "./ir"
 import { DEAF_KEYS, keyName, KEY_NAMES, LAST_SLOT, MOUSE_BUTTONS, parseChatPattern, type ChatPattern, type InputSource, type MouseButton } from "./input";
 import { JSX_FRAGMENT, TEXT_COLORS, builtText, jsxAtBuild } from "./jsx";
 import type { HoistedThunks } from "./hoist";
+import { askHelpers, newAsking } from "./asking";
 import { DAMAGE_TYPES, PLAYER_COLORS, SPARE_WEAPONS, TABLE_FIELDS, TABLE_SIZE, tableOfBrand, type TableField, type TableKind } from "./tables";
 import { TURRET, weaponOfType } from "./weapons";
 import { LOCAL_FIELDS, LOCATION_SIDES, localName, locationField, MEMORY_FIELDS, MEMORY_GROUPS, memoryTableField } from "./memory";
@@ -219,6 +220,8 @@ export class ScriptError extends Error {
 /** What a run of the script produces, in execution order. */
 export class Collector {
   readonly entries: Entry[] = [];
+  /** Whom what the script works out is for, once a program is being compiled (`currentPlayer.ts`). */
+  readonly asking = newAsking();
   /** The classes at the top of the script's files, by where each is (`file:position`): what their bodies compute when the script is built. */
   readonly classes = new Map<string, { hoisted: () => HoistedThunks }>();
   /** The functions at the top of the script's files, by where they are: what their bodies compute when the script is built. */
@@ -726,6 +729,7 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
     const { from, ...rest } = given as Record<string, unknown>;
     if (from === undefined) throw new ScriptError(`defineWeapon(): from says which weapon it starts as: ${example}`);
     let base = integer(from, "defineWeapon: from");
+    if (brand !== "weapon" && brand !== "unit" && brand !== "either") throw new ScriptError("defineWeapon(): whether from is a weapon or a unit type is told by what it is typed as, and that is not known here: call it as defineWeapon({ from: … }) with one of weapons.* or units.*. For a list of them, ROWS.map((r) => defineWeapon(r)).");
     if (brand === "either") throw new ScriptError("defineWeapon(): from may be a weapon or a unit type here, and the two are told apart by what they are typed as: give it one of weapons.*, or one of units.*.");
     if (brand === "unit") {
       if (names.dataSet) throw new ScriptError(`defineWeapon(): which weapon a unit type has is not known with ${names.dataSet.name} in use: give from the weapon, one of weapons.*.`);
@@ -772,6 +776,8 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
   rt.select = () => { throw new ScriptError("select() changes what a player has selected while the game runs: use it inside program()."); };
   const tableNames: Record<TableKind, NameTable> = { unit: names.units, weapon: names.weapons, upgrade: names.upgrades, tech: names.techs, player: names.players, damage: { ...names.techs, object: "damageTable", entries: [] } };
   const entryName = (kind: TableKind, value: number): string => {
+    const own = kind === "weapon" ? collector.weapons.find((w) => w.id === value) : undefined;
+    if (own) return own.at ? `the weapon defined on line ${own.at.line}` : "a weapon of the script's";
     const t = tableNames[kind];
     const e = t.entries.find((x) => x.value === value);
     return e ? `${t.object}.${e.keys[0]}` : String(value);
@@ -783,6 +789,7 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
   // program that makes an instance of it.
   rt.__class = (_cls: unknown, d: { at: [number, number]; pos: number; hoisted: () => HoistedThunks }) => { collector.classes.set(`${d.at[0]}:${d.pos}`, { hoisted: d.hoisted }); };
   rt.__fn = (_fn: unknown, d: { at: [number, number]; pos: number; hoisted: () => HoistedThunks }) => { collector.functions.set(`${d.at[0]}:${d.pos}`, { hoisted: d.hoisted }); };
+  rt.__ask = Object.freeze(askHelpers(collector.asking));
   rt.textColors = TEXT_COLORS;
   rt.__jsx = jsxAtBuild;
   rt.__fragment = JSX_FRAGMENT;
@@ -896,6 +903,6 @@ export function runtimeNames(names: ScriptNames): string[] {
   out.push("seconds", "minutes", "frames", "cycles", "sleep", "nextFrame", "until", "sync", "select", "local", "start", "rose", "once", "shared", "clamp", "u32", "i32", "fixed");
   out.push(...READER_NAMES, "races", "slots", "name", "color", "print");
   out.push(...UNIT_CALL_NAMES, "colors", ...INPUT_CALL_NAMES, "bounds");
-  out.push("textColors", "ui", "on", "reserveLocation", "cover", "tone", "noise", "silence", "mixdown", "together", "samples", "fm", "pluck", "__jsx", "__fragment", "__class", "__fn", "__listen");
+  out.push("textColors", "ui", "on", "reserveLocation", "cover", "tone", "noise", "silence", "mixdown", "together", "samples", "fm", "pluck", "__jsx", "__fragment", "__class", "__fn", "__listen", "__ask");
   return out;
 }

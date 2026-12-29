@@ -123,6 +123,8 @@ ${TRIGGER_OPTION_NAMES.map(([, name]) => `  ${name}?: boolean;`).join("\n")}
  * A variable may keep a unit across a sleep(). The game reuses a dead unit's place for a new one, so
  * every use checks that the unit is still the one that was kept: once it is gone, its numbers read 0,
  * its booleans false, and writing to it or telling it something does nothing. \`if (u)\` asks whether it is still there.
+ * A unit that dies is not gone at once: while its death plays its numbers still read what they were, right after
+ * \`u.kill()\` or a \`u.damage(…)\` it dies of too. So ask \`if (u)\` whether it lives, and not \`u.hp > 0\`.
  */
 ${kw}interface Unit {
   readonly __unit: true;
@@ -518,11 +520,13 @@ ${kw}function stats(player: Player): PlayerStats;
  * \`damageTable.explosive.small = 150;\` is half as much again. Armor comes off first, shields take everything whatever is
  * here, and a hit always costs half a point, so 0 is not immunity. Changing ignoreArmor changes Psionic Storm and Irradiate too.
  */
-${kw}const damageTable: { readonly normal: DamageStats; readonly explosive: DamageStats; readonly concussive: DamageStats; readonly ignoreArmor: DamageStats; readonly independent: DamageStats };
+${kw}const damageTable: { readonly [type in "normal" | "explosive" | "concussive" | "ignoreArmor" | "independent"]: {
+${TABLE_FIELDS.damage.map((f) => `  /** ${f.doc} */\n  ${f.name}: number;`).join("\n")}
+} };
 /**
- * A weapon of the map's own, at the top of a file: \`const frost = defineWeapon({ from: units.ProtossPhotonCannon, damage: 5 });\`
+ * A weapon of the map's own, at the top of a file: \`const heavy = defineWeapon({ from: units.ProtossPhotonCannon, damage: 40 });\`
  * It starts as a copy of \`from\`, a weapon or the unit type that has it, and the fields written here change the copy. Give it
- * to a unit type inside a program: \`stats(units.ProtossPhotonCannon).groundWeapon = frost;\` A map has room for fourteen. By
+ * to a unit type inside a program: \`stats(units.ProtossPhotonCannon).groundWeapon = heavy;\` A map has room for fourteen. By
  * name, the towers' weapons are weapons.STSPhotonCannon, SubterraneanTentacle (Sunken Colony), SeekerSpores (Spore Colony) and LongboltMissile (Missile Turret).
  */
 ${kw}function defineWeapon(weapon: { from: Weapon | UnitType } & Partial<WeaponStats>): Weapon;
@@ -852,14 +856,12 @@ ${kw}interface DeadUnit {
   readonly x: number;
   readonly y: number;
 }
-/** How many of an event's handlers can be waiting at once, when the handler is async (16 unless said, up to 255). */
+/** How many of an event's handlers can be waiting at once, when the handler is async (16 unless said, up to 255). Each of them has its own copy of the handler's code, so a large \`max\` makes a large map. */
 ${kw}interface EventOptions { max?: number }
 /** What on.order() looks for: a unit filter and, if you like, the order the unit takes up. */
 ${kw}interface OrderFilter extends UnitFilter { order?: Order }
-/** What on.killed() looks for: a unit filter and, if you like, the player who killed it. */
+/** What on.killed() and on.attacked() look for: a filter of the unit it happened to and, if you like, the player who killed or hit it. */
 ${kw}interface KillFilter extends UnitFilter { by?: Player }
-/** What on.attacked() looks for: a filter of the unit that was hit and, if you like, the player who hit it. */
-${kw}interface AttackFilter extends UnitFilter { by?: Player }
 /**
  * What happens in the game, as it happens: on.created(…), on.died(…), on.chat(…) and the rest each runs its function for
  * every time it happens from the next frame on. Each is a task (it keeps listening after the program moves on, and the
@@ -915,14 +917,24 @@ ${kw}const on: {
    *
    * The hit is done: changing \`amount\` changes nothing, and a unit it killed is at 0 hit points and cannot be saved. That
    * last hit is handed on too, before on.killed() and on.died() in the same program. Storm and Irradiate are hits at each
-   * tick. Not handed on: healing, Stim, burning, Plague's ticks, EMP, the owner's own fire, what a script does to a unit
-   * (damage(), \`u.hp = …\`), and a hit in the very frame the unit comes onto the map.
+   * tick. Shields always take the full damage. When several players hit it in the same frame, one of them, the last, gets the
+   * whole amount and the others get nothing.
    *
-   * An async handler is a task for each hit, 16 at once or \`max\`; a hit that finds them all waiting is let go.
+   * It does not run for: healing, Stim, burning, Plague's ticks, EMP, the owner's own fire, what a script does to a unit
+   * (damage(), \`u.hp = …\`), a hit in the very frame the unit comes onto the map, and a hit whose attacker is gone by then: a
+   * Scourge, an Infested Terran, a storm or a missile that outlives its owner. (on.killed() still has the kill, when an
+   * attacker was known before.) The amount is what is missing since the frame before, so a unit that regained as much
+   * in that frame gives no event, and one that regenerates can come out a point low. A trigger() that gives hit points back
+   * every frame hides every hit; a program that does, with modifyHitPoints() or \`u.hp = …\`, hides none.
+   *
+   * \`by\` can be any player from P1 to P8, so a list looked up with it has 8 cells.
+   *
+   * An async handler is a task for each hit, each with its own copy of the function's code. If 16 of them are still waiting,
+   * the next hit is skipped; raise \`max\` for more, which makes the map larger.
    * \`on.attacked({ owner: P8 }, (u, amount, by) => setResources(by, "add", amount, "ore"))\`
    */
   attacked(handler: (unit: Unit, amount: number, by: Player) => void, options?: EventOptions): Task;
-  attacked(filter: UnitType | AttackFilter, handler: (unit: Unit, amount: number, by: Player) => void, options?: EventOptions): Task;
+  attacked(filter: UnitType | KillFilter, handler: (unit: Unit, amount: number, by: Player) => void, options?: EventOptions): Task;
   /**
    * A player types a line that fits the pattern, which is chatted()'s: \`on.chat("-give {n}", (p, { n }) => setResources(p, "add", n, "ore"))\`.
    * Every player P1 … P8 unless \`from\` names one (CurrentPlayer in a program for several players); \`p\` is known
@@ -1028,18 +1040,18 @@ function tableDecl(kw: string, t: NameTable, keep: (key: string, index: number) 
 
 const identifierKey = (k: string) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(k);
 
-const STATS_INTERFACES: Record<TableKind, [name: string, doc: string]> = {
+const STATS_INTERFACES: Record<Exclude<TableKind, "damage">, [name: string, doc: string]> = {
   unit: ["UnitTypeStats", "units.dat, for one unit type. Most fields reach the units made after the write; the ones already on the map keep what they were made with."],
   weapon: ["WeaponStats", "weapons.dat, for one weapon: every unit using it follows at once."],
   upgrade: ["UpgradeStats", "upgrades.dat, for one upgrade."],
   tech: ["TechStats", "techdata.dat, for one technology."],
   player: ["PlayerStats", "The player tables, for one player."],
-  damage: ["DamageStats", "What each size of unit takes of one damage type, in percent."],
 };
 
 /** The interfaces `stats()` returns, from the one list of fields (`tables.ts`). */
 function statsTypes(kw: string): string {
-  return (Object.keys(TABLE_FIELDS) as TableKind[]).map((kind) => {
+  // (The damage table's rows are written where it is: a name for them would be taken from every script.)
+  return (Object.keys(STATS_INTERFACES) as (keyof typeof STATS_INTERFACES)[]).map((kind) => {
     const [name, doc] = STATS_INTERFACES[kind];
     const lines = [`/** ${doc} */`, `${kw}interface ${name} {`];
     for (const f of TABLE_FIELDS[kind]) {
@@ -1162,7 +1174,7 @@ function playerAliases(kw: string, names: ScriptNames): string {
   for (const e of names.players.entries) {
     if (e.value < PLAYER_SLOTS) lines.push(`/** ${e.keys[1]} */\n${kw}const ${e.keys[0]}: Player<${e.value}>;`);
   }
-  lines.push(`/** The player the trigger is running for. In a program, the player the program runs for: \`if (u.owner === CurrentPlayer)\`, \`lives[CurrentPlayer] -= 1\`; as a number P1 is 0, P2 is 1. */\n${kw}const CurrentPlayer: Player;`);
+  lines.push(`/** The player the trigger is running for. In a program, the player the program runs for: \`if (u.owner === CurrentPlayer)\`, \`lives[CurrentPlayer] -= 1\`; as a number P1 is 0, P2 is 1. */\n${kw}const CurrentPlayer: Player & { readonly __current?: true };`);
   lines.push(`/** Every player. */\n${kw}const AllPlayers: Player<17>;`);
   return lines.join("\n");
 }
@@ -1238,6 +1250,8 @@ declare function __class(cls: unknown, descriptor: unknown): void;
 declare function __listen(descriptor: unknown, at?: unknown): void;
 /** What the build adds after each function at the top of a file, for a program that calls it with its own values. Not for scripts. */
 declare function __fn(fn: unknown, descriptor: unknown): void;
+/** What the build puts in place of an operation on CurrentPlayer. Not for scripts. */
+declare const __ask: unknown;
 declare const __fragment: string;
 interface ArrayConstructor {
   new <T = number>(arrayLength: number): T[];
