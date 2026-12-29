@@ -381,6 +381,31 @@ describe("damage() and kill() with { by }", () => {
     // (A Ghost of Player 2's: its cell is the thirteenth of the table, a number that in an action is the current player.)
     expect([cell(KILLS, GHOST, 0), cell(DEATHS, GHOST, 1)]).toEqual([1, 1]);
   });
+
+  it("and it is in the totals the game answers Men, Buildings, Factories and Any Unit from", () => {
+    // units.dat's group flags, as the 1.16.1 game has them: men 0x08, buildings 0x10, factories 0x20; a larva is neither.
+    const BARRACKS = 111, LARVA = 35, GROUPS = 0x6637a0, FLAGS: Record<number, number> = { [ZERGLING]: 0x09, [MARINE]: 0x0a, [DEPOT]: 0x12, [BARRACKS]: 0x32, [LARVA]: 0x01, [ZEALOT]: 0x0c };
+    const script = `program(async () => {
+      await sleep(frames(2));
+      let by = P2; for (const u of unitsOf(P8, { type: units.TerranBarracks })) u.kill({ by });
+      for (const u of unitsOf(P8)) u.damage(9999, { by: P1 });
+      for (const u of unitsOf(P1)) u.kill({ by: P1 });
+      for (const u of unitsOf(P2)) u.kill();
+    });`;
+    const made: [number, number][] = [[ZERGLING, 7], [ZERGLING, 7], [MARINE, 7], [DEPOT, 7], [BARRACKS, 7], [LARVA, 7], [ZEALOT, 0], [ZEALOT, 1]];
+    const { units } = played(script, 6, (g) => {
+      for (const [type, flags] of Object.entries(FLAGS)) { const a = GROUPS + Number(type), w = a & ~3; g.memory.set(w, ((g.memory.get(w) ?? 0) | (flags << (8 * (a & 3)))) >>> 0); }
+      for (const [type, owner] of made) g.make(type, owner, 50);
+    }, () => {});
+    const of = (at: number, player: number) => units.game.read(at + 4 * player);
+    // Killed by Player 1, by Player 2, and lost by Player 8, then by Player 1 and 2: men, buildings, factories.
+    const KILLED = [0x581ea4, 0x581ff4, 0x582114], LOST = [0x581e74, 0x581fc4, 0x5820e4];
+    expect([KILLED.map((a) => of(a, 0)), KILLED.map((a) => of(a, 1)), LOST.map((a) => of(a, 7)), LOST.map((a) => of(a, 0)), LOST.map((a) => of(a, 1))]).toEqual([[3, 1, 0], [0, 1, 1], [3, 2, 1], [0, 0, 0], [0, 0, 0]]);
+    // The simulator, asked by class.
+    const r = compile(script), sim = new ProgramSimulation(r.ir, { strings: r.strings, players: [0, 1, 7], units: made.map(([type, owner]) => ({ type, owner, x: 100, y: 100, hp: 50, maxHp: 50 })) }).run(6);
+    const CLASSES = [230, 231, 232, 229];
+    expect([CLASSES.map((c) => sim.game.kills([0], c)), CLASSES.map((c) => sim.game.kills([1], c)), CLASSES.map((c) => sim.world.death(7, c)), CLASSES.map((c) => sim.world.death(0, c))]).toEqual([[3, 1, 0, 4], [0, 1, 1, 1], [3, 2, 1, 5], [0, 0, 0, 0]]);
+  });
 });
 
 describe("an async handler", () => {

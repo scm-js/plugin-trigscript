@@ -51,6 +51,11 @@ const exactType = (type: number) => type < 228 || type > 232;
  * (a mod's) is looked up past the table's end, so a class says nothing sure of it.
  */
 const GROUP_BITS: Record<number, number> = { 230: 0x08, 231: 0x10, 232: 0x20 };
+/**
+ * The totals of units lost and of units killed, a dword a player, that the game answers Deaths and Kill of a class from: by the
+ * group bit, men, buildings and factories. Any Unit is the first two together.
+ */
+const TOTALS = [[0x08, epd(0x581e74), epd(0x581ea4)], [0x10, epd(0x581fc4), epd(0x581ff4)], [0x20, epd(0x5820e4), epd(0x582114)]] as const;
 /** The most statements a loop's body over units may have to be written twice, for two places a turn. */
 const UNROLL_MOST = 16;
 /** Whether a `continue` at the top of statements (not inside a loop of their own; a switch's is the loop's) reaches the loop around them. */
@@ -1110,23 +1115,38 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
   /**
    * The unit killed as `by` would have in a fight: no hit points, `by` its last attacker, so that on.killed() hears of it
    * — and counted, as the game counts nothing a program kills: a death of its owner's, a kill of `by`'s (its tables have
-   * the types up to 227). A player's own unit is nobody's kill, as in the game.
+   * the types up to 227), and one more in the totals the game answers the classes from (`TOTALS`: kills(P1, units.Men)),
+   * which it keeps apart. A player's own unit is nobody's kill, as in the game. The kill score is left as it is.
    */
   const killedBy = (e: NumExpr, by: number | NumExpr | undefined, type?: string): Stmt[] => {
     if (by === undefined) return die(e);
     const pre: Stmt[] = [], who = playerOf(by, pre), ow = fresh("ow"), ty = type ?? fresh("ty"), row = fresh("row");
     // (Through the current player: a type's row and its player can come to 13, which in an action is the current player
     // itself, and up to 26 a group of them.)
-    const count = (table: number, player: NumExpr): Stmt[] => {
+    const one = (): Stmt => {
       const s = poke(k(CURRENT_PLAYER), k(1)) as Extract<Stmt, { kind: "action" }>;
-      return [poke(k(CURRENT), bin("+", bin("+", V(row), player), k(table))), { ...s, record: { ...s.record, modifier: 8 } }];
+      return { ...s, record: { ...s.record, modifier: 8 } };
+    };
+    const count = (table: number, player: NumExpr): Stmt[] => [poke(k(CURRENT), bin("+", bin("+", V(row), player), k(table))), one()];
+    /** One more in the totals of the class of its type, of the player who lost it and of the one who killed it. */
+    const totals = (): Stmt[] => {
+      const group = fresh("tg"), tyv = ranged(V(ty), 0, 227);
+      return [
+        dec(group, k(0), 0x38),
+        ...through(bin("+", k(GROUPS), bin(">>>", tyv, k(2))), (h) => [0, 1, 2, 3].flatMap((r) => when(cmp("==", bin("&", tyv, k(3)), k(r)), [set(group, h((0x38 * 2 ** (8 * r)) >>> 0, 8 * r))]))),
+        // (The pointer goes to the first table, then on from table to table: 0, 84 and 156 dwords.)
+        ...[[TOTALS[0][1], V(ow)] as const, [TOTALS[0][2], who] as const].flatMap(([table, player]) => [
+          poke(k(CURRENT), bin("+", player, k(table))),
+          ...TOTALS.flatMap(([bit, lost], i) => [...(i ? [moved(lost - TOTALS[i - 1][1])] : []), ...when(cmp(">=", bin("&", ranged(V(group), 0, 0x38), k(bit)), k(1)), [one()])]),
+        ]),
+      ];
     };
     const credited = [...(who.kind === "const" ? [] : [cmp("<=", who, k(7))]), cmp("!=", ranged(V(ow), 0, 255), who)];
     return [
       ...pre, dec(ow, k(0), 255), ...readInto(ow, e, OWNER), ...(type ? [] : [dec(ty, k(0), 0xffff), ...readInto(ty, e, TYPE)]),
       ...when(all(credited), [
         poke(of(e, HP), k(0)), ...keptAs(e, ["hp", "shields"], k(0)), poke(of(e, LAST_ATTACKER.dword), who, LAST_ATTACKER.mask), poke(of(e, ORDER.dword), k(0), ORDER.mask),
-        ...when(all([cmp("<=", ranged(V(ty), 0, 0xffff), k(227)), cmp("<=", ranged(V(ow), 0, 255), k(11))]), [dec(row, bin("*", ranged(V(ty), 0, 227), k(12)), 2724), ...count(0, V(ow)), ...count(epd(0x5878a4), who), back()]),
+        ...when(all([cmp("<=", ranged(V(ty), 0, 0xffff), k(227)), cmp("<=", ranged(V(ow), 0, 255), k(11))]), [dec(row, bin("*", ranged(V(ty), 0, 227), k(12)), 2724), ...count(0, V(ow)), ...count(epd(0x5878a4), who), ...totals(), back()]),
       ], die(e)),
     ];
   };
