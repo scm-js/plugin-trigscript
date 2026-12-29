@@ -536,8 +536,8 @@ export interface Emitted {
   boxes?: TS.Node[];
   /** The variables that hold an environment (a function that calls itself may not declare one yet). */
   envVars?: ReadonlySet<string>;
-  /** The variables that could not be declared, each with an error of its own: what else is said where one is used says nothing new. */
-  undeclared?: ReadonlySet<TS.VariableDeclaration>;
+  /** The variables that could not be declared, each with an error of its own; true for one that only had no first value, where nothing said of its uses is new. */
+  undeclared?: ReadonlyMap<TS.VariableDeclaration, boolean>;
   /** Classes this walk found the program needs to keep by reference that it did not: walk again with them in `refs`. */
   refs?: TS.ClassDeclaration[];
   /** Which of them a start() asked for (`keepOwn`). */
@@ -2914,11 +2914,11 @@ export class Structured {
   private declare(list: TS.VariableDeclarationList) {
     this.declareEach(list);
     // (Every one that could be declared is bound: of the others an error is said, and nothing more where they are used.)
-    for (const d of list.declarations) if (this.ts.isIdentifier(d.name) && !this.body.plan.consts.has(d) && !this.scope.lookup(d)) this.undeclared.add(d);
+    for (const d of list.declarations) if (this.ts.isIdentifier(d.name) && !this.body.plan.consts.has(d) && !this.scope.lookup(d)) this.undeclared.set(d, !d.initializer);
   }
 
   /** The variables of the program that could not be declared. */
-  private readonly undeclared = new Set<TS.VariableDeclaration>();
+  private readonly undeclared = new Map<TS.VariableDeclaration, boolean>();
 
   private declareEach(list: TS.VariableDeclarationList) {
     const { ts } = this;

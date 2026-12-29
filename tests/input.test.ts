@@ -92,12 +92,12 @@ describe("input: the front end", () => {
   it("types a pattern's captures by their names", () => {
     expect(errors(`const m = chatted(P1, "-give {n}"); if (m) setResources(P1, "add", m.amount, "ore");`)[0]).toMatch(/Property 'amount' does not exist/);
     expect(errors(`const m = chatted(P1, "-spawn {u:unit}"); if (m) createUnit(P1, m.u, 1, locations.Anywhere);`)).toEqual([]);
-    expect(errors(`if (keyPressed(P1, "F13")) displayText("x");`)[0]).toMatch(/not assignable to parameter of type 'Key'/);
-    // The game reports no press of F6 (the probe, twice): not a Key, and said plainly to a script that gets past the types.
-    expect(errors(`if (keyPressed(P1, "F6")) displayText("x");`)[0]).toMatch(/not assignable to parameter of type 'Key'/);
+    expect(errors(`if (keyPressed(P1, "F13")) displayText("x");`)[0]).toMatch(/keyPressed\(\) does not know "F13"\./);
+    // The game reports no press of F6 (the probe, twice): not a Key, and said plainly, to a script that gets past the types too.
+    expect(errors(`if (keyPressed(P1, "F6")) displayText("x");`)[0]).toMatch(/keyPressed\(\) cannot hear F6: .* keeps F6 to itself/);
     expect(errors(`if (keyPressed(P1, "f6" as Key)) displayText("x");`)[0]).toMatch(/keeps F6 to itself/);
     // F2 to F5 the same (the B2 keys probe: neither on.key nor keyPressed heard them; F2–F4 move the camera).
-    for (const k of ["F2", "F3", "F4", "F5"]) expect(errors(`if (keyPressed(P1, "${k}")) displayText("x");`)[0]).toMatch(/not assignable to parameter of type 'Key'/);
+    for (const k of ["F2", "F3", "F4", "F5"]) expect(errors(`if (keyPressed(P1, "${k}")) displayText("x");`)[0]).toMatch(/ keeps F\d to itself/);
     expect(errors(`if (keyPressed(P1, "f2" as Key)) displayText("x");`)[0]).toMatch(/keeps F2 to itself \(a camera key\)/);
   });
 

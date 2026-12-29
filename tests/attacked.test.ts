@@ -653,11 +653,11 @@ describe("on.attacked() in the simulator", () => {
 
 describe("what is said", () => {
   it("of a name misspelt in a filter: that alone", () => {
-    expect(messages(`on.attacked({ type: units.Marine }, (u, n, by) => { u.heal(n); });`)).toEqual([expect.stringMatching(/^Property 'Marine' does not exist/)]);
-    expect(messages(`on.killed({ owner: Player1 }, (u, by) => { print("x"); });`)).toEqual([expect.stringMatching(/^Cannot find name 'Player1'/)]);
-    expect(messages(`on.attacked({ type: units.Rhynadon }, (u, n, by) => { u.damge(n); });`)).toEqual([expect.stringMatching(/^Property 'Rhynadon' does not exist/), expect.stringMatching(/^Property 'damge' does not exist/)]);
-    expect(messages(`on.attacked({ type: units.Rhynadon }, (u, n, by, attacker) => { attacker.damage(n); });`)).toEqual([expect.stringMatching(/^Property 'Rhynadon' does not exist/), expect.stringMatching(/^on.attacked\(\) hands on/)]);
-    expect(messages(`on.attacked({ at: locations.Bse }, (u) => { u.heal(1); });`)).toEqual([expect.stringMatching(/^Property 'Bse' does not exist/)]);
+    expect(messages(`on.attacked({ type: units.Marine }, (u, n, by) => { u.heal(n); });`)).toEqual([expect.stringMatching(/^There is no units\.Marine\. Write units\.TerranMarine/)]);
+    expect(messages(`on.killed({ owner: Player1 }, (u, by) => { print("x"); });`)).toEqual([expect.stringMatching(/^There is no Player1\. Write P1\.$/)]);
+    expect(messages(`on.attacked({ type: units.Rhynadon }, (u, n, by) => { u.damge(n); });`)).toEqual([expect.stringMatching(/^There is no units\.Rhynadon\. Write units\./), expect.stringMatching(/^Property 'damge' does not exist/)]);
+    expect(messages(`on.attacked({ type: units.Rhynadon }, (u, n, by, attacker) => { attacker.damage(n); });`)).toEqual([expect.stringMatching(/^There is no units\.Rhynadon\. Write units\./), expect.stringMatching(/^on.attacked\(\) hands on/)]);
+    expect(messages(`on.attacked({ at: locations.Bse }, (u) => { u.heal(1); });`)).toEqual([expect.stringMatching(/^There is no locations\.Bse in the map\./)]);
   });
   it("of a wait in a handler that is not async: how one that waits is written", () => {
     const says = (source: string) => messages(`program(async () => { ${source} });`);

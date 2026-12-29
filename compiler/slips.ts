@@ -6,6 +6,7 @@
 import type * as TS from "typescript";
 import { ACTION_IDENTS, CANONICAL, IDENTIFIER, memberAccess } from "./api";
 import { DECLARATIONS_FILE } from "./declarations";
+import { DEAF_KEYS } from "./input";
 import { ORDER_OF_VERB } from "./orders";
 import type { LineHint } from "./compiler";
 import { brandOfType, declarationOf, isPlayerType, isScriptFunction, libraryCallName, libraryName, madeUnit, scriptArrow } from "./hoist";
@@ -387,6 +388,8 @@ function nameNotFound(node: TS.Node, c: FaultContext): string | undefined {
     return `${name} comes with the library's tests: write import { ${TESTING_NAMES.filter((n) => c.lost.has(n)).join(", ") || name} } from "trigscript"; at the top of the file.`;
   }
   if (Object.hasOwn(ELSEWHERE, name)) return ELSEWHERE[name];
+  const player = /^(?:player|p)[ _]?([1-9]|1[0-2])$/i.exec(name);
+  if (player) return `There is no ${name}. Write P${player[1]}.`;
   const module = moduleOf(name);
   if (module) return `${name} is in the standard library: write import { ${name} } from "trigscript/${module}"; at the top of the file.`;
   return undefined;
@@ -468,6 +471,7 @@ function notTaken(node: TS.Node, c: FaultContext): string | undefined {
   if (words.length > 1 && verb) return `${called} takes ${oneOf(words.map((w) => JSON.stringify(w)))} here, not ${it}. Write "${verb}".`;
   if (words.length > 1 && (ts.isStringLiteralLike(e) || isLib(got, ts.TypeFlags.BooleanLike))) {
     const given = ts.isStringLiteralLike(e) ? e.text : "", quoted = words.map((w) => JSON.stringify(w));
+    if (Object.hasOwn(DEAF_KEYS, given.toUpperCase()) && words.includes("Space")) return `${called} cannot hear ${given.toUpperCase()}: ${DEAF_KEYS[given.toUpperCase()]}.`;
     if (words.length > 12) { const like = likeIt(words, given); return `${called} does not know ${it}.${like.length ? ` Write ${oneOf(like.map((w) => JSON.stringify(w)))}.` : ` It takes ${quoted.slice(0, 8).join(", ")} …`}`; }
     const comparison = CANONICAL.comparison!.every(([, w]) => words.includes(w));
     if (comparison && (given === ">" || given === "<")) return `${called} compares with ">=", "<=" or "==" only: for ${given} 3 write ${given === ">" ? "\">=\", 4" : "\"<=\", 2"}.`;

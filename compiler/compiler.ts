@@ -905,7 +905,7 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
         if (cannot.length) said.splice(0, said.length, ...said.filter((x) => !found.includes(x)), ...own);
         else for (const x of found) x[1] = `${x[1].replace(/\.$/, "")}. (Its class is kept by reference, because an instance is handed to a start().)`;
       }
-      for (const [node, message, source] of said) if (!followsFrom(ts, checker, node, emitted.undeclared, said)) nodeError(node, message, source);
+      for (const [node, message, source] of said) if (!followsFrom(ts, checker, node, message, emitted.undeclared, said)) nodeError(node, message, source);
       break;
     }
     if (entry.options.name) emitted.program.name = entry.options.name;
@@ -986,13 +986,14 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
   return result({ ir, input, triggers, sources, strings: collector.strings, sounds: [...collector.sounds.values()], variables, programs, buildTime, hints, tests, ...(registry.empty ? {} : { modules: [...linked] }), ...(ownRefusal !== undefined ? { ownRefusal } : {}) });
 }
 
+const NO_VARIABLE = / is not a variable of the program(?: or a condition)?\.$/;
 /** Whether a fault is at a use of a variable that could not be declared, of which an error is said where it is declared. */
-function followsFrom(ts: typeof TS, checker: TS.TypeChecker, node: TS.Node, undeclared: ReadonlySet<TS.Node> | undefined, said: readonly (readonly [TS.Node, ...unknown[]])[]): boolean {
+function followsFrom(ts: typeof TS, checker: TS.TypeChecker, node: TS.Node, message: string, undeclared: ReadonlyMap<TS.Node, boolean> | undefined, said: readonly (readonly [TS.Node, ...unknown[]])[]): boolean {
   if (!undeclared?.size) return false;
   const within = (n: TS.Node, d: TS.Node): boolean => n.getSourceFile() === d.getSourceFile() && n.pos >= d.pos && n.end <= d.end;
   const names = (n: TS.Node): boolean => {
     const d = ts.isIdentifier(n) ? declarationOf(ts, checker, n) : undefined;
-    if (d && undeclared.has(d) && !within(node, d) && said.some(([x]) => within(x, d))) return true;
+    if (d && (undeclared.get(d) || (undeclared.has(d) && NO_VARIABLE.test(message))) && !within(node, d) && said.some(([x]) => within(x, d))) return true;
     // (Not into a function written there, whose own faults are its own.)
     return !(ts.isFunctionLike(n) && n !== node) && !!ts.forEachChild(n, (c) => names(c) || undefined);
   };

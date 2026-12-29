@@ -20,7 +20,7 @@
  * `after` run their function in a task beside the program, so the program goes on at once; the Task they give back stops
  * it (`cancel()`) and says whether it still runs (`running`). Their function is kept for the task, with what it uses of
  * the block it was written in — written in a loop, each turn's is its own, as JavaScript has it — and it runs to its end
- * within the frame (it does not wait). Sixteen of one `every` or `after` written once can run at a time. `Cooldown`,
+ * within the frame, unless it is async and waits. Sixteen of one `every` or `after` written once can run at a time. `Cooldown`,
  * `Countdown` and `Stopwatch` read the game's frame counter: no task, nothing to stop.
  */
 import { game, start, sleep, frames, nextFrame, memory, type Duration, type Task } from "trigscript";
@@ -51,7 +51,7 @@ const later = game(async (delay: number, fn: () => void) => {
  * Run `fn` every `period`, the first time a `period` from now: forever, or `times` times. It is handed how many times
  * it has run, 1 the first time.
  * @param period How long between one run and the next: seconds(10), or a number of frames, 24 a second.
- * @param fn What to run; it runs to its end within the frame.
+ * @param fn What to run.
  * @param times How many times, or 0 (the default) for as long as the game lasts.
  * @returns The task: `cancel()` stops it.
  */
@@ -60,7 +60,7 @@ export const every = game((period: number | Duration, fn: (count: number) => voi
 /**
  * Run `fn` once, `delay` from now.
  * @param delay How long from now: seconds(3), or a number of frames, 24 a second.
- * @param fn What to run; it runs to its end within the frame.
+ * @param fn What to run.
  * @returns The task: `cancel()` before then and it never runs.
  */
 export const after = game((delay: number | Duration, fn: () => void): Task => start(later(delay as number, fn)));
