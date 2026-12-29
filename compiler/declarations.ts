@@ -1016,7 +1016,7 @@ function signature(kw: string, ident: string, def: ConditionDef | ActionDef, kin
   const unit = kind === "Action" && (def.type === ActionType.CreateUnit || def.type === ActionType.CreateUnitWithProperties);
   const returns = kind;
   const params = all.map((p) => `${p.name}${p.optional ? "?" : ""}: ${argType(p.arg.kind)}`);
-  const doc = def.args.length ? `${def.name} — ${def.args.map((a) => a.label).join(", ")}` : def.name;
+  const doc = def.args.length ? `${def.name} — ${def.args.map((a) => a.label).join(", ")}${def.type === ActionType.Wait ? ". In a program: sleep()" : ""}` : def.name;
   let out = `/** ${doc}${unit ? ". Any other count: an action." : ""} */\n${kw}function ${ident}(${params.join(", ")}): ${returns};`;
   // One unit is a value: the unit made. Of any other count which one would it be?
   if (unit) out = `/** ${doc}. ${def.type === ActionType.CreateUnit ? "In a program, a count of 1 gives the unit, or null when there is no room: const u = createUnit(…); if (u) u.hp = 20;" : "A count of 1 gives the unit, as createUnit() does."} */\n${kw}function ${ident}(${all.map((p) => `${p.name}${p.optional ? "?" : ""}: ${p.arg.kind === "count" ? "1" : argType(p.arg.kind)}`).join(", ")}): (OneAction & Unit) | null;\n${out}`;

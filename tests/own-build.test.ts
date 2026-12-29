@@ -132,14 +132,14 @@ describe("the build in the editor", () => {
   });
 
   it("refuses what a map of our own does not take, in the compile too, with the line and the file", () => {
-    const r = compile(`program(() => { while (true) { wait(500); sleep(frames(1)); } });`);
-    expect(r.ownRefusal).toMatch(/^the action Wait \(.*\), line 1$/);
+    const r = compile(`program(() => { while (true) { print("x", { to: P9 }); sleep(frames(1)); } });`);
+    expect(r.ownRefusal).toMatch(/^a text shown to a group of players other than .*, line 1$/);
     const out = buildOwnMap({ chk: scenario(), compiled: r });
     expect(isRefused(out) && out.refused).toBe(r.ownRefusal);
     // The entry file's name is left out; another file's is said.
-    const other = compileScript(ts, { "main.ts": `import "./waves";`, "waves.ts": `program(() => {\n  while (true) { wait(500); sleep(frames(1)); }\n});` }, defaultScriptNames(), { lib: lib!, own: { players: { slots: [0], forces: [0, 0, 0, 0, 0, 0, 0, 0] }, humans: [0], width: 2048, height: 2048 } });
+    const other = compileScript(ts, { "main.ts": `import "./waves";`, "waves.ts": `program(() => {\n  while (true) { print("x", { to: P9 }); sleep(frames(1)); }\n});` }, defaultScriptNames(), { lib: lib!, own: { players: { slots: [0], forces: [0, 0, 0, 0, 0, 0, 0, 0] }, humans: [0], width: 2048, height: 2048 } });
     expect(other.diagnostics).toEqual([]);
-    expect(other.ownRefusal).toMatch(/^the action Wait \(.*\), line 2 of waves\.ts$/);
+    expect(other.ownRefusal).toMatch(/^a text shown to a group of players other than .*, line 2 of waves\.ts$/);
     // No programs, or no asking: nothing said.
     expect(compile(`trigger(P1, [always()], [wait(500)]);`).ownRefusal).toBeUndefined();
     expect(compileScript(ts, { "main.ts": PROGRAM }, defaultScriptNames(), { lib: lib! }).ownRefusal).toBeUndefined();

@@ -55,6 +55,11 @@ export const stdlibFile = (name: string, ext: ".ts" | ".tsx" = ".ts") => `${STDL
 
 /** Where another plugin's libraries sit among a script's files: "stamps/patrol" is `__libraries__/stamps/patrol.ts` (`libraries.ts`). */
 export const LIBRARY_DIR = "__libraries__";
+/** The module a library's file is imported as (`trigscript/timers`); undefined for a file of the script's. */
+export const moduleOfFile = (path: string): string | undefined => {
+  const dir = path.startsWith(`${STDLIB_DIR}/`) ? STDLIB_DIR : path.startsWith(`${LIBRARY_DIR}/`) ? LIBRARY_DIR : undefined;
+  return dir && `${dir === STDLIB_DIR ? "trigscript/" : ""}${path.slice(dir.length + 1).replace(/(?:\/index)?\.tsx?$/, "")}`;
+};
 
 /** The file a bare specifier ("stamps/patrol", "stamps") names among a library's files: `.ts`, `.tsx`, `/index.ts(x)`. Null when none. */
 export function libraryModule(files: ReadonlySet<string>, spec: string): string | null {
@@ -68,7 +73,7 @@ export function libraryModule(files: ReadonlySet<string>, spec: string): string 
  * Run the entry module with the library in scope. Resolves to null when the script ran
  * to the end, else to the error it threw, located when possible.
  */
-export function runModules(files: ReadonlyMap<string, LinkedFile>, entry: string, library: Record<string, unknown>, moduleName: string, options: { imported?: readonly string[]; then?: readonly string[]; media?: (path: string) => unknown } = {}): RunError | null {
+export function runModules(files: ReadonlyMap<string, LinkedFile>, entry: string, library: Record<string, unknown>, moduleName: string, options: { ran?: Set<string>; imported?: readonly string[]; then?: readonly string[]; media?: (path: string) => unknown } = {}): RunError | null {
   const names = new Set(files.keys());
   const cache = new Map<string, { exports: Record<string, unknown> }>();
   // `imported`: names the module has and the globals do not — a script may well have a `test` of its own.
@@ -79,6 +84,7 @@ export function runModules(files: ReadonlyMap<string, LinkedFile>, entry: string
     const linked = files.get(file)!;
     const module = { exports: {} as Record<string, unknown> };
     cache.set(file, module);
+    options.ran?.add(file);
     const require = (spec: string): unknown => {
       if (spec === moduleName) return library;
       // The standard library: a module of TrigScript that ships with the compiler, among the files when imported.

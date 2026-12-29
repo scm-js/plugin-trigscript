@@ -203,8 +203,8 @@ const ctx = { purpose: "save" as const, signal: new AbortController().signal };
 
 describe("service: saving applies the script and builds its programs", () => {
   const PROGRAM = `${SRC}\nprogram(() => { let n = 0; while (true) { n++; displayText("tick"); sleep(seconds(1)); } });`;
-  /** A program the build does not take (Wait is refused on purpose). */
-  const REFUSED = `${SRC}\nprogram(() => { let n = 0; while (true) { n++; displayText("tick"); wait(1000); sleep(seconds(1)); } });`;
+  /** A program the build does not take (a text for Player 9, who sees none). */
+  const REFUSED = `${SRC}\nprogram(() => { let n = 0; while (true) { n++; displayText("tick"); print("x", { to: P9 }); sleep(seconds(1)); } });`;
 
   it("builds the programs: the step applies, and the scenario comes back a Remastered one with the payload in it", async () => {
     const h = host();
@@ -261,7 +261,7 @@ describe("service: saving applies the script and builds its programs", () => {
     expect(h.steps[0].applies()).toBe(true);
     const heard: OwnBuildEvent[] = [];
     svc.onBuild((e) => heard.push(e));
-    await expect(h.steps[0].run({ map: chk(), fileName: "x.scx", purpose: "test", signal: new AbortController().signal })).rejects.toThrow(/^The programs were not built: TrigScript does not take this yet \(the action Wait .*, line 2\)\.$/);
+    await expect(h.steps[0].run({ map: chk(), fileName: "x.scx", purpose: "test", signal: new AbortController().signal })).rejects.toThrow(/^The programs were not built: TrigScript does not take this yet \(a text shown to a group of players .*, line 2\)\.$/);
     expect(heard.at(-1)).toMatchObject({ kind: "failed", purpose: "test", from: "trigscript" });
     // Made right, the next apply builds.
     await svc.build(PROGRAM);
@@ -388,8 +388,8 @@ describe("service: what other plugins contribute to the build", () => {
     await expect(run(h)).rejects.toThrow(/^Magenta: magenta\/main\.ts:1 — Cannot find name 'nope'/);
     expect(heard.at(-1)).toMatchObject({ kind: "failed", from: "magenta" });
     bad.dispose();
-    svc.contribute(magenta(`program(() => { while (true) { wait(1000); sleep(frames(1)); } });`));
-    await expect(run(h)).rejects.toThrow(/^Magenta: TrigScript does not take this yet \(the action Wait .*, line 1 of magenta\/main\.ts\)\.$/);
+    svc.contribute(magenta(`program(() => { while (true) { print("x", { to: P9 }); sleep(frames(1)); } });`));
+    await expect(run(h)).rejects.toThrow(/^Magenta: TrigScript does not take this yet \(a text shown to a group of players .*, line 1 of magenta\/main\.ts\)\.$/);
     expect(heard.at(-1)).toMatchObject({ kind: "failed", from: "magenta" });
     // A trigger() among the programs: nothing would write it into the list.
     svc.contribute(magenta(`trigger(P1, [always()], [displayText("x")]);\n${ROWS}`));
@@ -409,8 +409,8 @@ describe("service: what other plugins contribute to the build", () => {
     expect(ok).toEqual({ problems: [], programs: 1 });
     const typo = await service.check({ "magenta/main.ts": `program(() => { nope(); });` }, ["magenta/main.ts"]);
     expect(typo.problems).toEqual([{ file: "magenta/main.ts", line: 1, column: 17, message: "Cannot find name 'nope'." }]);
-    const refused = await service.check({ "magenta/main.ts": `program(() => { while (true) { wait(1000); sleep(frames(1)); } });` }, ["magenta/main.ts"]);
-    expect(refused.problems).toEqual([{ file: "magenta/main.ts", line: 1, column: 1, message: expect.stringMatching(/^TrigScript does not take this yet \(the action Wait/) }]);
+    const refused = await service.check({ "magenta/main.ts": `program(() => { while (true) { print("x", { to: P9 }); sleep(frames(1)); } });` }, ["magenta/main.ts"]);
+    expect(refused.problems).toEqual([{ file: "magenta/main.ts", line: 1, column: 1, message: expect.stringMatching(/^TrigScript does not take this yet \(a text shown to a group of players/) }]);
     const triggers = await service.check({ "magenta/main.ts": `trigger(P1, [always()], [displayText("x")]);` }, ["magenta/main.ts"]);
     expect(triggers.problems.map((p) => p.message)).toEqual(["A contribution holds programs only: its trigger() calls are not written into the map."]);
     expect(refusalAt("the action Wait (…), line 3 of magenta/main.ts")).toEqual({ reason: "the action Wait (…)", line: 3, file: "magenta/main.ts" });
