@@ -11,6 +11,7 @@ import { buildOwnMap, isRefused } from "../compiler/backend/build";
 import { ProgramSimulation, simulatePrograms } from "../compiler/simulateIr";
 import { SPARE_WEAPONS } from "../compiler/tables";
 import { tableStart, type TestWorld } from "../compiler/testing";
+import { TURRET, weaponOfType } from "../compiler/weapons";
 import { startStats, startTables } from "../startTables";
 import { defaultLib } from "../bundle/lib.mjs";
 import { OWN } from "./randomRun";
@@ -83,6 +84,31 @@ program(() => { stats(units.ProtossPhotonCannon).groundWeapon = tower; });`, [[A
     expect(plain(writes("units.ZergSporeColony"))).toBe(plain(writes("weapons.SeekerSpores")));
   });
 
+  it("asks what `from` is where its type is not known, and takes no other weapon for it", () => {
+    for (const source of ["const [g] = [{ from: units.ZergMutalisk }].map(defineWeapon);", "const mk = defineWeapon; const g = mk({ from: units.ZergMutalisk });", "const g = defineWeapon({ from: units.ZergMutalisk } as any);"]) expect(errors(source)).toEqual([expect.stringContaining("whether from is a weapon or a unit type")]);
+    expect(errors("const [g] = [{ from: units.ZergMutalisk }].map((r) => defineWeapon(r));")).toEqual([]);
+  });
+
+  it("refuses the two spells whose hit ends the game when a unit's own weapon lands it, unless it is given another effect", () => {
+    for (const spell of ["MindControl", "Feedback"]) {
+      expect(errors(`const g = defineWeapon({ from: weapons.${spell}, projectile: weapons.GaussRifle });`)).toEqual([expect.stringContaining(`the hit of weapons.${spell} is a spell's`)]);
+      expect(errors(`const g = defineWeapon({ from: weapons.${spell}, projectile: weapons.GaussRifle, effect: "normal" });`)).toEqual([]);
+    }
+  });
+
+  it("leaves a script's own names alone: each new one, as a type, as a value and beside a type", () => {
+    const names = ["AttackFilter", "DamageStats", "WeaponStats", "EventOptions", "KillFilter"];
+    for (const name of names) {
+      expect(errors(`type ${name} = { min: number };\nconst a: ${name} = { min: 2 };\nprogram(() => { print(\`\${a.min}\`); });`), name).toEqual([]);
+      expect(errors(`interface ${name} { min: number }\nconst a: ${name} = { min: 2 };\nprogram(() => { print(\`\${a.min}\`); });`), name).toEqual([]);
+    }
+    expect(errors("interface Mine { n: number }\nconst damageTable: Mine = { n: 3 };\nfunction defineWeapon(m: Mine) { return m.n; }\nprogram(() => { print(`${damageTable.n} ${defineWeapon(damageTable)}`); });")).toEqual([]);
+  });
+
+  it("is called by where it was defined", () => {
+    expect(errors(`const g = defineWeapon({ from: weapons.GaussRifle });\nprogram(() => { stats(g).damage = 100000; });`)).toEqual([expect.stringContaining("stats(the weapon defined on line 1).damage holds")]);
+  });
+
   it("is not one of the script's programs", () => {
     const r = ok(compile(`const w = defineWeapon({ from: weapons.GaussRifle }); program(() => { stats(units.TerranGhost).groundWeapon = w; });`));
     expect(r.programs.map((p) => p.unlisted ?? false)).toEqual([false, true]);
@@ -120,6 +146,11 @@ describe("the fields", () => {
     expect([byte(EFFECT + CANNON), byte(TYPE + CANNON), word(OUTER + 2 * CANNON)]).toEqual([11, 4, 300]);
     expect([0, 1, 2].map((t) => byte(0x662180 + t))).toEqual([3, 2, 2]);
     expect(byte(0x662db8)).toBe(9);
+  });
+
+  it("hold a size worked out in the game to the four there are", () => {
+    const { byte } = printed("program(() => { let n = 9; stats(units.TerranMarine).size = n; n = 2; stats(units.TerranGhost).size = n; });", []);
+    expect([byte(0x662180), byte(0x662181)]).toEqual([3, 2]);
   });
 
   it("say what they take", () => {
@@ -191,6 +222,28 @@ program(() => {
   stats(units.TerranWraith).airWeapon = weapons.GeminiMissiles; stats(units.TerranGoliath).airWeapon = weapons.HellfireMissilePack;
   damageTable.normal.small = 0; damageTable.normal.large = 37.5; damageTable.explosive.small = 200;
 });`)).toEqual([]);
+  });
+
+  it("are not said of any type that is given a copy of its own weapon back", () => {
+    const AIR = new Set([47, 58, 60, 62, 98, 124, 144]), turrets = new Set(Object.values(TURRET));
+    const armed = Array.from({ length: 228 }, (_, t) => t).filter((t) => weaponOfType(t) !== undefined && !turrets.has(t));
+    expect(armed.length).toBeGreaterThan(70);
+    const key = (t: number) => `units[${JSON.stringify(NAMES.units.entries.find((e) => e.value === t)!.keys[0])}]`;
+    for (let i = 0; i < armed.length; i += 14) {
+      const some = armed.slice(i, i + 14).filter((t) => ![204, 205].includes(t));
+      expect(warnings(some.map((t) => `const w${t} = defineWeapon({ from: ${key(t)} });`).join("\n") + program(some.map((t) => `stats(${key(t)}).${AIR.has(t) ? "airWeapon" : "groundWeapon"} = w${t};`).join("\n")))).toEqual([]);
+    }
+  });
+
+  it("say what a type never does, how far it sees, and what an effect takes the place of", () => {
+    const one = (source: string) => { const w = warnings(source); expect(w, source).toHaveLength(1); return w[0]; };
+    const gun = `const gun = defineWeapon({ from: weapons.GaussRifle, damage: 9 });\n`;
+    expect(one(gun + program("stats(units.TerranSupplyDepot).groundWeapon = gun;"))).toContain("units.TerranSupplyDepot has no attack of its own, so it never fires");
+    expect(one(gun + program("stats(units.ZergSporeColony).groundWeapon = gun;"))).toContain("units.ZergSporeColony attacks air units only");
+    expect(one(`const far = defineWeapon({ from: weapons.GaussRifle, range: 320 });\n${program("stats(units.TerranMarine).groundWeapon = far; stats(units.TerranMarine).acquisitionRange = 10;")}`)).toContain("sees only 7 tiles, and this weapon reaches 10: write stats(units.TerranMarine).sight = 10 too");
+    expect(warnings(`const far = defineWeapon({ from: weapons.GaussRifle, range: 320 });\n${program("stats(units.TerranMarine).groundWeapon = far; stats(units.TerranMarine).acquisitionRange = 10; stats(units.TerranMarine).sight = 10;")}`)).toEqual([]);
+    expect(one(`const web = defineWeapon({ from: weapons.GaussRifle, damage: 5, effect: "ensnare" });\n${program("stats(units.TerranMarine).groundWeapon = web;")}`)).toContain(`The effect "ensnare" takes the place of the damage`);
+    expect(one(program("damageTable.explosive.small = 2;"))).toContain("write 200 for 2 times the damage");
   });
 
   it("know nothing of a data set's types", () => {
