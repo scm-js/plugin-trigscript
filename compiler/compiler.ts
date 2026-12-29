@@ -830,10 +830,15 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     // said at the start(), and not what the walk with it so stumbles on.
     let before: [TS.Node, string][] = [];
     const forTasks: TaskRef[] = [];
+    // The names for a row of a list that is followed as the rows move, and whether a class went by reference for one's sake.
+    let follow = new Set<TS.Node>(), forRows = false, plainRows = false;
     for (;;) {
       const said: [TS.Node, string, "compiler" | "script" | undefined][] = [];
-      emitted = new Structured({ ts, checker, body, owner, owners, perPlayer: entry.options.perPlayer, strings: collector.strings, error: (node, message, source) => { said.push([node, plainTypes(message), source]); }, resolve, classBody, functionBody, shared, boxed, refs, classes: scriptClasses(), files: scriptFiles(), unitTypes: names.unitTypes }).run();
-      if (emitted.boxes?.length || emitted.refs?.length) { for (const d of emitted.boxes ?? []) boxed.add(d); for (const c of emitted.refs ?? []) refs.add(c); if (emitted.refsForTasks) { if (!forTasks.length) before = said.map(([node, message]) => [node, message]); forTasks.push(...emitted.refsForTasks); } continue; }
+      emitted = new Structured({ ts, checker, body, owner, owners, perPlayer: entry.options.perPlayer, strings: collector.strings, error: (node, message, source) => { said.push([node, plainTypes(message), source]); }, resolve, classBody, functionBody, shared, boxed, refs, follow, plainRows, classes: scriptClasses(), files: scriptFiles(), unitTypes: names.unitTypes }).run();
+      if (emitted.refsForRows) forRows = true;
+      if (emitted.boxes?.length || emitted.refs?.length || emitted.follow?.length) { for (const d of emitted.follow ?? []) follow.add(d); for (const d of emitted.boxes ?? []) boxed.add(d); for (const c of emitted.refs ?? []) refs.add(c); if (emitted.refsForTasks) { if (!forTasks.length) before = said.map(([node, message]) => [node, message]); forTasks.push(...emitted.refsForTasks); } continue; }
+      // (By reference something was refused: once more as it was, the rows followed instead.)
+      if (forRows && said.length) { boxed.clear(); refs.clear(); follow = new Set(); forTasks.length = 0; before = []; forRows = false; plainRows = true; continue; }
       const found = said.filter(([node, message]) => !before.some((b) => b[0] === node && b[1] === message));
       if (forTasks.length && (found.length || forTasks.some((t) => t.never))) {
         const lost = forTasks.filter((t) => t.never), cannot = lost.length ? lost : forTasks.filter((t) => t.why);

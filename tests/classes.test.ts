@@ -151,9 +151,9 @@ describe("what a row of an array holds", () => {
     expect(sim.faults).toEqual([]);
     expect(shown(sim)).toEqual(["ok"]);
   });
-  it("filter makes rows with arrays of their own", () => {
+  it("filter gives the rows themselves, their arrays with them", () => {
     const sim = run(`${SQUAD} const squads = [new Squad(1), new Squad(2), new Squad(3)]; for (const s of squads) s.note(s.id * 10); const odd = squads.filter((s) => s.id % 2 == 1); odd[1].note(5); print(\`\${odd.length} \${odd[1].total} \${squads[2].total}\`);`);
-    expect(shown(sim)).toEqual(["2 35 30"]);
+    expect(shown(sim)).toEqual(["2 35 35"]);
   });
   it("a record written out holds them too", () => {
     const sim = run("const rows: { n: number; tags: number[]; at: { x: number; y: number } }[] = []; let k = 4; rows.push({ n: 1, tags: [k, k + 1], at: { x: 1, y: 2 } }); rows.push({ n: 2, tags: [], at: { x: 3, y: 4 } }); rows[1].tags.push(9); rows[1].tags = [7, 7, 7]; const { n, at: { y } } = rows[1]; print(`${rows[0].tags[1]} ${rows[1].tags.length} ${n} ${y}`);");
@@ -171,7 +171,7 @@ describe("what a row of an array holds", () => {
     const r = compile("class Line { text: string; constructor(public n: number) { this.text = `line ${n}`; } } let turn = 0; let last = \"\"; while (turn < 60) { const lines: Line[] = []; for (let i = 0; i < 4; i++) lines.push(new Line(turn * 10 + 3 - i)); lines.sort((a, b) => a.n - b.n); const even = lines.filter((l) => l.n % 2 == 0); even[0].text += \"+\"; last = `${lines[0].text} ${even[0].text} ${lines[1].text}`; lines.pop(); lines[0] = new Line(7); lines.length = 1; turn++; } print(last);");
     const sim = simulatePrograms(r.ir, 1, { strings: r.strings, heapCells: 96 });
     expect(sim.faults).toEqual([]);
-    expect(shown(sim)).toEqual(["line 590 line 590+ line 591"]);
+    expect(shown(sim)).toEqual(["line 590+ line 590+ line 591"]);
   });
   it("a record written out holds a text too", () => {
     const sim = run("const rows = [{ label: \"a\", n: 1 }, { label: \"b\", n: 2 }]; let k = 5; rows[1].label = `b${k}`; rows.push({ label: \"c\", n: 3 }); print(`${rows[0].label}${rows[1].label}${rows[2].label}`);");

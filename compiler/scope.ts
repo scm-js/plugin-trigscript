@@ -14,7 +14,7 @@ export type Binding =
    * growing together. `waves[i]` is a record of cells, so what is written through it is written into the array, as an
    * object of a TypeScript array is a reference.
    */
-  | { kind: "records"; name: string; fields: Map<string, ArrayDecl>; cls?: TS.ClassDeclaration; shape?: RowShape; /** A list the script has: the row at an index, its fields read where the build keeps them. Nothing writes one. */ table?: (index: NumExpr) => Extract<Binding, { kind: "record" }>; rows?: readonly unknown[] }
+  | { kind: "records"; name: string; fields: Map<string, ArrayDecl>; cls?: TS.ClassDeclaration; shape?: RowShape; /** A list the script has: the row at an index, its fields read where the build keeps them. Nothing writes one. */ table?: (index: NumExpr) => Extract<Binding, { kind: "record" }>; rows?: readonly unknown[]; /** What a filter() kept, where a field of one is changed: which rows of the list it was made from, `table` giving the row itself. */ kept?: { of: Extract<Binding, { kind: "records" }>; places: ArrayDecl } }
   /** `const names: string[] = []`: an array of texts a program fills — an array of records with the one field `text`, which is what keeps each text's cells and owns its block. */
   | { kind: "texts"; name: string; rows: Extract<Binding, { kind: "records" }> }
   /** A unit kept as its three numbers, each somewhere a number can be: a field of a row (`squads[i].leader`), or of a row held in temporaries. */
