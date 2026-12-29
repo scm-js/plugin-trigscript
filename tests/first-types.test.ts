@@ -118,6 +118,12 @@ describe("a condition with its comparison, in a program", () => {
       `const OPEN = ${IS}; const two = (a: Condition, b: Condition) => a && b; function pick(p: Player) { if (!OPEN) return 1; if (bring(p, units.AnyUnit, locations.Shop, ">=", 0)) return 2; return 3; } const given = (c?: Condition) => c !== undefined ? "one" : "none";`))
       .toEqual(["some", "2 none one"]);
   });
+
+  it("is what a list goes by when the function it is asked with gives one, by its name or written out", () => {
+    expect(run("print(`${DOORS.some(open)} ${DOORS.every(shut)} ${DOORS.filter(shut).length} ${DOORS.find(open) === undefined} ${any()}`); print(`${DOORS.some((s) => switchIs(s, \"set\"))} ${DOORS.filter((s) => switchIs(s, \"cleared\")).length} ${DOORS.findIndex((s) => switchIs(s, \"cleared\"))}`); if (DOORS.map(shut).every((c) => c)) print(\"all\");",
+      "const DOORS = [switches.Switch1, switches.Switch2], open = (s: Switch) => switchIs(s, \"set\"), shut = (s: Switch) => switchIs(s, \"cleared\"), any = () => DOORS.some(open);"))
+      .toEqual(["false true 2 true false", "false 2 0", "all"]);
+  });
 });
 
 describe("a condition outside the programs", () => {

@@ -841,6 +841,7 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     // said at the start(), and not what the walk with it so stumbles on.
     let before: [TS.Node, string][] = [];
     const forTasks: TaskRef[] = [];
+    const faulty = new Set<string>();
     for (;;) {
       const said: [TS.Node, string, "compiler" | "script" | undefined][] = [];
       emitted = new Structured({ ts, checker, body, owner, owners, perPlayer: entry.options.perPlayer, strings: collector.strings, error: (node, message, source) => { said.push([node, plainTypes(message), source]); }, resolve, classBody, functionBody, shared, boxed, refs, classes: scriptClasses(), files: scriptFiles(), unitTypes: names.unitTypes }).run();
@@ -852,7 +853,10 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
         if (cannot.length) said.splice(0, said.length, ...said.filter((x) => !found.includes(x)), ...own);
         else for (const x of found) x[1] = `${x[1].replace(/\.$/, "")}. (Its class is kept by reference, because an instance is handed to a start().)`;
       }
-      for (const [node, message, source] of said) nodeError(node, message, source);
+      for (const [node, message, source] of said) {
+        nodeError(node, message, source);
+        for (let n = node; n; n = n.parent) if (ts.isIterationStatement(n, false)) faulty.add(`${n.getSourceFile().fileName}:${n.getSourceFile().getLineAndCharacterOfPosition(n.getStart()).line + 1}`);
+      }
       break;
     }
     if (entry.options.name) emitted.program.name = entry.options.name;
@@ -862,7 +866,7 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     followed.push(emitted);
     workedOut.push(() => {
     // What every number is read as, written into the operations that care, before anything looks at the program.
-    const mixes = typeNumbers(emitted.program);
+    const mixes = typeNumbers(emitted.program, hints);
     // The values each number can take, for the lowering to take only the bits a value has.
     if (options.ranges !== false) rangeNumbers(emitted.program);
     syncSlots += numberSyncSlots(emitted.program, syncSlots);
@@ -883,6 +887,8 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     const recursion = settleRecursion(emitted.program);
     for (const d of [...mixes, ...check.errors, ...local.errors, ...recursion]) {
       if (planned.has(`${d.at.file}:${d.at.line}`)) continue;
+      // Of a loop with a line that did not compile, nobody knows yet whether it ends.
+      if ("endless" in d && faulty.has(`${d.at.file}:${d.at.line}`)) continue;
       diagnostics.push({ file: d.at.file, line: d.at.line, column: d.at.column, endLine: d.at.line, endColumn: d.at.column + 1, message: d.message, source: "compiler" });
     }
     hints.push(...check.hints, ...currentPlayerHints(ts, checker, body.plan.body));
