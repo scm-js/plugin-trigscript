@@ -474,8 +474,8 @@ describe("once() in a handler that names the player", () => {
       return performance.now() - from;
     };
     time("");
-    // (It was fifteen times as long as without once(), and steeper with every stage.)
-    expect(time("once") / time("")).toBeLessThan(5);
+    // (It was fifteen times as long as without once(), and steeper with every stage; then three times, each question asked again for each player.)
+    expect(time("once") / time("")).toBeLessThan(2.5);
   }, 60000);
 
   it("is each player's after a call that may stop the handler with an error for some of them, and the line says which call", () => {

@@ -76,8 +76,23 @@ export function isGameCall(checker: TS.TypeChecker, call: TS.CallExpression): bo
   return !!checker.getPropertyOfType(checker.getTypeAtLocation(call.expression), "__game");
 }
 
+/** What each identifier was found to be, once: the same names are asked about over and over, and the checker looks each up anew. */
+const namesFound = new WeakMap<TS.TypeChecker, { declarations: WeakMap<TS.Identifier, TS.Declaration | null>; library: WeakMap<TS.Identifier, { name: string | null }> }>();
+function foundBy(checker: TS.TypeChecker) {
+  let found = namesFound.get(checker);
+  if (!found) namesFound.set(checker, found = { declarations: new WeakMap(), library: new WeakMap() });
+  return found;
+}
+
 /** The declaration an identifier refers to, through import aliases; undefined for globals TypeScript cannot place. */
 export function declarationOf(ts: typeof TS, checker: TS.TypeChecker, id: TS.Identifier): TS.Declaration | undefined {
+  const { declarations } = foundBy(checker);
+  let d = declarations.get(id);
+  if (d === undefined) declarations.set(id, d = lookUpDeclaration(ts, checker, id) ?? null);
+  return d ?? undefined;
+}
+
+function lookUpDeclaration(ts: typeof TS, checker: TS.TypeChecker, id: TS.Identifier): TS.Declaration | undefined {
   let sym = ts.isShorthandPropertyAssignment(id.parent) && id.parent.name === id ? checker.getShorthandAssignmentValueSymbol(id.parent) : checker.getSymbolAtLocation(id);
   if (sym && sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
   // A function with overloads: the declaration with the body is the one that runs.
@@ -90,6 +105,13 @@ export function declarationOf(ts: typeof TS, checker: TS.TypeChecker, id: TS.Ide
 
 /** The library name an identifier is (`trigger`, `random`, …), or null when it is not one of the library's. */
 export function libraryName(ts: typeof TS, checker: TS.TypeChecker, id: TS.Identifier): string | null {
+  const { library } = foundBy(checker);
+  let it = library.get(id);
+  if (!it) library.set(id, it = { name: lookUpLibraryName(ts, checker, id) });
+  return it.name;
+}
+
+function lookUpLibraryName(ts: typeof TS, checker: TS.TypeChecker, id: TS.Identifier): string | null {
   let sym = checker.getSymbolAtLocation(id);
   if (sym && sym.flags & ts.SymbolFlags.Alias) sym = checker.getAliasedSymbol(sym);
   const decl = sym?.valueDeclaration ?? sym?.declarations?.[0];

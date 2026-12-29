@@ -10777,15 +10777,17 @@ export class Structured {
    * what a `once()` in it has seen is each task's own.
    */
   private forEachPlayer(name: string, decl: TS.Node | undefined, copy: (player: number) => void, tasks = false) {
-    const was = this.eachPlayer, chain = this.handlerCalls;
+    const was = this.eachPlayer, chain = this.handlerCalls, found = this.edgesFound, met = this.edgesMet;
     const copies: Stmt[][] = [];
+    this.edgesFound = new Map();
     try {
       for (let p = 0; p < 8; p++) {
         this.eachPlayer = { name, player: p, decl };
         this.handlerCalls = tasks ? undefined : [];
+        this.edgesMet = new Map();
         copies.push(this.collect(() => copy(p)));
       }
-    } finally { this.eachPlayer = was; this.handlerCalls = chain; }
+    } finally { this.eachPlayer = was; this.handlerCalls = chain; this.edgesFound = found; this.edgesMet = met; }
     if (!tasks) this.shareLatches(copies, name);
     for (const s of copies.flat()) this.out.push(s);
   }
@@ -15516,18 +15518,31 @@ export class Structured {
     if (call.arguments.length !== 1) { this.c.error(call, `${kind}() takes one condition.`); return FALSE; }
     const edge = this.mark<BoolExpr>({ kind: "edge", edge: kind, cond: this.bool(call.arguments[0]), at: this.at(call), label: this.label(call) }, call);
     const calls = this.handlerCalls;
-    if (calls) {
-      this.goesLeft = 2000;
-      this.goesAsked = new Map();
-      this.goesAround = new Map();
-      this.goesWith = new Set();
-      const asks = this.goesBy(call.arguments[0], calls);
-      let goes = asks === "player" || [...calls, call].every((c) => this.standsBy(c, calls) === "same") ? asks : "unsure";
-      // (Come to in one player's copy alone: his, and nothing to say.)
-      if (goes === "unsure" && [...calls, call].some((c) => this.hisAlone(c))) goes = "player";
-      this.edgePlaces.set(edge, { place: [...calls, call].map((c) => `${c.getSourceFile().fileName}:${c.pos}`).join(">"), goes, call, with: [...this.goesWith], homes: new Set([...calls, call].map((c) => this.functionAround(c))) });
-    }
+    if (calls) this.edgePlaces.set(edge, this.edgePlace(call, calls));
     return edge;
+  }
+
+  /** What was found out about each `once()` in the first of a handler's eight copies, by its place, a turn each of a loop written out; and how often each place was met in the copy that is walked. */
+  private edgesFound = new Map<string, EdgePlace[]>();
+  private edgesMet = new Map<string, number>();
+
+  /** Where a `once()` stands and whose question it is: worked out in the first copy for all of them, which ask the same words in the same places. */
+  private edgePlace(call: TS.CallExpression, calls: readonly TS.Node[]): EdgePlace {
+    const place = [...calls, call].map((c) => `${c.getSourceFile().fileName}:${c.pos}`).join(">"), turn = this.edgesMet.get(place) ?? 0;
+    this.edgesMet.set(place, turn + 1);
+    const found = this.edgesFound.get(place) ?? [];
+    if (found[turn]) return { ...found[turn] };
+    this.goesLeft = 2000;
+    this.goesAsked = new Map();
+    this.goesAround = new Map();
+    this.goesWith = new Set();
+    const asks = this.goesBy(call.arguments[0], calls);
+    let goes = asks === "player" || [...calls, call].every((c) => this.standsBy(c, calls) === "same") ? asks : "unsure";
+    // (Come to in one player's copy alone: his, and nothing to say.)
+    if (goes === "unsure" && [...calls, call].some((c) => this.hisAlone(c))) goes = "player";
+    found[turn] = { place, goes, call, with: [...this.goesWith], homes: new Set([...calls, call].map((c) => this.functionAround(c))) };
+    this.edgesFound.set(place, found);
+    return { ...found[turn] };
   }
 
   /** A hoisted value as a condition. */
