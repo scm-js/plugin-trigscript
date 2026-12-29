@@ -1403,6 +1403,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     collect(fn.body);
     written(fn.body);
     memo.clear();
+    for (const p of fn.parameters) if (p.initializer) value(p.initializer, items);
     if (ts.isBlock(fn.body)) { items.push({ kind: "block", items: block(fn.body.statements) }); return; }
     const inner: PlanItem[] = [];
     value(fn.body, inner);
@@ -1431,7 +1432,10 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     }
     if (ts.isFunctionDeclaration(s)) {
       // Declared functions hoist in JavaScript: their build-time parts run after the block's constants exist.
-      if (s.body) deferred.push({ kind: "block", items: block(s.body.statements) });
+      if (!s.body) return;
+      const defaults: PlanItem[] = [];
+      for (const p of s.parameters) if (p.initializer) value(p.initializer, defaults);
+      deferred.push({ kind: "block", items: [...defaults, ...block(s.body.statements)] });
       return;
     }
     if (ts.isClassDeclaration(s)) { deferred.push({ kind: "block", items: classItems(s) }); return; }

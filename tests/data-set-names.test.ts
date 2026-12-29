@@ -121,8 +121,8 @@ describe("the tables with a data set", () => {
 
   it("declares the set's names for completion", () => {
     const d = generateDeclarations(n);
-    expect(d).toContain("readonly Terran_Mason: UnitType<7>;");
-    expect(d).toContain("readonly Zerg_Liiralisk: UnitType<600>;");
+    expect(d).toContain("readonly Terran_Mason: UnitType;");
+    expect(d).toContain("readonly Zerg_Liiralisk: UnitType;");
     expect(d).toContain("Unit types, by the names of the data set Test Mod.");
     expect(d).not.toContain("readonly TerranMarine:");
     expect(generateDeclarations(n, { compact: true })).toContain('units["Terran Maverick"]');

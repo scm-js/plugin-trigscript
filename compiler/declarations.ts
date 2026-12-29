@@ -55,9 +55,9 @@ ${kw}type Upgrade<N extends number = number> = N & Brand<"upgrade">;
 /** A technology (techs.*, or a raw techdata.dat id), for stats(). */
 ${kw}type Tech<N extends number = number> = N & Brand<"tech">;
 /** An order (orders.*, or a raw orders.dat id): what a unit is doing. */
-${kw}type Order<N extends number = number> = N & Brand<"order">;
+${kw}type Order<N extends number = number> = N & Brand<"order"> & { readonly __given?: boolean };
 /** The orders the Order action gives: orders.Move, orders.Patrol and orders.AttackMove ("move", "patrol", "attack"). */
-${kw}type OrderOfAction = ${Object.values(ORDER_OF_VERB).map((n) => `Order<${n}>`).join(" | ")};
+${kw}type OrderOfAction = Order & { readonly __given?: true };
 /** A player colour (colors.*), for stats(player).color. */
 ${kw}type PlayerColor<N extends number = number> = N & Brand<"color">;
 ${kw}type ColorName = __COLOR_NAMES__;
@@ -73,8 +73,8 @@ ${kw}type AiScript<N extends number = number> = N & Brand<"aiScript">;
 ${kw}type Race<N extends number = number> = N & Brand<"race">;
 /** What holds a player's slot (slots.*), as slot() returns it. */
 ${kw}type Slot<N extends number = number> = N & Brand<"slot">;
-/** A unit count: a number, or "All". */
-${kw}type Count = number | "All";
+/** A unit count: a number, or "All". A location, a unit type or a player is none. */
+${kw}type Count = RawNumber | u8 | u16 | u32 | fixed | "All";
 /** A number of a program that stays within 0 … 255: stored below zero it is 0, above 255 it is 255. A plain \`number\` is signed and wraps. */
 ${kw}type u8 = number & Brand<"u8">;
 /** A number of a program that stays within 0 … 65 535: stored below zero it is 0, above 65 535 it is 65 535. */
@@ -299,7 +299,7 @@ ${kw}interface ProgramOptions {
 
 const COLOR_NAMES = Object.keys(PLAYER_COLORS).map((w) => JSON.stringify(w)).join(" | ");
 const TEXT_COLOR_TABLE = Object.entries(TEXT_COLORS).map(([w, n]) => `readonly ${w}: ${n}`).join("; ");
-const COLOR_TABLE = Object.entries(PLAYER_COLORS).map(([w, n]) => `readonly ${w}: PlayerColor<${n}>`).join("; ");
+const COLOR_TABLE = Object.keys(PLAYER_COLORS).map((w) => `readonly ${w}: PlayerColor`).join("; ");
 
 function choiceTypes(kw: string): string {
   const out: string[] = [];
@@ -468,9 +468,9 @@ ${kw}function hasLeft(player: Player): boolean;
  */
 ${kw}function supply(player: Player, of?: "used" | "max" | "provided", race?: Race): number;
 /** The races, as race() returns them and supply() takes them. */
-${kw}const races: { readonly Zerg: Race<0>; readonly Terran: Race<1>; readonly Protoss: Race<2> };
+${kw}const races: { readonly Zerg: Race; readonly Terran: Race; readonly Protoss: Race };
 /** What a slot can hold, as slot() returns it. */
-${kw}const slots: { readonly Empty: Slot<0>; readonly Computer: Slot<1>; readonly Human: Slot<2>; readonly Rescuable: Slot<3>; readonly Neutral: Slot<7> };
+${kw}const slots: { readonly Empty: Slot; readonly Computer: Slot; readonly Human: Slot; readonly Rescuable: Slot; readonly Neutral: Slot };
 /**
  * Units on the map, inside program() only. Each of these looks through the game's 1700 unit slots when the
  * line runs — once or a few times a second is nothing, every frame for every player adds up (the editor
@@ -1031,10 +1031,18 @@ function signature(kw: string, ident: string, def: ConditionDef | ActionDef, kin
   return `${out}\n/** ${def.name}, as a number: what the condition compares, read inside program(). */\n${kw}function ${ident}(${read.join(", ")}): number;`;
 }
 
+/**
+ * The names of a table are typed by what they are and not by their number: `let leader = P1; leader = P2` and
+ * `[units.TerranMarine].includes(u.type)` are a player and a unit type, where `Player<0>` would be one player for good.
+ * (The number is the hover's to say, `mapNameNote` in language.ts.) An order the Order action gives has a type of its own.
+ */
+const GIVEN: ReadonlySet<number> = new Set(Object.values(ORDER_OF_VERB));
+const typeOf = (t: NameTable, value: number): string => (t.type === "Order" && GIVEN.has(value) ? "OrderOfAction" : t.type);
+
 function tableDecl(kw: string, t: NameTable, keep: (key: string, index: number) => boolean = () => true, note?: string): string {
   const lines = [`/** ${t.doc} */`, `${kw}const ${t.object}: {`];
   if (note) lines.push(`  // ${note}`);
-  for (const e of t.entries) e.keys.forEach((k, i) => { if (keep(k, i)) lines.push(`  readonly ${propertyKey(k)}: ${t.type}<${e.value}>;`); });
+  for (const e of t.entries) e.keys.forEach((k, i) => { if (keep(k, i)) lines.push(`  readonly ${propertyKey(k)}: ${typeOf(t, e.value)};`); });
   lines.push("};");
   return lines.join("\n");
 }
@@ -1173,10 +1181,10 @@ function localNamespace(kw: string, typeKw: string): string {
 function playerAliases(kw: string, names: ScriptNames, compact: boolean): string {
   const lines: string[] = [];
   for (const e of names.players.entries) {
-    if (e.value < PLAYER_SLOTS) lines.push(`/** ${e.keys[1]} */\n${kw}const ${e.keys[0]}: Player<${e.value}>;`);
+    if (e.value < PLAYER_SLOTS) lines.push(`/** ${e.keys[1]} */\n${kw}const ${e.keys[0]}: Player;`);
   }
-  lines.push(`/** The player the trigger or program is running for.${compact ? "" : " `if (by === CurrentPlayer) lives[CurrentPlayer] -= 1;` in a program is about that player; as a number it is 13, whoever he is."} */\n${kw}const CurrentPlayer: Player<13>;`);
-  lines.push(`/** Every player. */\n${kw}const AllPlayers: Player<17>;`);
+  lines.push(`/** The player the trigger or program is running for.${compact ? "" : " `if (by === CurrentPlayer) lives[CurrentPlayer] -= 1;` in a program is about that player; as a number it is 13, whoever he is."} */\n${kw}const CurrentPlayer: Player;`);
+  lines.push(`/** Every player. */\n${kw}const AllPlayers: Player;`);
   return lines.join("\n");
 }
 
@@ -1198,7 +1206,7 @@ function tables(kw: string, names: ScriptNames, compact: boolean): string {
     tableDecl(kw, names.units, (k) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(k), unitNameNote(names)),
     tableDecl(kw, names.locations),
     tableDecl(kw, names.switches, (k) => { const m = /^Switch(\d+)$/.exec(k); return m ? Number(m[1]) <= 16 : !isDefaultSwitch(k); }, "Switch1 … Switch256 exist; the first sixteen are listed. A switch given a name in the map is listed by that name."),
-    `/** AI scripts, by StarEdit name ("Terran Custom Level") or four-character code. */\n${kw}const ${names.aiScripts.object}: { readonly [name: string]: AiScript<number> };`,
+    `/** AI scripts, by StarEdit name ("Terran Custom Level") or four-character code. */\n${kw}const ${names.aiScripts.object}: { readonly [name: string]: AiScript };`,
     ...[names.weapons, names.upgrades, names.techs, names.orders].map((t) => tableDecl(kw, t, identifierKey)),
   ].join("\n");
 }

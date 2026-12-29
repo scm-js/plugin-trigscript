@@ -285,14 +285,19 @@ export { LowerError };
 /** `main.ts`, `./x/y.ts`, `x\y.ts` → `x/y.ts`. */
 /** Until 3.3 a unit type was a `Unit`: a script still saying so is told what the name is now, where TypeScript only says the two differ. */
 /** A message with the library's own names for what createUnit() gives and for an action as a script writes them. */
-const plainTypes = (message: string): string => message.replace(/\(OneAction & Unit\) \| null/g, "Unit | null").replace(/OneAction & Unit/g, "Unit").replace(/\bOneAction\b/g, "Action");
+const plainTypes = (message: string): string => message.replace(/\(OneAction & Unit\) \| null/g, "Unit | null").replace(/OneAction & Unit/g, "Unit").replace(/\bOneAction\b/g, "Action").replace(/\b([A-Z]\w+)<number>/g, (all, name: string) => (NAMED.has(name) ? name : all));
+/** The types of the named tables, which TypeScript writes as `Location<number>`. */
+const NAMED: ReadonlySet<string> = new Set(["Player", "UnitType", "Weapon", "Upgrade", "Tech", "Order", "PlayerColor", "Location", "Switch", "Sound", "AiScript", "Race", "Slot"]);
 
 function renamedUnit(message: string): string {
   if (/^Property '\w+' does not exist on type 'OneAction'/.test(message)) return `${message.replace("'OneAction'", "'Action'")}\ncreateUnit() gives the unit it made when it makes one: write a count of 1 there, and a loop for more.`;
   message = plainTypes(message);
-  // `const ORDER = [P1, P2]; … ORDER[turn] === CurrentPlayer`.
-  if (/'Player<\d+> \| /.test(message) && message.includes("'Player<13>'") && message.endsWith("have no overlap.")) return `${message}\nOf a list written so, each is known to be one of its players, and CurrentPlayer is none of them by its type: say that it is a list of players — const ORDER: Player[] = [P1, P2].`;
-  return /type 'Unit' is not assignable to (parameter of )?type 'UnitType/.test(message) || /type 'UnitType<\d+>' is not assignable to (parameter of )?type 'Unit'/.test(message)
+  // `let open = switchIs(…); open = false;`
+  if (/^Type '(boolean|true|false)' is not assignable to type 'Condition'\.$/.test(message.split("\n")[0])) return "This was given a condition of the game first, and is one by its type. Say that it is true or false where it is declared: let open: boolean = …";
+  // `createUnit(P1, units.TerranMarine, locations.Base, 5)`: a place, a type or a player where how many goes.
+  const count = /Argument of type '(Location|UnitType|Player)' is not assignable to parameter of type 'Count'/.exec(message)?.[1];
+  if (count) return `This is a ${{ Location: "location", UnitType: "unit type", Player: "player" }[count]}, and what goes here is how many units: a number, or "All". Are the arguments in another order?`;
+  return /type 'Unit' is not assignable to (parameter of )?type 'UnitType/.test(message) || /(type 'UnitType' is not assignable to (parameter of )?|Type 'Number & Brand<"unit">' is missing the following properties from )type 'Unit'/.test(message)
     ? `${message}\nA unit type (units.*) is a UnitType; Unit is a unit on the map, inside program().`
     : message;
 }
