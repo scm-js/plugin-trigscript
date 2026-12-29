@@ -198,6 +198,23 @@ program(() => { let i = 0; while (i < 3) { print(\`\${g(i)} \${g(i, PRICE[1])} \
     await same(`const PRICE: Record<number, number> = { 0: 0, 2: 60, 7: 5 };
 function rec(i: number): number | undefined { if (i > 6) return PRICE[i]; if (PRICE[i] === undefined) return rec(i + 1); return PRICE[i]; }
 program(() => { for (let i = 0; i < 9; i++) print(\`\${rec(i) ?? -1}\`); });`);
+    await same(`const PRICE: Record<number, number> = { 0: 0, 2: 60, 7: 5 };
+class A { price(i: number) { return i; } } class B extends A { price(i: number) { return PRICE[i]; } }
+abstract class C { abstract cost(i: number): number; twice(i: number) { return this.cost(i) ?? 5; } } class D extends C { cost(i: number) { return PRICE[i]; } }
+program(() => { let i = 0; const a: A = new A(), b: A = new B(), d = new D(); while (i < 4) { print(\`\${a.price(i) ?? 9} \${b.price(i) ?? 9} \${d.cost(i) ?? 8} \${d.twice(i)}\`); i++; } });`);
+    await same(`const PRICE: Record<number, number> = { 0: 0, 2: 60, 7: 5 };
+program(() => { const ids = [0, 1, 2, 3]; ids.push(7); let s = 0; ids.forEach((k) => { const x = PRICE[k]; if (x === undefined) return; s += x; }); print(\`\${s} \${ids.filter((k) => PRICE[k] !== undefined).length} \${ids.some((k) => PRICE[k] === undefined)} \${ids.reduce((a, k) => a + (PRICE[k] ?? 1000), 0)}\`); });`);
+    await same(`const PRICE: Record<number, number> = { 0: 0, 2: 60, 7: 5 };
+type R = { c: number; d: number };
+const say = (n = 5) => n + 1; const opt = (n?: number) => n ?? 7; const top = (r: R): number | undefined => { if (r.d > 1) return undefined; return r.c; };
+program(() => { let i = 0; let best: number | undefined; let names = ["a"]; names.push("b"); while (i < 3) { const r: R = { c: PRICE[2], d: i }; const cost = r.c; if (i === 1) best = cost; print(\`\${say(r.c)} \${opt(r.c)} \${top(r) ?? 9} \${best ?? "-"} \${say(cost)}\`); i++; } });`);
+    await same(`const PRICE: Record<number, number> = { 0: 0, 2: 60, 7: 5 };
+interface Priced { cost(i: number): number; }
+class A implements Priced { cost(i: number) { return PRICE[i]; } } class B implements Priced { cost(i: number) { return i; } }
+const ask = (p: Priced, i: number) => { const c = p.cost(i); return c ?? 9; };
+program(() => { const a = new A(), b = new B(); let i = 0; while (i < 3) { print(\`\${ask(a, i)} \${ask(b, i)}\`); i++; } });`);
+    await same(`const PRICE: Record<number, number> = { 0: 0, 2: 60, 7: 5 };
+program(() => { let i = 0; const ys = [3, 4]; ys.push(5); let xs = [0, 0, 0]; while (i < 3) { xs[i] = ys[i]; i++; } i = 0; while (i < 3) { print(\`\${xs[i] ?? 9} \${ys[i + 1] ?? 9}\`); i++; } });`);
   });
   it("is given where there is none, or tested, or compared", async () => {
     await same(`const PRICE: Record<number, number> = { 0: 0, 2: 60, 7: 5 };
@@ -223,7 +240,7 @@ program(() => {
   const a = q[next()]; print(\`\${a ?? 9} \${i}\`); print(\`\${q[next()] ?? 9} \${i}\`); if (q[next() + 5] === undefined) print(\`u \${i}\`);
   const b = q.at(-1); const c = q.at(-4); print(\`\${b ?? 9} \${c ?? 9} \${q.at(-next()) ?? 1} \${i}\`);
   let bs = [true, false]; const d = bs[1]; const e = bs[i]; const f = bs.pop(); const g = bs.pop(), h = bs.pop(); print(\`\${d ?? true} \${e ?? true} \${f ?? true} \${g ?? false} \${h ?? true}\`);
-  q[i] ??= 3; print(\`\${q.length}\`); const z = q.shift() ?? q.shift(); print(\`\${z ?? 0} \${q.length}\`);
+  q[0] ??= 3; print(\`\${q.length}\`); const z = q.shift() ?? q.shift(); print(\`\${z ?? 0} \${q.length}\`);
 });`);
   });
   it("is kept through waits, by functions kept as values and by tasks", async () => {
@@ -466,6 +483,23 @@ describe("what cannot be told is said", () => {
     expect(refused("const T: Record<number, { hp: number }> = { 1: { hp: 5 }, 7: { hp: 6 } };\nprogram(() => { let i = 1; i++; print(`${T[i].hp}`); });")).toEqual(["2: T holds a record for each number, which a program looks up by a variable only in an array: write [ … ], with a record for every number from 0 up, or choose with a switch."]);
     expect(refused("program(() => { let xs = [1, 2]; xs = [3, 4]; print(`${xs[0]}`); });")).toEqual(["1: An array is assigned cell by cell: xs[i] = 3. To start it over, empty it and fill it again: xs.length = 0; xs.push(3, 4);"]);
     expect(refused("const ORDER = [P1, P2];\nprogram(() => { let t = 0; t++; if (ORDER[t] === CurrentPlayer) print(\"me\"); });")[0]).toContain("say that they are players — const ORDER: Player[] = [P1, P2].");
+  });
+});
+
+describe("a name that only holds 0 for what was missing", () => {
+  const PRICE = "const PRICE: Record<number, number> = { 0: 0, 2: 60 };\n", ROWS = `${PRICE}type R = { c: number };\n`;
+  const LIST = "is 0 where what the list was given was missing. Give the list a number that means none: list.push(PRICE[i] ?? -1).";
+  const TYPE = (name: string, type: string) => `${name} is a number by its type, and is 0 when what it was given was missing. Say in its type that it may be: ${type}.`;
+  it("is refused where it is asked about, by itself or by a name it went to", () => {
+    const filled = "let i = 0; const ys: number[] = []; while (i < 4) { ys.push(PRICE[i]); i++; } i = 1;";
+    expect(refused(`${PRICE}program(() => { ${filled} print(\`\${ys[i] ?? 9}\`); });`)).toEqual([`2: ys[i] ${LIST}`]);
+    expect(refused(`${PRICE}program(() => { ${filled} const z = ys[i]; print(\`\${z ?? 9}\`); });`)).toEqual([`2: ys[i] ${LIST}`]);
+    expect(refused(`${PRICE}program(() => { ${filled} for (const y of ys) print(\`\${y ?? 9}\`); });`)).toEqual([`2: y ${LIST}`]);
+    const rows = "let i = 0; const ys: R[] = []; while (i < 4) { ys.push({ c: PRICE[i] }); i++; }";
+    expect(refused(`${ROWS}program(() => { ${rows} for (const y of ys) { const z = y.c; print(\`\${z ?? 9}\`); } });`)).toEqual([`3: ${TYPE("y.c", "c?: number")}`]);
+    expect(refused(`${ROWS}const of = (r: R) => r.c;\nprogram(() => { ${rows} for (const y of ys) print(\`\${of(y) ?? 9}\`); });`)).toEqual([`3: ${TYPE("r.c", "c?: number")}`]);
+    expect(refused(`${ROWS}const of = ({ c }: R) => c ?? 9;\nprogram(() => { let i = 1; const r: R = { c: PRICE[i] }; i++; print(\`\${of(r)}\`); });`)).toEqual([`3: ${TYPE("c", "c?: number")}`]);
+    expect(refused(`${PRICE}class Item { constructor(public id: number) {} get price() { return PRICE[this.id]; } }\nprogram(() => { let i = 1; i++; print(\`\${new Item(i).price ?? 9}\`); const it = new Item(i); print(\`\${it.price ?? 9}\`); });`)).toContain("3: Whether a getter gives anything is not told: write price as a method, it.price().");
   });
 });
 
