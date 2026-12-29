@@ -123,8 +123,7 @@ ${TRIGGER_OPTION_NAMES.map(([, name]) => `  ${name}?: boolean;`).join("\n")}
  * A variable may keep a unit across a sleep(). The game reuses a dead unit's place for a new one, so
  * every use checks that the unit is still the one that was kept: once it is gone, its numbers read 0,
  * its booleans false, and writing to it or telling it something does nothing. \`if (u)\` asks whether it is still there.
- * A unit that dies is not gone at once: while its death plays its numbers still read what they were, right after
- * \`u.kill()\` or a \`u.damage(…)\` it dies of too. So ask \`if (u)\` whether it lives, and not \`u.hp > 0\`.
+ * A dying unit's numbers still read what they were, right after \`u.kill()\` too: ask \`if (u)\` whether it lives, not \`u.hp > 0\`.
  */
 ${kw}interface Unit {
   readonly __unit: true;
@@ -856,11 +855,11 @@ ${kw}interface DeadUnit {
   readonly x: number;
   readonly y: number;
 }
-/** How many of an event's handlers can be waiting at once, when the handler is async (16 unless said, up to 255). Each of them has its own copy of the handler's code, so a large \`max\` makes a large map. */
+/** How many of an event's handlers can be waiting at once, when the handler is async (16 unless said, up to 255). Each has its own copy of the code. */
 ${kw}interface EventOptions { max?: number }
 /** What on.order() looks for: a unit filter and, if you like, the order the unit takes up. */
 ${kw}interface OrderFilter extends UnitFilter { order?: Order }
-/** What on.killed() and on.attacked() look for: a filter of the unit it happened to and, if you like, the player who killed or hit it. */
+/** What on.killed() and on.attacked() look for: a unit filter and, if you like, the player who did it. */
 ${kw}interface KillFilter extends UnitFilter { by?: Player }
 /**
  * What happens in the game, as it happens: on.created(…), on.died(…), on.chat(…) and the rest each runs its function for
@@ -911,26 +910,21 @@ ${kw}const on: {
   morphed(handler: (unit: Unit, was: UnitType) => void, options?: EventOptions): Task;
   morphed(filter: UnitType | UnitFilter, handler: (unit: Unit, was: UnitType) => void, options?: EventOptions): Task;
   /**
-   * A unit lost hit points or shields to another player's attack, an ally's too: at most once a unit a frame, in the frame
-   * it was hit. \`amount\` is all it lost in the frame, in whole points, rounded up; \`by\` is the last player to hit it, who is
-   * given all of it when several did. Which unit or weapon hit it, the game does not say.
+   * A unit lost hit points or shields to another player's attack, an ally's too: once a unit a frame. \`amount\` is all it lost
+   * in the frame, in whole points, rounded up; \`by\` is the last player to hit it. Which unit or weapon, the game does not say.
    *
    * The hit is done: changing \`amount\` changes nothing, and a unit it killed is at 0 hit points and cannot be saved. That
    * last hit is handed on too, before on.killed() and on.died() in the same program. Storm and Irradiate are hits at each
-   * tick. Shields always take the full damage. When several players hit it in the same frame, one of them, the last, gets the
-   * whole amount and the others get nothing.
+   * tick. Shields always take the full damage. When several players hit it in the same frame, the last gets the whole
+   * amount and the others nothing.
    *
    * It does not run for: healing, Stim, burning, Plague's ticks, EMP, the owner's own fire, what a script does to a unit
-   * (damage(), \`u.hp = …\`), a hit in the very frame the unit comes onto the map, and a hit whose attacker is gone by then: a
-   * Scourge, an Infested Terran, a storm or a missile that outlives its owner. (on.killed() still has the kill, when an
-   * attacker was known before.) The amount is what is missing since the frame before, so a unit that regained as much
-   * in that frame gives no event, and one that regenerates can come out a point low. A trigger() that gives hit points back
-   * every frame hides every hit; a program that does, with modifyHitPoints() or \`u.hp = …\`, hides none.
+   * (damage(), \`u.hp = …\`), a hit in the frame the unit comes onto the map, and one whose attacker is gone: a Scourge,
+   * a storm that outlives its owner. (on.killed() has the kill, if an attacker was known.) A trigger() that gives hit
+   * points back every frame hides every hit; a program that does hides none.
    *
-   * \`by\` can be any player from P1 to P8, so a list looked up with it has 8 cells.
-   *
-   * An async handler is a task for each hit, each with its own copy of the function's code. If 16 of them are still waiting,
-   * the next hit is skipped; raise \`max\` for more, which makes the map larger.
+   * \`by\` can be any of P1 to P8, so a list looked up with it has 8 cells. An async handler is a task for each hit; if 16
+   * are still waiting, the next hit is skipped: raise \`max\` for more.
    * \`on.attacked({ owner: P8 }, (u, amount, by) => setResources(by, "add", amount, "ore"))\`
    */
   attacked(handler: (unit: Unit, amount: number, by: Player) => void, options?: EventOptions): Task;
@@ -1250,13 +1244,16 @@ declare function __class(cls: unknown, descriptor: unknown): void;
 declare function __listen(descriptor: unknown, at?: unknown): void;
 /** What the build adds after each function at the top of a file, for a program that calls it with its own values. Not for scripts. */
 declare function __fn(fn: unknown, descriptor: unknown): void;
-/** What the build puts in place of an operation on CurrentPlayer. Not for scripts. */
-declare const __ask: unknown;
 declare const __fragment: string;
 interface ArrayConstructor {
   new <T = number>(arrayLength: number): T[];
   <T = number>(arrayLength: number): T[];
 }
+`;
+
+/** In the full declarations alone: nothing a language model has to read. */
+const ASK = `/** What the build puts in place of an operation on CurrentPlayer. Not for scripts. */
+declare const __ask: unknown;
 `;
 
 /**
@@ -1494,6 +1491,6 @@ export function generateDeclarations(names: ScriptNames = defaultScriptNames(), 
   const globals = body("declare ", "", names, compact);
   if (compact) return `${HEADER}${globals}\n${ARRAYS}`;
   const module = `${body("export ", "export ", names, false)}\n${SAMPLED("export ")}\n${TESTING}`.split("\n").map((l) => (l ? `  ${l}` : l)).join("\n");
-  return `${HEADER}${globals}\n${SAMPLED("declare ")}\n${ARRAYS}\n// ── The same names, as a module: import { trigger, units } from "${MODULE_NAME}"; ──\ndeclare module "${MODULE_NAME}" {\n${module}\n}\n${MEDIA_MODULES}`;
+  return `${HEADER}${globals}\n${SAMPLED("declare ")}\n${ARRAYS}${ASK}\n// ── The same names, as a module: import { trigger, units } from "${MODULE_NAME}"; ──\ndeclare module "${MODULE_NAME}" {\n${module}\n}\n${MEDIA_MODULES}`;
 }
 

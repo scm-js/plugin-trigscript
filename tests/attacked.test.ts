@@ -204,7 +204,7 @@ describe("on.attacked() in the built map", () => {
   it("a unit the program killed or removed is hit no more as it dies", () => {
     for (const verb of ["kill", "remove"]) {
       const { lines } = played(`program(async () => { on.attacked((u, amount) => print(\`hit \${amount}\`)); let n = 0; while (true) { n++; if (n == 5) for (const u of unitsOf(P2)) u.${verb}(); await nextFrame(); } });`, 10,
-        (g) => { g.make(MARINE, 1, 40); }, (f, g) => { if (f === 3) g.hit(0, 0, 256); 
+        (g) => { g.make(MARINE, 1, 40); }, (f, g) => { if (f === 3) g.hit(0, 0, 256);
           // (A shot that was in the air as it was killed: the unit is still there, dying, with the hit points it had.)
           if (f === 6) { expect(g.field(0, 0x4d, 8)).toBe(0); g.field(0, 0x90, 8, 0); g.field(0, 0x08, 32, 37 * 256); } });
       expect(lines).toEqual(["3:hit 1"]);
