@@ -192,7 +192,7 @@ describe("a map of our own, the game's tables", () => {
 describe("a map of our own, programs, owners and players", () => {
   const script = (source: string, players?: MapPlayers) => {
     lib ??= defaultLib();
-    const r = compileScript(ts, { "main.ts": source }, defaultScriptNames(), { lib });
+    const r = compileScript(ts, { "main.ts": source }, defaultScriptNames(), { lib, own: false });
     expect(r.diagnostics).toEqual([]);
     return emitOwn(r, players);
   };

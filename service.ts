@@ -16,6 +16,7 @@
  */
 import type { PluginApi, TriggerClaimHandle } from "@scm-js/plugin-api";
 import type { TriggerRecord } from "./vendor/triggers";
+import { refusalAt, sayRefusal } from "./compiler/refusals";
 import { buildInBackground, compileInBackground, type CompileInput } from "./compile";
 import { isRefused, type OwnBuildInput, type OwnBuildOutcome } from "./compiler/backend/build";
 import { ENTRY_FILE, type CompileResult, type OwnCheck, type ScriptDiagnostic, type ScriptFiles } from "./compiler/compiler";
@@ -105,10 +106,12 @@ class ContributionError extends Error {
   }
 }
 
-/** Where a refusal of the own build points: ", line N" and ", line N of <file>" at its end (`refusedAt` in the emitter). */
-export function refusalAt(refusal: string): { reason: string; line: number | null; file: string | null } {
-  const m = /, line (\d+)(?: of (\S+))?$/.exec(refusal);
-  return m ? { reason: refusal.slice(0, m.index), line: Number(m[1]), file: m[2] ?? null } : { reason: refusal, line: null, file: null };
+export { refusalAt };
+
+/** A refusal of the build as the map maker is told it: where, when it says, and a sentence that says what to write. */
+export function refusalText(refusal: string): string {
+  const at = refusalAt(refusal);
+  return `${at.line === null ? "" : `${at.file ?? ENTRY_FILE}:${at.line} — `}${sayRefusal(at.reason)}`;
 }
 
 /** The label the editor's notices name the plugin by. */
@@ -439,7 +442,7 @@ export class ScriptService {
     if (r.ok && r.triggers.length) problems.push({ file: at, line: 1, column: 1, message: this.t("A contribution holds programs only: its trigger() calls are not written into the map.") });
     if (r.ok && r.ownRefusal) {
       const where = refusalAt(r.ownRefusal);
-      problems.push({ file: where.file ?? at, line: where.line ?? 1, column: 1, message: this.t("TrigScript does not take this yet ({reason}).", { reason: where.reason }) });
+      problems.push({ file: where.file ?? at, line: where.line ?? 1, column: 1, message: sayRefusal(where.reason) });
     }
     return { problems, programs: r.ir.length };
   }
@@ -484,6 +487,7 @@ export class ScriptService {
       humans: types.flatMap((type, slot) => (type === OWNER_HUMAN ? [slot] : [])),
       width: scn.width * 32,
       height: scn.height * 32,
+      ...(({ heapCells, stackDepth }) => ({ heapCells, stackDepth }))(this.settings()),
     };
   }
 
@@ -527,7 +531,8 @@ export class ScriptService {
       if (brought.entries.length) {
         const files = { ...(state?.files ?? { [ENTRY_FILE]: "" }), ...brought.files };
         const libraries = librarySources(this.librariesFor(files));
-        compiled = await this.compiler({ files, names: map.names, entries: brought.entries, ...(Object.keys(libraries).length ? { libraries } : {}) }, this.dist());
+        const own = this.ownCheck();
+        compiled = await this.compiler({ files, names: map.names, entries: brought.entries, ...(own ? { own } : {}), ...(Object.keys(libraries).length ? { libraries } : {}) }, this.dist());
         if (!compiled.ok) {
           const fault = compiled.diagnostics[0];
           const c = fault && brought.of.get(fault.file);
@@ -553,8 +558,8 @@ export class ScriptService {
       if (isRefused(out)) {
         const where = refusalAt(out.refused);
         const c = where.file ? brought.of.get(where.file) : undefined;
-        if (c) { from = c.id; throw new Error(this.t("{label}: TrigScript does not take this yet ({reason}).", { label: c.label, reason: out.refused })); }
-        throw new Error(this.t("The programs were not built: TrigScript does not take this yet ({reason}).", { reason: out.refused }));
+        if (c) { from = c.id; throw new Error(`${c.label}: ${refusalText(out.refused)}`); }
+        throw new Error(this.t("The programs were not built into the map: {reason}", { reason: refusalText(out.refused) }));
       }
       for (const line of out.lines) log(line);
       for (const line of out.maps?.lines ?? []) log(line);
@@ -732,18 +737,19 @@ export class ScriptService {
    * map in front and its names as they are now (`map`, when the caller already has them —
    * the editor keeps a copy that follows the map's events). With `sounds`, a build's: its
    * long clips encoded as Ogg Vorbis for the map, which a check as the user types does not wait for.
+   * `first` is given the result before it is known whether the map takes the programs (`CompileInput.first`).
    */
-  async prepare(input: ScriptInput, map: MapNames | null = this.names(), tests?: TestRunOptions, sounds = false): Promise<ScriptArtifact> {
+  async prepare(input: ScriptInput, map: MapNames | null = this.names(), tests?: TestRunOptions, sounds = false, first?: (result: CompileResult) => void): Promise<ScriptArtifact> {
     if (!map) throw new Error("No map is open.");
     const files = this.filesOf(input);
     const document = this.documentId();
     const archived = hashFiles(this.state()?.files ?? {});
-    // (And whether TrigScript's own build takes the programs for this map: the apply writes the answer into the manifest.)
+    // (And whether TrigScript's own build takes the programs for this map: an error when it does not.)
     const own = this.ownCheck();
     // The libraries the files import: the map's copies, and what a plugin provides of one the map has no copy of yet.
     const libraries = this.librariesFor(files);
     const sources = librarySources(libraries);
-    const compiled = await this.compiler({ files, names: map.names, ...(tests ? { tests } : {}), ...(sounds ? { sounds } : {}), ...(own ? { own } : {}), ...(Object.keys(sources).length ? { libraries: sources } : {}) }, this.dist());
+    const compiled = await this.compiler({ files, names: map.names, ...(tests ? { tests } : {}), ...(sounds ? { sounds } : {}), ...(first ? { first } : {}), ...(own ? { own } : {}), ...(Object.keys(sources).length ? { libraries: sources } : {}) }, this.dist());
     const artifact = { files, compiled, document, context: map.context, archived, libraries };
     this.lastArtifact = artifact;
     return artifact;

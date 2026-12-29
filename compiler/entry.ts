@@ -9,6 +9,8 @@
  * module bundled on its own as `dist/compiler.js`.
  */
 export { compileScript } from "./compiler";
+/** The worker asks with this, a while after a check's errors have gone out, whether the map takes the programs. */
+export { withRefusal } from "./compiler";
 /** The worker encodes a build's Ogg Vorbis sounds with these (`vorbis.ts`). */
 export { finishSounds, loadVorbis } from "./vorbis";
 /** The worker builds a map of our own with this (`backend/build.ts`): the programs into the scenario, no eudplib. */

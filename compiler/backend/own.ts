@@ -99,6 +99,8 @@ export interface OwnOptions {
   heapCells?: number;
   /** How many calls deep a function that calls itself may go (`ir.ts`'s `STACK_DEPTH`). */
   stackDepth?: number;
+  /** Only the first of its players' runs of each program: enough to ask whether a program is taken when no map says who plays. */
+  oneRunEach?: boolean;
 }
 
 /** What `emitOwn` takes the map for when the build gave none: the players' slots all human, a 128 by 128 map, the last unit-properties slot. */
@@ -157,9 +159,9 @@ export function emitOwn(r: Pick<CompileResult, "ir" | "triggers" | "strings"> & 
   function withInput(p: Program, k: number): Program { return input && (hasInput(p) || k === reader) ? inputValues(p, input, k === reader) : p; }
   // (The weapons' program before the rest, wherever it is in the list.)
   for (const [k, before] of [...programs.entries()].sort(([, a], [, b]) => Number(!!b.first) - Number(!!a.first))) {
-    const slots = ownerSlots(before, players);
+    const all = ownerSlots(before, players), slots = options.oneRunEach && typeof all !== "string" ? all.slice(0, 1) : all;
     if (typeof slots === "string") return slots;
-    const program = sharedCells(before, !!before.perPlayer && slots.length > 1);
+    const program = sharedCells(before, !!before.perPlayer && all.length > 1);
     const decls = new Map<string, VarDecl>();
     const collect = (x: unknown): void => {
       if (Array.isArray(x)) x.forEach(collect);
