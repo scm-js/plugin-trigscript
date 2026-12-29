@@ -47,8 +47,8 @@ const RADII: ReadonlySet<number> = new Set([...SPLASH, 31, 33]);
 const MELEE: ReadonlySet<number> = new Set([37, 54, 39, 48, 40, 65, 77, 61, 51, 74, 75]);
 /** The weapons only such types have. */
 const MELEE_WEAPONS: ReadonlySet<number> = new Set([35, 36, 37, 40, 41, 42, 64, 65, 85, 86, 111]);
-/** The spells whose hit ends the game when it is a unit's own weapon that lands it: Mind Control and Feedback, effects 19 and 20. */
-const ENDS_THE_GAME: ReadonlySet<number> = new Set([105, 106]);
+/** The spells no unit's own weapon can be, Mind Control and Feedback, effects 19 and 20: the hit of the first ends the game, and one with the second hits nothing. */
+const MIND_CONTROL = 105, ENDS_THE_GAME: ReadonlySet<number> = new Set([MIND_CONTROL, 106]);
 /** The effects that take the place of the damage, by the field of a unit that does the same beside it. */
 const INSTEAD: Readonly<Record<string, { value: number; example: string }>> = { ensnare: { value: 10, example: "u.ensnare = 6" }, lockdown: { value: 4, example: "u.lockdown = 6" }, plague: { value: 11, example: "u.plague = 6" } };
 /** The types whose one attack fires the ground weapon whatever the target is; and the one that fires its air weapon. Seen in the 1.16.1 game. */
@@ -56,6 +56,16 @@ const FIRES_GROUND: ReadonlySet<number> = new Set([0, 20, 43, 55, 44, 56, 66, 78
 const FIRES_AIR: ReadonlySet<number> = new Set([62]);
 /** The types that never look at a ground unit, whatever weapon they are given: the Scourge and the Spore Colony. (A Missile Turret, a Valkyrie and a Corsair do, given one.) */
 const AIR_ONLY: ReadonlySet<number> = new Set([47, 144]);
+/**
+ * The types with no attack of their own that never fire a weapon they are given, each seen in the 1.16.1 game beside enemies it could reach. The High
+ * Templar, the Defiler and the Unclean One have none either and do fire one, at ground units only. The rest could not be tried.
+ */
+const NEVER_FIRES: ReadonlySet<number> = new Set([
+  9, 11, 22, 34, 42, 45, 49, 57, 63, 69, 72, 81, 82, 83, 84, 106, 109, 110, 111, 112, 113, 114, 116, 122, 123, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135,
+  136, 137, 138, 139, 140, 141, 142, 143, 147, 148, 149, 150, 151, 152, 154, 155, 156, 157, 159, 160, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 189, 190, 194,
+  195, 196, 197, 198, 199, 200, 201,
+]);
+const GROUND_ONLY: ReadonlySet<number> = new Set([46, 52, 67]);
 /** The towers that never turn: they fire only a weapon that needs no aiming (attack angle 128), and the weapons that need none. */
 const FIXED: ReadonlySet<number> = new Set([162, 146, 144]);
 const UNAIMED: ReadonlySet<number> = new Set([6, 52, 53, 54, 55, 66, 67, 80, 81, 92, 93]);
@@ -218,6 +228,9 @@ export function weaponWarnings(ir: readonly Program[], defined: readonly Defined
   // (With another data set in use nothing is known of its weapons and units: only what the script itself says is looked at.)
   const stock = !names.dataSet;
 
+  /** One of the two spells as it is, with no effect of the script's. */
+  const isSpell = (id: number) => stock && ENDS_THE_GAME.has(id) && !writes.some((w) => w.cell.name === "weapon.effect" && w.cell.index === id);
+
   // Who fires each weapon, as far as the script says so with a number known when it is built.
   const users = new Map<number, Set<number>>();
   for (const w of writes) if (givesWeapon(w) && w.value !== undefined && w.value < NONE) (users.get(w.value) ?? users.set(w.value, new Set()).get(w.value)!).add(w.cell.index);
@@ -226,8 +239,15 @@ export function weaponWarnings(ir: readonly Program[], defined: readonly Defined
     const also = (name: string) => writes.some((x) => x.cell.name === name && x.cell.index === type && (x.value === undefined || x.value === w.value));
     if (w.value === undefined || w.value >= NONE) continue;
     // (A type that never attacks has no attack to do with a weapon; nor has a groundWeapon to do with one that never looks at the ground.)
-    if (!ARMS[type]) { warn(w.at, `${unit} has no attack of its own, so it never fires: use a type that attacks, such as units.TerranMissileTurret.`); continue; }
+    // (One seen not to fire: what became of the others with no attack of their own is not known.)
+    if (NEVER_FIRES.has(type)) { warn(w.at, `${unit} has no attack of its own, so it never fires: use a type that attacks, such as units.TerranMissileTurret.`); continue; }
     if (!air && AIR_ONLY.has(type)) { warn(w.at, `${unit} attacks air units only, whatever groundWeapon says: use a type that attacks ground units, or write stats(${unit}).airWeapon.`); continue; }
+    if (air && GROUND_ONLY.has(type)) { warn(w.at, `${unit} attacks ground units only, whatever airWeapon says: write stats(${unit}).groundWeapon.`); continue; }
+    if (isSpell(w.value)) {
+      const spell = nameOf("weapons", w.value);
+      warn(w.at, `${spell} is a spell, and ${w.value === MIND_CONTROL ? "a unit that attacks with it ends the game at its first hit" : `${unit} never hits with it`}: give it a weapon of your own, defineWeapon({ from: ${spell}, effect: "normal", damage: 10 }).`);
+      continue;
+    }
     if (air && FIRES_GROUND.has(type) && !also("unit.groundWeapon")) warn(w.at, `${unit} fires its groundWeapon at air units too, and airWeapon only says that it may: write stats(${unit}).groundWeapon as well.`);
     if (!air && FIRES_AIR.has(type) && !also("unit.airWeapon")) warn(w.at, `${unit} fires its airWeapon at ground units too, and groundWeapon only says that it may: write stats(${unit}).airWeapon as well.`);
     if (FIXED.has(type) && !weapons.has(w.value) && !UNAIMED.has(w.value)) warn(w.at, `${unit} cannot turn and ${nameOf("weapons", w.value)} has to be aimed, so it would never fire: give it a weapon of your own, defineWeapon({ from: ${nameOf("weapons", w.value)} }).`);
@@ -298,7 +318,8 @@ export function weaponWarnings(ir: readonly Program[], defined: readonly Defined
     const holders = [...given, ...Object.entries(ARMS).filter(([t, [g, a]]) => TURRET[+t] === undefined && ((g === id && !replaced(+t, "unit.groundWeapon")) || (a === id && !replaced(+t, "unit.airWeapon")))).map(([t]) => +t)];
     for (const w of written("range")) if (w.value !== undefined) short(w.at, w.value, holders);
     const range = said(id, "range");
-    if (!written("range").length) for (const w of writes) if (givesWeapon(w) && w.value === id) short(w.at, typeof range?.value === "number" ? range.value : RANGES[root], [w.cell.index]);
+    // (Of a spell there is another weapon to write first.)
+    if (!written("range").length && !isSpell(id)) for (const w of writes) if (givesWeapon(w) && w.value === id) short(w.at, typeof range?.value === "number" ? range.value : RANGES[root], [w.cell.index]);
   }
   return out;
 }

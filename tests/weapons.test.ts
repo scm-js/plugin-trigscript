@@ -257,6 +257,13 @@ program(() => {
     const one = (source: string) => { const w = warnings(source); expect(w, source).toHaveLength(1); return w[0]; };
     const gun = `const gun = defineWeapon({ from: weapons.GaussRifle, damage: 9 });\n`;
     expect(one(gun + program("stats(units.TerranSupplyDepot).groundWeapon = gun;"))).toContain("units.TerranSupplyDepot has no attack of its own, so it never fires");
+    // (The three with no attack of their own that fire a groundWeapon all the same, seen in the 1.16.1 game; and one nobody could try.)
+    for (const type of ["ProtossHighTemplar", "ZergDefiler", "UncleanOneDefiler"]) expect(warnings(gun + program(`stats(units.${type}).groundWeapon = gun;`)), type).toEqual([]);
+    expect(one(gun + program("stats(units.ProtossHighTemplar).airWeapon = gun;"))).toContain("attacks ground units only");
+    expect(warnings(gun + program("stats(units.ZergEgg).groundWeapon = gun;"))).toEqual([]);
+    expect(one(program("stats(units.TerranMarine).groundWeapon = weapons.MindControl;"))).toMatch(/^\d+: weapons\.MindControl is a spell, and a unit that attacks with it ends the game at its first hit: give it a weapon of your own, defineWeapon\(\{ from: weapons\.MindControl, effect: "normal", damage: 10 \}\)\.$/);
+    expect(one(program("stats(units.TerranMarine).airWeapon = weapons.Feedback; stats(units.TerranMarine).groundWeapon = weapons.GaussRifle;"))).toContain("weapons.Feedback is a spell, and units.TerranMarine never hits with it");
+    expect(warnings(program(`stats(weapons.MindControl).effect = "normal"; stats(units.TerranMarine).groundWeapon = weapons.MindControl; stats(units.TerranMarine).acquisitionRange = 8;`)).filter((w) => w.includes("spell"))).toEqual([]);
     expect(one(gun + program("stats(units.ZergSporeColony).groundWeapon = gun;"))).toContain("units.ZergSporeColony attacks air units only");
     expect(one(`const far = defineWeapon({ from: weapons.GaussRifle, range: 320 });\n${program("stats(units.TerranMarine).groundWeapon = far; stats(units.TerranMarine).acquisitionRange = 10;")}`)).toContain("sees only 7 tiles, and this weapon reaches 10: write stats(units.TerranMarine).sight = 10 too");
     expect(warnings(`const far = defineWeapon({ from: weapons.GaussRifle, range: 320 });\n${program("stats(units.TerranMarine).groundWeapon = far; stats(units.TerranMarine).acquisitionRange = 10; stats(units.TerranMarine).sight = 10;")}`)).toEqual([]);
