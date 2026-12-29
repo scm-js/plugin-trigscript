@@ -1828,7 +1828,7 @@ export class Structured {
     if (missing) { this.c.error(missing.at, missing.said); return; }
     const part = this.variablePart(expr), v = this.blamedVariable(part);
     this.c.error(expr, v
-      ? `${what} must be known when the script is built, but ${v} is a variable of the program.${what.startsWith("A case") ? ` Write it as an if: if (… === ${v}) …` : this.instead(part)}`
+      ? `${what} must be known when the script is built, but ${v} is a variable of the program.${what.startsWith("A case") ? ` Write it as an if: if (… === ${v}) …` : this.instead(part, what !== "A value")}`
       : `${what} must be known when the script is built.`);
   }
 
@@ -1844,12 +1844,12 @@ export class Structured {
   }
 
   /** What to write where a player, a location, a unit type or a number has to be known and is a variable. */
-  private instead(e: TS.Expression): string {
+  private instead(e: TS.Expression, numbers = true): string {
     const { ts } = this, { checker } = this.c, written = e.getText().replace(/\s+/g, " ");
     if (written.length > 40) return "";
     const kind = this.isPlayerTyped(e) ? "player" : this.brandOfType(checker.getTypeAtLocation(e));
     if (kind === "player") return ` Write the line for each player it may be, with p in the place of ${written}: for (const p of [P1, P2]) if (p === ${written}) …`;
-    if (kind !== "location" && kind !== "unit") return checker.getTypeAtLocation(e).flags & ts.TypeFlags.NumberLike ? ` Write the line once for each value it may be, each in an if: if (${written} === 1) …` : "";
+    if (kind !== "location" && kind !== "unit") return numbers && checker.getTypeAtLocation(e).flags & ts.TypeFlags.NumberLike ? ` Write the line once for each value it may be, each in an if: if (${written} === 1) …` : "";
     // `PATH[i]`, a list of the script's: gone through with a counter.
     const one = kind === "location" ? "at" : "type";
     if (ts.isElementAccessExpression(e) && this.evaluate(e.expression)) {
@@ -1884,6 +1884,9 @@ export class Structured {
       match: "Look for a part of the text with includes(), indexOf() or startsWith().",
       search: "Look for a part of the text with indexOf().",
     } as Record<string, string>);
+    // (A list and a Map of a program have most of theirs: what is wrong there is something else.)
+    const on = ts.isPropertyAccessExpression(callee) ? this.c.checker.getTypeAtLocation(callee.expression) : undefined;
+    if (on && !Object.hasOwn(instead, whole) && !Object.hasOwn(instead, method) && (this.c.checker.isArrayType(on) || this.c.checker.isTupleType(on) || /^(?:Weak)?(?:Map|Set)</.test(this.c.checker.typeToString(on)))) return undefined;
     const what = Object.hasOwn(instead, whole) ? instead[whole] : Object.hasOwn(instead, method) ? instead[method] : "Only what is known when the script is built can be given to it.";
     return { at: e, said: `${whole}() cannot be used on a variable of the program. ${what}` };
   }
