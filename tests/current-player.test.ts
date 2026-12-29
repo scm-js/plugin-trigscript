@@ -315,6 +315,21 @@ describe("a player known when the script is built against CurrentPlayer", () => 
   });
 });
 
+describe("CurrentPlayer looked for", () => {
+  it("in a list, a Map or a Set the script has, is the player the program runs for", () => {
+    each("print(`${TEAM.includes(CurrentPlayer)} ${TEAM.indexOf(CurrentPlayer)} ${TEAM.lastIndexOf(CurrentPlayer)} ${[P1, P3].includes(CurrentPlayer)} ${IN.has(CurrentPlayer)} ${BONUS.get(CurrentPlayer) ?? 0} ${BONUS.has(CurrentPlayer)}`); if (!IN.has(CurrentPlayer)) print(\"out\"); print(`${HAS} ${BONUS.get(P2)}`);",
+      ["false -1 -1 true true 5 true", "true 6"], ["true 1 1 false false 6 true", "out", "true 6"],
+      "const TEAM = [P3, P2], IN = new Set([P1, P4]), BONUS = new Map([[P1, 5], [P2, 6]]), HAS = TEAM.includes(P2);");
+    each("print(`${WHO.includes(CurrentPlayer)} ${M.get(CurrentPlayer) ?? 0}`);", ["true 7"], ["true 7"], "const WHO = [P5, CurrentPlayer], M = new Map([[CurrentPlayer, 7], [P2, 1]]);");
+  });
+  it("in a list of the program's, and by a function he is given to", () => {
+    each("const own: Player[] = [P3]; own.push(P2); print(`${own.includes(CurrentPlayer)} ${own.indexOf(CurrentPlayer)} ${own.lastIndexOf(CurrentPlayer)}`); own.push(CurrentPlayer); print(`${own.includes(CurrentPlayer)}`);",
+      ["false -1 -1", "true"], ["true 1 1", "true"]);
+    each("print(`${isIn(CurrentPlayer)} ${isIn(P2)} ${isIn(P3)} ${first(CurrentPlayer)} ${first(P1)}`); let p: Player = P3; let k = 0; k++; if (k > 0) p = P2; print(`${isIn(p)} ${TEAM.indexOf(p)}`);",
+      ["false true false true true", "true 1"], ["true true false false true", "true 1"], "const TEAM = [P4, P2], S = new Set(TEAM), isIn = (p: Player) => TEAM.includes(p) && S.has(p), first = (p: Player) => p === P1;");
+  });
+});
+
 describe("CurrentPlayer as a number", () => {
   it("is 13, in sums, texts and what the script's own functions work out, and in what the game is given", () => {
     each("const n = CurrentPlayer + 1; print(`${CurrentPlayer} ${n} ${Math.max(CurrentPlayer, 1)} ${CurrentPlayer < P2} ${f(CurrentPlayer)} ${T[CurrentPlayer]}`);", ["13 14 13 false 1301 7"], ["13 14 13 false 1301 7"],

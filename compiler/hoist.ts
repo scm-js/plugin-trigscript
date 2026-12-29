@@ -348,12 +348,31 @@ export function isCurrent(ts: typeof TS, checker: TS.TypeChecker, x: TS.Expressi
   return !!decl && ts.isVariableDeclaration(decl) && !!decl.initializer && ts.isVariableDeclarationList(decl.parent) && (decl.parent.flags & ts.NodeFlags.Const) !== 0 && isCurrent(ts, checker, decl.initializer, depth + 1);
 }
 
+/** The methods that look for a value in a list. */
+export const LOOKS_FOR: ReadonlySet<string> = new Set(["includes", "indexOf", "lastIndexOf"]);
+
+/** `TEAM.includes(p)`, `BONUS.get(p)`: a list, a Map or a Set asked for a value by JavaScript's own method. */
+export function looksInTable(ts: typeof TS, checker: TS.TypeChecker, n: TS.CallExpression): boolean {
+  return ts.isPropertyAccessExpression(n.expression) && (LOOKS_FOR.has(n.expression.name.text) || n.expression.name.text === "has" || n.expression.name.text === "get")
+    && n.arguments.length > 0 && !!checker.getResolvedSignature(n)?.declaration?.getSourceFile().isDeclarationFile;
+}
+
 /** `CurrentPlayer === HOST`: whether a player is the one the program runs for, which only its run knows, though both have a number when the script is built. */
 function asksCurrent(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node): boolean {
+  // (`TEAM.includes(CurrentPlayer)`, `BONUS.get(CurrentPlayer)`)
+  if (ts.isCallExpression(n) && looksInTable(ts, checker, n)) return isCurrent(ts, checker, n.arguments[0]) && isPlayerType(ts, checker, checker.getTypeAtLocation(n.arguments[0]));
   if (!ts.isBinaryExpression(n)) return false;
   const k = n.operatorToken.kind;
   return (k === ts.SyntaxKind.EqualsEqualsEqualsToken || k === ts.SyntaxKind.EqualsEqualsToken || k === ts.SyntaxKind.ExclamationEqualsEqualsToken || k === ts.SyntaxKind.ExclamationEqualsToken)
     && isCurrent(ts, checker, n.left) !== isCurrent(ts, checker, n.right) && [n.left, n.right].every((x) => isPlayerType(ts, checker, checker.getTypeAtLocation(x)));
+}
+
+/** Whether something in `n` compares two players, or looks one up. */
+function asksWhichPlayer(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node): boolean {
+  const player = (x: TS.Expression) => isPlayerType(ts, checker, checker.getTypeAtLocation(x));
+  if (ts.isCallExpression(n) && looksInTable(ts, checker, n) && player(n.arguments[0])) return true;
+  if (ts.isBinaryExpression(n) && n.operatorToken.getText().match(/^[=!]==?$/) && player(n.left) && player(n.right)) return true;
+  return !!ts.forEachChild(n, (c) => asksWhichPlayer(ts, checker, c) || undefined);
 }
 
 /** Whether a value is a condition of the game (`bring(P1, units.AnyUnit, locations.Shop, ">=", 1)`), or a list of them. */
@@ -481,6 +500,8 @@ export function answeredInGame(ts: typeof TS, checker: TS.TypeChecker, call: TS.
   const fn = checker.getResolvedSignature(call)?.declaration;
   if (!fn || !ts.isFunctionLike(fn) || !(fn as TS.FunctionLikeDeclaration).body || fn.getSourceFile().isDeclarationFile) return false;
   if (asksInGame(ts, checker, fn)) return true;
+  // (`isIn(CurrentPlayer)`, where isIn asks `p === P1` or `TEAM.includes(p)`: as if it named him itself.)
+  if (call.arguments.some((a) => isCurrent(ts, checker, a)) && asksWhichPlayer(ts, checker, (fn as TS.FunctionLikeDeclaration).body!)) return true;
   const type = checker.getTypeAtLocation(call), none = ts.TypeFlags.VoidLike | ts.TypeFlags.Never;
   if (!ts.isIdentifier(call.expression) || (type.isUnion() ? type.types : [type]).every((t) => t.flags & none) || type.getProperty("then") || givesAction(ts, checker, type)) return false;
   return answersInGame(ts, checker, fn);
@@ -1446,10 +1467,10 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
         if (callee && ts.isFunctionLike(callee) && (callee as TS.FunctionLikeDeclaration).body && !callee.getSourceFile().isDeclarationFile && (answeredInGame(ts, checker, n) || keepsState(ts, checker, callee) || reachesForbidden(ts, checker, callee) || actsInGame(ts, checker, callee))) { ok = false; return; }
       }
       if (ts.isCallExpression(n) && isReadCall(libraryCallName(ts, checker, n), n.arguments.length)) { ok = false; return; }
+      // (`CurrentPlayer === HOST`: whether he is the one the program runs for, which only its run knows.)
+      if (asksCurrent(ts, checker, n)) { ok = false; return; }
       if (ts.isBinaryExpression(n)) {
         const k = n.operatorToken.kind;
-        // (`CurrentPlayer === HOST`: whether he is the one the program runs for, which only its run knows.)
-        if (asksCurrent(ts, checker, n)) { ok = false; return; }
         if (k === ts.SyntaxKind.AmpersandAmpersandToken || k === ts.SyntaxKind.BarBarToken || k === ts.SyntaxKind.CommaToken || (k >= ts.SyntaxKind.FirstAssignment && k <= ts.SyntaxKind.LastAssignment)) { ok = false; return; }
       }
       if (ts.isPrefixUnaryExpression(n) && (n.operator === ts.SyntaxKind.ExclamationToken || n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) { ok = false; return; }

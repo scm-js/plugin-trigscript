@@ -60,7 +60,7 @@ import type * as TS from "typescript";
 import { ActionFlag, ActionType, ConditionFlag, PlayerGroup } from "../vendor/triggers";
 import type { ActionRecord } from "../vendor/triggers";
 import type { HoistedThunks, ProgramPlan } from "./hoist";
-import { actsInGame, asksCondition, answeredInGame, answersInGame, callIn, givesAction, isConditionType, isPlayerType, isTopShared, sharedNamed, usesShared, keepsUnit, clockCall, declarationOf, functionActs, givesUnit, madeUnit, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, libraryName, ON_EVENTS, scriptArrow } from "./hoist";
+import { LOOKS_FOR, actsInGame, looksInTable, asksCondition, answeredInGame, answersInGame, callIn, givesAction, isConditionType, isPlayerType, isTopShared, sharedNamed, usesShared, keepsUnit, clockCall, declarationOf, functionActs, givesUnit, madeUnit, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, libraryName, ON_EVENTS, scriptArrow } from "./hoist";
 import { CAST_ORDERS, ORDER_NAMES } from "./orders";
 import { TECH_NAMES } from "../vendor/gameNames";
 import { DEAF_KEYS, KEY_NAMES, keyName, parseChatPattern, type ChatPattern, type InputSource } from "./input";
@@ -451,8 +451,6 @@ const UNIT_QUERIES: Record<string, { args: ("owner" | "at" | "near" | "filter" |
 const ASK_STAND_IN = { owner: 0, at: 1, near: 1 } as const;
 
 const LIST_MAKERS = new Set(["map", "filter", "sort", "reverse"]);
-/** The methods of a list that look for a value in it. */
-const LOOKS_FOR = new Set(["includes", "indexOf", "lastIndexOf"]);
 /** The methods that take a function and give a value. */
 const SEARCHES = new Set(["some", "every", "find", "findLast", "findIndex", "findLastIndex", "reduce"]);
 
@@ -1304,6 +1302,8 @@ export class Structured {
         if (!v || inGame(v.value)) return undefined;
         args.push(v.value);
       }
+      // (`TEAM.includes(p)`, where p is CurrentPlayer: whether the player the program runs for is in it.)
+      if (looksInTable(ts, this.c.checker, e) && args.length && this.askedHere(e.arguments[0])) return undefined;
       // A text's method over name() or color() — on one, or given one — is the game's too.
       if (typeof self === "string" && [self, ...args].some((a) => typeof a === "string" && hasTextMark(a))) return undefined;
       // stats(x): a table's index is a plain number when the script runs; its type says which table.
@@ -1508,6 +1508,16 @@ export class Structured {
     const name = this.ts.isBindingElement(at) ? at.name : at;
     return this.ts.isIdentifier(name) && isPlayerType(this.ts, this.c.checker, this.c.checker.getTypeAtLocation(name));
   }
+
+  /** `own.includes(CurrentPlayer)` of a list of the program's: whether a cell is the player it runs for, or CurrentPlayer as it was put there. */
+  private soughtSelf(x: TS.Expression, cell: NumExpr): BoolExpr | undefined {
+    this.asksOf(x);
+    const b = this.irAt(x);
+    return this.isCurrent(x) ? b.or(b.cmp("==", cell, this.self(x)), b.cmp("==", cell, num(CURRENT_PLAYER))) : undefined;
+  }
+
+  /** Whether what a table the script has is asked for is known only in the game: a variable of the program, or CurrentPlayer. */
+  private askedHere(key: TS.Expression): boolean { this.asksOf(key); const h = this.evaluate(key); return !h || this.isCurrent(key, h); }
 
   /** Whether an expression is CurrentPlayer: 13 known when the script is built, and a player by its type (a count of 13 is none). */
   private isCurrent(e: TS.Expression, h = this.evaluate(e)): boolean { return h?.value === CURRENT_PLAYER && this.isPlayerTyped(e); }
@@ -5088,6 +5098,8 @@ export class Structured {
   /** A key as the index of its cell: a constant checked here, or a number of the program (`u.type`, `u.owner`), which the array's own ends bound. */
   private keyIndex(b: Keyed, e: TS.Expression): NumExpr | null {
     const h = this.evaluate(e);
+    // (`BONUS.get(CurrentPlayer)` of a Map the script has: the player the program runs for, but where CurrentPlayer himself is a key of it.)
+    if (b.present?.values && this.isCurrent(e, h)) return b.present.values[CURRENT_PLAYER] ? num(CURRENT_PLAYER) : this.self(e);
     const own = b.as === "record" && b.key === "player" ? this.ownPlace(e, h, b.name, b.domain, "cell") : undefined;
     if (own !== undefined) return own;
     if (h && !isGameValue(h.value)) { const k = this.keyConstant(b, h.value, e); return k === null ? null : num(k); }
@@ -5343,9 +5355,10 @@ export class Structured {
         const i = this.newVar(`(index of ${a.name})`, "number", at, { temp: true });
         const result = this.newVar(`(${a.name}.${method} result)`, method === "includes" ? "boolean" : "number", at, { temp: true });
         const cell = { kind: "element" as const, array: a.id, index: varRef(i), at };
-        const same: BoolExpr = a.kind === "number"
+        const mine = this.soughtSelf(e.arguments[0], cell);
+        const same: BoolExpr = mine ?? (a.kind === "number"
           ? { kind: "compare", op: "==", left: cell, right: varRef(w), at, label }
-          : { kind: "or", items: [{ kind: "and", items: [cell, boolRef(w)] }, { kind: "and", items: [{ kind: "not", expr: cell }, { kind: "not", expr: boolRef(w) }] }] };
+          : { kind: "or", items: [{ kind: "and", items: [cell, boolRef(w)] }, { kind: "and", items: [{ kind: "not", expr: cell }, { kind: "not", expr: boolRef(w) }] }] });
         const found: Stmt[] = [{ kind: "return", value: method === "includes" ? TRUE : varRef(i), at, label }];
         const call: Call = {
           name: `${a.name}.${method}`, at, label, params: [{ decl: w, init: wanted, label }], result: { decl: result, kind: method === "includes" ? "boolean" : "number" },
@@ -5374,8 +5387,8 @@ export class Structured {
         const w = this.newVar(`(lastIndexOf of ${a.name})`, a.kind, at, { temp: true });
         const i = b.num(`(index of ${a.name})`);
         const cell = { kind: "element" as const, array: a.id, index: varRef(i), at };
-        const same: BoolExpr = a.kind === "number" ? b.cmp("==", cell, varRef(w))
-          : b.or(b.and(cell, boolRef(w)), b.and(b.not(cell), b.not(boolRef(w))));
+        const same: BoolExpr = this.soughtSelf(e.arguments[0], cell) ?? (a.kind === "number" ? b.cmp("==", cell, varRef(w))
+          : b.or(b.and(cell, boolRef(w)), b.and(b.not(cell), b.not(boolRef(w)))));
         const call: Call = { name: `${a.name}.lastIndexOf`, at, label, params: [{ decl: w, init: wanted, label }], result: { decl: b.num(`(${a.name}.lastIndexOf result)`), kind: "number" },
           body: [b.declare(i, b.sub({ kind: "length", array: a.id, at }, b.n(1))), b.loop(b.cmp(">=", b.ref(i), b.n(0)), [b.when(same, [b.ret(b.ref(i))]), b.set(i, b.sub(b.ref(i), b.n(1)))]), b.ret(b.n(-1))] };
         return this.mark<NumExpr>({ kind: "call", call }, e);
@@ -6318,7 +6331,9 @@ export class Structured {
     const long = items.length > 16 && holds !== "text" ? this.scriptList(list) : undefined;
     if (long) return this.arrayCall(e, long.a, method, as) as NumExpr | BoolExpr | null;
     const at = this.at(e), label = this.label(e), x = e.arguments[0];
-    const wanted = holds === "unit" ? this.unitExpr(x) : holds === "text" ? this.text(x) : holds === "number" ? this.num(x) : this.boolValue(x);
+    // (`TEAM.includes(CurrentPlayer)`: the player the program runs for.)
+    this.asksOf(x);
+    const wanted = this.isCurrent(x) ? this.self(e) : holds === "unit" ? this.unitExpr(x) : holds === "text" ? this.text(x) : holds === "number" ? this.num(x) : this.boolValue(x);
     if (!wanted) return null;
     const w = this.newVar(`(${method} of ${name})`, holds, at, { temp: true, ...(holds === "text" ? { text: "made" as const } : holds === "number" ? this.widthOf(this.c.checker.getTypeAtLocation(x)) : {}) });
     const same = (item: Binding, value: unknown): BoolExpr | null => {
@@ -10471,7 +10486,7 @@ export class Structured {
         this.hashMethod(e, list, method, "statement");
         return;
       }
-      const made = list?.kind === "keyed" ? list : !list && e.arguments.length && !this.evaluate(e.arguments[0]) ? this.collectionOf(e.expression.expression) : undefined;
+      const made = list?.kind === "keyed" ? list : !list && e.arguments.length && this.askedHere(e.arguments[0]) ? this.collectionOf(e.expression.expression) : undefined;
       if (made) { this.keyedCall(e, made, e.expression.name.text, "statement"); return; }
       const member = this.unitMember(e.expression);
       if (member) { this.unitCall(e, member); return; }
@@ -11150,7 +11165,7 @@ export class Structured {
     // (A text that may be missing is none of the cases, not even "": `case undefined`, or the default.)
     const isNone = (x: TS.Expression) => { const h = this.evaluate(x); return !!h && (h.value === undefined || h.value === null); };
     const asks = !this.evaluate(s.expression) && this.missing.may(s.expression) && s.caseBlock.clauses.some((c) => ts.isCaseClause(c) && (isNone(c.expression) || this.evaluate(c.expression)?.value === ""));
-    const both = asks ? this.textOrNone(s.expression) : undefined;
+    const both = asks || this.maybeOf(s.expression) ? this.textOrNone(s.expression) : undefined;
     const given = both === undefined ? this.text(s.expression) : both?.value;
     if (!given || (asks && s.caseBlock.clauses.some((c) => ts.isCaseClause(c) && isNone(c.expression)) && !this.maySay(s.expression))) return;
     // (A text known when the script is built — `switch (MODE)` of a const — is matched now: the case it falls into is
@@ -14374,8 +14389,14 @@ export class Structured {
   private maybeText(b: Extract<Binding, { kind: "maybe" }>, e: TS.Expression): TextExpr | null {
     const text = e.getText(this.body.sf);
     const may = this.membersOf(this.c.checker.getTypeAtLocation(e)).some((t) => t.flags & (this.ts.TypeFlags.Null | this.ts.TypeFlags.Undefined));
-    // `${x.note}`: the word JavaScript writes where there is none.
-    if (may && (this.ts.isTemplateSpan(e.parent) || (this.ts.isBinaryExpression(e.parent) && e.parent.operatorToken.kind === this.ts.SyntaxKind.PlusToken))) {
+    const own = b.value.kind === "var" || b.value.kind === "textAt", up = e.parent;
+    // `r.note?.includes("x")`: of none as of a text with nothing in it.
+    if (may && own && this.ts.isPropertyAccessExpression(up) && up.questionDotToken) {
+      const both = this.bothOf(b, e), whenTrue = this.valueText(both.value, e);
+      return whenTrue && this.mark<TextExpr>({ kind: "textTernary", cond: this.thereOf(both, e), whenTrue, whenFalse: { kind: "text", text: "" }, at: this.at(e), label: this.label(e) }, e);
+    }
+    // `${r.note}`: the word JavaScript writes where there is none. (Of a list the script has, it is asked for a word of its own.)
+    if (may && own && (this.ts.isTemplateSpan(e.parent) || (this.ts.isBinaryExpression(e.parent) && e.parent.operatorToken.kind === this.ts.SyntaxKind.PlusToken))) {
       const both = this.bothOf(b, e), whenTrue = this.valueText(both.value, e), word = this.membersOf(this.c.checker.getTypeAtLocation(e)).some((t) => t.flags & this.ts.TypeFlags.Undefined) ? "undefined" : "null";
       return whenTrue && this.mark<TextExpr>({ kind: "textTernary", cond: this.thereOf(both, e), whenTrue, whenFalse: { kind: "text", text: word }, at: this.at(e), label: this.label(e) }, e);
     }
@@ -14680,7 +14701,7 @@ export class Structured {
     if (ts.isPropertyAccessExpression(e.expression) && this.missing.may(e) && !this.missing.gives(e)) {
       const method = e.expression.name.text, of = e.expression.expression;
       if (method === "get" && e.arguments.length === 1 && !this.bindingOf(of)) {
-        const table = this.evaluate(e.arguments[0]) ? undefined : this.collectionOf(of);
+        const table = this.askedHere(e.arguments[0]) ? this.collectionOf(of) : undefined;
         if (!table?.values || table.values.kind !== kind) return undefined;
         const key = this.keyIndex(table, e.arguments[0]);
         if (!key) return null;
@@ -16988,7 +17009,7 @@ export class Structured {
         this.c.error(e, `${list.name}.${e.expression.name.text}(…) is not a number: an array of texts has indexOf(text), lastIndexOf(text) and length for those.`);
         return null;
       }
-      const made = list?.kind === "keyed" ? list : !list && e.arguments.length && !this.evaluate(e.arguments[0]) ? this.collectionOf(e.expression.expression) : undefined;
+      const made = list?.kind === "keyed" ? list : !list && e.arguments.length && this.askedHere(e.arguments[0]) ? this.collectionOf(e.expression.expression) : undefined;
       if (made) {
         const out = this.keyedCall(e, made, e.expression.name.text, "number");
         return out && out !== true ? (out as NumExpr) : null;
@@ -17934,7 +17955,7 @@ export class Structured {
         if (!out || out === true) return FALSE;
         return numeric ? this.mark<BoolExpr>({ kind: "test", expr: out as NumExpr, at: this.at(e), label: this.label(e) }, e) : (out as BoolExpr);
       }
-      const made = list?.kind === "keyed" ? list : !list && e.arguments.length && !this.evaluate(e.arguments[0]) ? this.collectionOf(e.expression.expression) : undefined;
+      const made = list?.kind === "keyed" ? list : !list && e.arguments.length && this.askedHere(e.arguments[0]) ? this.collectionOf(e.expression.expression) : undefined;
       if (made) {
         // get() of a Map of numbers tested as one is `!= 0`, as any number is.
         const numeric = e.expression.name.text === "get" && made.values?.kind === "number";
@@ -18119,6 +18140,14 @@ export class Structured {
     if (this.isTextTyped(e.left) && this.isTextTyped(e.right)) {
       // `it.note === "heavy"` of one that may be missing: it is there, and it is that.
       const lm = this.maybeOf(e.left), rm = this.maybeOf(e.right), one = lm ?? rm;
+      if (lm && rm && (op === "==" || op === "!=")) {
+        // Both may be nothing: the same when neither is there, or both are and say the same.
+        const [l, r] = [lm, rm].map((m) => { const both = this.bothOf(m, e); return { there: this.thereOf(both, e), text: this.valueText(both.value, e) }; });
+        if (!l.text || !r.text) return FALSE;
+        const no = (x: BoolExpr): BoolExpr => ({ kind: "not", expr: x });
+        const same: BoolExpr = { kind: "or", items: [{ kind: "and", items: [l.there, r.there, this.mark<BoolExpr>({ kind: "textCompare", op: "==", left: l.text, right: r.text, at: this.at(e), label: this.label(e) }, e)] }, { kind: "and", items: [no(l.there), no(r.there)] }] };
+        return op === "==" ? same : no(same);
+      }
       if (one && !(lm && rm) && (op === "==" || op === "!=")) {
         const both = this.bothOf(one, e), there = this.thereOf(both, e), held = this.valueText(both.value, e), other = this.text(lm ? e.right : e.left);
         if (!held || !other) return FALSE;

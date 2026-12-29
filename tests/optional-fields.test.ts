@@ -32,6 +32,11 @@ describe("a field that may be left out", () => {
     await agree(`let k = 1; k++; let r = make(1); print(${ALL}); r = make(k); print(${ALL});`, ["1 none 7 unset", "2 none 7 unset"], R + "function make(k: number): R { return { a: k }; }");
     await agree(`let k = 1; k++; const a: R = { a: 1 }, b: R = { a: 2, note: "b" }; let r = k > 2 ? a : b; print(${ALL}); r = k > 1 ? a : b; print(${ALL});`, ["2 b 7 unset", "1 none 7 unset"], R);
   });
+  it("is compared, tested, switched over and asked for a part of it", async () => {
+    await agree("const rs: R[] = [{ a: 1 }]; rs.push({ a: 2, note: \"\" }); rs.push({ a: 3, note: \"xyz\" }); for (const r of rs) print(`${r.note === undefined} ${r.note === \"\"} ${r.note === \"xyz\"} ${r.note ? 1 : 0} ${r.note !== \"xyz\"} ${r.note?.length ?? -1} ${r.note?.toUpperCase() ?? \"-\"}`); print(`${rs[0].note === rs[1].note} ${rs[0].note !== rs[2].note} ${rs[2].note === rs[2].note}`); if (rs[2].note?.includes(\"y\")) print(\"y\"); if (!rs[0].note?.includes(\"y\")) print(\"no y\");",
+      ["true false false 0 true -1 -", "false true false 0 true 0 ", "false false true 1 false 3 XYZ", "false true true", "y", "no y"], R);
+    await agree("const rs: K[] = [{ k: \"a\" }]; rs.push({ k: \"b\" }); rs.push({}); for (const r of rs) switch (r.k) { case \"a\": print(\"A\"); break; case \"b\": print(\"B\"); break; default: print(\"other\"); }", ["A", "B", "other"], "type K = { k?: \"a\" | \"b\" };");
+  });
   it("a text shown without a word for none is JavaScript's word", async () => {
     await agree("let k = 0; k++; const r: R = { a: k }; if (k > 1) r.note = \"x\"; const n: { t: string | null } = { t: null }; if (k > 1) n.t = \"y\"; print(`${r.note} ${n.t}`); print(\"note: \" + r.note);", ["undefined null", "note: undefined"], R);
   });
