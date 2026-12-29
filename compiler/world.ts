@@ -46,6 +46,8 @@ export interface SimUnit {
   uid: number;
   /** Once it has died in a fight: the player whose attack killed it (on.killed()). */
   killedBy?: number;
+  /** The last player whose attack reached it, however long ago: whose kill it is when it dies of a hit without an attacker (on.killed()). */
+  lastBy?: number;
   /** The player whose attack reached it since the programs' events pass before (`World.attacked`; on.attacked()). */
   hurtBy?: number;
   /** The hit points it had as a unit's own damage() killed it: what the turn that has it in hand still reads. */
@@ -231,7 +233,8 @@ export class World {
     // (Players 9 to 12 have no kills in the game: a unit one of theirs kills is a death and no more.)
     if (by !== undefined && by >= 8) by = undefined;
     // (The game keeps no attacker for a unit its own player killed — a storm on your own units — so there is no killer then.)
-    if (by !== undefined && by !== unit.owner) unit.killedBy = by;
+    if (by === unit.owner) by = undefined;
+    if (by !== undefined) unit.killedBy = by;
     this.onDeath(unit);
     if (by !== undefined) this.killed.set(unit.type * 4096 + by, (this.killed.get(unit.type * 4096 + by) ?? 0) + 1);
   }
@@ -242,7 +245,17 @@ export class World {
    * before found. Whatever lands a hit in the simulator says so here and writes the unit's hit points and shields.
    */
   attacked(unit: SimUnit, by: number | undefined): void {
-    if (by !== undefined && by !== unit.owner && by < 8) unit.hurtBy = by;
+    if (by === undefined || by === unit.owner) return;
+    unit.lastBy = by < 8 ? by : undefined;
+    if (by < 8) unit.hurtBy = by;
+  }
+  /**
+   * A unit that died of a hit, `by`'s when someone is named. Without an attacker — one that is gone by then, or its own player —
+   * the game's record still has the last one there was, and on.killed() goes by that; its counts of kills have nobody.
+   */
+  private struck(unit: SimUnit, by: number | undefined): void {
+    this.gone(unit, true, by);
+    if (unit.killedBy === undefined) unit.killedBy = unit.lastBy;
   }
   /** What a unit has to lose to an attack, in the game's 256ths: its hit points, and the shields of a type that has them. */
   life(unit: SimUnit): number {
@@ -261,8 +274,8 @@ export class World {
       unit.hp = 0;
       if (unit.maxShields > 0) unit.shields = 0;
       this.attacked(unit, by);
-    }
-    this.gone(unit, true, by);
+      this.struck(unit, by);
+    } else this.gone(unit, true);
   }
 
   /**
@@ -288,7 +301,7 @@ export class World {
     unit.hp = Math.max(0, Math.ceil(hp / 256));
     unit.part = { hp: unit.hp, under: hp > 0 ? unit.hp * 256 - hp : 0, shields: unit.shields, over: shields % 256 };
     this.attacked(unit, by);
-    if (hp <= 0) this.gone(unit, true, by === unit.owner ? undefined : by);
+    if (hp <= 0) this.struck(unit, by);
   }
 
   /** The unit that was in a place when its uniqueness byte was `uid`: the one there now, or one long gone. */

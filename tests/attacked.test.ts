@@ -211,6 +211,18 @@ describe("on.attacked() in the built map", () => {
     }
   });
 
+  it("a unit hit and then killed or removed by a trigger() in the same frame was hit; one an action of the program's killed is hit no more", () => {
+    // (Kill Unit as the game does it: the order Die, the hit points it had.)
+    const act = (a: GameAction, g: Units) => { if (a.type === ActionType.KillUnit && g.field(0, 0x4d, 8)) g.die(0); };
+    const { lines } = played(`program(async () => { on.attacked((u, amount, by) => print(\`hit \${amount} by \${by} left \${u.hp}\`)); on.killed(() => print("killed")); on.died(() => print("died")); });`, 6, (g) => { g.make(MARINE, 1, 40); },
+      // (The map's own triggers run ahead of the pass: what one did is there when it looks.)
+      (f, g) => { if (f === 3) { g.hit(0, 0, 6 * 256); g.die(0); } });
+    expect(lines).toEqual(["3:hit 6 by 0 left 34", "3:died"]);
+    const late = played(`program(async () => { on.attacked((u, amount) => print(\`hit \${amount}\`)); on.died(() => print("died")); let n = 0; while (true) { n++; if (n == 5) killUnit(P2, units.TerranMarine); await nextFrame(); } });`, 10, (g) => { g.make(MARINE, 1, 40); },
+      (f, g) => { if (f === 6) { expect(g.field(0, 0x4d, 8)).toBe(0); g.field(0, 0x90, 8, 0); g.field(0, 0x08, 32, 37 * 256); } }, act).lines;
+    expect(late).toEqual(["6:died"]);
+  });
+
   it("on.created, on.order and on.morphed beside it hear what they hear without it", () => {
     const script = (attacked: string) => `program(async () => { on.created((u) => print(\`made \${u.type}\`)); on.order((u, o, was) => print(\`order \${o} was \${was}\`)); on.morphed((u, was) => print(\`now \${u.type} was \${was}\`)); on.died((u) => print(\`died \${u.type}\`)); ${attacked} });`;
     const lines = (attacked: string) => played(script(attacked), 12, (g) => { g.make(MARINE, 0, 40); }, (f, g) => {
@@ -339,6 +351,16 @@ describe("on.attacked() in the simulator", () => {
     expect(printed(s)).toEqual(["2:65 160 by 2 left 0", "2:37 35 by 0 left 0", "2:P3 160", "2:killed 65 by 2", "2:killed 37 by 0", "2:died 65", "2:died 37"]);
     s.game.slain(marine, 0); s.run(2);
     expect(printed(s).slice(7)).toEqual(["3:died 0"]);
+  });
+  it("a hit without an attacker, or its own player's, that kills it is the kill of whoever hit it last, as in the game; no count has it", () => {
+    for (const by of [undefined, 7]) {
+      const s = sim(`program(async () => { on.killed((u, by) => print(\`killed \${u.type} by \${by}\`)); on.died(() => print("died")); });`); s.run(2);
+      const [marine, zergling, zealot] = s.game.units;
+      s.game.hit(zergling, 6, 0); s.game.hit(zealot, 6, 0); s.run(2);
+      s.game.hit(zergling, 500, by); s.game.hit(marine, 500); s.game.gone(zealot, true, undefined, false); s.run(1);
+      expect(printed(s).map((l) => l.slice(l.indexOf(":") + 1))).toEqual(["killed 37 by 0", "died", "died", "died"]);
+      expect((s.game as unknown as { killed: Map<number, number> }).killed.size).toBe(0);
+    }
   });
   it("a hit that leaves some: every listener hears it, and damage() by a player is his kill", () => {
     const s = sim(`program(async () => { on.killed((u, by) => print(\`by \${by}\`)); on.attacked((u, n, by) => { u.heal(1); u.damage(99, { by }); }); on.attacked((u, n) => print(\`\${n}\`)); });`); s.run(2);
