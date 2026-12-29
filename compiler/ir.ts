@@ -356,7 +356,7 @@ export type NumExpr =
   | { kind: "const"; value: number; fixed?: boolean; fn?: string }
   | { kind: "var"; id: string }
   /** `hp[i]`: a cell of an array of numbers; 0 when the index is past either end. */
-  | { kind: "element"; array: string; index: NumExpr; at: At }
+  | { kind: "element"; array: string; index: NumExpr; at: At; /** Whether it is a place of the array is asked beside it: one that is not is no mistake. */ asked?: true }
   /**
    * One of the three numbers a unit is kept as: where it is in the game's unit table (`ptr`, 0 for none), the same as an
    * EPD, and the slot's uniqueness byte as it was when the unit was taken. Only ever stored and handed back to `unitAt`.
@@ -500,7 +500,7 @@ export type BoolExpr =
   /** A boolean variable. */
   | { kind: "var"; id: string }
   /** `alive[i]`: a cell of an array of booleans; false when the index is past either end. */
-  | { kind: "element"; array: string; index: NumExpr; at: At }
+  | { kind: "element"; array: string; index: NumExpr; at: At; /** Whether it is a place of the array is asked beside it: one that is not is no mistake. */ asked?: true }
   /** `flags.pop()` of an array of booleans; false when it is empty. */
   | { kind: "pop"; array: string; at: At }
   /** A number expression tested as a truth value: `!= 0`. */

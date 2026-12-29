@@ -480,7 +480,8 @@ class ProgramRun {
 
   /**
    * The cell an index names, or undefined past either end — where the game reads 0 and drops a store without a word.
-   * Here it is said (`faults`): an index off the end is a mistake in every script that has one.
+   * Here it is said (`faults`): an index off the end is a mistake in every script that has one, but where the script asks
+   * for just that beside it (`asked`, no `what`).
    */
   private *cell(array: string, index: NumExpr, at: At, what: string): Gen<{ cells: Value[]; decl: ArrayDecl; i: number } | undefined> {
     const a = this.arrays.get(array);
@@ -493,12 +494,12 @@ class ProgramRun {
       const j = (Number(this.read(a.decl.slice.offset)) | 0) + i;
       const length = a.decl.slice.length !== undefined ? Number(this.read(a.decl.slice.length)) | 0 : a.decl.length;
       if (i >= 0 && i < length && j >= 0 && j < (of.decl.dynamic ? of.cells.length : of.decl.length)) return { decl: a.decl, cells: of.cells, i: j };
-      this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a.decl.name}[${i}] is past the end of the row (its length is ${length}): ${what}.` });
+      if (what) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a.decl.name}[${i}] is past the end of the row (its length is ${length}): ${what}.` });
       return undefined;
     }
     const length = a.decl.dynamic ? a.cells.length : a.decl.length;
     if (i >= 0 && i < length) return { ...a, i };
-    this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a.decl.name.replace(/ \((?:has|there)\)$/, "")}[${i}] is past the end of the array (its length is ${length}): ${what}.` });
+    if (what) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a.decl.name.replace(/ \((?:has|there)\)$/, "")}[${i}] is past the end of the array (its length is ${length}): ${what}.` });
     return undefined;
   }
 
@@ -669,7 +670,7 @@ class ProgramRun {
     switch (e.kind) {
       case "const": return e.value | 0;
       case "var": return Number(this.read(e.id)) | 0;
-      case "element": { const c = yield* this.cell(e.array, e.index, e.at, "it reads 0"); return c ? Number(c.cells[c.i]) | 0 : 0; }
+      case "element": { const c = yield* this.cell(e.array, e.index, e.at, e.asked ? "" : "it reads 0"); return c ? Number(c.cells[c.i]) | 0 : 0; }
       case "length": return this.arrays.get(e.array)?.cells.length ?? 0;
       case "taskHandle": return this.taskNow;
       case "pop": return Number(this.arrays.get(e.array)?.cells.pop() ?? 0) | 0;
@@ -901,7 +902,7 @@ class ProgramRun {
       case "const": return e.value;
       case "cond": return this.sim.condition(e.record);
       case "var": return Boolean(this.read(e.id));
-      case "element": { const c = yield* this.cell(e.array, e.index, e.at, "it reads false"); return c ? Boolean(c.cells[c.i]) : false; }
+      case "element": { const c = yield* this.cell(e.array, e.index, e.at, e.asked ? "" : "it reads false"); return c ? Boolean(c.cells[c.i]) : false; }
       case "pop": return Boolean(this.arrays.get(e.array)?.cells.pop() ?? false);
       case "test": return (yield* this.num(e.expr)) !== 0;
       case "compare": {
