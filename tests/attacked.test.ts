@@ -274,6 +274,12 @@ describe("damage() in a loop over the units", () => {
       (g) => { g.memory.set(0x662350 + 4 * GOLIATH, 125 * 256); g.memory.set(0x662350 + 4 * TURRET, 1); g.make(GOLIATH, 1, 125); g.field(g.make(TURRET, 1, 0), 0x08, 32, 1); }, () => {});
     expect([units.field(0, 0x08, 32), units.field(0, 0x4d, 8), units.field(1, 0x08, 32), units.field(1, 0x4d, 8)]).toEqual([99 * 256, 3, 1, 3]);
   });
+  it("nor does a point off its hp, or hp at 0, which is the Goliath's end alone", () => {
+    const after = (body: string) => { const { units } = played(`program(() => { sleep(frames(2)); for (const u of unitsOf(P2)) { ${body} } });`, 6,
+      (g) => { g.make(GOLIATH, 1, 125); g.field(g.make(TURRET, 1, 0), 0x08, 32, 1); }, () => {}); return [units.field(0, 0x08, 32), units.field(0, 0x4d, 8), units.field(1, 0x08, 32), units.field(1, 0x4d, 8)]; };
+    expect(after("u.hp -= 1;")).toEqual([124 * 256, 3, 1, 3]);
+    expect(after("u.hp = 0;")).toEqual([125 * 256, 0, 1, 3]);
+  });
 });
 
 describe("on.killed() beside Medics", () => {

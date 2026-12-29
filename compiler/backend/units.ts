@@ -1067,7 +1067,8 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     let body: Stmt[];
     switch (f) {
       // (Hit points at 0 are a dead unit, so that is what the write makes of it.)
-      case "hp": body = when(cmp("==", v, k(0)), die(e), [poke(of(e, HP), bin("*", v, k(256))), ...keptAs(e, "hp", bin("*", v, k(256)))]); break;
+      // (But the guns of a Goliath or a tank, 1/256 of a point: `u.hp -= 1` of each of a player's units leaves them as they are, as damage() does.)
+      case "hp": body = when(cmp("==", v, k(0)), v.kind === "const" && v.value ? die(e) : (() => { const ty = fresh("ty"); return [dec(ty, k(0), 0xffff), ...readInto(ty, e, TYPE), ...when(all(GUNS.map((t) => cmp("!=", V(ty), k(t)))), die(e))]; })(), [poke(of(e, HP), bin("*", v, k(256))), ...keptAs(e, "hp", bin("*", v, k(256)))]); break;
       case "shields": body = [poke(of(e, SHIELDS), bin("*", v, k(256))), ...keptAs(e, "shields", bin("*", v, k(256)))]; break;
       case "energy": body = [poke(of(e, ENERGY.dword), bin("*", v, k(2 ** 24)), ENERGY.mask)]; break;
       // (Each of the three cooldowns: the ground weapon's, the air weapon's, the spells'.)
