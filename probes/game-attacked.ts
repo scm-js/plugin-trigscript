@@ -138,3 +138,21 @@ test("a once() of what a function or a callback sets for the killer is each kill
   us.forEach((u, i) => sim.kill(u, [P1, P2, P3][i % 3]).frames(2));
   expect((sim.program("rich").log as number[]).join(" ")).toBe("200 201 202 100 101 102");
 });
+
+program(async () => {
+  const log: number[] = [];
+  on.attacked({ owner: P8, type: units.TerranScienceVessel }, (u, amount, by) => {
+    if (once(u.hp < 150)) log.push(200 + by);
+    else if (once(u.hp < 100)) log.push(300 + by);
+    if (once(u.hp < 170) || once(u.hp < 190)) log.push(by);
+  });
+  while (true) await nextFrame();
+}, { owner: P1, name: "phases" });
+
+test("the phases of a boss in one else if come once each, whoever hits him", (sim) => {
+  sim.frames(3);
+  const [boss] = sim.place(P8, units.TerranScienceVessel, SPOT);
+  sim.frames(3);
+  for (let i = 0; i < 9; i++) sim.hit(boss, 19, { by: [P1, P2, P3][i % 3] }).frames(2);
+  expect((sim.program("phases").log as number[]).join(" ")).toBe("0 1 202 302");
+});

@@ -396,6 +396,16 @@ function leaves(body: Stmt[]): boolean {
   return body.some((s) => stmt(s, true, false));
 }
 
+/** Whether a condition is known to be `value`, by what it is made of: `who === CurrentPlayer` is two questions, and the ranges answer each. */
+function always(c: BoolExpr, value: boolean): boolean {
+  switch (c.kind) {
+    case "const": return c.value === value;
+    case "not": return always(c.expr, !value);
+    case "and": case "or": return (c.kind === "and") === value ? c.items.every((i) => always(i, value)) : c.items.some((i) => always(i, value));
+    default: return false;
+  }
+}
+
 function checkSleeps(body: Stmt[], out: ProgramDiagnostic[], functions: Map<string, FuncDecl>) {
   const stmt = (s: Stmt) => {
     switch (s.kind) {
@@ -409,7 +419,7 @@ function checkSleeps(body: Stmt[], out: ProgramDiagnostic[], functions: Map<stri
           if (fn?.result) own.add(fn.result.decl.id);
           if ([...assigned([{ kind: "call", call: c, at: s.at, label: s.label }], functions)].some((id) => !own.has(id))) moves = true;
         });
-        if (!moves && !sleepsOnEveryPath(s.body) && !leaves(s.body) && !(s.kind === "do" && s.cond.kind === "const" && s.cond.value === false)) out.push({ at: s.at, message: s.cond
+        if (!moves && !sleepsOnEveryPath(s.body) && !leaves(s.body) && !(s.kind === "do" && always(s.cond, false))) out.push({ at: s.at, message: s.cond
           ? "This loop's condition never changes inside it, and no path around it sleeps. A program runs until it sleeps or ends, all within one frame of the game, so this loop would never give the frame back and the game would freeze. Add sleep(frames(1)) inside it, or change what it tests."
           : "A loop without an end needs a sleep() on every path around it. A program runs until it sleeps or ends, all within one frame of the game, so this loop would freeze the game. Add sleep(frames(1)) at the end of its body." });
         s.body.forEach(stmt);

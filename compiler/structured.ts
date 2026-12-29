@@ -491,6 +491,9 @@ type Given = { value: NumExpr | BoolExpr; there: BoolExpr; who?: VarDecl } | nul
 /** Whether a value reads the variable `id`, of whichever kind it is. */
 /** Whether what a `once()` in a handler written out for each player asks is the same for all of them (`Structured.goesBy`), is the player's, or cannot be told. */
 type GoesBy = "same" | "unsure" | "player";
+const EDGES_REMEMBER = "rose() / once() remember what they saw, a call each";
+/** A place a `let` is given a number after its declaration. */
+interface PutInto { at: TS.Node; value?: TS.Expression }
 const GOES: readonly GoesBy[] = ["same", "unsure", "player"];
 const worseOf = (a: GoesBy, b: GoesBy): GoesBy => (GOES.indexOf(a) >= GOES.indexOf(b) ? a : b);
 
@@ -580,6 +583,8 @@ export class Structured {
   private readonly sites = new Map<string, FunctionSite>();
   /** Which function of the source a call, inlined or not, is of — and why one stays inlined, for the hint on its line. */
   private readonly callees = new WeakMap<Call, TS.Node>();
+  /** The calls in a handler written out for each player: whose copy each stands in. */
+  private readonly ofPlayer = new WeakMap<Call, number>();
   private readonly inlinedBecause = new Map<TS.Node, { why: string; name: string; at: At }>();
   private readonly declared = new Map<FuncDecl, TS.Node>();
   /** How many inlined copies of each function's body are being walked right now: how a call finds that it is inside its own function. */
@@ -10693,7 +10698,7 @@ export class Structured {
   /** The calls the walk is inside of, in a handler written out for each player that runs within the frame. */
   private handlerCalls?: TS.Node[];
   /** A `once()` or `rose()` of such a handler: where it is written, by way of which calls, and whose question it is. */
-  private readonly edgePlaces = new WeakMap<object, { place: string; goes: GoesBy; call: TS.CallExpression }>();
+  private readonly edgePlaces = new WeakMap<object, { place: string; goes: GoesBy; call: TS.CallExpression; with: readonly TS.Node[] }>();
   /**
    * `once(u.hp < 600)` is once for the handler, not for each player it is written out for: the same place in each copy has one latch. That is
    * done only where the question is surely the same whoever the player is (`goesBy`). Any other keeps a latch for each player: what asks
@@ -10701,7 +10706,7 @@ export class Structured {
    */
   private shareLatches(copies: readonly Stmt[][], who: string) {
     type Edge = Extract<BoolExpr, { kind: "edge" }>;
-    const places = new Map<string, { goes: GoesBy; call: TS.CallExpression; met: Edge[][] }>();
+    const places = new Map<string, { goes: GoesBy; call: TS.CallExpression; met: Edge[][]; with: Set<TS.Node> }>();
     copies.forEach((copy, p) => {
       const seen = new Set<object>();
       const walk = (x: unknown): void => {
@@ -10711,17 +10716,26 @@ export class Structured {
         const at = this.edgePlaces.get(x);
         if (at) {
           let to = places.get(at.place);
-          if (!to) places.set(at.place, to = { goes: at.goes, call: at.call, met: copies.map(() => []) });
+          if (!to) places.set(at.place, to = { goes: at.goes, call: at.call, met: copies.map(() => []), with: new Set() });
           to.goes = worseOf(to.goes, at.goes);
+          for (const other of at.with) to.with.add(other);
           to.met[p].push(x as Edge);
         }
         for (const v of Object.values(x)) walk(v);
       };
       walk(copy);
     });
+    // (A place met more than once in a copy is a turn each of a loop written out, the same turns in every copy.)
+    for (const to of places.values()) if (to.goes === "same" && !to.met.every((m) => m.length === to.met[0].length)) to.goes = "unsure";
+    // One that goes by the answer of another is one for all only where the other is.
+    const one = new Set<TS.Node>([...places.values()].map((to) => to.call));
+    for (let more = true; more;) {
+      more = false;
+      for (const to of places.values()) if (to.goes !== "same" && one.delete(to.call)) more = true;
+      for (const to of places.values()) if (to.goes === "same" && [...to.with].some((other) => !one.has(other))) { to.goes = "unsure"; more = true; }
+    }
     for (const { goes, call, met } of places.values()) {
-      // (A place met more than once in a copy is a turn each of a loop written out, the same turns in every copy.)
-      if (goes === "same" && met.every((m) => m.length === met[0].length)) met[0].forEach((_, i) => { const latch = ++this.latchCount; for (const m of met) m[i].latch = latch; });
+      if (goes === "same") met[0].forEach((_, i) => { const latch = ++this.latchCount; for (const m of met) m[i].latch = latch; });
       else if (goes !== "player" && met.filter((m) => m.length).length > 1) {
         this.emit({ kind: "remark", short: "for each player", text: `${call.expression.getText()}() here is asked for each player ${who} can be on his own, so it can come up to eight times: the compiler cannot tell that what it asks, and what stands around it, is the same for all of them. For once whoever he is, keep it in a variable outside the handler: let done = false; … if (!done && …) { done = true; … }`, at: this.at(call) }, call);
       }
@@ -10734,12 +10748,12 @@ export class Structured {
    * same whoever he is: numbers, the library's names and calls, what else the handler is handed, a parameter given one of those, and a
    * variable that is given nothing else. The rest is "unsure".
    */
-  private goesBy(node: TS.Node, calls: readonly TS.Node[], open: ReadonlySet<TS.Node> = new Set()): GoesBy {
-    const { ts } = this, on = (n: TS.Node) => this.goesBy(n, calls, open), all = (ns: readonly TS.Node[]) => ns.map(on).reduce(worseOf, "same" as GoesBy);
+  private goesBy(node: TS.Node, calls: readonly TS.Node[]): GoesBy {
+    const { ts } = this, on = (n: TS.Node) => this.goesBy(n, calls), all = (ns: readonly TS.Node[]) => ns.map(on).reduce(worseOf, "same" as GoesBy);
     if (this.goesLeft-- <= 0) return "unsure";
     const e = ts.isExpression(node) ? this.unwrap(node) : node;
     if (ts.isNumericLiteral(e) || ts.isStringLiteralLike(e) || e.kind === ts.SyntaxKind.TrueKeyword || e.kind === ts.SyntaxKind.FalseKeyword || e.kind === ts.SyntaxKind.NullKeyword) return "same";
-    if (ts.isIdentifier(e)) return e.text === "undefined" || libraryName(ts, this.c.checker, e) !== null ? "same" : this.nameGoesBy(declarationOf(ts, this.c.checker, e), calls, open);
+    if (ts.isIdentifier(e)) return e.text === "undefined" || libraryName(ts, this.c.checker, e) !== null ? "same" : this.nameGoesBy(declarationOf(ts, this.c.checker, e), calls);
     if (ts.isBinaryExpression(e)) return e.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && e.operatorToken.kind <= ts.SyntaxKind.LastAssignment ? "unsure" : all([e.left, e.right]);
     if (ts.isPrefixUnaryExpression(e)) return e.operator === ts.SyntaxKind.PlusPlusToken || e.operator === ts.SyntaxKind.MinusMinusToken ? "unsure" : on(e.operand);
     if (ts.isConditionalExpression(e)) return all([e.condition, e.whenTrue, e.whenFalse]);
@@ -10753,21 +10767,42 @@ export class Structured {
     if (ts.isCallExpression(e)) {
       const args = all(e.arguments);
       const name = ts.isIdentifier(e.expression) ? libraryName(ts, this.c.checker, e.expression) : null;
-      return name !== null && name !== "once" && name !== "rose" ? args : worseOf(args, "unsure");
+      if (name !== "once" && name !== "rose") return name !== null ? args : worseOf(args, "unsure");
+      // (Another of the handler's own: the same answer for all if it is one for all, which `shareLatches` sees to.)
+      this.goesWith.add(e);
+      return worseOf(args, this.askedOnce(e, () => (this.functionAround(e) === this.eachPlayer?.decl?.parent ? this.standsBy(e, calls) : "unsure")));
     }
     return "unsure";
   }
 
   /** How many more names and signs `goesBy` looks at for the question it is at: past that it cannot be told. */
   private goesLeft = 0;
+  /**
+   * What the question it is at has found out about names and other `once()`s, each looked into once. One worked out from itself is "same" as
+   * far as itself goes: the question is "same" only when nothing that was looked into is anything else.
+   */
+  private goesAsked = new Map<TS.Node, GoesBy>();
+  /** The same of the conditions around a place. */
+  private goesAround = new Map<TS.Node, GoesBy>();
+  /** The other `once()`s the question goes by. */
+  private goesWith = new Set<TS.Node>();
+  private askedOnce(n: TS.Node, find: () => GoesBy, of = this.goesAsked): GoesBy {
+    const was = of.get(n);
+    if (was) return was;
+    of.set(n, "same");
+    const goes = find();
+    of.set(n, goes);
+    return goes;
+  }
 
-  private nameGoesBy(d: TS.Declaration | undefined, calls: readonly TS.Node[], open: ReadonlySet<TS.Node>): GoesBy {
-    const { ts } = this, handed = this.eachPlayer?.decl;
+  private nameGoesBy(d: TS.Declaration | undefined, calls: readonly TS.Node[]): GoesBy {
+    const handed = this.eachPlayer?.decl;
     if (!d || !handed) return "unsure";
-    if (d === handed) return "player";
-    // (A variable worked out from itself: by what else it is given.)
-    if (open.has(d)) return "same";
-    const inner = new Set(open).add(d), on = (n: TS.Node) => this.goesBy(n, calls, inner);
+    return d === handed ? "player" : this.askedOnce(d, () => this.nameGivenBy(d, handed, calls));
+  }
+
+  private nameGivenBy(d: TS.Declaration, handed: TS.Node, calls: readonly TS.Node[]): GoesBy {
+    const { ts } = this, on = (n: TS.Node) => this.goesBy(n, calls);
     if (ts.isParameter(d)) {
       const fn = d.parent;
       if (!ts.isIdentifier(d.name) || d.dotDotDotToken || !("body" in fn) || !fn.body || this.assigns(fn.body, d)) return "unsure";
@@ -10785,7 +10820,7 @@ export class Structured {
     if (!given) return "unsure";
     // (One given in a function: who calls it, and for whom, is not followed. In the body of a program or of another handler it is given whoever this one runs for.)
     if (!given.every((g) => { const home = this.functionAround(g.at); return !home || home === handed.parent || this.runsByItself(home, handed.parent); })) return "unsure";
-    return given.map((g) => worseOf(g.value ? on(g.value) : "same", this.standsBy(g.at, calls, inner, false))).reduce(worseOf, first) === "same" ? "same" : "unsure";
+    return given.map((g) => worseOf(g.value ? on(g.value) : "same", this.standsBy(g.at, calls, false))).reduce(worseOf, first) === "same" ? "same" : "unsure";
   }
 
   /** Whether a function is what `program()` or a listener is given, outside the handler `but`. (No other of kills or hits: its filter may name the player.) */
@@ -10812,27 +10847,57 @@ export class Structured {
   }
 
   /** Every place a `let` is given a number after its declaration, or null when one of them is a pattern or a loop. */
-  private putInto(d: TS.VariableDeclaration): { at: TS.Node; value?: TS.Expression }[] | null {
-    const { ts } = this, out: { at: TS.Node; value?: TS.Expression }[] = [];
-    let plain = true;
-    const walk = (n: TS.Node): void => {
-      if (!plain) return;
-      if (this.assigns(n, d, true)) {
-        if (ts.isBinaryExpression(n) && ts.isIdentifier(this.unwrap(n.left))) out.push({ at: n, value: n.right });
-        else if (ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) out.push({ at: n });
-        else plain = false;
-      } else if ((ts.isForOfStatement(n) || ts.isForInStatement(n)) && ts.isExpression(n.initializer)) plain = false;
-      ts.forEachChild(n, walk);
-    };
-    walk(d.getSourceFile());
-    return plain ? out : null;
+  private putInto(d: TS.VariableDeclaration): PutInto[] | null {
+    const { ts } = this, sf = d.getSourceFile();
+    let file = this.allPutInto.get(sf);
+    if (!file) {
+      // (The whole file once, for every name in it.)
+      const into = new Map<TS.Node, PutInto[] | null>(), of = (n: TS.Identifier) => declarationOf(ts, this.c.checker, n);
+      const names = (n: TS.Node): void => { const to = ts.isIdentifier(n) ? of(n) : undefined; if (to) into.set(to, null); ts.forEachChild(n, names); };
+      let plain = true;
+      const walk = (n: TS.Node): void => {
+        const step = (ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken);
+        const to = step ? n.operand : ts.isBinaryExpression(n) && isAssignment(ts, n) ? n.left : undefined, name = to && this.unwrap(to);
+        if (name && ts.isIdentifier(name)) {
+          const to = of(name), put = { at: n, ...(ts.isBinaryExpression(n) ? { value: n.right } : {}) };
+          if (to && !into.has(to)) into.set(to, [put]);
+          else if (to) into.get(to)?.push(put);
+        } else if (name && (ts.isArrayLiteralExpression(name) || ts.isObjectLiteralExpression(name))) names(name);
+        else if ((ts.isForOfStatement(n) || ts.isForInStatement(n)) && ts.isExpression(n.initializer)) plain = false;
+        ts.forEachChild(n, walk);
+      };
+      walk(sf);
+      this.allPutInto.set(sf, file = { into, plain });
+    }
+    if (!file.plain) return null;
+    const put = file.into.get(d);
+    return put === undefined ? [] : put;
   }
+  private readonly allPutInto = new Map<TS.SourceFile, { into: Map<TS.Node, PutInto[] | null>; plain: boolean }>();
+
+  /** The ways out of a function that are written in it: return, break, continue and throw. */
+  private waysOut(fn: TS.Node): readonly TS.Node[] {
+    const { ts } = this;
+    let outs = this.allWaysOut.get(fn);
+    if (!outs) {
+      const found: TS.Node[] = [];
+      const walk = (n: TS.Node): void => {
+        if (ts.isFunctionLike(n)) return;
+        if (ts.isReturnStatement(n) || ts.isBreakStatement(n) || ts.isContinueStatement(n) || ts.isThrowStatement(n)) found.push(n);
+        ts.forEachChild(n, walk);
+      };
+      ts.forEachChild(fn, walk);
+      this.allWaysOut.set(fn, outs = found);
+    }
+    return outs;
+  }
+  private readonly allWaysOut = new Map<TS.Node, readonly TS.Node[]>();
 
   /** The same of what decides whether a place in the handler is come to: the conditions around it, and around every way out before it. In a function that is `called`, one of the calls the walk is inside of. */
-  private standsBy(node: TS.Node, calls: readonly TS.Node[], open: ReadonlySet<TS.Node>, called = true): GoesBy {
+  private standsBy(node: TS.Node, calls: readonly TS.Node[], called = true): GoesBy {
     const { ts } = this, handler = this.eachPlayer?.decl?.parent;
     let goes: GoesBy = "same", loops = false, fn: TS.Node | undefined;
-    const by = (e: TS.Node | undefined) => { if (e) goes = worseOf(goes, this.goesBy(e, calls, open)); };
+    const by = (e: TS.Node | undefined) => { if (e) goes = worseOf(goes, this.askedOnce(e, () => this.goesBy(e, calls), this.goesAround)); };
     const around = (from: TS.Node) => {
       for (let n = from, up = n.parent; up; n = up, up = n.parent) {
         if (ts.isFunctionLike(up)) { fn = up; return; }
@@ -10850,13 +10915,29 @@ export class Structured {
     const home = fn as TS.Node | undefined;
     if (!home) return goes;
     if (called && home !== handler && !calls.some((c) => ts.isCallExpression(c) && this.c.checker.getResolvedSignature(c)?.declaration === home)) return "unsure";
-    const outs = (n: TS.Node): void => {
-      if (ts.isFunctionLike(n)) return;
-      if ((loops || n.pos < node.pos) && (ts.isReturnStatement(n) || ts.isBreakStatement(n) || ts.isContinueStatement(n) || ts.isThrowStatement(n))) around(n);
-      ts.forEachChild(n, outs);
-    };
-    ts.forEachChild(home, outs);
+    for (const n of this.waysOut(home)) if (loops || n.pos < node.pos) around(n);
     return goes;
+  }
+
+  /** Whether a place in the handler is come to only when the player it is handed is the one the program runs for: under `if (by === CurrentPlayer)`, or after `if (by !== CurrentPlayer) return;`. */
+  private hisAlone(node: TS.Node): boolean {
+    const { ts } = this, S = ts.SyntaxKind, name = (x: TS.Expression) => { const u = this.unwrap(x); return ts.isIdentifier(u) ? u : undefined; };
+    const is = (x: TS.Expression | undefined, not: boolean): boolean => {
+      const e = x && this.unwrap(x);
+      if (!e || !ts.isBinaryExpression(e)) return false;
+      const op = e.operatorToken.kind, [a, b] = [name(e.left), name(e.right)];
+      if (op === (not ? S.BarBarToken : S.AmpersandAmpersandToken)) return is(e.left, not) || is(e.right, not);
+      if (!a || !b || !(not ? [S.ExclamationEqualsToken, S.ExclamationEqualsEqualsToken] : [S.EqualsEqualsToken, S.EqualsEqualsEqualsToken]).includes(op)) return false;
+      const by = (n: TS.Identifier) => declarationOf(ts, this.c.checker, n) === this.eachPlayer?.decl, own = (n: TS.Identifier) => libraryName(ts, this.c.checker, n) === "CurrentPlayer";
+      return (by(a) && own(b)) || (own(a) && by(b));
+    };
+    const leaves = (s: TS.Statement): boolean => ts.isReturnStatement(s) || (ts.isBlock(s) && s.statements.length > 0 && leaves(s.statements[s.statements.length - 1]));
+    for (let n = node, up = n.parent; up && !ts.isFunctionLike(n); n = up, up = n.parent) {
+      if (ts.isIfStatement(up) && (n === up.thenStatement ? is(up.expression, false) : n === up.elseStatement && is(up.expression, true))) return true;
+      if (ts.isBinaryExpression(up) && n === up.right && up.operatorToken.kind === S.AmpersandAmpersandToken && is(up.left, false)) return true;
+      if (ts.isBlock(up)) for (const s of up.statements) { if (s === n) break; if (ts.isIfStatement(s) && is(s.expression, true) && leaves(s.thenStatement)) return true; }
+    }
+    return false;
   }
 
   /**
@@ -13374,6 +13455,7 @@ export class Structured {
     if (kind !== "void") out.result = { decl: this.newVar(`(${name ?? "function"} result)`, kind, this.at(call), { temp: true, ...(kind === "number" ? this.widthOf(callType) : {}) }), kind };
     this.mark(out, call);
     this.callees.set(out, decl);
+    if (this.eachPlayer) this.ofPlayer.set(out, this.eachPlayer.player);
     // A function of the body closes over the program's variables; a game function sees only its own; a function written as
     // a value (B3) sees the scope it was written in.
     let closure = as.closure !== undefined ? as.closure : target === this.body && target === this.c.body ? this.topScope : null;
@@ -14039,7 +14121,7 @@ export class Structured {
       const cannot = fn.params.every((p) => p.kind === "text" || this.knownAtCall.has(p.id)) && !through.some((f) => this.calledBefore.has(f)) && this.cannotKeep(fn, decl, through);
       if (cannot) { this.forget(through); return cannot; }
     }
-    if (mentions(fn.body, "edge")) return "rose() / once() remember what they saw, a call each";
+    if (mentions(fn.body, "edge")) return EDGES_REMEMBER;
     const idle = this.neverAwaits(decl);
     if (idle) {
       fn.body.unshift({ kind: "remark", short: "never awaits", text: `${name} is async but never awaits: it runs to its end in the frame it is called, as a function that is not async would. Take the async away, or await something in it.`, at: this.sourceOfIn(target, idle) });
@@ -14080,13 +14162,15 @@ export class Structured {
     const functions = this.functions.filter((f) => reached.has(f.id));
     if (functions.length) program.functions = functions;
 
-    const tally = new Map<TS.Node, { inlined: number; called: number; copies: FuncDecl[] }>();
+    const tally = new Map<TS.Node, { inlined: number; called: number; copies: FuncDecl[]; players: number[] }>();
     for (const c of live) {
       const decl = this.callees.get(c);
       if (!decl) continue;
       let t = tally.get(decl);
-      if (!t) { t = { inlined: 0, called: 0, copies: [] }; tally.set(decl, t); }
+      if (!t) { t = { inlined: 0, called: 0, copies: [], players: [0, 0, 0, 0, 0, 0, 0, 0] }; tally.set(decl, t); }
+      const player = this.ofPlayer.get(c);
       if (c.fn) t.called++; else t.inlined++;
+      if (!c.fn && player !== undefined) t.players[player]++;
     }
     for (const f of functions) tally.get(this.declared.get(f)!)?.copies.push(f);
     const times = (n: number) => `${n} place${n === 1 ? "" : "s"}`;
@@ -14101,7 +14185,9 @@ export class Structured {
             : `Called from ${times(t.called)}: one copy in the built map, its parameters variables each call sets.${also}` });
       } else if (t.inlined > 1) {
         const b = this.inlinedBecause.get(decl);
-        if (b) program.body.unshift({ kind: "remark", at: b.at, short: `inlined ×${t.inlined}`, text: `Inlined at each of its ${t.inlined} calls, a copy of its body each: ${b.why}.` });
+        // (What a once() remembers is not by the copies a handler has for its eight players: `shareLatches` says when it is.)
+        const inlined = b?.why === EDGES_REMEMBER ? t.inlined - t.players.reduce((all, n) => all + n, 0) + Math.max(...t.players) : t.inlined;
+        if (b && inlined > 1) program.body.unshift({ kind: "remark", at: b.at, short: `inlined ×${inlined}`, text: `Inlined at each of its ${inlined} calls, a copy of its body each: ${b.why}.` });
       }
     }
 
@@ -15272,8 +15358,14 @@ export class Structured {
     const calls = this.handlerCalls;
     if (calls) {
       this.goesLeft = 2000;
-      const asks = this.goesBy(call.arguments[0], calls), goes = asks === "player" || [...calls, call].every((c) => this.standsBy(c, calls, new Set()) === "same") ? asks : "unsure";
-      this.edgePlaces.set(edge, { place: [...calls, call].map((c) => `${c.getSourceFile().fileName}:${c.pos}`).join(">"), goes, call });
+      this.goesAsked = new Map();
+      this.goesAround = new Map();
+      this.goesWith = new Set();
+      const asks = this.goesBy(call.arguments[0], calls);
+      let goes = asks === "player" || [...calls, call].every((c) => this.standsBy(c, calls) === "same") ? asks : "unsure";
+      // (Come to in one player's copy alone: his, and nothing to say.)
+      if (goes === "unsure" && [...calls, call].some((c) => this.hisAlone(c))) goes = "player";
+      this.edgePlaces.set(edge, { place: [...calls, call].map((c) => `${c.getSourceFile().fileName}:${c.pos}`).join(">"), goes, call, with: [...this.goesWith] });
     }
     return edge;
   }

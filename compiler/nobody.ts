@@ -37,8 +37,11 @@ const BESIDE = 1, KEPT = 2, PAST = 4;
 
 /** The numbers worked out from others. */
 const WORKED: ReadonlySet<string> = new Set(["binary", "unary", "intrinsic"]);
-/** The numbers that are nobody else's: counts, chance. (Not what is read from the game: a count of deaths holds what the script put there.) Any kind not named here or below may be nobody. */
-const OF_ITS_OWN: ReadonlySet<string> = new Set(["randomInt", "length", "input", "unitDistance", "textLength", "textIndexOf", "textCode", "taskHandle"]);
+/**
+ * The numbers that are nobody else's: counts, chance. (Not what is read from the game: a count of deaths, a unit's kills or its energy hold what the script put
+ * there. Nor what a message says, which is 0 when there is none, or a letter past the end of a text.) Any kind not named here or below may be nobody.
+ */
+const OF_ITS_OWN: ReadonlySet<string> = new Set(["randomInt", "length", "unitDistance", "textLength", "textIndexOf", "taskHandle"]);
 
 type Node = Record<string, unknown>;
 const isNode = (x: unknown): x is Node => !!x && typeof x === "object";
@@ -128,7 +131,7 @@ export function settleNobody(programs: readonly Followed[]): At[] {
         : x.kind === "pop" ? at(names.list(x.array as string)) | PAST
         : x.kind === "ternary" ? why(x.whenTrue as Node, names) | why(x.whenFalse as Node, names)
         : x.kind === "cast" ? why(x.expr as Node, names)
-        : x.kind === "unitField" ? (x.field === "owner" && !x.none ? said0 : 0)
+        : x.kind === "unitField" ? (x.field === "owner" && x.none ? 0 : said0)
         : x.kind === "call" ? at(names.of(((x.call as Node).result as { decl: { id: string } }).decl.id))
         // (Worked out from a number that may be nobody's, it may be his too, and what says so is not beside it any more.)
         : WORKED.has(x.kind as string) ? ((x.kind === "intrinsic" ? x.args as Node[] : x.kind === "unary" ? [x.expr as Node] : [x.left as Node, x.right as Node]).some((y) => why(y, names)) ? KEPT : 0)

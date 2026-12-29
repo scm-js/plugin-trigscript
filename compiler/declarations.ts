@@ -859,7 +859,7 @@ ${kw}interface DeadUnit {
   readonly x: number;
   readonly y: number;
 }
-/** How many of an event's handlers can be waiting at once, when the handler is async (16 unless said, up to 255). Each has its own copy of the code. */
+/** How many async handlers wait at once (16, up to 255), each a copy of the code; per player if on.killed() has \`by\` or on.attacked() prints to him. */
 ${kw}interface EventOptions { max?: number }
 /** What on.order() looks for: a unit filter and, if you like, the order the unit takes up. */
 ${kw}interface OrderFilter extends UnitFilter { order?: Order }

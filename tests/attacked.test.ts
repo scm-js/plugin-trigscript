@@ -406,6 +406,41 @@ describe("once() in a handler that names the player", () => {
     expect([said(left), asked(left)]).toEqual([["2", "!3"], 0]);
   });
 
+  it("is one for all of them also under another that is, and after a way out by one", () => {
+    const phases = (body: string) => { const r = played(`program(async () => { on.attacked({ owner: P8 }, (u, amount, by) => { ${body} }); });`, 16, (g) => { g.make(MARINE, 7, 100); }, (f, g) => { if (f > 2 && f < 12) g.hit(0, f % 3, 10 * 256); }); return [r.lines, asked(r)]; };
+    // (Hit for 10 a frame by Players 1, 2 and 3 in turn.)
+    for (const [body, lines] of [["if (once(u.hp < 80)) print(`two ${by}`); else if (once(u.hp < 60)) print(`three ${by}`); else if (once(u.hp < 40)) print(`four ${by}`);", ["5:two 2", "7:three 1", "9:four 0"]],
+      ["if (once(u.hp < 80)) { print(`two ${by}`); return; } if (once(u.hp < 60)) print(`three ${by}`);", ["5:two 2", "7:three 1"]],
+      ["if (once(u.hp < 80) || once(u.hp < 95)) print(`${by}`);", ["3:0", "5:2"]],
+      ["let phase = 1; if (once(u.hp < 80)) phase = 2; if (once(phase === 2)) print(`${by}`); if (rose(u.hp < 60)) print(`three ${by}`); else if (rose(u.hp < 30)) print(`five ${by}`);", ["5:2", "7:three 1", "10:five 1"]]] as const) expect(phases(body), body).toEqual([lines, 0]);
+    // (Not where the other is each player's own, or goes by a function that is called.)
+    expect(asked(kills("on.killed((u, by) => { s[by] += 1; let mine = 0; mine = s[by]; if (once(mine >= 2)) print(`a${by}`);\nelse if (once(g >= 0)) print(`b${by}`); });", [0, 0, 2]))).toBe(2);
+    expect(said(kills("on.killed((u, by) => { s[by] += 1; if (once(s[by] >= 2)) print(`a${by}`); else if (once(g >= 0)) print(`b${by}`); });", [0, 0, 2, 2]))).toEqual(["b0", "a0", "b2", "a2"]);
+  });
+
+  it("says nothing of a handler that goes on for the program's own player alone, and counts a function in it once", () => {
+    for (const body of ["if (by !== CurrentPlayer) return; total += 1; if (once(total >= 2)) print(`${total}`);", "if (by === CurrentPlayer) { total += 1; if (once(total >= 2)) print(`${total}`); }", "total += 1; if (total > 0 && by === CurrentPlayer && once(total >= 3)) print(`${total}`);", "if (by !== CurrentPlayer || a > 5) { a += 1; return; } if (once(total >= 0)) print(\"own\");"]) {
+      const r = kills(`on.killed((u, by) => { ${body} });`, [0, 1, 0, 2, 0]);
+      expect([said(r).length, asked(r)], body).toEqual([1, 0]);
+    }
+    for (const body of ["if (by === CurrentPlayer) a += 1; if (by !== P2 && once(a > 0)) print(`${by}`);", "if (by !== CurrentPlayer) { a += 1; } if (s[by] >= 0 && once(a >= 0)) print(`${by}`);"]) expect(asked(kills(`on.killed((u, by) => { ${body} });`, [0, 1])), body).toBe(1);
+    const inlined = (calls: string) => kills(`on.killed((u, by) => { ${calls} });`, [0, 1], "const ten = (n: number) => once(n >= 10);\n").compiled.hints.filter((h) => h.label.startsWith("inlined")).map((h) => h.label);
+    expect([inlined("total++; if (ten(total)) print(\"x\");"), inlined("total++; if (ten(total)) print(\"x\"); if (ten(g)) print(\"y\");")]).toEqual([[], ["inlined ×2"]]);
+  });
+
+  it("takes no longer to compile for variables that go by each other", () => {
+    const v = [0, 1, 2, 3], rest = Array.from({ length: 150 }, (_, i) => `if (g % ${i + 2} === 1) a += ${i % 5};`).join("\n");
+    const time = (once: string) => {
+      const source = `program(async () => { let g = 0, a = 0, ${v.map((i) => `v${i} = 0`).join(", ")}; on.killed((u, by) => { ${v.map((i) => `if (v${(i + 1) % 4} > ${i} && v${(i + 2) % 4} < 9) v${i} += 1; else if (v${i} > 5) v${i} = v${(i + 1) % 4} - v${(i + 2) % 4};`).join("\n")} ${v.map((i) => `if (${once}(v${i} > ${i + 1})) print("${i}");`).join("\n")} }); while (true) { await nextFrame(); g++;\n${rest} } });`;
+      const from = performance.now();
+      raw(source);
+      return performance.now() - from;
+    };
+    time("");
+    // (It was six times as long as without once().)
+    expect(time("once") / time("")).toBeLessThan(3);
+  }, 60000);
+
   it("is one for all of them also in a function that is handed the player, and of what anybody's kills count up", () => {
     const boss = "function onBossHit(u: Unit, amount: number, by: Player) { if (once(u.hp < 60)) print(\"Phase 2!\"); if (u.hp == 0) print(`Victory ${by}`); }\nconst PHASE = { three: 30 };\n";
     const { lines, compiled } = played(`${boss}program(async () => { on.attacked({ owner: P8 }, (u, amount, by) => onBossHit(u, amount, by)); on.attacked({ owner: P8 }, (u, amount, by) => { if (once(u.hp < PHASE.three)) print("Phase 3!"); }); });`, 16, (g) => { g.make(MARINE, 7, 100); }, (f, g) => { if (f > 2 && f < 13) g.hit(0, f % 3, 10 * 256); });

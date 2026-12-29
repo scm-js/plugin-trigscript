@@ -193,6 +193,27 @@ describe("a player of the program against CurrentPlayer", () => {
     for (const no of ["q.shift()!", "q[0]", "o.w!"]) expect([no, ...forOne(`let k = 0, t = "", q: Player[] = [P2]; q.shift(); const o = { w: undefined as Player | undefined }; if (k) o.w = P2; ${tables(no).map((loop) => `{ ${loop} t += ${/\bp\b/.test(loop) ? "p" : "(n as Player)"} === CurrentPlayer ? "y" : "n"; }`).join(" ")} print(t); if (k) k++;`, "", true)]).toEqual([no, "nnnn"]);
   });
 
+  it("is not so of a unit's number that nobody was kept in, nor of what a message says when there is none, and the line says so", () => {
+    const u = "const seat = new Map<number, Player>(); seat.set(1, P2); let q: Player[] = [P2]; q.shift(); const u = first({ type: units.TerranMarine }); if (!u) return;";
+    const got = (body: string, past: boolean) => {
+      const r = compile(`program(() => { ${body} });`), sim = simulatePrograms(r.ir, FRAMES, { strings: r.strings, players: [0, 1], forces: { 0: 0, 1: 1 }, units: [{ type: units("TerranMarine"), owner: 0, x: 100, y: 100 }] });
+      expect(sim.faults.filter((f) => !past || !f.message.includes("past the end"))).toEqual([]);
+      return [...sim.events.filter((e) => e.text !== undefined).map((e) => e.text!), r.hints.filter((h) => h.label === "false for Player 1").length];
+    };
+    for (const field of ["kills", "energy"]) for (const [no, past] of [["seat.get(4)!", false], ["q[0]", true]] as const) {
+      expect([field, no, ...got(`${u} u.${field} = ${no}; print(\`\${(u.${field} as Player) === CurrentPlayer}\`);`, past)]).toEqual([field, no, "false", 1]);
+    }
+    expect(printed("program(async () => { let n = 0; while (n < 2) { n++; const m = chatted(P1, \"kick {p}\"); print(`${m!.p as Player === CurrentPlayer}`); await nextFrame(); } });")).toEqual(["false", "false"]);
+  });
+
+  it("asked by a loop that is gone through once, because the answer is known to be no, needs no wait", () => {
+    // (4.8.0 took these; what it asks is two questions now, both answered.)
+    for (const [body, lines] of [["let turn: Player = P1, n = 0; turn = ((turn + 1) % 3) as Player; do { n++; turn = n > 3 ? P3 : turn; } while (turn === CurrentPlayer); print(`${turn} ${n}`);", ["1 1"]], ["let p: Player = P1, n = 0; if (n > 0) p = P2; do { n--; p = p === CurrentPlayer ? P3 : p; } while (p === CurrentPlayer); print(`${n}`);", ["-1"]]] as const)
+      expect(printed(`program(() => { ${body} });`), body).toEqual(lines);
+    // (One that may be true and never changes would freeze the game.)
+    expect(errors("program(() => { let t: Player = P1, n = 0; t = ((t + 1) % 2) as Player; do { n++; } while (t === CurrentPlayer); });")).toEqual([expect.stringContaining("never changes inside it")]);
+  });
+
   it("is not so of a count of deaths that nobody was kept in", () => {
     expect(forOne("let q: Player[] = [P2]; q.shift(); setDeaths(P2, units.TerranGhost, \"set\", q[0]); print(`${deaths(P2, units.TerranGhost) as Player === CurrentPlayer}`);", "", true)).toEqual(["false"]);
   });
