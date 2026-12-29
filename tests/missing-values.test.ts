@@ -510,6 +510,18 @@ describe("what cannot be told is said", () => {
   });
 });
 
+describe("a unit that is not there", () => {
+  it("is not of type 0, nor Player 1's", () => {
+    const r = compile(`program(() => { const u = first({ owner: P8 }), o = u?.owner; print(\`\${u?.owner === P1} \${first({ owner: P8 })?.owner == P1} \${o === P1} \${u?.owner !== P1} \${u?.type === units.TerranMarine} \${u?.hp === 0} \${u?.hp ?? -1}\`); });`);
+    expect(r.diagnostics).toEqual([]);
+    const said = ["false false false true false false -1"];
+    expect(simulatePrograms(r.ir, 5, { strings: r.strings }).events.map((e) => e.text)).toEqual(said);
+    const out = buildOwnMap({ chk: CHK, compiled: r });
+    if (isRefused(out)) throw new Error(out.refused);
+    expect(walkBuiltMap(out.chk, out.stats.players, out.stats.entries, 5).printed.map((p) => p.text)).toEqual(said);
+  });
+});
+
 describe("a name that only holds 0 for what was missing", () => {
   const PRICE = "const PRICE: Record<number, number> = { 0: 0, 2: 60 };\n", ROWS = `${PRICE}type R = { c: number };\n`;
   const LIST = "is 0 where what the list was given was missing. Give the list a number that means none: list.push(PRICE[i] ?? -1).";

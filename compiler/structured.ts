@@ -16567,10 +16567,10 @@ export class Structured {
     }
     if (op === "==" || op === "!=") {
       const { ts } = this;
-      // (`first(…)?.type === units.TerranMarine`, which is 0: a unit that is not there is of no type. Of any other its field reads as none of them.)
+      // (`first(…)?.type === units.TerranMarine`, `u?.owner === P1`, which are 0: a unit that is not there is of no type and nobody's. Compared with any other, what its field reads then is none of them.)
       const ofUnit = (u: TS.Expression) => ts.isPropertyAccessExpression(u) && this.isUnitTyped(u.expression);
       const zero = (x: TS.Expression) => { const h = this.evaluate(x === e.left ? e.right : e.left); return h?.value === 0 || h?.value === false; };
-      const isGet = (x: TS.Expression) => { const u = this.unwrap(x); if (this.maybeKind(this.c.checker.getTypeAtLocation(x)) && !this.evaluate(x) && this.missing.may(x) && (!ofUnit(u) || ((u as TS.PropertyAccessExpression).name.text !== "owner" && zero(x)))) return true; if (this.rowAsked(x)) return true; return ts.isCallExpression(u) && ts.isPropertyAccessExpression(u.expression) && u.expression.name.text === "get" && ["hash", "keyed"].includes(this.bindingOf(u.expression.expression)?.kind ?? ""); };
+      const isGet = (x: TS.Expression) => { const u = this.unwrap(x); if (this.maybeKind(this.c.checker.getTypeAtLocation(x)) && !this.evaluate(x) && this.missing.may(x) && (!ofUnit(u) || zero(x))) return true; if (this.rowAsked(x)) return true; return ts.isCallExpression(u) && ts.isPropertyAccessExpression(u.expression) && u.expression.name.text === "get" && ["hash", "keyed"].includes(this.bindingOf(u.expression.expression)?.kind ?? ""); };
       const other = isGet(e.left) ? e.right : isGet(e.right) ? e.left : undefined;
       const nothing = other && this.evaluate(other);
       const kindG = other && this.kindOf(this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(isGet(e.left) ? e.left : e.right)));
