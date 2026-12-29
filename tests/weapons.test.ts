@@ -271,6 +271,26 @@ program(() => {
     expect(one(program("damageTable.explosive.small = 2;"))).toContain("write 200 for 2 times the damage");
   });
 
+  it("say of each of the game's weapons what new radii do there: what they are for, a line more to write, or nothing", () => {
+    const splash = new Set([6, 25, 26, 27, 28, 50, 51, 54, 70, 71, 82, 84, 98, 100, 103, 109]), spells = new Set([30, 32, 34, 56, 57, 58, 59, 60, 61, 83, 101, 102, 104, 105, 106, 107, 108]);
+    // (Nuclear Strike and EMP Shockwave have radii of their own, which work in the 1.16.1 game as they are written.)
+    const quiet = new Set([...splash, 31, 33]), hand = new Set([35, 36, 37, 40, 41, 42, 64, 65, 85, 86, 111]);
+    const all = NAMES.weapons.entries.filter((e) => e.value < 130), key = (e: { keys: string[] }) => `weapons[${JSON.stringify(e.keys[0])}]`;
+    expect(all.length).toBeGreaterThan(90);
+    const said = warnings(`program(() => {\n${all.map((e) => `stats(${key(e)}).splash = [20, 40, 60];`).join("\n")}\n});`);
+    for (const [i, e] of all.entries()) {
+      const mine = said.filter((w) => w.startsWith(`${i + 2}: `)).map((w) => w.slice(w.indexOf(" ") + 1)), what = `${e.value} ${e.keys[0]}`;
+      if (quiet.has(e.value) && !hand.has(e.value)) expect(mine, what).toEqual([]);
+      else if (spells.has(e.value)) expect(mine, what).toEqual([expect.stringMatching(/ has an effect of its own, and splash does nothing beside it: leave splash out\.$/)]);
+      else expect(mine[0], what).toMatch(/^The radii do nothing without a splash: write .*\.effect = "splash" too\.$/);
+      if (!quiet.has(e.value) && !spells.has(e.value)) expect(mine.length, what).toBe(hand.has(e.value) ? 2 : 1);
+    }
+  });
+
+  it("do not say of a type with no attack of its own that it strikes by hand", () => {
+    for (const type of ["ProtossHighTemplar", "ZergDefiler", "UncleanOneDefiler"]) expect(warnings(`const bolt = defineWeapon({ from: weapons.GaussRifle, damage: 9, effect: "splash", splash: [20, 40, 60] });\n${program(`stats(units.${type}).groundWeapon = bolt;`)}`), type).toEqual([]);
+  });
+
   it("say what splash does beside an effect of its own, and that a range is in pixels", () => {
     expect(warnings(program(`stats(weapons.GaussRifle).effect = "plague"; stats(weapons.GaussRifle).splash = [10, 20, 30];`))).toEqual([expect.stringContaining(`The effect "plague" has a reach of its own, and splash does nothing beside it: leave splash out.`)]);
     expect(warnings(`const w = defineWeapon({ from: weapons.GaussRifle, damage: 0, effect: "lockdown", splash: [10, 20, 30] });\n${program("stats(units.TerranGhost).groundWeapon = w;")}`)).toEqual([expect.stringContaining(`The effect "lockdown" stops the one unit it hits`)]);

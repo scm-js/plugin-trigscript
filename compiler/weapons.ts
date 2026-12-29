@@ -43,6 +43,8 @@ const NO_SHOT: ReadonlySet<number> = new Set([6, 14, 25, 26, 31, 35, 36, 37, 40,
 /** The weapons whose hit is a splash, and those that have radii, as the game starts. */
 const SPLASH: ReadonlySet<number> = new Set([6, 25, 26, 27, 28, 50, 51, 54, 70, 71, 82, 84, 98, 100, 103, 109]);
 const RADII: ReadonlySet<number> = new Set([...SPLASH, 31, 33]);
+/** The weapons whose hit is an effect of their own with no radii: the spells, and Yamato Gun. */
+const SPELLS: ReadonlySet<number> = new Set([30, 32, 34, 56, 57, 58, 59, 60, 61, 83, 101, 102, 104, 105, 106, 107, 108]);
 /** The types that strike without a shot, so a weapon's effect, radii and projectile do nothing for them. */
 const MELEE: ReadonlySet<number> = new Set([37, 54, 39, 48, 40, 65, 77, 61, 51, 74, 75]);
 /** The weapons only such types have. */
@@ -271,6 +273,8 @@ export function weaponWarnings(ir: readonly Program[], defined: readonly Defined
     const instead = Object.keys(INSTEAD).find((e) => effect?.value === e || (effects.length > 0 && effects.every((w) => w.value === INSTEAD[e].value)));
     const radiiAt = radii[0]?.at ?? splash?.at;
     if (radiiAt && !everSplash && instead) warn(radiiAt, `The effect "${instead}" ${instead === "lockdown" ? "stops the one unit it hits" : "has a reach of its own"}, and splash does nothing beside it: leave splash out.`);
+    // (As the game has them: the radii of the nuclear strike and of EMP Shockwave are theirs to change, and a spell with none has no use for any.)
+    else if (radiiAt && stock && !effect && !effects.length && (RADII.has(root) || SPELLS.has(root))) { if (SPELLS.has(root)) warn(radiiAt, `${nameOf("weapons", root)} has an effect of its own, and splash does nothing beside it: leave splash out.`); }
     else if (radiiAt && !everSplash) warn(radiiAt, `The radii do nothing without a splash: write ${line(id, "effect", "\"splash\"")} too.`);
 
     // Hits an attack other than one or two.
@@ -289,10 +293,9 @@ export function weaponWarnings(ir: readonly Program[], defined: readonly Defined
 
     // On a melee attack there is no shot, so no effect, radii or look; and a copy of a weapon with no shot, in the hands of a type that needs one.
     // (A type whose own weapon is one of those attacks as that weapon does, a Lurker or a Firebat, and takes a copy of it back.)
-    const needs = given.find((t) => !MELEE.has(t) && ARMS[t]);
     const shoots = given.find((t) => !MELEE.has(t) && ARMS[t] && !ARMS[t].slice(0, 2).some((w) => NO_SHOT.has(w)));
     if (weapons.has(id) && NO_SHOT.has(root) && !said(id, "projectile") && shoots !== undefined) warn(whereOf(weapons.get(id)!), `${nameOf("weapons", root)} has no shot and ${nameOf("units", hullOf(shoots))} fires one: say whose it is, projectile: weapons.GaussRifle.`);
-    const melee = given.length ? needs === undefined && (weapons.has(id) || MELEE_WEAPONS.has(id)) : MELEE_WEAPONS.has(id);
+    const melee = given.length ? given.every((t) => MELEE.has(t)) && (weapons.has(id) || MELEE_WEAPONS.has(id)) : MELEE_WEAPONS.has(id);
     const shotAt = (effects[0] ?? radii[0] ?? written("flingy")[0] ?? said(id, "effect") ?? splash ?? said(id, "projectile"))?.at;
     if (melee && shotAt) warn(shotAt, `Only units that strike by hand use this weapon, and a melee attack has no shot, so its effect, splash and projectile do nothing: do it in on.attacked() instead.`);
 
