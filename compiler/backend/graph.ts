@@ -208,6 +208,15 @@ export const EVEN_BYTES = 420;
 export const MOST_CONDS = 16;
 export const MOST_ACTS = 64;
 
+/**
+ * `from`, in its order, at the end of `to`: for a list as long as the program or the map makes it (a variable's places,
+ * the triggers a copy of it is). `to.push(...from)` hands every item over on the call stack, which ends in "Maximum call
+ * stack size exceeded" at about 120,000.
+ */
+export function append<T>(to: T[], from: Iterable<T>): void {
+  for (const x of from) to.push(x);
+}
+
 /** The trigger's own next pointer, as a dword. */
 export const nextOf = (label: string): Dword => ({ at: label, field: "next" });
 /** The dword holding a trigger's k-th condition's number. */

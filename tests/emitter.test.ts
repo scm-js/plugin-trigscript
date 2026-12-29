@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import type { ArrayDecl, BoolExpr, Call, FuncDecl, NumExpr, Stmt, TableCell, TextPart, VarDecl } from "../compiler/ir";
 import { emitBody, emitterCounts } from "../compiler/backend/emit";
 import type { ConditionRecord } from "../vendor/triggers";
-import { END, SWITCHES, TRIGGER_BYTES, type Dword, type Graph, type Num } from "../compiler/backend/graph";
+import { END, SWITCHES, TRIGGER_BYTES, append, type Dword, type Graph, type Num } from "../compiler/backend/graph";
 import { layout, type OwnTriggerInput } from "../compiler/backend/layout";
 import { fixedAtan2, fixedDiv, fixedMul, fixedSin, fixedSqrt, fixedText } from "../compiler/fixedMath";
 import { SIN_SCALE, atanTable, sinTable } from "../compiler/numbers";
@@ -2868,5 +2868,34 @@ describe("a map of our own, the tasks' turn while the program sleeps", () => {
     expect(withTask.triggers.has("@wake")).toBe(true);
     const without = laid("program(async () => { print(\"now\"); await sleep(frames(200)); });");
     expect(without.triggers.has("@cur")).toBe(false);
+  });
+});
+
+describe("a variable copied to more places than a call takes arguments", () => {
+  // (One variable of a script of two short on.killed() handlers has 209,304 places; what a call spreads goes on the
+  // stack, which holds about 120,000. Whether the copy stands once in the graph or in two places, laid out once then.)
+  const N = 140_000, PLAIN = 0x700000, SCALED = 0x900000;
+  const copy = (label: string) => ({ label, conds: [], acts: [], copy: { from: "v", into: [
+    ...Array.from({ length: N }, (_, i) => ({ dword: { game: PLAIN + 4 * i }, add: i })),
+    ...Array.from({ length: N }, (_, i) => ({ dword: { game: SCALED + 4 * i }, add: i, scale: 0xffffffff })),
+  ], top: 7 } });
+  it.each([["once", 1], ["twice", 2]] as const)("written %s, every place holds its own number", (_, times) => {
+    const g: Graph = { entries: [], triggers: [
+      { label: "set", conds: [], acts: [{ dword: { var: "v" }, modifier: "set", value: 5 }] },
+      ...Array.from({ length: times }, (_, k) => copy(`copy${k}`)),
+      { label: "last", conds: [], acts: [{ dword: { game: PLAIN - 4 }, modifier: "add", value: 1 }] },
+    ] };
+    let read = (_: number) => 0;
+    runOwn(g, undefined, undefined, undefined, 1, (_frame, _write, rd) => { read = rd; });
+    const wrong: number[] = [];
+    for (let i = 0; i < N; i++) if (read(PLAIN + 4 * i) !== i + 5 || read(SCALED + 4 * i) !== u(i - 5)) wrong.push(i);
+    expect(wrong.slice(0, 5)).toEqual([]);
+    expect(read(PLAIN - 4)).toBe(1);
+  }, 60_000);
+
+  it("append() keeps the order, whatever the length", () => {
+    const to = [-1], from = Array.from({ length: 1_000_000 }, (_, i) => i);
+    append(to, from);
+    expect([to.length, to[0], to[1], to[1_000_000]]).toEqual([1_000_001, -1, 0, 999_999]);
   });
 });

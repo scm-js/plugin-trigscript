@@ -25,7 +25,7 @@ import { startCell } from "../numbers";
 import { PlayerGroup, type ActionRecord, type ConditionRecord } from "../../vendor/triggers";
 import { actionDef } from "../../vendor/triggerDefs";
 import { OVERFLOW_FN, errorLine } from "./errors";
-import { AFTER_END, END, EVEN_BYTES, MOST_ACTS, MOST_CONDS, NOW, PASS_END, STACK, SWITCHES, TRIGGER_BYTES, TRIGGER_OFF, TRIGGER_ON, checkGraph, nextOf, type Act, type ActPart, type Compare, type Cond, type Dword, type Graph, type Num, type Region, type Trigger, type Value } from "./graph";
+import { AFTER_END, END, EVEN_BYTES, MOST_ACTS, MOST_CONDS, NOW, PASS_END, STACK, SWITCHES, TRIGGER_BYTES, TRIGGER_OFF, TRIGGER_ON, append, checkGraph, nextOf, type Act, type ActPart, type Compare, type Cond, type Dword, type Graph, type Num, type Region, type Trigger, type Value } from "./graph";
 
 /** The game's tick (frames since the game started), and the fields of the trigger a map of our own wakes by. */
 export const GAME_TICK = 0x57f23c;
@@ -3897,7 +3897,7 @@ class Emitter {
   /** A variable of the emitter's own (`pin`) replaced by the variable it stands for, everywhere: its places, its write gone. */
   fuse(own: string, by: string, pinned: Set<string>): void {
     const was = this.placesOf(own), home = was[0].dword!, to = this.placesOf(by);
-    to.push(...was.slice(1));
+    append(to, was.slice(1));
     this.places.delete(own);
     const key = JSON.stringify(home);
     for (const p of this.protos) {
@@ -4152,7 +4152,7 @@ class Emitter {
         }
         // (Only when every read is outside the deepest loop it is written in, as a sum's is: one written and read in the
         // same loop pays a refresh at each turn for each write it saves.)
-        const deepestWrite = Math.max(0, ...(this.writes.get(v) ?? []).map((w) => writesAt.get(w) ?? 1));
+        const deepestWrite = (this.writes.get(v) ?? []).reduce((most, w) => Math.max(most, writesAt.get(w) ?? 1), 0);
         if (deepestRead < deepestWrite && read < (weight.get(v) ?? 0) * (n - 1)) copied.add(v);
       }
     }
@@ -4348,7 +4348,7 @@ class Emitter {
           if (this.actPlaces.has(it.act)) fixed.add(a);
           acts().push(a);
         }
-        else if ("write" in it) acts().push(...expanded.get(it.write)!);
+        else if ("write" in it) append(acts(), expanded.get(it.write)!);
         else if ("bump" in it) {
           const ps = this.placesOf(it.bump.target);
           if (!copied.has(it.bump.target) && ps.length > MOST_ACTS - 1) this.crowded.add(it.bump.target);
@@ -4404,7 +4404,7 @@ class Emitter {
           // keeps the label.)
           if (reads.some((a) => dirty.has(a.reads!.id)) || (reads.length && cur.some((a) => fixed.has(a as Act)))) flush();
           for (const a of reads) need.set(a.reads!.id, [...(need.get(a.reads!.id) ?? []), a]);
-          cur.push(...group);
+          append(cur, group);
           for (const a of group) {
             const owner = "into" in a ? cellOf.get(a.into) : undefined;
             if (owner && (routed.has(owner) || coldRead.has(owner))) dirty.add(owner);
@@ -4413,7 +4413,8 @@ class Emitter {
         flush();
       }
       if (!cut.length) cut.push({ acts: [] });
-      pieces.splice(0, pieces.length, ...cut);
+      pieces.length = 0;
+      append(pieces, cut);
       // Each piece one trigger or more: the first takes the label and the conditions, each goes to the one after it.
       const made: Trigger[] = [];
       const label = () => (made.length ? `${this.key}.cut${n++}` : entry.get(p.label) ?? p.label);
@@ -4465,7 +4466,7 @@ class Emitter {
         if (t.copy) { if (!routes.has(t) && !refreshes.some((r) => r.t === t) && !fills.some((f) => f.t === t)) copies.push({ t, id: t.copy.from }); }
         else t.next = i === made.length - 1 ? to(p.next!) : made[i + 1].label;
       });
-      triggers.push(...made);
+      append(triggers, made);
     }
     if (this.misfits.size) return "crowded";
     // Where each write's action writes, now that every place has its dword.

@@ -6419,7 +6419,7 @@ export class Structured {
         let dense = this.objects.get(list);
         if (!dense) {
           const booleans = Object.values(list).every((v) => typeof v === "boolean");
-          dense = new Array<unknown>(Math.max(...keys.map(Number)) + 1).fill(booleans ? false : 0);
+          dense = new Array<unknown>(keys.reduce((most, k) => Math.max(most, Number(k)), 0) + 1).fill(booleans ? false : 0);
           for (const k of keys) dense[Number(k)] = (list as Record<string, unknown>)[k];
           if (keys.length < dense.length) this.gapsIn.set(dense, new Set(keys.map(Number)));
           this.objects.set(list, dense);
