@@ -16,7 +16,7 @@ import { scenario } from "./ownScenario";
 import { walkBuiltMap, type GameAction, type GameDwords } from "./ownWalk";
 
 const LIB = defaultLib(), NAMES = defaultScriptNames(), CHK = scenario();
-const IMPORT = `import { program, on, sleep, frames, nextFrame, print, units, unitsOf, first, killUnit, once, rose, minerals, P1, P2, P3, P8, P9, AllPlayers, CurrentPlayer, weapons, defineWeapon, modifyHitPoints, modifyShields, locations, shared, type Unit, type Player } from "trigscript";\n`;
+const IMPORT = `import { program, on, sleep, frames, nextFrame, print, units, unitsOf, first, killUnit, once, rose, start, minerals, P1, P2, P3, P8, P9, AllPlayers, CurrentPlayer, weapons, defineWeapon, modifyHitPoints, modifyShields, locations, shared, type Unit, type Player } from "trigscript";\n`;
 const raw = (source: string): CompileResult => compileScript(ts, { "main.ts": IMPORT + source }, NAMES, { lib: LIB });
 const compile = (source: string): CompileResult => {
   const r = raw(source);
@@ -477,6 +477,46 @@ describe("once() in a handler that names the player", () => {
     // (It was fifteen times as long as without once(), and steeper with every stage.)
     expect(time("once") / time("")).toBeLessThan(5);
   }, 60000);
+
+  it("is each player's after a call that may stop the handler with an error for some of them, and the line says which call", () => {
+    const top = `const chk = (n: number) => { if (n < 2) throw new Error("few"); };
+      const deep = (n: number) => { chk(n); }; const each = (n: number, f: (n: number) => void) => { f(n); };
+      function late(n: number) { try { chk(n); } finally { zero(); } } const zero = () => {};
+      function own(n: number) { try { chk(n); } catch (e) { throw e; } }
+      function sum(n: number): number { if (n < 2) throw new RangeError("few"); return n + 1; }
+      class Purse { n = 0; check() { if (this.n < 2) throw new Error("few"); } get rich(): boolean { if (this.n < 2) throw new Error("few"); return true; } set coins(v: number) { if (v < 2) throw new Error("few"); this.n = v; } }
+      class Few { constructor(n: number) { if (n < 2) throw new Error("few"); } }
+      const last = (n: number) => { if (once(n >= 0)) return true; return false; };
+      function* turns(n: number) { yield 1; if (n < 2) throw new Error("few"); yield 2; }\n`;
+    const first = "if (once(total > 0)) print(`${by}`);";
+    for (const [body, of] of [["chk(s[by]);", "chk()"], ["deep(s[by]);", "deep()"], ["each(s[by], chk);", "each()"], ["each(s[by], (n) => { if (n < 2) throw new Error(\"few\"); });", "each()"], ["late(s[by]);", "late()"], ["own(s[by]);", "own()"],
+      ["let k = 0; k = sum(s[by]);", "sum()"], ["if (sum(s[by]) > 99) a = 0;", "sum()"], ["print(`t${sum(s[by])}`);", "sum()"], ["purse.n = s[by]; purse.check();", "Purse.check()"], ["purse.n = s[by]; if (purse.rich) a++;", "Purse.rich"], ["purse.coins = s[by];", "Purse.coins"],
+      ["const few = new Few(s[by]);", "new Few()"], ["[1, 2].forEach((x) => { if (s[by] < x) throw new Error(\"few\"); });", ""], ["for (const x of turns(s[by])) a += x;", ""], ["for (const x of [1, 2] as const) chk(s[by] * x);", "chk()"], ["let i = 0; while (i < 1) { i++; chk(s[by]); }", "chk()"],
+      ["try { chk(s[by]); } finally { a++; }", "chk()"], ["try { a++; } catch { a--; } chk(s[by]);", "chk()"], ["chk(s[by]); chk(s[by] + 1);", "chk()"], ["let f = chk; if (a > 0) f = deep; f(s[by]);", ""]] as const) {
+      const r = kills(`const purse = new Purse(); on.killed((u, by) => { s[by] += 1; total++; ${body} ${first} });`, [0, 0, 1, 1, 2, 2, 0], top);
+      expect([said(r).filter((l) => /^\d$/.test(l)), asked(r)], body).toEqual([["0", "1", "2"], 1]);
+      const hint = r.compiled.hints.find((h) => h.label === "for each player")!.note;
+      if (of) expect(hint, body).toContain(`: ${of} before it may stop the handler with an error`);
+    }
+    // (In a loop also of one that comes after it, and in a function that is called.)
+    for (const body of ["for (let i = 0; i < total - total + 2; i++) { if (i > 0 && once(total > 0)) print(`${by}`); chk(s[by]); }", "const go = () => { chk(s[by]); if (once(total > 0)) print(`${by}`); }; go();"]) {
+      const r = kills(`on.killed((u, by) => { s[by] += 1; total++; ${body} });`, [0, 0, 1, 1, 2, 2, 0], top);
+      expect([said(r).filter((l) => /^\d$/.test(l)), asked(r)], body).toEqual([["0", "1", "2"], 1]);
+    }
+    // (One for all as before where the error is caught, comes after it, is a task's own, or is of a function that is only written there.)
+    for (const body of [`try { chk(s[by]); } catch { a++; } ${first}`, `${first} chk(s[by]);`, `const soft = () => { try { chk(s[by]); } catch { a++; } }; soft(); ${first}`, `const no = () => { throw new Error("no"); }; if (total > 99) a++; ${first}`, `start(async () => { chk(s[by]); }); ${first}`, `zero(); if (last(total)) print(\`\${by}\`);`]) {
+      const r = kills(`on.killed((u, by) => { s[by] += 1; total++; ${body} });`, [0, 0, 1, 1, 2, 2, 0], top);
+      expect([said(r).filter((l) => /^\d$/.test(l)), asked(r)], body).toEqual([["0"], 0]);
+    }
+  });
+
+  it("in a finally comes once however the try is left, for each player and for each task", () => {
+    // (Each of P1 and P3 is once in his copies, P1 leaving by the return first and P3 by the throw.)
+    const r = kills("on.killed((u, by) => { s[by] += 1; try { try { if (by === P1 && s[by] === 1) return; if (s[by] === 1) throw new Error(\"x\"); a++; } finally { if (once(s[by] >= 1)) print(`f${by}`); } } catch { print(\"c\"); } });", [0, 2, 0, 2, 2, 0]);
+    expect(said(r)).toEqual(["f0", "f2", "c"]);
+    const waits = "on.killed({ owner: P8 }, async (u, by) => { let t = 0; while (t < 4) { t++; try { await nextFrame(); if (t === 2) continue; if (t === 3) break; } finally { if (once(t > 0)) print(`o${t}`); if (rose(t % 2 === 1)) print(`r${t}`); } } }, { max: 2 });";
+    for (const body of [waits, waits.replace("async (u, by)", "async (u)")]) expect(said(kills(body, [0, 0])), body).toEqual(["o1", "r1", "o1", "r1", "r3", "r3"]);
+  });
 
   it("is one for all of them also in a function that is handed the player, and of what anybody's kills count up", () => {
     const boss = "function onBossHit(u: Unit, amount: number, by: Player) { if (once(u.hp < 60)) print(\"Phase 2!\"); if (u.hp == 0) print(`Victory ${by}`); }\nconst PHASE = { three: 30 };\n";

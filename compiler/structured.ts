@@ -494,6 +494,8 @@ type Given = { value: NumExpr | BoolExpr; there: BoolExpr; who?: VarDecl } | nul
 /** Whether a value reads the variable `id`, of whichever kind it is. */
 /** Whether what a `once()` in a handler written out for each player asks is the same for all of them (`Structured.goesBy`), is the player's, or cannot be told. */
 type GoesBy = "same" | "unsure" | "player";
+/** A `once()` or `rose()` of a handler written out for each player (`Structured.edgePlaces`). */
+interface EdgePlace { place: string; goes: GoesBy; call: TS.CallExpression; with: readonly TS.Node[]; homes: ReadonlySet<TS.Node | undefined> }
 /** A `rose()` or a `once()`. */
 type Edge = Extract<BoolExpr, { kind: "edge" }>;
 /** The library's functions that ask nothing of the game but its clock: what one gives is the same for all where what it is given is. */
@@ -2380,6 +2382,9 @@ export class Structured {
     this.emit({ kind: "throw", at, label }, node);
   }
 
+  /** The function each `throw` of the script's is written in. */
+  private readonly thrownIn = new WeakMap<object, TS.Node | undefined>();
+
   private throwStatement(s: TS.ThrowStatement) {
     const { ts } = this;
     const at = this.at(s), label = this.label(s);
@@ -2390,7 +2395,7 @@ export class Structured {
       this.stackSites.push({ block, name, at, label });
       this.emit(block, s);
       this.emit({ kind: "assign", target: f.thrown.id, value: num(code), at, label }, s);
-      this.emit({ kind: "throw", at, label }, s);
+      this.thrownIn.set(this.emit({ kind: "throw", at, label }, s), this.functionAround(s));
     };
     const b = ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || e.kind === ts.SyntaxKind.ThisKeyword ? this.bindingOf(e) : undefined;
     const caught = b ? this.caughtRecords.get(b) : undefined;
@@ -2405,7 +2410,7 @@ export class Structured {
         out.push(this.copyOf(f.thrown, caught.code!, at, label));
         restore.body = out;
       });
-      this.emit({ kind: "throw", rethrow: true, at, label }, s);
+      this.thrownIn.set(this.emit({ kind: "throw", rethrow: true, at, label }, s), this.functionAround(s));
       return;
     }
     // `new Error("…")` the script made when it was built.
@@ -10787,32 +10792,26 @@ export class Structured {
 
   /** The calls the walk is inside of, in a handler written out for each player that runs within the frame. */
   private handlerCalls?: TS.Node[];
-  /** A `once()` or `rose()` of such a handler: where it is written, by way of which calls, and whose question it is. */
-  private readonly edgePlaces = new WeakMap<object, { place: string; goes: GoesBy; call: TS.CallExpression; with: readonly TS.Node[] }>();
+  /** A `once()` or `rose()` of such a handler: where it is written, by way of which calls and so in which functions, and whose question it is. */
+  private readonly edgePlaces = new WeakMap<object, EdgePlace>();
   /**
    * `once(u.hp < 600)` is once for the handler, not for each player it is written out for: the same place in each copy has one latch. That is
    * done only where the question is surely the same whoever the player is (`goesBy`). Any other keeps a latch for each player: what asks
    * about him (`once(score[by] >= 10)`) is another question for each, and where it cannot be told, the line says so.
    */
   private shareLatches(copies: readonly Stmt[][], who: string) {
-    const places = new Map<string, { goes: GoesBy; call: TS.CallExpression; met: Edge[][]; with: Set<TS.Node> }>();
+    const places = new Map<string, { goes: GoesBy; call: TS.CallExpression; met: Edge[][]; with: Set<TS.Node>; after?: string }>();
+    const functions = new Map<string, "no" | "unknown" | "yes">();
     copies.forEach((copy, p) => {
-      const seen = new Set<object>();
-      const walk = (x: unknown): void => {
-        // (A task keeps what it has seen itself.)
-        if (!x || typeof x !== "object" || seen.has(x) || (x as { kind?: unknown }).kind === "start") return;
-        seen.add(x);
-        const at = this.edgePlaces.get(x);
-        if (at) {
-          let to = places.get(at.place);
-          if (!to) places.set(at.place, to = { goes: at.goes, call: at.call, met: copies.map(() => []), with: new Set() });
-          to.goes = worseOf(to.goes, at.goes);
-          for (const other of at.with) to.with.add(other);
-          to.met[p].push(x as Edge);
-        }
-        for (const v of Object.values(x)) walk(v);
-      };
-      walk(copy);
+      for (const { edge, at, after } of this.edgesOf(copy, functions)) {
+        let to = places.get(at.place);
+        if (!to) places.set(at.place, to = { goes: at.goes, call: at.call, met: copies.map(() => []), with: new Set() });
+        // (Come to only by the players whose copy no error has ended.)
+        if (after !== undefined && at.goes === "same") { at.goes = "unsure"; to.after ??= after; }
+        to.goes = worseOf(to.goes, at.goes);
+        for (const other of at.with) to.with.add(other);
+        to.met[p].push(edge);
+      }
     });
     // (A place met more than once in a copy is a turn each of a loop written out, the same turns in every copy.)
     for (const to of places.values()) if (to.goes === "same" && !to.met.every((m) => m.length === to.met[0].length)) to.goes = "unsure";
@@ -10823,14 +10822,68 @@ export class Structured {
       for (const to of places.values()) if (to.goes !== "same" && one.delete(to.call)) more = true;
       for (const to of places.values()) if (to.goes === "same" && [...to.with].some((other) => !one.has(other))) { to.goes = "unsure"; more = true; }
     }
-    for (const { goes, call, met } of places.values()) {
+    for (const { goes, call, met, after } of places.values()) {
       if (goes === "same") met[0].forEach((_, i) => { const latch = ++this.latchCount; for (const m of met) m[i].latch = latch; });
       else if (goes !== "player" && met.filter((m) => m.length).length > 1) {
-        this.emit({ kind: "remark", short: "for each player", text: `${call.expression.getText()}() here is asked for each player ${who} can be on his own, so it can come up to eight times: the compiler cannot tell that what it asks, and what stands around it, is the same for all of them. For once whoever he is, keep it in a variable outside the handler: let done = false; … if (!done && …) { done = true; … }`, at: this.at(call) }, call);
+        this.emit({ kind: "remark", short: "for each player", text: `${call.expression.getText()}() here is asked for each player ${who} can be on his own, so it can come up to eight times: ${after === undefined ? "the compiler cannot tell that what it asks, and what stands around it, is the same for all of them" : `${after || "a call"} before it may stop the handler with an error, for some of them and not for others`}. For once whoever he is, ${after === undefined ? "" : "catch that error (try { … } catch { … }), or "}keep it in a variable outside the handler: let done = false; … if (!done && …) { done = true; … }`, at: this.at(call) }, call);
       }
     }
   }
   private latchCount = 0;
+
+  /**
+   * The `once()`s and `rose()`s of one copy of a handler, in the order they are asked, each with the call before it (`after`) that may end
+   * the handler with an error nothing catches: in a function it calls, by way of others, a method, a getter, a callback. What a `throw`
+   * in the function the `once()` stands in is thrown under, `standsBy` has asked about.
+   */
+  private edgesOf(copy: readonly Stmt[], functions: Map<string, "no" | "unknown" | "yes">): { edge: Edge; at: EdgePlace; after?: string }[] {
+    type Out = { calls: readonly Call[]; in?: TS.Node };
+    const met: { edge: Edge; at: EdgePlace; calls: readonly Call[]; after?: string }[] = [], outs: Out[] = [], seen = new Set<object>();
+    const ends = (to: (typeof met)[number], out: Out) => {
+      const inner = out.calls.at(-1);
+      if (to.after !== undefined || (out.in && to.at.homes.has(out.in) && (!inner || to.calls.includes(inner)))) return;
+      const by = out.calls.find((c) => !to.calls.includes(c));
+      const decl = by && this.callees.get(by);
+      to.after = by?.name ? `${by.name}${decl && (this.ts.isGetAccessor(decl) || this.ts.isSetAccessor(decl)) ? "" : "()"}` : "";
+    };
+    // (`loops`: where in `met` each loop around the place begins, since what is after a place in one is before it too.)
+    const walk = (x: unknown, calls: readonly Call[], loops: readonly number[], caught: boolean, on?: Stmt): void => {
+      // (A task keeps what it has seen itself, and its errors.)
+      if (!x || typeof x !== "object" || x === on || seen.has(x) || (x as { kind?: unknown }).kind === "start") return;
+      seen.add(x);
+      const s = x as Stmt | Edge, at = s.kind === "edge" ? this.edgePlaces.get(x) : undefined, call = x as Call;
+      const isCall = !s.kind && Array.isArray(call.params) && Array.isArray(call.body);
+      const out = (o: Out) => { if (!caught) { outs.push(o); if (loops.length) for (const to of met.slice(loops[0])) ends(to, o); } };
+      if (s.kind === "throw") out({ calls, in: this.thrownIn.get(x) });
+      if (s.kind === "try") {
+        const passes = this.passedOn.get(x);
+        // (The handler's own: what comes to it ends the handler.)
+        walk(s.body, calls, loops, caught || (!passes && !this.guards.includes(s)), on);
+        walk(s.catch, calls, loops, caught, passes ?? on);
+        return;
+      }
+      if (at) {
+        const to: (typeof met)[number] = { edge: x as Edge, at, calls };
+        for (const o of outs) ends(to, o);
+        met.push(to);
+      }
+      const loop = s.kind === "while" || s.kind === "for" || s.kind === "unitLoop" || s.kind === "textLoop" || (s.kind === "do" && !(s.cond.kind === "const" && !s.cond.value));
+      for (const v of Object.values(x)) walk(v, isCall ? [...calls, call] : calls, loop ? [...loops, met.length] : loops, caught, on);
+      if (isCall && call.fn && !caught) {
+        const throws = functions.get(call.fn) ?? this.throwsOut({ fn: call.fn, params: [] });
+        functions.set(call.fn, throws);
+        if (throws === "yes" || (throws === "unknown" && this.scriptThrows())) out({ calls: [...calls, call] });
+      }
+    };
+    walk(copy, [], [], false);
+    return met;
+  }
+  /** Whether a file of the script has a `throw` in it: what a function whose body is still to be walked may come to. */
+  private scriptThrows(): boolean {
+    const { ts } = this, look = (n: TS.Node): boolean => ts.isThrowStatement(n) || !!ts.forEachChild(n, (c) => look(c) || undefined);
+    return (this.throwsAnywhere ??= (this.c.files ?? [this.body.sf]).some(look));
+  }
+  private throwsAnywhere?: boolean;
 
   /**
    * Whether what a `once()` asks in a handler written out for each player goes by that player. "same" is said only of what is known to be the
@@ -15472,7 +15525,7 @@ export class Structured {
       let goes = asks === "player" || [...calls, call].every((c) => this.standsBy(c, calls) === "same") ? asks : "unsure";
       // (Come to in one player's copy alone: his, and nothing to say.)
       if (goes === "unsure" && [...calls, call].some((c) => this.hisAlone(c))) goes = "player";
-      this.edgePlaces.set(edge, { place: [...calls, call].map((c) => `${c.getSourceFile().fileName}:${c.pos}`).join(">"), goes, call, with: [...this.goesWith] });
+      this.edgePlaces.set(edge, { place: [...calls, call].map((c) => `${c.getSourceFile().fileName}:${c.pos}`).join(">"), goes, call, with: [...this.goesWith], homes: new Set([...calls, call].map((c) => this.functionAround(c))) });
     }
     return edge;
   }
