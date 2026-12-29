@@ -21,7 +21,7 @@ import { weaponProgram, weaponWarnings } from "./weapons";
 import { MODULE_NAME } from "./api";
 import { isTestFile, listTests, runTests, TestRegistry, TESTING_NAMES, type TestReport, type TestRunOptions } from "./testing";
 import { DECLARATIONS_FILE, generateDeclarations } from "./declarations";
-import { isOnCall, isScriptClass, isScriptFunction, scriptArrow, scriptSources, sharedField, brandOfType, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
+import { declarationOf, isConditionAsBoolean, isConditionType, isOnCall, isScriptClass, isScriptFunction, scriptArrow, scriptSources, sharedField, brandOfType, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
 import { locate, resolveModule, runModules, STDLIB_DIR, type LinkedFile } from "./link";
 import { isMediaFile, mediaValue } from "./media";
 import { STDLIB, stdlibImports, stdlibPath } from "./stdlib";
@@ -290,14 +290,19 @@ export { LowerError };
 /** `main.ts`, `./x/y.ts`, `x\y.ts` → `x/y.ts`. */
 /** Until 3.3 a unit type was a `Unit`: a script still saying so is told what the name is now, where TypeScript only says the two differ. */
 /** A message with the library's own names for what createUnit() gives and for an action as a script writes them. */
-const plainTypes = (message: string): string => message.replace(/\(OneAction & Unit\) \| null/g, "Unit | null").replace(/OneAction & Unit/g, "Unit").replace(/\bOneAction\b/g, "Action");
+const plainTypes = (message: string): string => message.replace(/\(OneAction & Unit\) \| null/g, "Unit | null").replace(/OneAction & Unit/g, "Unit").replace(/\bOneAction\b/g, "Action").replace(/\b([A-Z]\w+)<number>/g, (all, name: string) => (NAMED.has(name) ? name : all));
+/** The types of the named tables, which TypeScript writes as `Location<number>`. */
+const NAMED: ReadonlySet<string> = new Set(["Player", "UnitType", "Weapon", "Upgrade", "Tech", "Order", "PlayerColor", "Location", "Switch", "Sound", "AiScript", "Race", "Slot"]);
 
 function renamedUnit(message: string): string {
   if (/^Property '\w+' does not exist on type 'OneAction'/.test(message)) return `${message.replace("'OneAction'", "'Action'")}\ncreateUnit() gives the unit it made when it makes one: write a count of 1 there, and a loop for more.`;
   message = plainTypes(message);
-  // `const ORDER = [P1, P2]; … ORDER[turn] === CurrentPlayer`.
-  if (/'Player<\d+> \| /.test(message) && message.includes("'Player<13>'") && message.endsWith("have no overlap.")) return `${message}\nOf a list written so, each is known to be one of its players, and CurrentPlayer is none of them by its type: say that it is a list of players — const ORDER: Player[] = [P1, P2].`;
-  return /type 'Unit' is not assignable to (parameter of )?type 'UnitType/.test(message) || /type 'UnitType<\d+>' is not assignable to (parameter of )?type 'Unit'/.test(message)
+  // `let open = switchIs(…); open = false;`
+  if (/^Type '(boolean|true|false)' is not assignable to type 'Condition'\.$/.test(message.split("\n")[0])) return "This was given a condition of the game first, and is one by its type. Say that it is true or false where it is declared: let open: boolean = …";
+  // `createUnit(P1, units.TerranMarine, locations.Base, 5)`: a place, a type or a player where how many goes.
+  const count = /Argument of type '(Location|UnitType|Player)' is not assignable to parameter of type 'Count'/.exec(message)?.[1];
+  if (count) return `This is a ${{ Location: "location", UnitType: "unit type", Player: "player" }[count]}, and what goes here is how many units: a number, or "All". Are the arguments in another order?`;
+  return /type 'Unit' is not assignable to (parameter of )?type 'UnitType/.test(message) || /(type 'UnitType' is not assignable to (parameter of )?|Type 'Number & Brand<"unit">' is missing the following properties from )type 'Unit'/.test(message)
     ? `${message}\nA unit type (units.*) is a UnitType; Unit is a unit on the map, inside program().`
     : message;
 }
@@ -632,6 +637,7 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
   const byPosition = new Map<string, { plan: ProgramPlan; sf: TS.SourceFile; name?: string }>();
   const fileIndex = (sf: TS.SourceFile) => fileNames.indexOf(sf.fileName);
   const buildTime: SourceRange[] = [];
+  const ranWhenBuilt = functionsRun(ts, checker, () => fileNames.map((n) => program.getSourceFile(n)!), plans);
   for (const name of fileNames) {
     const sf = program.getSourceFile(name)!;
     const visit = (node: TS.Node) => {
@@ -689,7 +695,7 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
       }
     }
     // Outside the programs, a condition or an action is a value: testing one as a boolean is a mistake TypeScript lets pass.
-    checkValuesAsBooleans(ts, checker, sf, plans, (node, message) => nodeError(node, message));
+    checkValuesAsBooleans(ts, checker, sf, plans, ranWhenBuilt, (node, message) => nodeError(node, message));
   }
   if (diagnostics.length) return result();
   // The plan's errors do not stop the run: a body with a fault still lowers, so every problem shows at once.
@@ -976,7 +982,37 @@ function inSource(program: Program): VarDecl[] {
  */
 const isListOfUnitsGivenAnAction = (message: string): boolean => /is not assignable to (parameter of )?type '[^']*OneAction & Unit/.test(message) && /Type 'OneAction' is (missing the following properties from|not assignable to) type '(OneAction & )?Unit'/.test(message);
 
-function checkValuesAsBooleans(ts: typeof TS, checker: TS.TypeChecker, sf: TS.SourceFile, programs: Map<TS.Node, ProgramPlan>, error: (node: TS.Node, message: string) => void) {
+/** The function or class at the top of a file, called by its name, that a place is in. */
+function namedAround(ts: typeof TS, e: TS.Node): TS.Node | undefined {
+  let found: TS.Node | undefined;
+  for (let p = e.parent; p; p = p.parent) if (isScriptFunction(ts, p) || isScriptClass(ts, p)) found = p; else found = scriptArrow(ts, p) ?? found;
+  return found;
+}
+
+/** Whether a function or class at the top of a file is used outside the programs, by the script itself or by another function it runs: asked first when it matters. */
+function functionsRun(ts: typeof TS, checker: TS.TypeChecker, files: () => TS.SourceFile[], programs: Map<TS.Node, ProgramPlan>): (fn: TS.Node) => boolean {
+  let run: Set<TS.Node> | undefined;
+  return (fn) => {
+    if (!run) {
+      const reached = run = new Set<TS.Node>();
+      const visit = (n: TS.Node, own?: TS.Node): void => {
+        // (A name brought in from another file is no use of it yet.)
+        if (ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) return;
+        if (programs.has(n) || (n !== own && (isScriptFunction(ts, n) || isScriptClass(ts, n) || scriptArrow(ts, n)))) return;
+        if (ts.isIdentifier(n)) {
+          const d = declarationOf(ts, checker, n), of = d && (isScriptFunction(ts, d) || isScriptClass(ts, d) ? d : scriptArrow(ts, d));
+          if (of && !reached.has(of)) { reached.add(of); visit(of, of); }
+          return;
+        }
+        ts.forEachChild(n, (c) => visit(c));
+      };
+      for (const sf of files()) visit(sf);
+    }
+    return run.has(fn);
+  };
+}
+
+function checkValuesAsBooleans(ts: typeof TS, checker: TS.TypeChecker, sf: TS.SourceFile, programs: Map<TS.Node, ProgramPlan>, ranWhenBuilt: (fn: TS.Node) => boolean, error: (node: TS.Node, message: string) => void) {
   const isLibraryType = (t: TS.Type, name: string): boolean => {
     if (t.isUnion() || t.isIntersection()) return t.types.some((x) => isLibraryType(x, name));
     const decl = t.symbol?.declarations?.[0];
@@ -985,7 +1021,7 @@ function checkValuesAsBooleans(ts: typeof TS, checker: TS.TypeChecker, sf: TS.So
   const kindOf = (e: TS.Expression): "condition" | "action" | null => {
     const t = checker.getTypeAtLocation(e);
     // (createUnit()'s is a unit too, or null: a function a program calls asks whether it was made.)
-    return isLibraryType(t, "Condition") ? "condition" : isLibraryType(t, "OneAction") && !(isLibraryType(t, "Unit") && inFunction(e)) ? "action" : null;
+    return isConditionType(ts, checker, t) && !checker.isArrayLikeType(t) ? "condition" : isLibraryType(t, "OneAction") && !(isLibraryType(t, "Unit") && inFunction(e)) ? "action" : null;
   };
   const inFunction = (e: TS.Node): boolean => { for (let p = e.parent; p; p = p.parent) if (ts.isFunctionLike(p)) return true; return false; };
   const short = (e: TS.Expression) => {
@@ -993,9 +1029,13 @@ function checkValuesAsBooleans(ts: typeof TS, checker: TS.TypeChecker, sf: TS.So
     const paren = text.indexOf("(");
     return paren > 0 ? `${text.slice(0, paren)}(…)` : text.length > 32 ? `${text.slice(0, 31)}…` : text;
   };
-  const test = (e: TS.Expression | undefined) => {
+  const test = (e: TS.Expression | undefined, kind = e && kindOf(e)) => {
     if (!e) return;
-    const kind = kindOf(e);
+    if (kind === "condition") {
+      // (A function only programs call is the game's: `if (bring(p, …))` is asked there.)
+      const fn = namedAround(ts, e);
+      if (fn && !ranWhenBuilt(fn)) return;
+    }
     if (kind === "condition") error(e, `${short(e)} is a condition — a value the game tests, not a boolean. Put it in a trigger's conditions list (several conditions there must all hold), or test it in an if inside program().`);
     else if (kind === "action") error(e, `${short(e)} is an action, not a boolean: nothing happens until a trigger runs it. Put it in a trigger's actions list, or write it as a statement inside program().`);
   };
@@ -1005,7 +1045,15 @@ function checkValuesAsBooleans(ts: typeof TS, checker: TS.TypeChecker, sf: TS.So
     else if (ts.isForStatement(node)) test(node.condition);
     else if (ts.isConditionalExpression(node)) test(node.condition);
     else if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken) test(node.operand);
-    else if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken || node.operatorToken.kind === ts.SyntaxKind.BarBarToken)) { test(node.left); test(node.right); }
+    else if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken || node.operatorToken.kind === ts.SyntaxKind.BarBarToken)) {
+      test(node.left);
+      // (`[HARD && bring(…)]`: the condition itself when HARD is, which a list of conditions takes. What tests the whole is told where it does.)
+      if (ts.isExpressionStatement(node.parent)) test(node.right);
+    } else if (ts.isBinaryExpression(node) && [node.left, node.right].some((x) => (checker.getTypeAtLocation(x).flags & ts.TypeFlags.BooleanLike) !== 0) && [ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken].includes(node.operatorToken.kind)) {
+      // (`switchIs(…) === true`.)
+      for (const x of [node.left, node.right]) if (kindOf(x) === "condition") test(x);
+    }
+    else if ((ts.isCallExpression(node) || ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) && isConditionAsBoolean(ts, checker, node)) test(node, "condition");
     ts.forEachChild(node, visit);
   };
   visit(sf);

@@ -60,7 +60,7 @@ import type * as TS from "typescript";
 import { ActionFlag, ActionType, ConditionFlag, PlayerGroup } from "../vendor/triggers";
 import type { ActionRecord } from "../vendor/triggers";
 import type { HoistedThunks, ProgramPlan } from "./hoist";
-import { actsInGame, callIn, givesAction, isPlayerType, isTopShared, sharedNamed, usesShared, keepsUnit, clockCall, declarationOf, functionActs, givesUnit, madeUnit, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, libraryName, ON_EVENTS, scriptArrow } from "./hoist";
+import { actsInGame, asksInGame, callIn, givesAction, isConditionType, isPlayerType, isTopShared, sharedNamed, usesShared, keepsUnit, clockCall, declarationOf, functionActs, givesUnit, madeUnit, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, libraryName, ON_EVENTS, scriptArrow } from "./hoist";
 import { CAST_ORDERS, ORDER_NAMES } from "./orders";
 import { TECH_NAMES } from "../vendor/gameNames";
 import { DEAF_KEYS, KEY_NAMES, keyName, parseChatPattern, type ChatPattern, type InputSource } from "./input";
@@ -1146,6 +1146,12 @@ export class Structured {
     return !!decl && this.ts.isFunctionLike(decl) && !!(decl as TS.FunctionLikeDeclaration).body && !decl.getSourceFile().isDeclarationFile && keepsState(this.ts, this.c.checker, decl);
   }
 
+  /** Whether a call is of a function of the script's own, or hands on one, that asks what only the game can answer (`asksInGame` in hoist.ts). */
+  private asksGame(call: TS.CallExpression): boolean {
+    const { ts } = this, { checker } = this.c, decl = checker.getResolvedSignature(call)?.declaration;
+    return !!decl && ts.isFunctionLike(decl) && !decl.getSourceFile().isDeclarationFile && asksInGame(ts, checker, decl) || call.arguments.some((a) => ts.isFunctionLike(this.unwrap(a)) && asksInGame(ts, checker, this.unwrap(a)));
+  }
+
   /** Whether a call is of a function of the script's own that makes an action and lets it go (`actsInGame` in hoist.ts). */
   private actsInGame(call: TS.CallExpression): boolean {
     const decl = this.c.checker.getResolvedSignature(call)?.declaration;
@@ -1179,7 +1185,7 @@ export class Structured {
     const sub = (x: TS.Expression) => this.evaluate(x, depth + 1);
     // (A value of the game's — a read, a table, a pick, an input — and a condition of the game, which is a record here
     // and true or false only when the map is played: nothing is worked out of either.)
-    const inGame = (v: unknown): boolean => isGameValue(v) || isCondition(v);
+    const inGame = (v: unknown): boolean => isGameValue(v) || isCondition(v) || (Array.isArray(v) && v.some(isCondition));
     if (ts.isIdentifier(e)) {
       const b = this.bindingOf(e);
       if (!b && e.text === "undefined") return { value: undefined };
@@ -1226,6 +1232,9 @@ export class Structured {
       // A function that changes what outlives the call (`keepsState`) — a closure made when the script was built, a method
       // writing its instance — would change it once, here, however often the program calls it.
       if (this.keepsState(e)) return undefined;
+      // One that asks whether a player is the one the program runs for (`(p: Player) => p === CurrentPlayer`), or whether a
+      // condition holds (`(p: Player): boolean => bring(p, …)`), is asked where the program gets there.
+      if (this.asksGame(e)) return undefined;
       // One that makes an action and lets it go (`function pay(p, n) { setResources(…); }`) gives back undefined here, and
       // the action would go nowhere: its body is walked as the program's.
       if (this.actsInGame(e) || e.arguments.some((a) => functionActs(ts, this.c.checker, a))) return undefined;
@@ -1233,6 +1242,7 @@ export class Structured {
       // And one of a function that goes on with a unit it makes, wherever the function is kept.
       if (givesUnit(ts, this.c.checker, e) || this.goesOnWithUnit(e)) return undefined;
       const self = ts.isPropertyAccessExpression(e.expression) ? sub(e.expression.expression)?.value : undefined;
+      if (Array.isArray(self) && inGame(self)) return undefined;
       const args: unknown[] = [];
       for (const a of e.arguments) {
         if (ts.isSpreadElement(a)) { const v = sub(a.expression); if (!v || !Array.isArray(v.value)) return undefined; args.push(...(v.value as unknown[])); continue; }
@@ -1336,6 +1346,9 @@ export class Structured {
     if (ts.isBinaryExpression(e)) {
       const l = sub(e.left);
       const r = sub(e.right);
+      // (`c !== undefined` of a condition a function may be handed: there is one, whatever it says.)
+      const op = l && r && isCondition(l.value) !== isCondition(r.value) && [l.value, r.value].some((v) => v === undefined || v === null) ? compareOp(ts, e.operatorToken.kind) : undefined;
+      if (op === "==" || op === "!=") return { value: op === "!=" };
       if (!l || !r || inGame(l.value) || inGame(r.value)) return undefined;
       // A text with name() or color() in it is put together with `+` here, and compared in the game (`readsMark` in hoist.ts).
       const markIn = (v: unknown) => typeof v === "string" && hasTextMark(v);
@@ -1765,7 +1778,7 @@ export class Structured {
   /** Why a call of a function worked out when the script is built is no value of the program. */
   private helperTakes(call: TS.Expression): void {
     const { ts } = this;
-    if (ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.expression) && this.sharesIn(call)) this.keptInField(call, call.expression);
+    if (ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.expression) && (this.sharesIn(call) || this.asksGame(call))) this.keptInField(call, call.expression);
     else if (ts.isCallExpression(call) && libraryCallName(ts, this.c.checker, call) === "defineWeapon") this.c.error(call, "defineWeapon() goes at the top of a file, outside the programs, with what is known when the script is built: const w = defineWeapon({ from: weapons.GaussRifle, damage: 5 }); — and what a program works out is written in the program: stats(w).damage = d;");
     else this.c.error(call, "This helper is computed when the script is built and cannot take a variable of the program. Write it as a game() function to run it in the game.");
   }
@@ -1780,18 +1793,19 @@ export class Structured {
   private keptInField(call: TS.CallExpression, callee: TS.PropertyAccessExpression): void {
     const name = callee.name.text;
     const of = this.unwrap(callee.expression), ofDecl = this.ts.isIdentifier(of) ? this.c.checker.getSymbolAtLocation(of)?.declarations?.[0] : undefined;
+    const asks = !this.sharesIn(call) && this.asksGame(call) ? "asks what only the game can answer (whether a condition holds, or a player is CurrentPlayer)" : "";
     if (!this.sharesIn(call) && (!ofDecl || !(this.ts.isNamespaceImport(ofDecl) || this.ts.isModuleDeclaration(ofDecl)))) {
-      this.c.error(call, `${callee.getText()}() shows a line or makes actions, which only the program can do, and a program does not run a function kept in a field of something outside it. Write it as a function of its own at the top of the file and call it by its name (which of several: a switch), or have it return its actions.`);
+      this.c.error(call, `${callee.getText()}() ${asks || "shows a line or makes actions, which only the program can do"}, and a program does not run a function kept in a field of something outside it. Write it as a function of its own at the top of the file and call it by its name (which of several: a switch)${asks ? "" : ", or have it return its actions"}.`);
       return;
     }
-    this.c.error(call, `${callee.getText()}() ${this.sharesIn(call) ? "uses what every program shares, which only a program can do" : "makes actions, which only the program can run"}, and a program runs such a function when it calls it by its name. Import it by name (import { ${name} } from …) and call ${name}(…), or have it return its actions.`);
+    this.c.error(call, `${callee.getText()}() ${this.sharesIn(call) ? "uses what every program shares, which only a program can do" : asks || "makes actions, which only the program can run"}, and a program runs such a function when it calls it by its name. Import it by name (import { ${name} } from …) and call ${name}(…)${asks ? "" : ", or have it return its actions"}.`);
   }
 
   private notConstant(expr: TS.Expression, what: string) {
     // Date.now(), Math.random(): the plan has said what to write instead.
     if (clockCall(this.ts, this.c.checker, this.unwrap(expr))) return;
     const call = this.unwrap(expr);
-    if (this.ts.isCallExpression(call) && this.ts.isPropertyAccessExpression(call.expression) && (this.goesOnWithUnit(call) || this.sharesIn(call))) { this.keptInField(call, call.expression); return; }
+    if (this.ts.isCallExpression(call) && this.ts.isPropertyAccessExpression(call.expression) && (this.goesOnWithUnit(call) || this.sharesIn(call) || this.asksGame(call))) { this.keptInField(call, call.expression); return; }
     const v = this.blamedVariable(expr);
     this.c.error(expr, v
       ? `${what} must be known when the script is built, but ${v} is a variable of the program. Compare or assign variables in the program's own statements instead.`
@@ -3079,7 +3093,7 @@ export class Structured {
       if (!kind) { const wanted = this.instanceClasses(type); if (wanted && this.needRef(wanted)) { this.c.error(d, `${d.name.text} is ${this.c.checker.typeToString(type)}: its classes are kept by reference.`); continue; } }
       // `const both = command(…) && bring(…)`: conditions of the game, kept to be asked where the name is tested, as
       // `const there = bring(…)` is (the script hoists that one itself; `&&` of two is the program's).
-      if (!kind) { const conds = this.conditionsOf(init); if (conds) { this.scope.bind(d, { kind: "value", value: conds }); continue; } }
+      if (!kind || (d.parent.flags & ts.NodeFlags.Const && isConditionType(ts, this.c.checker, type))) { const conds = this.conditionsOf(init); if (conds) { this.scope.bind(d, { kind: "value", value: conds }); continue; } }
       if (!kind) { this.c.error(d, `Variables hold numbers, booleans, texts, units of the game or records of them ({ lives: 3 }); ${d.name.text} is ${this.c.checker.typeToString(type)}.`); continue; }
       const initializer = d.initializer;
       const v = this.newVar(d.name.text, kind, this.sourceOf(d.name), { ...(kind === "number" ? this.widthOf(type) : {}) });
@@ -6495,7 +6509,9 @@ export class Structured {
       if (kind === "boolean") { if (typeof v === "boolean") return { kind: "const", value: v }; this.c.error(where, `Expected true or false, got ${describe(v)}.`); return null; }
       return this.constOf({ value: v }, where);
     };
-    const h = this.evaluate(init);
+    const known = this.evaluate(init);
+    // (A list written out with a condition of the game in it: each is asked here, one by one.)
+    const h = known && ts.isArrayLiteralExpression(init) && Array.isArray(known.value) && known.value.some(isCondition) ? undefined : known;
     if (h) {
       // The whole list was known when the script was built.
       if (!Array.isArray(h.value)) { this.c.error(init, `Expected a list to start the array with, got ${describe(h.value)}.`); return null; }
@@ -6801,6 +6817,9 @@ export class Structured {
     return this.c.checker.getAwaitedType(type) ?? type;
   }
 
+  /** A boolean, or a condition of the game (`bring(P1, units.AnyUnit, locations.Shop, ">=", 1)`), which is one where a program asks it. */
+  private isYesNo(t: TS.Type): boolean { return (t.flags & this.ts.TypeFlags.BooleanLike) !== 0 || !!t.getProperty("__condition"); }
+
   private kindOf(type: TS.Type): Kind | null {
     const { ts } = this;
     // What start() gives back: a number of the program that stands for the task.
@@ -6812,7 +6831,7 @@ export class Structured {
     if (isNumber(type)) return "number";
     // `Unit | null`: a unit of the game, or none.
     const bare = this.membersOf(type).filter((t) => (t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) === 0);
-    if (bare.length > 0 && bare.every((t) => (t.flags & ts.TypeFlags.BooleanLike) !== 0)) return "boolean";
+    if (bare.length > 0 && bare.every((t) => this.isYesNo(t))) return "boolean";
     if (bare.length > 0 && bare.every((t) => !!t.getProperty("__unit"))) return "unit";
     // A function (B3): kept as a number, which function it is; `f?: () => void` is one or undefined, 0.
     if (bare.length > 0 && bare.every((t) => this.isFunctionType(t))) return "number";
@@ -7895,7 +7914,7 @@ export class Structured {
     const { ts } = this;
     const e = this.unwrap(expr);
     const h = this.evaluate(expr);
-    if (h && !isGameValue(h.value)) {
+    if (h && !isGameValue(h.value) && !isCondition(h.value)) {
       const v = h.value;
       if (typeof v === "string") return textParts(v);
       if (typeof v === "number" || typeof v === "boolean") return [{ kind: "text", text: String(v) }];
@@ -13171,7 +13190,7 @@ export class Structured {
     const nothing = members.filter((t) => (t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0);
     const bare = members.filter((t) => !nothing.includes(t));
     if (!nothing.length || !bare.length) return null;
-    if (bare.every((t) => (t.flags & ts.TypeFlags.BooleanLike) !== 0)) return "boolean";
+    if (bare.every((t) => this.isYesNo(t))) return "boolean";
     const isNumber = (t: TS.Type): boolean => (this.resolveType(t).flags & ts.TypeFlags.NumberLike) !== 0 || (t.isIntersection() && t.types.some(isNumber));
     return bare.every(isNumber) ? "number" : null;
   }
@@ -14536,7 +14555,8 @@ export class Structured {
         return;
       }
       // By value: a read passed as an argument is read once, at the call, into a variable of the parameter's own.
-      if (h && !isGameValue(h.value)) {
+      // (A condition given where a boolean goes, `f(b: boolean)`, is what it says at the call; where a Condition goes, itself.)
+      if (h && !isGameValue(h.value) && !(isCondition(h.value) && !isConditionType(ts, this.c.checker, this.c.checker.getTypeAtLocation(p.name)))) {
         const own = this.maybeKind(this.c.checker.getTypeAtLocation(p.name)) ? this.assignedParameter(p, h.value, body, target, out.params, label) : undefined;
         if (own) { scope.bind(p, own); asCalled(`${p.name.text} may be undefined, a value and whether there is one`); return; }
         const constant = this.constantArgument(h.value, label, p);
@@ -15433,6 +15453,8 @@ export class Structured {
       if (isInput(h.value)) return this.inputValue(h.value, e);
       if (isMouse(h.value)) { this.c.error(e, "mouse() is a place on the map: read its x or its y."); return null; }
       if (isChat(h.value)) { this.c.error(e, "chatted() is what a player typed: test it in an if, or read one of the values its pattern names."); return null; }
+      // `switch (switchIs(…))`, `Number(bring(…))`: 1 when it holds.
+      if (isCondition(h.value)) return this.mark<NumExpr>({ kind: "ternary", cond: this.conditionOf(h.value, e), whenTrue: num(1), whenFalse: num(0), at: this.at(e), label: this.label(e) }, e);
       // A value whose type is \`fixed\` (fixed(2), a parameter declared so) is a fixed number even when it is whole.
       if (typeof h.value === "number" && Number.isInteger(h.value) && this.brandOf(e) === "fixed") return this.fixedConst(h.value, e);
       return this.constOf(h, e);

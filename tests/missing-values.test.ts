@@ -506,7 +506,6 @@ describe("what cannot be told is said", () => {
     expect(refused(`${PRICE}const cost = (i: number) => PRICE[i];\nprogram(() => { let f = cost, i = 1; f = (n) => n; print(\`\${f(i) ?? 7}\`); });`)).toEqual(["3: Whether this gives anything is not told of a function kept in a variable: have it return a number that means none, such as -1, and compare with that."]);
     expect(refused("const T: Record<number, { hp: number }> = { 1: { hp: 5 }, 7: { hp: 6 } };\nprogram(() => { let i = 1; i++; print(`${T[i].hp}`); });")).toEqual(["2: T holds a record for each number, which a program looks up by a variable only in an array: write [ … ], with a record for every number from 0 up, or choose with a switch."]);
     expect(refused("program(() => { let xs = [1, 2]; xs = [3, 4]; print(`${xs[0]}`); });")).toEqual(["1: An array is assigned cell by cell: xs[i] = 3. To start it over, empty it and fill it again: xs.length = 0; xs.push(3, 4);"]);
-    expect(refused("const ORDER = [P1, P2];\nprogram(() => { let t = 0; t++; if (ORDER[t] === CurrentPlayer) print(\"me\"); });")[0]).toContain("say that it is a list of players — const ORDER: Player[] = [P1, P2].");
   });
 });
 

@@ -5193,7 +5193,7 @@ function signedMask(e: Extract<BoolExpr, { kind: "compare" }>): BoolExpr | null 
 const isTemp = (id: string) => id.startsWith("@t");
 
 /** Whether a value is a test (true or false) and nothing a number could be. */
-const isTest = (e: NumExpr | BoolExpr): boolean => e.kind === "compare" || e.kind === "and" || e.kind === "or" || e.kind === "not" || e.kind === "test";
+const isTest = (e: NumExpr | BoolExpr): boolean => e.kind === "compare" || e.kind === "cond" || e.kind === "and" || e.kind === "or" || e.kind === "not" || e.kind === "test";
 
 /** Whether a value does something as it is asked: it calls a function, or takes the latch of a `once()` or `rose()`. */
 function holdsCall(x: unknown): boolean {
