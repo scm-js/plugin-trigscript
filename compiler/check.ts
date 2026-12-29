@@ -11,7 +11,8 @@
 import { askValues, bodiesOf, declarations, eachCall, isTextExpr, isUnitExpr, mapText, mapTextOperands, mapTextParts, programDeclarations, type ArrayDecl, type At, type BoolExpr, type Call, type FuncDecl, type NumExpr, type Program, type Stmt, type TextExpr, type TextMap, type UnitExpr, type VarDecl } from "./ir";
 import type { LineHint } from "./compiler";
 
-export interface ProgramDiagnostic { at: At; message: string }
+/** `endless`: a loop that would freeze the game, as far as what compiled of it says. */
+export interface ProgramDiagnostic { at: At; message: string; endless?: boolean }
 
 /** A program's faults, each with the node it is at, and what its lines are worth a word about. */
 export function checkProgram(program: Program): { errors: ProgramDiagnostic[]; hints: LineHint[] } {
@@ -419,7 +420,7 @@ function checkSleeps(body: Stmt[], out: ProgramDiagnostic[], functions: Map<stri
           if (fn?.result) own.add(fn.result.decl.id);
           if ([...assigned([{ kind: "call", call: c, at: s.at, label: s.label }], functions)].some((id) => !own.has(id))) moves = true;
         });
-        if (!moves && !sleepsOnEveryPath(s.body) && !leaves(s.body) && !(s.kind === "do" && always(s.cond, false))) out.push({ at: s.at, message: s.cond
+        if (!moves && !sleepsOnEveryPath(s.body) && !leaves(s.body) && !(s.kind === "do" && always(s.cond, false))) out.push({ at: s.at, endless: true, message: s.cond
           ? "This loop's condition never changes inside it, and no path around it sleeps. A program runs until it sleeps or ends, all within one frame of the game, so this loop would never give the frame back and the game would freeze. Add sleep(frames(1)) inside it, or change what it tests."
           : "A loop without an end needs a sleep() on every path around it. A program runs until it sleeps or ends, all within one frame of the game, so this loop would freeze the game. Add sleep(frames(1)) at the end of its body." });
         s.body.forEach(stmt);

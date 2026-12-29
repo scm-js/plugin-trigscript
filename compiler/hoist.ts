@@ -333,15 +333,47 @@ export function planFunction(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Func
   return planProgram(ts, checker, fn as unknown as TS.FunctionExpression, { parameters: true });
 }
 
-const usesGameMemo = new WeakMap<TS.Node, boolean>();
+/** `const alive = () => …`, `function alive() { … }` inside another function: the function, which a second one beside it may call. */
+function localFunction(ts: typeof TS, decl: TS.Node): TS.Node | undefined {
+  if (ts.isFunctionDeclaration(decl)) return decl.body && !decl.getSourceFile().isDeclarationFile ? decl : undefined;
+  if (!ts.isVariableDeclaration(decl) || !decl.initializer || !ts.isVariableDeclarationList(decl.parent) || !(decl.parent.flags & ts.NodeFlags.Const)) return undefined;
+  let init = decl.initializer;
+  while (ts.isParenthesizedExpression(init) || ts.isAsExpression(init) || ts.isSatisfiesExpression(init)) init = init.expression;
+  return ts.isArrowFunction(init) || ts.isFunctionExpression(init) ? init : undefined;
+}
+
+/**
+ * Whether a function of the script's own gives a condition of the game and asks it nothing else (`const held = () =>
+ * bring(P1, units.AnyUnit, at, ">=", 1)`): the condition is made when the script is built, and tested where the call stands.
+ */
+export function givesCondition(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node): boolean {
+  const given = checker.getTypeAtLocation(fn).getCallSignatures()[0]?.getReturnType();
+  return !!given?.getProperty("__condition") && !usesGame(ts, checker, fn, new Set(), true);
+}
+
+/**
+ * Whether what a call gives back is something only the game can say, worked out by a function of the script's own that reads
+ * it. (One that gives nothing back, `run: () => print("one")`, or that makes an action, is not asked anything.)
+ */
+export function answersFromGame(ts: typeof TS, checker: TS.TypeChecker, call: TS.CallExpression): boolean {
+  // (One kept in a list or a record outside the program, `c.ask()`, is only run when the script is built.)
+  const fn = ts.isIdentifier(call.expression) ? checker.getResolvedSignature(call)?.declaration : undefined;
+  if (!fn || !ts.isFunctionLike(fn) || !(fn as TS.FunctionLikeDeclaration).body || fn.getSourceFile().isDeclarationFile) return false;
+  const type = checker.getTypeAtLocation(call), none = ts.TypeFlags.VoidLike | ts.TypeFlags.Never;
+  if ((type.isUnion() ? type.types : [type]).every((t) => t.flags & none) || type.getProperty("then") || givesAction(ts, checker, type)) return false;
+  return usesGame(ts, checker, fn) && !givesCondition(ts, checker, fn);
+}
+
+const usesGameMemo = new WeakMap<TS.Node, boolean>(), besideMemo = new WeakMap<TS.Node, boolean>();
 
 /**
  * Whether a function of the script's own does what only the game can — draws a random number, reads the game, waits,
  * prints — itself or through another of the script's functions: called with values the script knows, it still runs in
  * the game, never when the script is built.
+ * `beside`: whatever conditions of the game it makes.
  */
-export function usesGame(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, seen = new Set<TS.Node>()): boolean {
-  const hit = usesGameMemo.get(fn);
+export function usesGame(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, seen = new Set<TS.Node>(), beside = false): boolean {
+  const memo = beside ? besideMemo : usesGameMemo, hit = memo.get(fn);
   if (hit !== undefined) return hit;
   if (seen.has(fn)) return false;
   seen.add(fn);
@@ -349,6 +381,7 @@ export function usesGame(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, se
   const look = (n: TS.Node): void => {
     if (found) return;
     if (clockCall(ts, checker, n)) { found = true; return; }
+    if (beside && ts.isCallExpression(n) && libraryCallName(ts, checker, n) && checker.getTypeAtLocation(n).getProperty("__condition")) { n.arguments.forEach(look); return; }
     if (ts.isCallExpression(n) && givesUnit(ts, checker, n)) { found = true; return; }
     // (`squad.forEach((u) => { if (u) u.hp = 41; })`: a field of a unit made, which an action worked out here has not.)
     if (ts.isPropertyAccessExpression(n) && madeUnit(checker, checker.getTypeAtLocation(n.expression))) { found = true; return; }
@@ -357,14 +390,14 @@ export function usesGame(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, se
       if (lib && (answeredByGame(ts, checker, n, lib) || READ_CALLS.has(lib) || READ_ARITY.has(lib) || GAME_CELL_ROOTS.has(lib))) { found = true; return; }
       const decl = declarationOf(ts, checker, n);
       if (isTopShared(ts, checker, decl)) { found = true; return; }
-      const other = decl && decl !== fn && (isScriptFunction(ts, decl) ? decl : scriptArrow(ts, decl) ?? (classMember(ts, decl) ? decl : undefined));
-      if (other && usesGame(ts, checker, other, seen)) { found = true; return; }
+      const other = decl && decl !== fn && (isScriptFunction(ts, decl) ? decl : scriptArrow(ts, decl) ?? (classMember(ts, decl) ? decl : undefined) ?? localFunction(ts, decl));
+      if (other && usesGame(ts, checker, other, seen, beside)) { found = true; return; }
       return;
     }
     // `new E()`: its fields' first values and its constructor run where the instance is made, its base class's before them.
     if (ts.isNewExpression(n) && ts.isIdentifier(n.expression)) {
       const cls = declarationOf(ts, checker, n.expression);
-      if (cls && isScriptClass(ts, cls) && usesGame(ts, checker, cls, seen)) { found = true; return; }
+      if (cls && isScriptClass(ts, cls) && usesGame(ts, checker, cls, seen, beside)) { found = true; return; }
     }
     ts.forEachChild(n, look);
   };
@@ -374,14 +407,14 @@ export function usesGame(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, se
     }
     const base = fn.heritageClauses?.find((h) => h.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]?.expression;
     const baseDecl = base && ts.isIdentifier(base) ? declarationOf(ts, checker, base) : undefined;
-    if (!found && baseDecl && isScriptClass(ts, baseDecl)) found = usesGame(ts, checker, baseDecl, seen);
+    if (!found && baseDecl && isScriptClass(ts, baseDecl)) found = usesGame(ts, checker, baseDecl, seen, beside);
   } else {
     const { body, parameters } = fn as TS.FunctionLikeDeclaration;
     if (body) look(body);
     // (`(u = createUnit(…)) => …`: a default, worked out at the call.)
     if (body) for (const p of parameters ?? []) if (p.initializer) look(p.initializer);
   }
-  usesGameMemo.set(fn, found);
+  memo.set(fn, found);
   return found;
 }
 
@@ -1215,7 +1248,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       // A function of the script's own that does what only the game can (`range(2, 4)` draws the game's random numbers):
       // run in the game, whatever its arguments.
       const own = decl && (isScriptFunction(ts, decl) ? decl : scriptArrow(ts, decl));
-      if (own && (usesGame(ts, checker, own) || keepsState(ts, checker, own))) { ok = false; return; }
+      if (own && ((usesGame(ts, checker, own) && !givesCondition(ts, checker, own)) || keepsState(ts, checker, own))) { ok = false; return; }
       // One that reaches program() or trigger() (`reachesForbidden`): never run when the script is built from inside a program.
       if (own && reachesForbidden(ts, checker, own)) { ok = false; return; }
       // A function of the script's own kept in an array or a record (`const fs = [a, b]`): the program's functions as
@@ -1234,7 +1267,8 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       // `waves.forEach((w) => createUnit(P2, w.unit, w.count, at))`: nothing of the program is named, but forEach is there for
       // what its function does, and what this one does is the game's. Run when the script is built it would make actions
       // nobody receives, and the line would silently do nothing; it is the program's loop, unrolled.
-      if (isCallbackArgument(ts, n) && doesSomething(n)) { ok = false; return; }
+      // One that reads the game (`TEAM.some((p) => countUnits(p, units.Men) > 0)`) has its answer there as well.
+      if (isCallbackArgument(ts, n) && (doesSomething(n) || (usesGame(ts, checker, n) && !givesCondition(ts, checker, n)))) { ok = false; return; }
       if ((ts.isArrowFunction(n) || ts.isFunctionExpression(n)) && n.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) { ok = false; return; }
       if (isFunctionValue(n)) { if (makesUnits(n)) ok = false; else scan(n); return; }
       if (ts.isIdentifier(n)) {
@@ -1250,13 +1284,14 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       // So does one of a function that changes what outlives the call, a closure's variable or a field (`keepsState`), one
       // that reaches program() or trigger() (`reachesForbidden`), and one that makes an action and lets it go
       // (`actsInGame`: `function pay(p, n) { setResources(…); }`, whose action would go nowhere when the script is built).
-      // One handed such a function (`NAMES.forEach(show)`) runs it.
+      // One handed such a function (`NAMES.forEach(show)`) runs it. And one that reads the game, wherever it is kept
+      // (`const alive = () => countUnits(P1, units.Men) > 0` inside the program).
       if (ts.isCallExpression(n) && n.arguments.some((x) => functionActs(ts, checker, x))) { ok = false; return; }
       if (ts.isCallExpression(n)) {
         const callee = checker.getResolvedSignature(n)?.declaration;
         // One that goes on with a unit it makes, wherever it is kept (`Spawner.one(P1)`, an arrow of the program's), runs in the game.
         if (callee && ts.isFunctionLike(callee) && !callee.getSourceFile().isDeclarationFile && makesUnits(callee)) { ok = false; return; }
-        if (callee && ts.isFunctionLike(callee) && (callee as TS.FunctionLikeDeclaration).body && !callee.getSourceFile().isDeclarationFile && (keepsState(ts, checker, callee) || reachesForbidden(ts, checker, callee) || actsInGame(ts, checker, callee))) { ok = false; return; }
+        if (callee && ts.isFunctionLike(callee) && (callee as TS.FunctionLikeDeclaration).body && !callee.getSourceFile().isDeclarationFile && (answersFromGame(ts, checker, n) || keepsState(ts, checker, callee) || reachesForbidden(ts, checker, callee) || actsInGame(ts, checker, callee))) { ok = false; return; }
       }
       if (ts.isCallExpression(n) && isReadCall(libraryCallName(ts, checker, n), n.arguments.length)) { ok = false; return; }
       if (ts.isBinaryExpression(n)) {
