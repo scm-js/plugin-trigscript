@@ -31,7 +31,8 @@ Everything TypeScript-specific is gone by the time a program reaches the IR:
 - `for` loops whose start, bound and step are known, and `for…of` over a known list,
   are unrolled into an `unrolled` node: the body once per value.
 - `if (false)` and `while (false)` are pruned; `if (true)` keeps only its then side.
-- `once()` / `rose()` are `edge` expressions; `random()` is a `random` expression;
+- `once()` / `rose()` are `edge` expressions, a latch each; the copies of a handler for each player share one by its
+  number (`latch`), unless what it asks goes by the player; `random()` is a `random` expression;
   `clamp(a, lo, hi)` is `min(max(a, lo), hi)`.
 - What a read reads is known: `minerals(P1)` and `deaths(P1, unit)` arrive as `read`
   nodes with the player, the unit and the location as numbers. `isHuman(p)` is a
@@ -252,7 +253,8 @@ Remastered's EUD layer gives the list's other end there. A cell for each unit
 slot holds the uniqueness byte of the unit last seen in it, and once that unit's death has been handed on,
 one more: a unit on the visible list whose cell is not its byte came on (`created`); a unit on the dying
 list whose cell is its byte has died or been removed (`died`), and is handed on once. A unit made and gone
-between two passes, a turret, a scanner sweep and a unit that never left its transport are neither. When the
+between two passes, a turret, a scanner sweep and a unit that never left its transport are neither. The guns of a Goliath, a Siege Tank and the like are no `created`
+unless the listener names their type. When the
 head and the record behind it are both as the pass before left them, the visible walk is passed by; when that
 record has left the list, the walk goes to the end. At most 512 of each a frame; the rest come in the next.
 
@@ -373,7 +375,7 @@ Booleans (`BoolExpr`):
 | `running` | `task` (a number) — `t.running`: the task that number stands for has not ended or been cancelled |
 | `unitSame` | `left`, `right` — both name one unit of the game (none is never the same as anything) |
 | `unitFlag` | `unit`, `flag: hallucinated | cloaked | burrowed | invincible | underAttack | speedUpgrade | hasTarget | inTransport | opticalFlare`; false when the unit is none or gone |
-| `edge` | `edge: rose | once`, `cond` |
+| `edge` | `edge: rose | once`, `cond`, `latch?` (a number: every `edge` with it has the one latch). One in the later part of an `and`/`or`, or on a side of a `ternary`, is asked only when that part is |
 | `ternary` | `cond`, `whenTrue`, `whenFalse` |
 | `call` | `call` (its boolean result) |
 

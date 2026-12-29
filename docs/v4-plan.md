@@ -4017,6 +4017,12 @@ the ledger is the list it can be written again from at 4.0.
   does no damage; a hit on a burning building can come out up to a point high; an attack that finishes a building with 20/256 of a point or less left is taken
   for burning (the kill is still credited); a handler that is not async and takes `by` is eight copies, as `on.killed()`'s is. A hit by player 9 himself leaves the mark
   that says nobody: with `on.attacked()` in the map a unit he kills is the kill of whoever hit it before, without it nobody's, as in the simulator.
+  *Four faults of 4.8.0 met in the review of 2026-12-29 and left:* `on.order()` hears the orders of a tank's or a Goliath's guns as a unit's of their own
+  type (leaving them out needs the walk of every place to read the type: half a day with its cost measured). A unit with less than one point left that `killUnit()` or
+  `removeUnit()` takes away is heard by `on.killed()` as the kill of whoever hit it last (the test is of whole points because a Medic heals a unit that is
+  dying). The events of one frame come in the order of the game's list, which is not the order things happened in once a place in the unit table is used
+  again: the game's newest unit may be heard first (said in the hover of `on.attacked()`). `killUnitAt()` and `giveUnits()` with a count take the
+  newest units in the game and the oldest in the simulator: the simulator's list wants the game's order, a day with what else reads it.
   *The simulator:* `stats()` of what the host does not give (cooldown, minimum range, factor, upgrade, sight, size, supply) reads 0, and says so.
   *`u?.owner == P1`* is true when there is no unit. `for (const t of [A, B] as const)` over constants of the script is refused ("A is not a
   variable of the program"); without `as const` it works. `entries()` over a list of the program's own is refused.
@@ -8003,14 +8009,14 @@ not give it reads 0, and a line says so: a weapon's cooldown, minimum range, fac
 
 ### Checked
 
-The whole suite: 2,060 tests, the ledger's four with its 918 rows among them, none wrong. `probes/game-combat.ts` has the event, the weapons and the table in
+The whole suite: 2,082 tests, the ledger's four with its 918 rows among them, none wrong. `probes/game-combat.ts` has the event, the weapons and the table in
 one script, with a program that writes hit points every frame ahead of the listener and a test of two players: 8 of 8
-in the lifted game. `probes/game-weapons.ts` 13 of 13, `probes/game-hits.ts` 12 of 12, `probes/game-current-player.ts` 3 of 3, `probes/game-attacked.ts` 2 of 2; the other
+in the lifted game. `probes/game-weapons.ts` 13 of 13, `probes/game-hits.ts` 12 of 12, `probes/game-current-player.ts` 4 of 4, `probes/game-attacked.ts` 3 of 3; the other
 probes as they were at 4.8.0. 240 seeds of random programs agree, and 200 random scripts of the events, six drives each. Held against Remastered's allowlist, `game-combat.ts` and the ten example
 scripts the user approved touch nothing that ends the game and nothing unseen. In fights of eight kinds the event
 heard what the units lost (2,421 of 2,417 points with Marines against Hydralisks; the script's sums cover two more frames).
 
-A script that uses none of it builds the same map byte for byte: of 1,064 in `examples/`, `probes/` and `ledger/` 45 differ. 25 hear the
+A script that uses none of it builds the same map byte for byte: of 1,064 in `examples/`, `probes/` and `ledger/` 45 differ (48 since the review of 2026-12-29, below: two that mark idle workers write a sight range they worked out, and `own-random.ts` adds to a random place). 25 hear the
 events of units, whose watch is laid out anew (`autoMining()` and `markIdleWorkers()` listen too), and are half a megabyte smaller in
 memory. Twenty differ by a fault closed above: five call `u.damage()` and ten write `u.hp`, which now ask whether what dies is a turret (up to 6 KB more, before packing, for a write
 in a small script), three read shields, `probes/own-units.ts` does all of it, and `ledger/language/return-at-the-top.ts` ends at its `return`.
@@ -8028,6 +8034,20 @@ some players only gets one sentence, through a constant or a sum too. 200 random
 *The last recheck (2026-12-28/29)* found 13 more, three of them wrong answers: the known list above, nobody taken for Player 1 through a `let`, and a constant table with holes asked past its last
 key, which stopped the simulator. All 13 are mended, each with a test. No warning any more about the radii of a nuclear strike, EMP and the spells, or a High Templar's, a Defiler's and an Unclean One's
 weapon. More than 256 lines of a script may need `CurrentPlayer`'s answer as the map is built. `defineWeapon()` with a value of the program inside a program says what to write.
+
+*A review of the whole (2026-12-29)* found 14 more and the repair two; twelve and the two are mended, each with a test that failed before.
+- *A function given a look-up of a player* (`f(S[n])`, `pay(gold, queue.shift()!)`) had the "nobody" of the call before it. `score[who === CurrentPlayer ? 0 : 1] += n` stopped the
+  compiler, and an optional field compared with `CurrentPlayer` inside `+=` was "no" for Player 1. `const next = ready ? queue.shift()! : null` took from the queue though `ready` was false.
+- *`once()` and `rose()` in the later part of `&&` or `||`* were asked in the map also when that part was not, and used up their one time; the simulator had it right. As old as `once()`.
+- *`once()` in a handler that takes `by`* was once for each of the eight players, so a boss's phase began again for the next player who hit him. It is one for all, but
+  where its question goes by the player (`once(score[by] >= 10)`). That is so of `on.killed()` too, which had eight on 4.8.0.
+- *`xs[random(3)] += 1`* drew twice, and read one place and wrote another (4.8.0 too). `PRICE[u.type] ?? 1` over a table of the script gave 0 for a key it has not (4.8.0 too).
+- *`on.created()`* handed on the guns of a tank or a Goliath as a unit of their own (4.8.0 too). A listener that names their type still gets them.
+- *A sight range over 11 tiles* ends the game as such a unit comes onto the map: refused where it is known, cut to 11 where the program works it out.
+- *`sim.place()`* with a count gives the units back in the order they were made, in the game as in the simulator. The warning about a weapon's range knows that
+  Schezar looks 8 tiles and that every weapon of Fenix's reaches 2 further.
+- *Checked:* 2,720 random scripts (the reviewer's kind and one about these repairs), 5,720 runs for one player and for two, on both trees: the walked map and the simulator the same in each,
+  none worse than on 4.8.0 and no wrong answer without its hint. The probes and the ten approved example scripts were run in the lifted 1.16.1 game (not Remastered).
 
 **Costs (Remastered's weights, not timed there):**
 
