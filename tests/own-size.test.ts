@@ -9,7 +9,7 @@ import { compileScript } from "../compiler/compiler";
 import { defaultScriptNames } from "../compiler/names";
 import { simulatePrograms } from "../compiler/simulateIr";
 import { buildOwnMap, isRefused } from "../compiler/backend/build";
-import { emitBody } from "../compiler/backend/emit";
+import { emitBody, tooLarge } from "../compiler/backend/emit";
 import type { VarDecl } from "../compiler/ir";
 import { defaultLib } from "../bundle/lib.mjs";
 import { OWN } from "./randomRun";
@@ -24,13 +24,13 @@ const compiled = (source: string) => {
   return r;
 };
 const simulated = (source: string, frames: number) => { const r = compiled(source); return simulatePrograms(r.ir, frames, { strings: r.strings }).events.flatMap((e) => (e.text !== undefined ? [e.text] : [])); };
-/** The lines both the simulator and the built map print, and the bytes of the map's programs. */
-function built(source: string, frames: number): { lines: string[]; bytes: number } {
+/** The lines both the simulator and the built map print, the bytes of the map's programs, and what its frames cost. */
+function built(source: string, frames: number): { lines: string[]; bytes: number; work: number[] } {
   const out = buildOwnMap({ chk: scenario(), compiled: compiled(source) });
   if (isRefused(out)) throw new Error(out.refused);
-  const lines = walkBuiltMap(out.chk, out.stats.players, out.stats.entries, frames).printed.map((p) => p.text);
+  const { printed, work } = walkBuiltMap(out.chk, out.stats.players, out.stats.entries, frames), lines = printed.map((p) => p.text);
   expect(lines).toEqual(simulated(source, frames));
-  return { lines, bytes: out.stats.payloadBytes };
+  return { lines, bytes: out.stats.payloadBytes, work };
 }
 
 describe("the size of a map of our own", () => {
@@ -140,10 +140,41 @@ describe("the size of a map of our own", () => {
     expect(lines).toEqual(["-4 -2147483644", "-4 -2147483648", "4-2147483647"]);
   });
 
+  it("a total printed in many places and written in many", () => {
+    // (Read from its cell where it is printed: with a place in each print, a write filled every one of them, a trigger a bit.)
+    const each = (n: number, line: (k: number) => string) => Array.from({ length: n }, (_, k) => line(k)).join("\n");
+    const days = built(`program(async () => { let gold = 0, day = 0; while (true) { day++;
+      ${each(60, (k) => `if (day === ${k}) print(\`\${gold} on day ${k}\`);`)}
+      ${each(30, (k) => `if (day > ${k}) gold += ${k + 3} * day;`)}
+      await nextFrame(); } });`, 40);
+    expect(days.lines).toHaveLength(40);
+    expect(days.bytes).toBeLessThan(400_000);
+    expect(Math.max(...days.work.slice(2))).toBeLessThan(600);
+    // (28 MB: in each of sixty copies of a task.)
+    const tasks = built(`program(async () => { let n = 0; while (n < 3) n++; let gold = 0, gas = 0;
+      const life = async (id: number) => { await nextFrame(); gold += 100 * id; gas += 25 * id; print(\`\${id} end \${gold} \${gas}\`); await nextFrame(); gold += 7 * id; gas += 5 * id; await nextFrame(); gold -= 3 * id; gas -= 2 * id; };
+      for (let i = 0; i < n; i++) start(life(i), { max: 60 }); });`, 8);
+    expect(tasks.lines).toHaveLength(3);
+    expect(tasks.bytes).toBeLessThan(1_300_000);
+  });
+
   it("loops in loops that are written out into too many statements are refused where they stand", () => {
     const ten = "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]";
     const r = compileScript(ts, { "main.ts": `program(async () => {\n  let n = 0;\n  ${"abcde".split("").map((v) => `for (const ${v} of ${ten}) `).join("")}\n    n += a * e;\n  print(\`\${n}\`);\n});` }, NAMES, { lib: LIB, own: OWN });
-    expect(r.diagnostics.map((d) => `${d.line}: ${d.message}`)).toEqual([expect.stringMatching(/^4: The program is more than 30,000 statements once its loops and calls are written out\. .*Loop over a variable instead/)]);
+    expect(r.diagnostics.map((d) => `${d.line}: ${d.message}`)).toEqual([expect.stringMatching(/^4: The program is more than 100,000 statements once its loops and calls are written out\. .*Loop over a variable instead/)]);
+  });
+
+  it("and so where they stand in what is tried one way before it is built another", () => {
+    // (A handler with `by` is tried with him as a value of the game first, and a function called twice as one that is called:
+    // what is wrong there is kept quiet, and the handler and all after it were left out of the map without a word.)
+    const L = "const L = Array.from({ length: 330 }, (_, i) => i);", loops = "for (const a of L) for (const b of L)";
+    for (const [line, source] of [
+      [3, `${L}\nprogram(async () => { let n = 0; on.attacked(async (u, amount, by) => {\n  ${loops} n += b; await nextFrame(); print(\`\${n}\`); }, { max: 1 });\n  print("after"); });`],
+      [3, `${L}\nprogram(() => { let n = 0; const add = (k: number) => {\n  ${loops} n += b + k; }; add(1); add(n); print(\`\${n}\`); });`],
+    ] as const) {
+      const r = compileScript(ts, { "main.ts": source }, NAMES, { lib: LIB, own: OWN });
+      expect(r.diagnostics.map((d) => `${d.line}: ${d.message.split(" once")[0]}`)).toEqual([`${line}: The program is more than 100,000 statements`]);
+    }
   });
 
   it("a program of too many triggers says which task they are, and what makes fewer", () => {
@@ -155,6 +186,8 @@ describe("the size of a map of our own", () => {
     };
     const tasks = `program(async () => { let n = 0;\n  const work = async (id: number) => { n += id; await sleep(frames(2)); n -= id; await sleep(frames(id)); n += 3; };\n  while (true) { n += 1;\n    start(work(n), { max: 40 }); await nextFrame(); } });`;
     expect(refused(tasks, 200)).toBe("a program of more than 400,000 triggers, most of them this task's: it is laid out 40 times, once for each run of it that can wait at the same time. Give it a smaller { max: … }, or fewer waits, line 4");
+    // (The task that listens stands on the handler's line, and is not one of its runs: eight players, five at a time.)
+    expect(tooLarge(compiled("program(async () => { let n = 0; on.killed(async (u, by) => { n += u.type; await nextFrame(); n -= by; print(`${n}`); await nextFrame(); n += 2; print(`b ${n}`); await nextFrame(); }, { max: 5 }); });").ir[0].body)).toContain("it is laid out 40 times,");
     expect(refused("program(() => { let n = 0; while (n < 4) { n++; if (n === 2) n += 1; } });", 3)).toBe("a program of more than 400,000 triggers: make it shorter, or loop over a variable where a loop over a list is written out, line 1");
   });
 });
