@@ -121,6 +121,14 @@ print(\`\${deaths(P2, units.ZergZergling)} \${deaths(P2, units.AnyUnit)} \${deat
     expect(after(`moveLocation(P1, units.TerranMarine, ${HOME}, (2 as Location));`).locations.get(2)).toMatchObject({ top: 170 - (LOCATIONS[2].bottom - LOCATIONS[2].top) / 2 });
   });
 
+  it("of units of different sizes those take the one whose left edge comes first, and by its right edge one that sticks out of the location on the left", () => {
+    const sizes: Record<number, readonly [number, number, number, number]> = { 0: [8, 9, 8, 10], 12: [37, 29, 37, 29] };
+    const start = [[0, 100, 60], [12, 110, 100], [0, 90, 140], [12, 20, 160]].map(([type, x, y]) => ({ type, owner: 0, x, y, hp: 40, maxHp: 40 }));
+    const after = (count: number) => run(`killUnitAt(P1, units.AnyUnit, ${count}, ${HOME});`, 1, { units: start, unitStats: (type: number) => ({ hp: 40, size: sizes[type] }), locations: { ...LOCATIONS, 1: { left: 0, top: 0, right: 200, bottom: 200 } } }).units.filter((u) => !u.alive).map((u) => u.x);
+    // (Left edges 92, 73, 82 and −17, whose right edge is 57.)
+    expect([1, 2, 3].map(after)).toEqual([[20], [110, 20], [110, 90, 20]]);
+  });
+
   it("a percentage of hit points keeps its part of a point, and one of shields is whole points", () => {
     const body = `const u = first({ owner: P1 }); if (u) { modifyHitPoints(P1, units.AnyUnit, 50, "All", ${HOME}); print(\`\${u.hp}\`); u.damage({ percent: 7 }); print(\`\${u.hp}\`); modifyShields(P1, units.AnyUnit, 33, "All", ${HOME}); print(\`\${u.shields}\`); }`;
     // 17.5 of 35, less 2.45, is 15.05; and 33 % of 50 is 16.5.
