@@ -163,7 +163,7 @@ program(async () => {
   const heardAt = [0, 0, 0, 0, 0, 0, 0, 0], lostAt = [0, 0, 0, 0, 0, 0, 0, 0], byAt = [0, 0, 0, 0, 0, 0, 0, 0];
   /** Every caster of stop 2 was found in memory, so its order was written; and Player 3 is the ally he should be. */
   let isPicked = true, allied = false;
-  const tableKills = [0, 0, 0], heardKills = [0, 0, 0], killers = [0, 0, 0];
+  const tableKills = [0, 0, 0, 0], heardKills = [0, 0, 0, 0], killers = [0, 0, 0, 0];
   const before = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], after = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
   const shots = [0, 0, 0, 0, 0, 0];
   let quietMs = 0, quietMost = 0, fightMs = 0, fightMost = 0, fightFrames = 0, hasClock = true, heardSoFar = 0;
@@ -217,7 +217,9 @@ program(async () => {
         {done > 0 && <line>damage with by Player 1: {heardKills[1]}, Player {killers[1]}, {tableKills[1]}  {verdict(shown[1])}</line>}
         {done > 0 && <line>kill with by Player 3: {heardKills[2]}, Player {killers[2]}, {tableKills[2]}  {verdict(shown[2])}</line>}
         {done > 0 && <line>Those two as attacks, expect 0: {heardAt[1] + heardAt[2]}  {silent(shown[3])}</line>}
-        {done > 1 && <line>12 Marines and 4 Medics on each side</line>}
+        {done > 0 && <line>Vulture gone before its shot lands: {heardKills[3]}, Player {killers[3]}, {tableKills[3]}  {verdict(shown[5])}</line>}
+        {done > 0 && <line>damage(1), your tank and Goliath, expect 149, 124: {after[0]}, {after[1]}  {verdict(shown[6])}</line>}
+        {done == 2 && <line>12 Marines and 4 Medics on each side</line>}
         {done > 2 && <line>Deaths, the game's count: {gameDeaths}, of them Medics {medicDeaths}</line>}
         {done > 2 && <line>on.killed, expect {gameDeaths}: {killsHeard}   on.died: {diedHeard}  {verdict(shown[4])}</line>}
       </>}
@@ -511,6 +513,27 @@ program(async () => {
 
   /* ── 4: who gets the kill ── */
 
+  /** A Vulture hits a unit of the computer's, shoots again and is taken away while its shot is in the air. */
+  async function goneShooter(x: number, y: number) {
+    const mineWere = kills(P1, SMALL);
+    killedHere[3] = 0; killedBy[3] = 0; hits[3] = 0;
+    const target = make(P2, SMALL, x, y), vulture = make(P1, units.TerranVulture, x, y - 130);
+    if (target) target.hp = 30;
+    let waited = 0, was = 0;
+    while (target && target.hp > 10 && waited < 120) { await wait(1); waited++; }
+    if (vulture) was = vulture.cooldown;
+    while (vulture && vulture.cooldown <= was && waited < 240) { was = vulture.cooldown; await wait(1); waited++; }
+    if (vulture) vulture.remove();
+    let inTheAir = false;
+    if (target) inTheAir = target.hp > 0;
+    waited = 0;
+    while (target && target.hp > 0 && waited < 48) { await wait(1); waited++; }
+    await wait(8);
+    heardKills[3] = killedHere[3]; killers[3] = killedBy[3];
+    tableKills[3] = kills(P1, SMALL) - mineWere;
+    shown[5] = target || !inTheAir ? 0 : heardKills[3] == 0 ? 2 : heardKills[3] == 1 && killers[3] == 1 ? 1 : 0;
+  }
+
   async function kill() {
     const x = 704, y = 1408;
     show(x, y);
@@ -528,16 +551,29 @@ program(async () => {
     for (const u of unitsOf(P1, { type: units.TerranMarine })) u.remove();
     if (hurt) hurt.damage(TOUGH, { by: P1 });
     if (struck) struck.kill({ by: P3 });
+    await wait(8);
+    tableKills[1] = kills(P1, SMALL) - mineWere;
+    tableKills[2] = kills(P3, SMALL) - theirsWere;
+    heardKills[1] = killedHere[2]; killers[1] = killedBy[2];
+    heardKills[2] = killedHere[3]; killers[2] = killedBy[3];
+    heardAt[1] = hits[2]; heardAt[2] = hits[3];
+    // While the Depot burns: a unit a Vulture has hit once, and hits again when it is no longer there. No attacker
+    // is left to name then: on.killed() goes by who hit the unit before.
+    await goneShooter(x + 240, y);
     let waited = 0;
     while (depot && depot.hp > 0 && waited < 480) { await wait(1); waited++; if (waited % 8 == 0) measure(); }
     await wait(8);
     tableKills[0] = kills(P1, units.TerranSupplyDepot) - depotsWere;
-    tableKills[1] = kills(P1, SMALL) - mineWere;
-    tableKills[2] = kills(P3, SMALL) - theirsWere;
     heardKills[0] = killedHere[0]; killers[0] = killedBy[0];
-    heardKills[1] = killedHere[2]; killers[1] = killedBy[2];
-    heardKills[2] = killedHere[3]; killers[2] = killedBy[3];
-    heardAt[1] = hits[2]; heardAt[2] = hits[3];
+    // A tank and a Goliath are two units each to the game, and the second has less than a point.
+    const tank = make(P1, units.TerranSiegeTankSiegeMode, x - 80, y), goliath = make(P1, units.TerranGoliath, x + 80, y);
+    await wait(16);
+    for (const u of unitsOf(P1)) u.damage(1);
+    await wait(16);
+    after[0] = 0; after[1] = 0;
+    if (tank) after[0] = tank.hp;
+    if (goliath) after[1] = goliath.hp;
+    shown[6] = after[0] == 149 && after[1] == 124 ? 1 : after[0] == 0 || after[1] == 0 ? 2 : 0;
     for (let i = 0; i < 3; i++) shown[i] = tableKills[i] == 0 && heardKills[i] == 0 ? 2 : tableKills[i] == 1 && heardKills[i] == 1 && killers[i] == (i == 2 ? 3 : 1) ? 1 : 0;
     shown[3] = heardAt[1] + heardAt[2] > 0 ? 2 : heardKills[1] + heardKills[2] > 0 ? 1 : 0;
     done = 1;
@@ -828,7 +864,7 @@ const SAID: string[][] = [
   [], ["and", "own count of kills", "Your kill score"],
   ["Burning", "Regeneration (2 gained): 2, 0", "Your own fire", "Plague", "112 in 8", "Irradiate", "by Player 3", "30 lost, 0 heard"],
   ["Together, expect 1500: 1500"],
-  ["burnt down: 1, Player 1, 1", "by Player 1: 1, Player 1, 1", "by Player 3: 1, Player 3, 1", "as attacks, expect 0: 0", "on.killed, expect"],
+  ["burnt down: 1, Player 1, 1", "by Player 1: 1, Player 1, 1", "by Player 3: 1, Player 3, 1", "as attacks, expect 0: 0", "shot lands: 1, Player 1, 1", "expect 149, 124: 149, 124", "on.killed, expect"],
   ["expect 21: 21, 21", "expect 22: 22, 22", "expect 23: 23, 23", "expect 24: 24, 24", "target 40, beside it 40, yours 0", "expect 16: yours 16", "expect 10: Player 3's 10"],
   [], ["6 6 6 (6 6 6), then 12 6 3 (12 6 3)", "5 8 10 (5 8 10), then 5 20 10 (5 20 10)", "20 10 5 (20 10 5), then 20 10 40 (20 10 40)", "10 10 10 (10 10 10), then 30 20 40 (30 20 40)"],
   ["expect the two the same", "count of kills"], ["expect 18: 18"],

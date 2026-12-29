@@ -4000,7 +4000,9 @@ the ledger is the list it can be written again from at 4.0.
   pass (said in the hover; `modifyHitPoints()` in a program hides none). To hear them the pass would have to be the first trigger of
   the list, which the own build's start trigger is not: a day, and a new place for the map's own triggers. A hit whose attacker is
   gone when it lands (a Scourge, a missile in the air, a storm of a dead High Templar) leaves no player and is not heard; the kill goes to
-  whoever hit the unit before, as in 4.8.0's `on.killed()`. The game keeps the attacker nowhere else. A unit given back as much as it
+  whoever hit the unit before, as in 4.8.0's `on.killed()`. The game's own count of kills does have the owner of a shot whose unit is gone (seen 2026-12-29 in the lifted game: a Vulture of
+  Player 1's removed with its grenade in the air, a Marine of Player 3's had hit before: `on.killed()` says Player 3 and the count is Player 1's; with nobody before, the count is Player 1's and
+  `on.killed()` is not raised). The byte at `+0x90` does not have him. A unit given back as much as it
   lost within the frame, or more, was not hit as far as the pass sees, and regeneration can make an amount a point low.
   *A unit a program kills* keeps its numbers in the game for the eight frames or more it is dying, and a reference kept over frames reads them;
   the simulator reads 0 from the next frame on. `u.hp = 0` reads the old number in the game in that frame and 0 in the simulator. Both want the
@@ -7909,7 +7911,7 @@ players' attacks only, no attacking unit, the six effect names, and `lives[Curre
 - *A unit killed or removed by a program* is hit no more as it dies: `die` leaves the pass nothing it could lose, and after a
   `killUnit()` or `removeUnit()` of a program (`EV_SLEW`) none is heard of a unit that dies with a point or more. One a `trigger()`
   takes away in the frame it was hit was hit all the same: triggers run ahead of the pass.
-- *One that dies of a hit without a mark* is given back its last attacker, for `on.killed()`; the game's kill counts have nobody. The
+- *One that dies of a hit without a mark* is given back its last attacker, for `on.killed()`; the game's kill counts have nobody for a `sim.hit()` without `by`, and the owner of a shot whose unit is gone. The
   simulator keeps him too (`SimUnit.lastBy`).
 - *Not raised by* regeneration, Stim, burning, Plague's ticks, EMP, the owner's own fire, a morph (the new type's numbers are
   taken), or the script's own `damage()`, `heal()`, `hp =`, `shields =`. Storm and Irradiate raise it at each tick.
@@ -8069,8 +8071,9 @@ weapons on Photon Cannon, Sunken, Spore, Missile Turret and a moving unit; a map
 watch has a new layout too; every projectile; the whole damage table. Then
 two computers to the end, the replay, a saved game, and an ordinary game straight after, for the damage table put back.
 *Built (2026-12-28), not played yet:* `probes/combat-play.tsx`, nine stops, with `probes/answers/combat-play.txt`. Its verdicts say
-"works" in the lifted 1.16.1 game, which says nothing about Remastered. Not in it: the healing program above the listener, the saved
-game, and two computers.
+"works" in the lifted 1.16.1 game, which says nothing about Remastered. Built again on 2026-12-29 on the compiler after the last review, with two lines more at stop 4:
+a Vulture taken away while its shot is in the air, and `damage(1)` to a sieged tank and a Goliath. Not in it: the healing program above the listener, a map with
+`on.killed()` or `on.created()` and no `on.attacked()`, the saved game, and two computers.
 
 What is left is in the Open list (*The ledger* → *Open*).
 

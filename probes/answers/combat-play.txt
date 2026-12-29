@@ -23,7 +23,7 @@ all the same and tell me which stop it was. Do not press N at stop 9: leave the 
 
 What the screen says:
   works         green. The number beside it could only come from the feature.
-  NO EFFECT     red. The game went on as if the feature were not there.
+  NO EFFECT     red. The game went on as if the feature were not there. (At stop 4: or the tank or the Goliath died.)
   HEARD, WRONG  red, stops 2 and 4. The script took something for an attack that is none.
   not clear     yellow. Neither: press R once, and tell me if it says so again.
 A line says "expect" and the number of the 1.16.1 game, then the number found. In a fight the numbers differ each time:
@@ -65,12 +65,15 @@ that is no fault: when both hit it in the same moment, one player is given all o
 3. Credited to you / to Player 3:
   ->
 
-STOP 4: who gets the kill (about 30 s)
+STOP 4: who gets the kill (about 35 s)
 A Supply Depot of the computer's is shot until it burns, your Marines are taken away, and it burns down by itself (8 s):
-still your kill. Beside it two units killed by the script, one in your name and one in Player 3's.
-Each of these three lines has three numbers: kills the script heard of, for which player, and kills the game counted.
+still your kill. Beside it two units killed by the script, one in your name and one in Player 3's. On the right a
+Vulture of yours shoots twice and is taken away while its second grenade is in the air: that kill is yours too.
+Each of these four lines has three numbers: kills the script heard of, for which player, and kills the game counted.
 Expect 1, Player 1, 1, and in the third line 1, Player 3, 1.
-Then 12 Marines and 4 Medics on each side: every death has to be heard. In the 1.16.1 game 17 to 19 deaths.
+When the Depot is gone, a sieged tank and a Goliath of yours each lose one hit point by the script: 149 and 124 are left.
+Both have to live.
+Then 12 Marines and 4 Medics on each side: every death has to be heard. In the 1.16.1 game 15 to 22 deaths.
 4. Any line that does not say works, with its numbers:
   ->
 
@@ -95,7 +98,7 @@ sounds like its name is yours to judge. Left to right, as on the screen:
   Page 2: Wraith's laser, Battlecruiser's laser, Spore Colony's spore, Mutalisk's Glave Wurm, Guardian's acid,
           Devourer's acid
   Page 3: Dragoon, Photon Cannon, Scout's laser, Scout's missile, Arbiter, Valkyrie
-In the 1.16.1 game each hits four to six times on a page. On page 2 the second and the third count up to 10, because the
+In the 1.16.1 game each hits four to six times on a page. On page 2 the second and the third count up to 11, because the
 Glave Wurm bounces on to their targets.
 6a. A shot with no picture, the wrong one, one that stays on the map or flies the wrong way:
   ->
@@ -110,7 +113,7 @@ with the game's own numbers, then with the map's. The numbers in brackets are th
 
 STOP 8: how long a frame lasts (about 40 s)
 Four seconds of nothing, then 152 Marines against 152. Leave the mouse and keyboard alone until "Done". In the 1.16.1
-game about 7300 to 9800 points and 180 to 240 kills; the two numbers of each line have to be the same.
+game about 7300 to 10000 points and 180 to 240 kills; the two numbers of each line have to be the same.
 8a. Does the game stutter or slow down, at the start of the fight or in it?
   ->
 8b. The milliseconds, no fight and fight, and the longest of each (about 42 at Fastest):
