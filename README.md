@@ -185,12 +185,14 @@ Simulate](https://docs.scmjs.dev/trigscript/testing-and-simulate/) guide has mor
 A script from an older version builds into the same map. These are the changes that can
 affect one, by the version that made them.
 
-**4.9.** `CurrentPlayer` in a program is now the player the program is running for.
+**4.9.**
 
-- `by === CurrentPlayer`, `lives[CurrentPlayer]` and `CurrentPlayer + 1` use that player's own number, and P1 is 0.
-  Before, they used 13, so the comparison was never true. If a script corrected for that
-  (`lives[13]`, `CurrentPlayer - 13`), take the correction out.
-- The type `Player<13>` no longer takes `CurrentPlayer`. Write `Player`.
+- `by === CurrentPlayer` and `u.owner === CurrentPlayer` in a program are now true for the player the
+  program is running for. They were never true before, so what stood behind such an `if` now
+  happens.
+- `lives[CurrentPlayer]`, in a list the program changes, is now that player's own cell. It was refused.
+  As a number `CurrentPlayer` is still 13: `CurrentPlayer + 1` is 14, and the editor says so
+  beside the line.
 - `u.shields` and `u.maxShields` are 0 for a unit type without shields. They used to read
   100.
 - `stats(units.TerranGoliath).groundWeapon`, and the same for `airWeapon` and Siege Tanks, now

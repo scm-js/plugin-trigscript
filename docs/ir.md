@@ -342,7 +342,7 @@ Numbers (`NumExpr`):
 | `binary` | `op: + - * / % & | ^ << >> >>>`, `left`, `right`, `unsigned?` (on `/` and `%`) |
 | `read` | `read` — a value of the game, taken when the expression is evaluated (below) |
 | `randomInt` | `bound` — a whole number from 0 to `bound` − 1, fresh at every evaluation; 0 when `bound` is 0 |
-| `unitField` | `unit`, `field` — a number of a unit; 0 when the unit is none or gone |
+| `unitField` | `unit`, `field`, `none` — a number of a unit; 0 when the unit is none or gone, or 255 with `none`, which asks whose a unit is (0 is Player 1) |
 | `unitDistance` | `from`, `to` — how far apart two units are as the game measures a range: the gaps between their boxes (each its type's dimensions in units.dat around its centre) along x and y, made one length by the game's `xy_length`; 0 when either is none or gone |
 | `tableRead` | `cell` — a cell of the game's tables in the script's units (stored ÷ `scale`, rounded down); a flag reads 1 or 0 |
 | `input` | `input` — what a player did, as it reached every computer (below): a key, a click and a typed line read 1 on their frame, the mouse its place on the map |
@@ -765,10 +765,9 @@ probe read that) and arrives as 1. `left` is 1 once a player the map's settings 
 human or a computer is gone (slots 0–7), asked as eudplib's `f_playerexist` asks, from the
 player's trigger list: the byte table at 0x581D62 reads 0 for a player who is there, but
 nobody has watched it change. `self` is no byte of the game's: it is the number of the player
-itself, with 13 the one the program runs for (`CurrentPlayer` compared, counted with, or as a place
-in a list). Only a program for several players has it, and the own build, which lays each player's
-run out by itself, writes that player's number in its place (`backend/own.ts`, `asPlayer`). What a script's own
-functions work out with `CurrentPlayer` as it is built is `currentPlayer.ts`'s.
+itself, with 13 the one the program runs for (`by === CurrentPlayer`, and `lives[CurrentPlayer]` of a
+list with no cell 13). Only a program for several players has it, and the own build, which lays each
+player's run out by itself, writes that player's number in its place (`backend/own.ts`, `asPlayer`).
 `supply` is as the top
 bar shows it — the tables hold half supplies, so used is rounded up and the others down —
 for one race, or for the race the player plays (`race` null), 0 when the slot plays none.

@@ -3981,12 +3981,14 @@ the ledger is the list it can be written again from at 4.0.
   here are closed there). *Not played in Remastered:* the probe map that section lists. *Not run anywhere:* Bunkers and
   transports, attackers owned by Players 9 to 12 (8 is Player 9 and "nobody"), a player leaving, saved games, `defineWeapon()` with a
   mod's data set in a game (compile tests only).
-  *`CurrentPlayer` is still 13, as on 4.8.0,* in these, met only by asking for them: a function typed to give a number asked for a player
-  and compared with P1 by its number (`idx(CurrentPlayer) + 1` with `idx = (p: Player): number => p`), a rest parameter, `f.call()` and
-  `f.apply()`, `join()`, `JSON.stringify()`, `repeat()`, `at()`, `fill()`, `reduce()` over a list with it, `clamp()` / `u32()` / `fixed()` of it at the top
-  of a file, a default in a nested destructuring, and `if (p)` in a function. An expression that changes something of the script's and is in an
-  unrolled loop is worked out once (`print(Q.shift()! + CurrentPlayer)`), as before. *Cost:* each is another place for `__ask` in
-  `currentPlayer.ts` with its own case in the random scripts, about a day for all; refusing them in a sentence instead would take the same list.
+  *`CurrentPlayer` is 13, as on 4.8.0,* but where the program compares it with a player or finds a place by it (*`CurrentPlayer` compared, and as a
+  place* below, which lists what stays). A reader may meet: a comparison the script's own function makes as the script is built (`const isMe = (p: Player) => p === CurrentPlayer`
+  given a player known then, as `by` is in a handler that is not async, or `BOSS === CurrentPlayer` with `const BOSS = P2`) is false, while `isMe(p)` of a `let` is right;
+  `case CurrentPlayer`, `includes(CurrentPlayer)`, `indexOf()` and a Map's or a Set's key; a list the program never changes
+  (`const START = [10, 20]`), which has nothing at 13; a list that grows, where 13 is past the end; `let p = CurrentPlayer` as a place, `lives[p]`,
+  and compared with another variable, `p === q`; and
+  `const o = u?.owner` kept in a name, which is Player 1 when there is no unit (`u?.owner === CurrentPlayer` itself is not).
+  Each could be asked where it is lowered, one at a time; none by going over the source (*Two fixes tried and left out*).
   *`on.attacked()`:* a `trigger()` that gives units their points back every frame hides every hit, since triggers run before the
   pass (said in the hover; `modifyHitPoints()` in a program hides none). To hear them the pass would have to be the first trigger of
   the list, which the own build's start trigger is not: a day, and a new place for the map's own triggers. A hit whose attacker is
@@ -7402,7 +7404,7 @@ notices (Stop is one); a borrowed button whose order the unit may not take does 
 
 **Open:**
 - *A gap left by step 1, met while writing the guide for 4.8.0 (2026-12-28; the other, `lives[CurrentPlayer]`, is built:
-  "CurrentPlayer as a value" below):* `minerals(p)`, `name(p)`, `print`'s `to`, a unit's `give`, `order` and
+  "`CurrentPlayer` compared, and as a place" below):* `minerals(p)`, `name(p)`, `print`'s `to`, a unit's `give`, `order` and
   `locate`, `centerLocation`, `keyPressed`, `mouse`, `select` and `isHuman` still want a fixed player or location.
 - *Met while writing it, not fixed:* `centerLocation(l, x, y)` without a size cost 27 MB of payload in this program (73 KB
   against 6 KB in one of its own), and with a size next to nothing; each `select()` written out costs about 9 MB in this program
@@ -7616,14 +7618,20 @@ Then the branch with those fixes in was reviewed again, since they are changes t
 
 Their last reviews still found new silent wrong answers, so neither is here.
 
-- **`CurrentPlayer` as a value, and questions about a name.** (The first half is built since, another way: "CurrentPlayer
-  as a value" below.) `CurrentPlayer` used as a number in a program was 13
-  (`CurrentPlayer + 1` was 14), whichever player the program runs for, and a question about `name(p)` or `color(p)` worked
+- **`CurrentPlayer` as a value, and questions about a name.** `CurrentPlayer` used as a number in a program is still 13
+  (`CurrentPlayer + 1` is 14), whichever player the program runs for, and a question about `name(p)` or `color(p)` worked
   out when the script is built (`.length`, `=== "x"` in a function) is still answered of the mark that stands for it. Two
   ways were tried. Running the script's files again for each player gave functions that keep something the wrong turn.
   Working every build-time call out once and asking the game, or refusing, is the right shape; what was wrong with it
   was at its edges: a spread of an `any` list in `Math.max`, a `toString()` that keeps something, a name's iterator, and
   refusals of an innocent call beside a question about a name. Next time: refuse more, and look into less.
+  *A third time (2026-12-28), and cut back.* On branch `combat` `CurrentPlayer` became the player's own number everywhere a program or a
+  function of the script's compared it, counted with it, wrote it in a text or found a place by it. A pass over the source put a call around each such
+  expression, which answered as the script was built or sent the expression to the game. Three reviews each repaired what the one before had found, and the last
+  still had 61 of 236 new scripts give a wrong answer in silence that 4.8.0 had right, and ordinary tables and helpers refused. The reason is the shape and not the
+  edges: a script may have written its tables, keys and sums for 13, a number does not say whether it came from `CurrentPlayer`, and every way JavaScript has of passing a
+  value on (a rest parameter, `reduce()`, `join()`, a nested default) needs its own case or is wrong without a word. What is built instead only adds
+  an answer where 4.8.0 had "no" or a refusal: *`CurrentPlayer` compared, and as a place*, below. The whole of the wide change is under the tag `combat-before-narrow`.
 - **Telling a shared record from one made for an instance,** by following where each is made. It took a write through a
   type with one field more for no change, refused tables that hold a list nobody writes, and took 20 s to compile 40
   classes. The two items above it was for stay open.
@@ -7818,37 +7826,34 @@ Reviewed twice (2026-12-27), each finding run on main, on the branch and on the 
 - *For the release notes:* `shared(n)` with a value of the program, and `push()` to a shared list, are refused; a shared
   variable is no longer put back by each player's run or each turn of a loop.
 
-### `CurrentPlayer` as a value (2026-12-28)
+### `CurrentPlayer` compared, and as a place (2026-12-28)
 
-In a program, `CurrentPlayer` compared, counted with, put in a text or used as a place is the number of the player the
-program runs for: `by === CurrentPlayer`, `lives[CurrentPlayer] -= 1`, `CurrentPlayer + 1`. It was 13 in all of them, so a
-comparison with a player the program holds was always false. Where the game takes a player (an action, a condition, a
-filter, a read) it is 13 as before, which is right there. `tests/current-player.test.ts` holds it.
+`CurrentPlayer` is 13 in a program, as it always was, and its type is `Player<13>`. Two things are added, both where the value is lowered
+(`structured.ts`, *CurrentPlayer in a program*). `tests/current-player.test.ts` holds them, `probes/game-current-player.ts` plays them.
 
-- *In what the walk works out* a value says whether it is `CurrentPlayer` (`Hoisted.self`: its type is a player's, or the name
-  was given it), and what is worked out of one is worked out for each player the program may run for: the same for all, that is
-  the value; not the same, it is the game's to say, and the read `self` in the IR is the player's number. A program for one player has a
-  constant. The own build writes each run's own number in.
-- *In the script's own functions* (`currentPlayer.ts`, `asking.ts`) a comparison, a sum, a text or a place with a player in it is replaced
-  by a call of `__ask`, which knows whom the program is for. For one player it answers. For several it answers when the answer is
-  the same for each, and otherwise the expression that asked is planned as the program's own and the script gone through
-  again. Everything else in the function runs once, as the script is built. The first version walked every
-  such function as the program's own: one that kept something (`rows.push(…)`, `QUEUE.shift()`, a memo) then got the wrong turn, and
-  one that gives an action its argument was refused. A script that does not name `CurrentPlayer` is not touched.
-- *A list, a record or a variable of the program holds the number, not 13.* A table the script wrote for `CurrentPlayer`
-  (`{ [CurrentPlayer]: 70 }`, `new Map([[CurrentPlayer, 5]])`) has its cell at 13, and a player in a variable, a field or a
-  parameter finds that cell when he is the one the program runs for (`placeOf`, `placeIn`); so do `in`, `has()` and a text key.
-- *A plain number is a number:* `i === CurrentPlayer` with `i` 13 is false. Only in a script that puts a player into something typed
-  as a number (`const L: number[] = [CurrentPlayer]`, `any`) may a 13 found in one be `CurrentPlayer`.
-- *Refused:* `case CurrentPlayer` in a program for several players (a case is one number); a list with no cell for a
-  player the program is for; a table with a place both for `CurrentPlayer` and for the player he is, met with a player in a
-  variable; in a program for several players, a function that asks and keeps something from one call to the next.
-- *With it:* a function that gives back one action or another (`return p === P1 ? a : b`), or an action with a value of the
-  program in it, does it; it was refused.
-- *Checked* by about 2,000 written and random scripts, each for P1, for P2 and for both, against plain JavaScript and against
-  4.8.0. None that 4.8.0 had right is wrong. Refused now and right on 4.8.0: `Player<13>` as a type, `CurrentPlayer + 0` at the
-  top of a file, `[...LIST].sort()` over players with `CurrentPlayer` among them for several players, and the function that asks
-  and keeps something, for several. What is still 13 is in the Open list.
+- *Compared:* `==`, `===`, `!=` or `!==` between a player of the program and a constant 13 that is a player by its type asks whether he is 13 or the player
+  the program runs for (`isCurrentPlayer`). It was false for that player himself. A count compared with 13 is a count. A player known when the script is
+  built is asked too where the program does the asking, as `by` is in a handler written out for each player (`knownOfPlayer`). Nobody is not Player 1: the owner of no unit
+  reads 0, so the question reads it with 255 for none (`unitField.none`), and `pop()`, `at()` and a Map's `get()` give -1 where there is nothing.
+- *A place:* a list, a record over players, a row of a grid, of records, of lists or of texts, `shared()` too, met at that same constant with no cell 13
+  is met at the player's own cell (`ownPlace`). It was refused (a list of texts read past its end). One that has a cell 13 keeps it. One with no cell for a player the
+  program is for is refused in a sentence, and one for a group wants 8.
+- *Whose run it is* is a constant in a program for one player and the read `self` in one for several, which the own build writes each
+  run's own number into (`asPlayer`).
+- *A function given `CurrentPlayer`* for a parameter it compares or finds a place by is one of its own beside the one the other calls share
+  (`askedOf`, `CURRENT_ARGUMENT`): in the shared one the parameter is a variable, and 13 in it a number like any other. No other function is
+  run, called or copied differently.
+- *A hint*, "CurrentPlayer is 13", stands beside a line of a program that counts with it or puts it in a text (`currentPlayerHints`), with what to write instead. None in
+  `examples/`, `probes/`, `ledger/` and `stdlib/` gets one.
+- *Checked* on the 3,499 written and random scripts of the reviews, each for P1, for P2 and for both, in the simulator, on the walked map, against
+  4.8.0 and against plain JavaScript; none of them that compiled on 4.8.0 is refused. What they do is what 4.8.0's did but for 29 of the 10,497 programs, where a comparison
+  is now JavaScript's answer (21 by what they print, 8 by the deaths they set); 169 programs that were refused are taken with JavaScript's answer, and three read
+  a place past a list's end through a variable that holds 13 (the Open list). 200 random scripts written for the two rules,
+  all as JavaScript has them. The 1,064 files of `examples/`, `probes/` and `ledger/` build the maps of 4.8.0 byte for byte but for fourteen, none for `CurrentPlayer`. In the
+  lifted 1.16.1 game (not Remastered) the probe, and a script of every kind of place and comparison for P1, for P2 and for both, agree with the simulator.
+- *Different from 4.8.0 beyond the rule's words,* each a read or write past a list's end there: a list of texts at `CurrentPlayer`, which 4.8.0 took and read as no
+  text, and a function called with other players first and `CurrentPlayer` after (`b.take(P3); b.take(CurrentPlayer)`), which 4.8.0 took and gave 0. And `case by === CurrentPlayer:`
+  in a program for several players is refused: a case has to be known when the script is built, and it no longer is.
 
 ## Step 2 of the powers round: combat (2026-12-28)
 
@@ -7941,7 +7946,7 @@ not give it reads 0, and a line says so: a weapon's cooldown, minimum range, fac
 
 ### The faults of 4.8.0, closed here
 
-- `CurrentPlayer` compared, counted with or used as a place was 13: *`CurrentPlayer` as a value*, above. A handler's `by == CurrentPlayer`
+- `CurrentPlayer` compared with a player or used as a place was 13: *`CurrentPlayer` compared, and as a place*, above. A handler's `by == CurrentPlayer`
   holds in an async one too (`tests/attacked.test.ts`).
 - The first program with `on.killed` or `on.died` was refused when it is for each player.
 - `on.killed` missed deaths beside Medics: a Medic goes on healing a unit in the frame it dies, so it has up to 204/256 of a point
@@ -7961,13 +7966,13 @@ not give it reads 0, and a line says so: a weapon's cooldown, minimum range, fac
 
 The whole suite: 2,034 tests and the ledger's 917 rows, none wrong. `probes/game-combat.ts` has the event, the weapons and the table in
 one script, with a program that writes hit points every frame ahead of the listener and a test of two players: 8 of 8
-in the lifted game. `probes/game-weapons.ts` 13 of 13, `probes/game-hits.ts` 12 of 12, `probes/game-current-player.ts` 1 of 1; the other
+in the lifted game. `probes/game-weapons.ts` 13 of 13, `probes/game-hits.ts` 12 of 12, `probes/game-current-player.ts` 2 of 2; the other
 probes as they were at 4.8.0. 240 seeds of random programs agree. Held against Remastered's allowlist, `game-combat.ts` and the ten example
 scripts the user approved touch nothing that ends the game and nothing unseen. In fights of eight kinds the event
 heard what the units lost (2,421 of 2,417 points with Marines against Hydralisks; the script's sums cover two more frames).
 
-A script that uses none of it builds the same map byte for byte: of 1,064 in `examples/`, `probes/` and `ledger/` fifteen differ, all
-by a fault closed above (five have `on.killed`, four read shields, one keeps `CurrentPlayer` in a variable, five call `u.damage()`,
+A script that uses none of it builds the same map byte for byte: of 1,064 in `examples/`, `probes/` and `ledger/` fourteen differ, all
+by a fault closed above (five have `on.killed`, four read shields, five call `u.damage()`,
 which now asks whether what dies is a turret).
 
 *Four reviews (2026-12-28)* found 36 faults, by random scripts and by fights in the lifted game; what they changed is in the sections
@@ -7982,7 +7987,7 @@ killed by the script do, in the game and the simulator alike.
 - *`defineWeapon()`:* the first is 1 KB of map (the trial's 14), fourteen are 8 KB (209), run once in frame 2.
 - *`u.damage()`* asks whether what dies is a turret: 3.5 KB of map before packing for the first call in a script.
 - *Reading `u.shields`* looks at the type first: the ledger's script for it grew from 209 to 219 KB.
-- *`CurrentPlayer` as a value* is a constant in each player's run.
+- *`by === CurrentPlayer`* is one comparison more than before, with a constant of each player's run.
 
 **A probe map before release:** the reset of `+0x90` in a large fight (never played); two players on one boss; a healing
 program above the listener; Storm, Irradiate, Plague, an ally's splash; a building burnt down; `damage` with `by` and the kill count; defined
