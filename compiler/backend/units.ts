@@ -19,9 +19,10 @@
  */
 import { ATTACK_AMOUNT, ATTACK_BY, isNumExpr, isTextExpr, mapAsk, type UnitAsk, MORPH_ORDERS, NO_UNIT_TYPE } from "../ir";
 import type { ArrayDecl, At, BoolExpr, Call, CompareOp, EventSource, FuncDecl, NumExpr, Program, Stmt, TextExpr, UnitExpr, UnitFilter, UnitFlag, UnitNumField, VarDecl } from "../ir";
-import type { ActionRecord, ConditionRecord } from "../../vendor/triggers";
+import { ActionType, type ActionRecord, type ConditionRecord } from "../../vendor/triggers";
 import { CAST_ORDERS, GATHER_ORDERS, GATHER_WORKERS, STOP_ORDER } from "../orders";
 import { UNIT_DIMENSIONS } from "../tables";
+import { TURRET } from "../weapons";
 import { STATEMENT_KINDS } from "./emit";
 import { MOUSE_CELLS } from "./input";
 
@@ -169,6 +170,8 @@ const LAST_ATTACKER = word(0x90, 1), NOBODY = 8;
  * One a program kills keeps its own and is made to have no last attacker (`die`).
  */
 const LESS_THAN_A_POINT = 256;
+/** The types that are a hull's guns: a Goliath's, a Siege Tank's in either mode, and the heroes'. */
+const GUNS = Object.values(TURRET);
 /**
  * What a burning building loses in a frame, in 256ths; an attack takes 128 at the least. The game gives the kill of one
  * that burns down to the last attacker its record names.
@@ -224,11 +227,20 @@ function hasUnits(x: unknown): boolean {
   if (!x || typeof x !== "object") return false;
   const o = x as { kind?: string; decl?: { kind?: string } };
   if (typeof o.kind === "string" && (o.kind.startsWith("unit") || o.kind === "assignUnit" || o.kind === "select" || o.kind === "selected")) return true;
-  if (o.kind === "action" && (o as { made?: string }).made !== undefined) return true;
+  if (o.kind === "action" && ((o as { made?: string }).made !== undefined || (o as { reread?: boolean }).reread)) return true;
   // (A pick: a unit's, not a printed text's, whose `by` is a value.)
   if (o.kind === "pick" && typeof (o as { by?: unknown }).by === "string") return true;
   if (o.decl && o.decl.kind === "unit") return true;
   return Object.values(o).some((v) => v && typeof v === "object" && hasUnits(v));
+}
+
+/** The program with its own modifyHitPoints() and modifyShields() marked, for the numbers on.attacked()'s watch keeps to be read again after each. */
+function rereading<T>(x: T): T {
+  if (Array.isArray(x)) return x.map(rereading) as T;
+  if (!x || typeof x !== "object") return x;
+  const o = x as { kind?: string; record?: { type: number } };
+  const out = Object.fromEntries(Object.entries(o).map(([key, v]) => [key, v && typeof v === "object" ? rereading(v) : v]));
+  return (o.kind === "action" && (o.record?.type === ActionType.ModifyHitPoints || o.record?.type === ActionType.ModifyShields) ? { ...out, reread: true } : out) as T;
 }
 
 /** Whether a statement list may kill or remove a unit of the game: a verb, a write, an action, a call. */
@@ -267,6 +279,7 @@ function isStmtList(x: unknown): x is Stmt[] {
  * unit of Player 12's with a human's owner byte, which no script means.
  */
 export function unitValues(program: Program, events?: { sources: Set<EventSource>; pass: boolean }, carrier?: number): Program {
+  if (events?.sources.has("attacked")) program = rereading(program);
   if (!hasUnits(program) && !events?.pass) return program;
   let here: At = program.at;
   let made = 0;
@@ -717,8 +730,8 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
       ...when(all([cmp("==", V(ALIVE), k(DYING)), cmp("<", V(HP_NOW), k(LESS_THAN_A_POINT))]), [set(HP_NOW, k(0)), poke(of(e, HP), k(0))]),
       ...when(cmp(">", V(HP_WAS), V(HP_NOW)), [set(LOST, bin("-", V(HP_WAS), V(HP_NOW)))]),
       ...when(cmp(">", V(SH_WAS), V(SH_NOW)), [...shielded, ...when(cmp("==", V(HAS_SH), k(1)), [set(LOST, bin("+", V(LOST), bin("-", V(SH_WAS), V(SH_NOW))))])]),
-      // (Burning takes no more than this, an attack always does — unless less was left, and then the unit died of it.)
-      ...when(any([cmp(">", V(LOST), k(BURNT_A_FRAME)), all([cmp(">=", V(LOST), k(1)), cmp("==", V(ALIVE), k(DYING)), cmp("<=", V(LAST), k(15))])]),
+      // (Burning takes no more than this, and only a burning building's mark may be the one it was given back: any loss of another is a hit.)
+      ...when(any([cmp(">", V(LOST), k(BURNT_A_FRAME)), all([cmp(">=", V(LOST), k(1)), cmp("<=", V(LAST), k(15))])]),
         listed(HIT, HIT_N, [store(HIT_WAS, V(HIT_N), bin("+", ranged(bin(">>>", bin("+", V(LOST), k(255)), k(8)), 0, ATTACK_AMOUNT >> 1), ranged(bin("*", ranged(V(MARK), 0, 7), k(ATTACK_BY)), 0, 7 * ATTACK_BY)))])),
     ];
     // (`LAST`: the last attacker, and 16 more while its record has it.)
@@ -743,9 +756,12 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
         ...when(cmp("!=", V(UID_NOW), V(UID_WAS)), another, [
           ...walk(e, readNow),
           ...walk(F, [...(ordered ? [[keptAt("order"), set(ORDER_WAS, here_(0xff00))] as [number, ...Stmt[]]] : []), [keptAt("type"), set(TYPE_WAS, here_(0xffff))], [keptAt("mark") + SPARE, set(LAST, here_(0xff))]]),
-          ...when(all([cmp(">=", V(ALIVE), k(1)), cmp("<=", V(MARK), k(7)), cmp("==", V(TYPE_NOW), V(TYPE_WAS))]), hit),
+          // (One the script killed or removed keeps its hit points as it dies, and what reaches it then is no hit.)
+          ...when(all([cmp(">=", V(ALIVE), k(1)), cmp("<=", V(MARK), k(7)), cmp("==", V(TYPE_NOW), V(TYPE_WAS)), any([cmp("==", V(ALIVE), k(1)), cmp("<", V(HP_NOW), k(LESS_THAN_A_POINT))])]), hit),
           ...when(cmp("==", V(ALIVE), k(1)), lives, [
-            ...(died ? when(cmp("==", V(ALIVE), k(DYING)), listed(GONE, GONE_N)) : []),
+            // (Dead in a fight with no attacker's mark — of a Scourge, a missile or a storm whose owner was gone by then: the
+            // attacker it had before is the one it goes by, as without this pass. on.killed() reads it next.)
+            ...(died ? when(cmp("==", V(ALIVE), k(DYING)), [...when(all([cmp("==", V(MARK), k(NOBODY)), cmp("<", V(HP_NOW), k(LESS_THAN_A_POINT)), cmp("!=", bin("&", V(LAST), k(15)), k(NOBODY))]), [markTo(bin("&", V(LAST), k(15)))]), ...listed(GONE, GONE_N)]) : []),
             ...walk(F, [[keptAt("order"), write_(k(0))], [keptAt("order") + KIND, write_(k(0), KIND_BITS)]]),
           ]),
         ]),
@@ -1170,7 +1186,9 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
         body.push(dec(now, k(0)), dec(ty, k(0), 0xffff), dec(top, k(0)));
         body.push(...through(of(e, HP), (h) => [set(now, h())]), ...readInto(ty, e, TYPE), ...through(bin("+", k(MAX_HP), ranged(V(ty), 0, 0xffff)), (h) => [set(top, h())]));
         body.push(dec(step, v.percent ? ({ kind: "binary", op: "/", left: bin("*", V(top), amount!), right: k(100), unsigned: true, ...at() } as NumExpr) : bin("*", atMost(amount!, 0xffffff), k(256))));
-        if (v.do === "damage") body.push(...when(cmp("<=", V(now), V(step)), killedBy(e, by, ty), [poke(of(e, HP), bin("-", V(now), V(step))), ...keptAs(e, "hp", bin("-", V(now), V(step)))]));
+        // (The guns of a Goliath or a Siege Tank are a unit of their own in the game's table, with 1/256 of a point, and a loop over a
+        // player's units has them too: give() has to reach them, or the tank stops firing. Damage does nothing to them: their end is the tank's.)
+        if (v.do === "damage") body.push(...when(cmp("<=", V(now), V(step)), when(all(GUNS.map((t) => cmp("!=", V(ty), k(t)))), killedBy(e, by, ty)), [poke(of(e, HP), bin("-", V(now), V(step))), ...keptAs(e, "hp", bin("-", V(now), V(step)))]));
         else {
           const nw = fresh("hp");
           body.push(dec(nw, bin("+", V(now), V(step))), ...when(cmp(">=", V(nw), V(top)), [set(nw, V(top))]), poke(of(e, HP), V(nw)), ...keptAs(e, "hp", V(nw)));
@@ -1495,7 +1513,16 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
       }
       // (The tasks of a Promise.all or a race: each a list of statements of its own.)
       case "parallel": return [{ ...s, branches: s.branches.map(stmts) }];
-      case "action": if (s.made !== undefined) { create(s, pre); return pre; } break;
+      case "action": {
+        if (s.made !== undefined) { create(s, pre); return pre; }
+        const { reread, ...action } = s as typeof s & { reread?: boolean };
+        if (!reread) break;
+        // (Of every unit of that type, whoever's and wherever: the frame's pass has been, so what a unit has now is what it starts from.)
+        const name = s.record.type === ActionType.ModifyHitPoints ? "hp" : "shields";
+        const known = (field: string) => !s.variables?.some((v) => v.field === field), { unitId, player } = s.record;
+        const told = scan({ ...(known("unitId") && (exactType(unitId) || GROUP_BITS[unitId] !== undefined) ? { type: unitId } : {}), ...(known("player") && player < 12 ? { owner: player } : {}) }, pre, (q) => keptAs(q, name, peek(of(q, name === "hp" ? HP : SHIELDS))));
+        return [action, ...pre, ...told];
+      }
       case "unitWrite": write(s, pre); return pre;
       case "unitDo": verb(s, pre); return pre;
       case "select": select(s, pre); return pre;

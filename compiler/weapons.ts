@@ -22,6 +22,14 @@ const ARMS: Readonly<Record<number, readonly [ground: number, air: number, acqui
   124: [130, 29, 7], 144: [130, 52, 7], 146: [53, 130, 7], 162: [80, 81, 7], 182: [92, 130, 7], 184: [93, 130, 4], 203: [99, 130, 5], 209: [96, 130, 5], 210: [97, 130, 5],
   211: [98, 130, 2], 212: [97, 130, 5], 213: [98, 130, 2],
 };
+/** How many tiles each of them sees: a turret's type has its hull's. An idle unit attacks nothing its player does not see. */
+const SIGHT: Readonly<Record<number, number>> = {
+  0: 7, 1: 9, 2: 8, 3: 8, 4: 8, 5: 10, 6: 10, 7: 7, 8: 7, 10: 7, 12: 11, 13: 3, 16: 11, 17: 8, 18: 8, 19: 8, 20: 7, 21: 7, 23: 10, 24: 10, 25: 10, 26: 10, 27: 8, 28: 11, 29: 11, 30: 10, 31: 10, 32: 7,
+  37: 5, 38: 6, 39: 7, 40: 5, 41: 7, 43: 7, 44: 11, 47: 5, 48: 7, 50: 5, 51: 9, 53: 8, 54: 5, 55: 7, 56: 11, 58: 8, 60: 9, 61: 7, 62: 10, 64: 8, 65: 7, 66: 8, 68: 8, 70: 8, 71: 9, 73: 6, 74: 7, 75: 7,
+  76: 8, 77: 7, 78: 8, 79: 7, 80: 10, 85: 5, 86: 9, 87: 7, 88: 10, 98: 9, 99: 10, 100: 11, 102: 11, 103: 8, 104: 11, 124: 11, 144: 10, 146: 10, 162: 11, 182: 9, 184: 9, 203: 6, 209: 6, 210: 6, 211: 3, 212: 6, 213: 3,
+};
+/** The most the game's sight goes to. */
+const SIGHT_MOST = 11;
 /** Each weapon's range in pixels. */
 const RANGES: readonly number[] = [
   128, 160, 224, 192, 160, 160, 10, 192, 160, 160, 160, 224, 224, 10, 10, 160, 160, 160, 160, 192, 192, 192, 192, 192, 192, 32, 32, 384, 384, 224, 320, 3, 256, 256, 288, 15, 15, 15, 128, 160, 25, 25, 2, 32,
@@ -36,12 +44,18 @@ const NO_SHOT: ReadonlySet<number> = new Set([6, 14, 25, 26, 31, 35, 36, 37, 40,
 const SPLASH: ReadonlySet<number> = new Set([6, 25, 26, 27, 28, 50, 51, 54, 70, 71, 82, 84, 98, 100, 103, 109]);
 const RADII: ReadonlySet<number> = new Set([...SPLASH, 31, 33]);
 /** The types that strike without a shot, so a weapon's effect, radii and projectile do nothing for them. */
-const MELEE: ReadonlySet<number> = new Set([37, 54, 39, 48, 40, 65, 77, 61, 51]);
+const MELEE: ReadonlySet<number> = new Set([37, 54, 39, 48, 40, 65, 77, 61, 51, 74, 75]);
 /** The weapons only such types have. */
-const MELEE_WEAPONS: ReadonlySet<number> = new Set([35, 36, 37, 40, 41, 42, 64, 65, 111]);
+const MELEE_WEAPONS: ReadonlySet<number> = new Set([35, 36, 37, 40, 41, 42, 64, 65, 85, 86, 111]);
+/** The spells whose hit ends the game when it is a unit's own weapon that lands it: Mind Control and Feedback, effects 19 and 20. */
+const ENDS_THE_GAME: ReadonlySet<number> = new Set([105, 106]);
+/** The effects that take the place of the damage, by the field of a unit that does the same beside it. */
+const INSTEAD: Readonly<Record<string, { value: number; example: string }>> = { ensnare: { value: 10, example: "u.ensnare = 6" }, lockdown: { value: 4, example: "u.lockdown = 6" }, plague: { value: 11, example: "u.plague = 6" } };
 /** The types whose one attack fires the ground weapon whatever the target is; and the one that fires its air weapon. Seen in the 1.16.1 game. */
 const FIRES_GROUND: ReadonlySet<number> = new Set([0, 20, 43, 55, 44, 56, 66, 78, 71, 86]);
 const FIRES_AIR: ReadonlySet<number> = new Set([62]);
+/** The types that never look at a ground unit, whatever weapon they are given: the Scourge and the Spore Colony. (A Missile Turret, a Valkyrie and a Corsair do, given one.) */
+const AIR_ONLY: ReadonlySet<number> = new Set([47, 144]);
 /** The towers that never turn: they fire only a weapon that needs no aiming (attack angle 128), and the weapons that need none. */
 const FIXED: ReadonlySet<number> = new Set([162, 146, 144]);
 const UNAIMED: ReadonlySet<number> = new Set([6, 52, 53, 54, 55, 66, 67, 80, 81, 92, 93]);
@@ -123,7 +137,7 @@ const givesWeapon = (w: Write) => w.cell.name === "unit.groundWeapon" || w.cell.
 export function weaponProgram(defined: readonly DefinedWeapon[], ir: readonly Program[], names: ScriptNames, error: (at: At, message: string) => void): Program | null {
   if (!defined.length) return null;
   const writes = writesOf(ir), label = "defineWeapon()";
-  const cells: Extract<Stmt, { kind: "copyCells" }>["cells"] = [], constants: Stmt[] = [];
+  const cells: Extract<Stmt, { kind: "copyCells" }>["cells"] = [], constants: Stmt[] = [], guards: number[] = [];
   // What each column of each weapon starts as: a number, or a weapon of the game's own whose cell it is.
   type Column = { value: number } | { from: number };
   const columns = new Map<number, Map<string, Column>>();
@@ -142,6 +156,11 @@ export function weaponProgram(defined: readonly DefinedWeapon[], ir: readonly Pr
     }
     // (Its splash reaches ground and air alike, whoever it was copied from: a Longbolt's own would do nothing at all to a ground unit.)
     mine.set("targets", { value: 3 });
+    const effect = mine.get("effect")!;
+    if (!names.dataSet && "from" in effect && ENDS_THE_GAME.has(effect.from)) {
+      const spell = names.weapons.entries.find((x) => x.value === effect.from)?.keys[0];
+      error(at, `defineWeapon(): the hit of ${spell ? `weapons.${spell}` : effect.from} is a spell's, and one that a unit's own weapon lands ends the game: write effect: "normal" too, or start from another weapon.`);
+    } else if (names.dataSet && "from" in effect) guards.push(w.id);
     const angle = angleOf(w.id, writes);
     if (angle !== undefined) mine.set("angle", { value: angle });
     columns.set(w.id, mine);
@@ -153,8 +172,15 @@ export function weaponProgram(defined: readonly DefinedWeapon[], ir: readonly Pr
     }
   }
   const at = whereOf(defined[0]);
-  return { name: "defineWeapon", owner: 0, owners: [0], perPlayer: false, always: true, first: true, arrays: [], body: [{ kind: "copyCells", cells, at, label }, ...constants], at };
+  return { name: "defineWeapon", owner: 0, owners: [0], perPlayer: false, always: true, first: true, arrays: [], body: [{ kind: "copyCells", cells, at, label }, ...constants, ...guards.flatMap((id) => calmed(id, at, label))], at };
 }
+
+/** With a data set's weapons, whose effects are read as the map starts: one of the two that end the game becomes "normal". */
+const calmed = (id: number, at: At, label: string): Stmt[] => {
+  const cell = weaponCell("effect", id), effect: NumExpr = { kind: "tableRead", cell, at, label };
+  const past = (op: ">=" | "<=", value: number) => ({ kind: "compare" as const, op, left: effect, right: { kind: "const" as const, value }, at, label });
+  return [{ kind: "if", cond: { kind: "and", items: [past(">=", 19), past("<=", 20)] }, then: [{ kind: "tableWrite", cell, value: { kind: "const", value: 1 }, scaled: true, at, label }], at, label } as Stmt];
+};
 
 const whereOf = (w: DefinedWeapon): At => ({ file: w.at?.file ?? "main.ts", line: w.at?.line ?? 1, column: 1 });
 
@@ -179,7 +205,7 @@ export function weaponWarnings(ir: readonly Program[], defined: readonly Defined
   const out: LineHint[] = [];
   const warn = (at: At, note: string) => { if (!out.some((h) => h.file === at.file && h.line === at.line && h.note === note)) out.push({ file: at.file, line: at.line, label: "check this weapon", note }); };
   const writes = writesOf(ir), weapons = new Map(withEffects(defined, names).map((w) => [w.id, w]));
-  const nameOf = (table: "units" | "weapons", id: number) => { const e = names[table].entries.find((x) => x.value === id); return e ? `${table}.${e.keys[0]}` : String(id); };
+  const nameOf = (table: "units" | "weapons", id: number) => { const own = table === "weapons" ? weapons.get(id) : undefined; if (own) return `the weapon defined on line ${whereOf(own).line}`; const e = names[table].entries.find((x) => x.value === id); return e ? `${table}.${e.keys[0]}` : String(id); };
   /** The weapon and those it was made from, as far as they are the map's own; the game's weapon it all started as. */
   const chain = (id: number): DefinedWeapon[] => { const l: DefinedWeapon[] = []; for (let w = weapons.get(id); w && l.length < 20; w = weapons.get(w.from)) l.push(w); return l; };
   const rootOf = (id: number): number => chain(id).at(-1)?.from ?? id;
@@ -199,10 +225,13 @@ export function weaponWarnings(ir: readonly Program[], defined: readonly Defined
     const type = w.cell.index, unit = nameOf("units", hullOf(type)), air = w.cell.name === "unit.airWeapon";
     const also = (name: string) => writes.some((x) => x.cell.name === name && x.cell.index === type && (x.value === undefined || x.value === w.value));
     if (w.value === undefined || w.value >= NONE) continue;
+    // (A type that never attacks has no attack to do with a weapon; nor has a groundWeapon to do with one that never looks at the ground.)
+    if (!ARMS[type]) { warn(w.at, `${unit} has no attack of its own, so it never fires: use a type that attacks, such as units.TerranMissileTurret.`); continue; }
+    if (!air && AIR_ONLY.has(type)) { warn(w.at, `${unit} attacks air units only, whatever groundWeapon says: use a type that attacks ground units, or write stats(${unit}).airWeapon.`); continue; }
     if (air && FIRES_GROUND.has(type) && !also("unit.groundWeapon")) warn(w.at, `${unit} fires its groundWeapon at air units too, and airWeapon only says that it may: write stats(${unit}).groundWeapon as well.`);
     if (!air && FIRES_AIR.has(type) && !also("unit.airWeapon")) warn(w.at, `${unit} fires its airWeapon at ground units too, and groundWeapon only says that it may: write stats(${unit}).airWeapon as well.`);
     if (FIXED.has(type) && !weapons.has(w.value) && !UNAIMED.has(w.value)) warn(w.at, `${unit} cannot turn and ${nameOf("weapons", w.value)} has to be aimed, so it would never fire: give it a weapon of your own, defineWeapon({ from: ${nameOf("weapons", w.value)} }).`);
-    const turning = [...users.get(w.value)!].find((t) => !FIXED.has(t) && ANGLE[t] !== 128);
+    const turning = [...users.get(w.value)!].find((t) => ARMS[t] && !FIXED.has(t) && ANGLE[t] !== 128);
     if (FIXED.has(type) && weapons.has(w.value) && turning !== undefined) warn(w.at, `${unit} cannot turn, and with its weapon ${nameOf("units", hullOf(turning))} may fire facing away from its target: define the weapon a second time and give each its own.`);
   }
 
@@ -224,13 +253,21 @@ export function weaponWarnings(ir: readonly Program[], defined: readonly Defined
     for (const f of [...written("factor"), ...(factor && typeof factor.value === "number" ? [{ at: factor.at, value: factor.value }] : [])]) if (f.value !== undefined && f.value !== 1 && f.value !== 2) warn(f.at, `An attack hits once or twice, and a factor of ${f.value} hits once: write ${line(id, "factor", "2")}, or more damage.`);
     if (!stock) continue;
 
+    // A damage that never happens.
+    const instead = Object.keys(INSTEAD).find((e) => effect?.value === e || (effects.length > 0 && effects.every((w) => w.value === INSTEAD[e].value)));
+    const mine = weapons.get(id)?.fields.find(([n, v]) => (n === "damage" || n === "bonus") && v !== 0);
+    const hurts = written("damage").find((w) => w.value !== 0) ?? written("bonus").find((w) => w.value !== 0) ?? (mine && { at: whereOf(weapons.get(id)!) });
+    if (instead && hurts) warn(hurts.at, `The effect "${instead}" takes the place of the damage, so a hit of this weapon costs nothing: for one that does both, leave the effect out and write ${INSTEAD[instead].example} in on.attacked().`);
+
     // A bonus nothing adds.
     const bonus = said(id, "bonus"), bonusAt = written("bonus").find((w) => w.value !== 0)?.at ?? (bonus && bonus.value !== 0 ? bonus.at : undefined);
     if (bonusAt && NO_UPGRADE.has(root) && !written("upgrade").length && !said(id, "upgrade")) warn(bonusAt, `The bonus is added for each level of the weapon's upgrade, and this weapon has none: write ${line(id, "upgrade", "upgrades.TerranInfantryWeapons")} too.`);
 
     // On a melee attack there is no shot, so no effect, radii or look; and a copy of a weapon with no shot, in the hands of a type that needs one.
-    const needs = given.find((t) => !MELEE.has(t));
-    if (weapons.has(id) && NO_SHOT.has(root) && !said(id, "projectile") && needs !== undefined) warn(whereOf(weapons.get(id)!), `${nameOf("weapons", root)} has no shot and ${nameOf("units", hullOf(needs))} fires one: say whose it is, projectile: weapons.GaussRifle.`);
+    // (A type whose own weapon is one of those attacks as that weapon does, a Lurker or a Firebat, and takes a copy of it back.)
+    const needs = given.find((t) => !MELEE.has(t) && ARMS[t]);
+    const shoots = given.find((t) => !MELEE.has(t) && ARMS[t] && !ARMS[t].slice(0, 2).some((w) => NO_SHOT.has(w)));
+    if (weapons.has(id) && NO_SHOT.has(root) && !said(id, "projectile") && shoots !== undefined) warn(whereOf(weapons.get(id)!), `${nameOf("weapons", root)} has no shot and ${nameOf("units", hullOf(shoots))} fires one: say whose it is, projectile: weapons.GaussRifle.`);
     const melee = given.length ? needs === undefined && (weapons.has(id) || MELEE_WEAPONS.has(id)) : MELEE_WEAPONS.has(id);
     const shotAt = (effects[0] ?? radii[0] ?? written("flingy")[0] ?? said(id, "effect") ?? splash ?? said(id, "projectile"))?.at;
     if (melee && shotAt) warn(shotAt, `Only units that strike by hand use this weapon, and a melee attack has no shot, so its effect, splash and projectile do nothing: do it in on.attacked() instead.`);
@@ -240,10 +277,21 @@ export function weaponWarnings(ir: readonly Program[], defined: readonly Defined
       const said = writes.filter((w) => w.cell.name === "unit.acquisitionRange" && (w.cell.index === type || TURRET[w.cell.index] === type || TURRET[type] === w.cell.index));
       return said.some((w) => w.value === undefined) ? undefined : Math.max(ARMS[type]?.[2] ?? Infinity, ...said.map((w) => w.value!));
     };
+    /** How far it sees, as the script leaves it: not less than a range of its own that is longer, which another unit sees for it (a sieged tank). */
+    const sees = (type: number): number | undefined => {
+      const said = writes.filter((w) => w.cell.name === "unit.sight" && w.cell.index === hullOf(type));
+      return said.some((w) => w.value === undefined) ? undefined : Math.max(SIGHT[type] ?? SIGHT_MOST, ...said.map((w) => w.value!), ...ARMS[type].slice(0, 2).map((w) => Math.ceil((RANGES[w] ?? 0) / 32)));
+    };
     const short = (at: At, range: number, types: readonly number[]) => {
       for (const t of types) {
-        const tiles = looks(t), unit = nameOf("units", hullOf(t));
-        if (tiles !== undefined && range > 32 * tiles) { warn(at, `An idle ${unit} looks only ${tiles} tile${tiles === 1 ? "" : "s"} for something to attack, and this weapon reaches ${Math.ceil(range / 32)}: write stats(${unit}).acquisitionRange = ${Math.ceil(range / 32)} too.`); return; }
+        if (!ARMS[t]) continue;
+        const tiles = looks(t), sight = sees(t), unit = nameOf("units", hullOf(t)), far = Math.ceil(range / 32), ofTiles = (n: number) => `${n} tile${n === 1 ? "" : "s"}`;
+        // (What it sees reaches most of a tile past its sight: a Marine's 7 shoot 260 pixels far and not 290.)
+        const idle = tiles !== undefined && range > 32 * tiles, blind = sight !== undefined && sight < SIGHT_MOST && range > 32 * (sight + 1);
+        if (!idle && !blind) continue;
+        const write = [...(idle ? [`stats(${unit}).acquisitionRange = ${far}`] : []), ...(blind ? [`stats(${unit}).sight = ${Math.min(far, SIGHT_MOST)}`] : [])].join(" and ");
+        warn(at, `An idle ${unit} ${idle ? `looks only ${ofTiles(tiles!)} for something to attack` : ""}${idle && blind ? " and " : ""}${blind ? `sees only ${ofTiles(sight!)}` : ""}, and this weapon reaches ${far}: write ${write} too.`);
+        return;
       }
     };
     const replaced = (type: number, name: string) => writes.some((w) => w.cell.name === name && w.cell.index === (TURRET[type] ?? type));

@@ -13,10 +13,10 @@ import { ActionType } from "../vendor/triggers";
 import { eachStart } from "../compiler/ir";
 import { defaultLib } from "../bundle/lib.mjs";
 import { scenario } from "./ownScenario";
-import { walkBuiltMap, type GameDwords } from "./ownWalk";
+import { walkBuiltMap, type GameAction, type GameDwords } from "./ownWalk";
 
 const LIB = defaultLib(), NAMES = defaultScriptNames(), CHK = scenario();
-const IMPORT = `import { program, on, sleep, frames, nextFrame, print, units, unitsOf, first, killUnit, P1, P2, P3, P8, P9, AllPlayers, CurrentPlayer, weapons, defineWeapon, shared, type Unit, type Player } from "trigscript";\n`;
+const IMPORT = `import { program, on, sleep, frames, nextFrame, print, units, unitsOf, first, killUnit, P1, P2, P3, P8, P9, AllPlayers, CurrentPlayer, weapons, defineWeapon, modifyHitPoints, modifyShields, locations, shared, type Unit, type Player } from "trigscript";\n`;
 const raw = (source: string): CompileResult => compileScript(ts, { "main.ts": IMPORT + source }, NAMES, { lib: LIB });
 const compile = (source: string): CompileResult => {
   const r = raw(source);
@@ -67,12 +67,12 @@ class Units {
 }
 
 /** A script's lines in the built map, "frame:text", the game's part of each frame done by `turn`; and the units left. */
-function played(source: string, count: number, put: (g: Units) => void, turn: (frame: number, g: Units) => void): { lines: string[]; units: Units; compiled: CompileResult } {
+function played(source: string, count: number, put: (g: Units) => void, turn: (frame: number, g: Units) => void, act?: (a: GameAction, g: Units) => void): { lines: string[]; units: Units; compiled: CompileResult } {
   const r = compile(source), built = buildOwnMap({ chk: CHK, compiled: r });
   if (isRefused(built)) throw new Error(built.refused);
   const g = new Units();
   put(g);
-  const w = walkBuiltMap(built.chk, built.stats.players, built.stats.entries, count, g.memory, (frame, game) => { g.game = game; g.lost = 0; turn(frame, g); });
+  const w = walkBuiltMap(built.chk, built.stats.players, built.stats.entries, count, g.memory, (frame, game) => { g.game = game; g.lost = 0; turn(frame, g); }, act && ((a, game) => { g.game = game; act(a, g); }));
   g.game = { read: w.read, write: () => {} };
   return { lines: w.printed.map((p) => `${p.frame}:${p.text}`), units: g, compiled: r };
 }
@@ -174,6 +174,43 @@ describe("on.attacked() in the built map", () => {
     expect(lines).toEqual(["3:hit 3", "3:died 3"]);
   });
 
+  it("a unit whose killer was gone by the hit is the kill of who hit it before; one nobody had hit, of nobody", () => {
+    // (A Scourge, a missile in the air or a storm whose owner has died leaves no attacker in the unit's record.)
+    const { lines, units } = played(`program(async () => { on.attacked((u, n, by) => print(\`hit \${n} by \${by}\`)); on.killed((u, by) => print(\`killed by \${by}\`)); on.died(() => print("died")); });`, 9,
+      (g) => { g.make(MARINE, 1, 40); g.make(MARINE, 1, 40); }, (f, g) => { if (f === 3) g.hit(0, 0, 5 * 256); if (f === 6) { g.hit(0, NOBODY, 99 * 256); g.hit(1, NOBODY, 99 * 256); } });
+    expect(lines).toEqual(["3:hit 5 by 0", "6:killed by 0", "6:died", "6:died"]);
+    expect(units.field(0, 0x90, 8)).toBe(0);
+  });
+
+  it("modifyHitPoints() and modifyShields() of the program's own hide no hit and are none", () => {
+    // What the game does of the two actions, 49 and 50 of its list: to a unit type's units of a player, a percentage of what the type has.
+    const whole: Record<number, [number, number]> = { [MEDIC]: [60, 0], [ZEALOT]: [100, 60] };
+    const act = (a: GameAction, g: Units) => { for (const n of [0, 1]) if (g.field(n, 0x64, 16) === a.unit && g.field(n, 0x4c, 8) === a.player && g.field(n, 0x4d, 8)) g.field(n, a.type === ActionType.ModifyHitPoints ? 0x08 : 0x60, 32, Math.floor(whole[a.unit][a.type === ActionType.ModifyHitPoints ? 0 : 1] * a.amount / 100) * 256); };
+    const heard = (percent: number, hits: (f: number) => boolean) => played(`program(async () => { on.attacked((u, amount, by) => print(\`\${u.type} \${amount} by \${by}\`)); while (true) { modifyHitPoints(P2, units.TerranMedic, ${percent}, "All", locations.Anywhere); modifyShields(P2, units.ProtossZealot, ${percent}, "All", locations.Anywhere); await nextFrame(); } });`, 9,
+      (g) => { g.make(MEDIC, 1, 60); g.make(ZEALOT, 1, 100, 60); }, (f, g) => { if (hits(f)) { g.hit(0, 0, 6 * 256); g.hit(1, 0, 7 * 256); } }, act).lines;
+    expect(heard(100, (f) => f === 4 || f === 5)).toEqual(["4:65 7 by 0", "4:34 6 by 0", "5:65 7 by 0", "5:34 6 by 0"]);
+    expect(heard(50, (f) => f === 5)).toEqual(["5:65 7 by 0", "5:34 6 by 0"]);
+  });
+
+  it("a hit of half a point on a unit that regenerated some is one, and burning is none", () => {
+    const { lines } = played(`program(async () => { on.attacked((u, amount) => print(\`\${u.type} \${amount}\`)); });`, 9, (g) => { g.make(ZERGLING, 1, 30); g.make(DEPOT, 1, 90); }, (f, g) => {
+      if (f === 3) g.hit(1, 0, 256);
+      if (f === 4) { g.hit(0, 0, 128); g.field(0, 0x08, 32, g.field(0, 0x08, 32) + 112); }
+      if (f > 4) g.field(1, 0x08, 32, g.field(1, 0x08, 32) - 20);
+    });
+    expect(lines).toEqual(["3:109 1", "4:37 1"]);
+  });
+
+  it("a unit the program killed or removed is hit no more as it dies", () => {
+    for (const verb of ["kill", "remove"]) {
+      const { lines } = played(`program(async () => { on.attacked((u, amount) => print(\`hit \${amount}\`)); let n = 0; while (true) { n++; if (n == 5) for (const u of unitsOf(P2)) u.${verb}(); await nextFrame(); } });`, 10,
+        (g) => { g.make(MARINE, 1, 40); }, (f, g) => { if (f === 3) g.hit(0, 0, 256);
+          // (A shot that was in the air as it was killed: the unit is still there, dying, with the hit points it had.)
+          if (f === 6) { expect(g.field(0, 0x4d, 8)).toBe(0); g.field(0, 0x90, 8, 0); g.field(0, 0x08, 32, 37 * 256); } });
+      expect(lines).toEqual(["3:hit 1"]);
+    }
+  });
+
   it("on.created, on.order and on.morphed beside it hear what they hear without it", () => {
     const script = (attacked: string) => `program(async () => { on.created((u) => print(\`made \${u.type}\`)); on.order((u, o, was) => print(\`order \${o} was \${was}\`)); on.morphed((u, was) => print(\`now \${u.type} was \${was}\`)); on.died((u) => print(\`died \${u.type}\`)); ${attacked} });`;
     const lines = (attacked: string) => played(script(attacked), 12, (g) => { g.make(MARINE, 0, 40); }, (f, g) => {
@@ -216,6 +253,14 @@ describe("events with a program for each player", () => {
       program(async () => { await sleep(frames(7)); print(\`\${dealt[0]} \${dealt[1]} \${late[0]} \${late[1]}\`); });`, 10, (g) => { g.make(MARINE, 2, 40); g.make(ZERGLING, 2, 35); }, (f, g) => { if (f === 3) { g.hit(1, 0, 6 * 256); g.hit(0, 1, 5 * 256); } if (f === 4) g.hit(1, 1, 7 * 256); });
     expect(lines.map((l) => l.split(":")[1])).toEqual(["mine 37", "6 12 6 12"]);
     expect([units.game.read(KILLS + 4 * (12 * ZERGLING)), units.game.read(KILLS + 4 * (12 * ZERGLING + 1))]).toEqual([0, 1]);
+  });
+});
+
+describe("damage() in a loop over the units", () => {
+  it("does nothing to the guns of a Goliath, a unit of the game's with 1/256 of a point whose end is the Goliath's", () => {
+    const { units } = played(`program(() => { sleep(frames(2)); for (const u of unitsOf(P2)) { u.damage(1); u.damage({ percent: 20 }, { by: P1 }); } });`, 6,
+      (g) => { g.memory.set(0x662350 + 4 * GOLIATH, 125 * 256); g.memory.set(0x662350 + 4 * TURRET, 1); g.make(GOLIATH, 1, 125); g.field(g.make(TURRET, 1, 0), 0x08, 32, 1); }, () => {});
+    expect([units.field(0, 0x08, 32), units.field(0, 0x4d, 8), units.field(1, 0x08, 32), units.field(1, 0x4d, 8)]).toEqual([99 * 256, 3, 1, 3]);
   });
 });
 
@@ -264,6 +309,19 @@ describe("an async handler", () => {
   });
 });
 
+describe("a loop that waits in an async handler", () => {
+  const poison = (body: string) => `program(async () => { on.attacked({ owner: P2 }, async (u, amount, by) => { ${body} print("done"); }, { max: 3 }); });`;
+  it("is one loop in the map where its variable only counts, each task's its own, and its turns written out where it is read", () => {
+    const once = "for (let i = 0; i < 4; i++) { await sleep(frames(2)); if (!u) break; if (u.hp < 20) continue; u.damage(2); }";
+    const heard = (body: string) => played(poison(body), 24, (g) => { g.make(MARINE, 1, 40); g.make(ZERGLING, 1, 21); }, (f, g) => { if (f === 3) g.hit(0, 0, 256); if (f === 5) g.hit(1, 0, 256); });
+    const a = heard(once), b = heard(once.replaceAll("i++)", "i++, i += 0)"));
+    expect([JSON.stringify(a.compiled.ir).includes('"unrolled"'), a.units.field(0, 0x08, 32) >> 8, a.units.field(1, 0x08, 32) >> 8]).toEqual([false, 31, 18]);
+    expect(a.lines).toEqual(b.lines);
+    expect(JSON.stringify(compile(poison("for (let i = 0; i < 4; i++) { await sleep(frames(2)); print(`${i}`); }")).ir)).toContain('"unrolled"');
+    expect(JSON.stringify(compile(`program(async () => { for (let i = 0; i < 4; i++) { await sleep(frames(2)); print("x"); } });`).ir)).toContain('"unrolled"');
+  });
+});
+
 describe("on.attacked() in the simulator", () => {
   const WORLD: SimUnitInit[] = [{ type: MARINE, owner: 0, x: 100, y: 100, hp: 40 }, { type: ZERGLING, owner: 7, x: 120, y: 110, hp: 35 }, { type: ZEALOT, owner: 7, x: 120, y: 110, hp: 100, shields: 60, maxShields: 60 }];
   const sim = (source: string) => { const r = compile(source); return new ProgramSimulation(r.ir, { strings: r.strings, units: WORLD, locations: {}, players: [0, 1], unitStats: () => ({ hp: 40 }) }); };
@@ -291,6 +349,27 @@ describe("on.attacked() in the simulator", () => {
 });
 
 describe("what is said", () => {
+  it("of a name misspelt in a filter: that alone", () => {
+    expect(messages(`on.attacked({ type: units.Marine }, (u, n, by) => { u.heal(n); });`)).toEqual([expect.stringMatching(/^Property 'Marine' does not exist/)]);
+    expect(messages(`on.killed({ owner: Player1 }, (u, by) => { print("x"); });`)).toEqual([expect.stringMatching(/^Cannot find name 'Player1'/)]);
+    expect(messages(`on.attacked({ type: units.Rhynadon }, (u, n, by) => { u.damge(n); });`)).toEqual([expect.stringMatching(/^Property 'Rhynadon' does not exist/), expect.stringMatching(/^Property 'damge' does not exist/)]);
+    expect(messages(`on.attacked({ type: units.Rhynadon }, (u, n, by, attacker) => { attacker.damage(n); });`)).toEqual([expect.stringMatching(/^Property 'Rhynadon' does not exist/), expect.stringMatching(/^on.attacked\(\) hands on/)]);
+    expect(messages(`on.attacked({ at: locations.Bse }, (u) => { u.heal(1); });`)).toEqual([expect.stringMatching(/^Property 'Bse' does not exist/)]);
+  });
+  it("of a handler that asks for more than there is: one sentence", () => {
+    expect(messages(`on.attacked((u, amount, by, attacker) => { attacker.kill(); });`)).toEqual(["on.attacked() hands on the unit, the amount and the player who hit it. The game does not keep which unit it was."]);
+    expect(messages(`on.killed({ owner: P2 }, (u, by, x, y) => { u.heal(1); });`)).toEqual(["on.killed() hands on the unit and the player who killed it. The game does not keep which unit it was."]);
+  });
+  it("of a list with a cell for some players only: one sentence, for each place that reads it", () => {
+    const by3 = (rest: string) => messages(`program(async () => { let d = [0, 0, 0]; ${rest} });`);
+    expect(by3("on.attacked({ owner: P8 }, (u, n, by) => { d[by] += n; });")).toEqual(["by can be any player from P1 to P8, and d has 3 cells: give it 8."]);
+    expect(by3("on.killed({ owner: P8 }, (u, by) => { d[by]++; });")).toEqual(["by can be any player from P1 to P8, and d has 3 cells: give it 8."]);
+    expect(by3("on.attacked({ owner: P8, by: P2 }, (u, n, by) => { d[by] += n; });")).toEqual([]);
+  });
+  it("of a value the handler gives back", () => {
+    expect(messages(`on.attacked((u, amount) => { return amount / 2; });`)).toEqual(["What this function returns is not used. The hit is done: give hit points back with u.heal(…)."]);
+    expect(messages(`on.attacked((u, amount) => { if (amount < 3) return; u.heal(1); });`)).toEqual([]);
+  });
   it("of a filter by weapon or by the attacking unit", () => {
     expect(messages(`on.attacked({ weapon: weapons.GaussRifle }, (u) => {});`)).toEqual([expect.stringContaining("cannot look for a weapon")]);
     expect(messages(`on.attacked({ by: units.TerranMarine }, (u) => {});`)).toEqual([expect.stringContaining("cannot look for the type of the attacking unit")]);

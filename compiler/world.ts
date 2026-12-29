@@ -48,6 +48,8 @@ export interface SimUnit {
   killedBy?: number;
   /** The player whose attack reached it since the programs' events pass before (`World.attacked`; on.attacked()). */
   hurtBy?: number;
+  /** The hit points it had as a unit's own damage() killed it: what the turn that has it in hand still reads. */
+  hadHp?: number;
   /** What `hit` leaves behind the whole points, in 256ths: how far under `hp` the hit points are, how far over `shields` the shields, while those still read as the hit left them. */
   part?: { hp: number; under: number; shields: number; over: number };
   /** What the defensive matrix still takes, in 256ths. */

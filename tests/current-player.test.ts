@@ -176,3 +176,56 @@ describe("CurrentPlayer as a number", () => {
     expect(text).toContain("\"player\":13");
   });
 });
+
+describe("a function of the script's that asks which player it was given", () => {
+  // Every line here: what 4.8.0 gave for a program of one player, whose own number is 13 when the script is built.
+  it("runs once a call and keeps what it keeps", () => {
+    const top = `const rows: string[] = []; const nextRow = () => rows.push(""); const row = (p: Player) => nextRow() * 10 + (p === CurrentPlayer ? 1 : 0);
+const QUEUE = [4, 5, 6]; const take = (p: Player) => QUEUE.shift()! + (p === CurrentPlayer ? 100 : 0);`;
+    expect(forOne("print(`${row(CurrentPlayer)} ${row(P3)} ${row(P4)} | ${take(CurrentPlayer)} ${take(P3)} ${take(P4)}`);", top)).toEqual(["11 20 30 | 104 5 6"]);
+    // For several players the answer is the game's, and what the function keeps is not: said, and not a wrong turn.
+    expect(errors(`${top}\nprogram(() => { print(\`\${row(CurrentPlayer)} \${row(P2)}\`); }, { owner: [P1, P2] });`).join()).toMatch(/also changes what the script keeps \(rows\.push\(""\)\)/);
+  });
+
+  it("gives an action, a condition's argument, a comment and a text of the trigger level their own, in either program", () => {
+    const top = `const title = (p: Player) => (p === CurrentPlayer ? "You" : "They"); const kind = (p: Player) => (p === CurrentPlayer ? units.TerranMarine : units.TerranGhost);
+const cost = (p: Player) => (p === CurrentPlayer ? 3 : 5); const memo = new Map<Player, string>(); const label = (p: Player) => { if (!memo.has(p)) memo.set(p, p === CurrentPlayer ? "me" : "you"); return memo.get(p)!; };`;
+    for (const owner of ["P1", "[P1, P2]"]) expect(errors(`${top}\nprogram(() => { setMissionObjectives(title(CurrentPlayer)); setDeaths(P1, kind(CurrentPlayer), "add", cost(CurrentPlayer)); comment(\`pay \${CurrentPlayer}\`); if (deaths(P1, units.TerranMarine) >= cost(CurrentPlayer)) print(label(CurrentPlayer)); }, { owner: ${owner} });`)).toEqual([]);
+    each("print(`${title(CurrentPlayer)} ${title(P4)} ${cost(CurrentPlayer)} ${label(CurrentPlayer)} ${label(P4)} ${label(CurrentPlayer)}`);",
+      ["You They 3 me you me"], ["You They 3 me you me"], top);
+  });
+
+  it("says true and false for P1 to P8 by name, also through a record, a rest and a function's answer", () => {
+    each("const { me } = CFG; const r = { ...D }; r.n++; print(`${me === P1} ${who() === P1} ${ALL.filter(isMe).length} ${ALL.findIndex(isMe)} ${r.who === P2} ${SLOT[CurrentPlayer]}`);",
+      ["true true 1 0 false 1"], ["false false 1 1 true 2"],
+      "const CFG = { me: CurrentPlayer, foe: P3 }; const who = () => CurrentPlayer; const isMe = (p: Player) => p === CurrentPlayer; const ALL: Player[] = [P1, P2, P3]; const SLOT = Array.from({ length: 16 }, (_, i) => i + 1); const D = { who: CurrentPlayer as Player, n: 1 };");
+  });
+
+  it("takes a plain number for a number, and a number that was given a player for the player", () => {
+    each("let n = 0; for (let i = 0; i < 20; i++) if (i === CurrentPlayer) n++; print(`${n}`);", ["1"], ["1"]);
+    each("print(`${L[1] === CurrentPlayer} ${get() === CurrentPlayer} ${CFG.me === CurrentPlayer} ${get() === P3}`);", ["true true true false"], ["true true true false"],
+      "const L: number[] = [5, CurrentPlayer]; const get = (): number => CurrentPlayer; const CFG: any = { me: CurrentPlayer };");
+  });
+
+  it("is written out as a number with a type said over it", () => {
+    each("print(\"P\" + (CurrentPlayer as number)); print(String(CurrentPlayer!) + \"!\"); print(`${CurrentPlayer as number}`);", ["P0", "0!", "0"], ["P1", "1!", "1"]);
+  });
+});
+
+describe("a table with a place for CurrentPlayer", () => {
+  it("is found by a player in a variable, a field, a list and a function's parameter", () => {
+    each("const a = new Tower(CurrentPlayer), b = new Tower(P3); a.shots++; let p: Player = CurrentPlayer; let who: Player[] = [P3, CurrentPlayer], i = 1; print(`${a.hp()} ${b.hp()} ${PAY.get(p) ?? 0} ${PAY.get(CurrentPlayer) ?? 0} ${HP[p]} ${HP[who[i]]} ${hp(CurrentPlayer)} ${hp(P3)}`); i = 0;",
+      ["70 30 5 5 70 70 70 30"], ["70 30 5 5 70 70 70 30"],
+      "const HP: Record<number, number> = { [CurrentPlayer]: 70, [P3]: 30 }; const PAY = new Map<Player, number>([[CurrentPlayer, 5], [P3, 6]]); class Tower { shots = 0; constructor(public owner: Player) {} hp() { return HP[this.owner]; } } const hp = (p: Player) => HP[p];");
+  });
+
+  it("is found by a text made with it, and refused with a place for that player too", () => {
+    each("print(`${KEY.get(`p${CurrentPlayer}`) ?? 0} ${key(CurrentPlayer)}`);", ["4 4"], ["4 4"], "const KEY = new Map<string, number>([[`p${CurrentPlayer}`, 4]]); const key = (p: Player) => KEY.get(`p${p}`) ?? 0;");
+    expect(errors("const T: Record<number, number> = { [CurrentPlayer]: 7, [P2]: 5 };\nprogram(() => { let p: Player = CurrentPlayer; print(`${T[p]}`); p = P3; }, { owner: P2 });")).toEqual([expect.stringMatching(/^This table has a place for P2 and one for CurrentPlayer/)]);
+  });
+
+  it("`in` and has() ask for it", () => {
+    each("print(`${CurrentPlayer in T} ${has(CurrentPlayer)} ${has(P3)} ${has(P4)} ${S.has(CurrentPlayer)} ${S.has(P4)} ${CurrentPlayer in AB}`);", ["true true true false true false true"], ["true true true false true false true"],
+      "const T: Record<number, number> = { [CurrentPlayer]: 7, 2: 5 }; const has = (p: Player) => p in T; const S = new Set<Player>([CurrentPlayer]); const AB = [\"a\", \"b\"];");
+  });
+});
