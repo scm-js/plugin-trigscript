@@ -2609,28 +2609,29 @@ class Emitter {
     // each player's counts of units and of buildings (taken off as a unit starts to die or is removed). All holding,
     // the walk passes the watch by; otherwise it goes through it, and afterwards the gate's numbers are read again
     // from the game — the head and the place behind it when a unit came on, the counts of each player the handler
-    // marked, or every one of them when the gate opened and the handler found nothing (a unit given away, a morph).
-    // A number wrong only costs the next frames the watch: the gate holds only when all of them are right.
+    // marked, and then every group that does not hold (a unit given away, a morph): all of them are right when the watch
+    // is done, so that whatever happens after it shows.
     const gated = !!s.gate, skip = this.label("egs");
-    const G = { head: `${this.key}.egH`, behind: `${this.key}.egQ`, next: `${this.key}.egN`, units: (p: number) => `${this.key}.egU${p}`, buildings: (p: number) => `${this.key}.egB${p}`, failed: `${this.key}.egw` };
+    const G = { head: `${this.key}.egH`, behind: `${this.key}.egQ`, next: `${this.key}.egN`, units: (p: number) => `${this.key}.egU${p}`, buildings: (p: number) => `${this.key}.egB${p}` };
     const players = Array.from({ length: GATE_PLAYERS }, (_, p) => p);
     // (The gate in four triggers, each a group of its numbers — the head and the place behind it; the units of players
-    // 1 to 6; of 7 to 12; the buildings — so that when the handler finds nothing, the group that failed is read again
-    // and no other: a place freed moves the one behind the head, three reads, where every number would be twenty-seven.)
+    // 1 to 6; of 7 to 12; the buildings — so that only a group that does not hold is read again: a place freed moves
+    // the one behind the head, three reads, where every number would be twenty-seven.)
     const groups: { label: string; conds: Cond[]; fields: [string, number, "value" | "player", number][] }[] = gated ? [
       { label: this.label("eg"), conds: [{ dword: { game: FIRST_FREE_UNIT }, compare: "exactly", value: 0 }, { dword: { game: DEATHS_TABLE }, compare: "exactly", value: 0 }], fields: [[G.head, 0, "value", 0], [G.behind, 1, "player", epdOf(4)], [G.next, 1, "value", 0]] },
       ...[players.slice(0, 6), players.slice(6)].map((ps) => ({ label: this.label("eg"), conds: ps.map((p): Cond => ({ dword: { game: UNIT_COUNTS + 4 * p }, compare: "exactly", value: 0 })), fields: ps.map((p, i): [string, number, "value" | "player", number] => [G.units(p), i, "value", 0]) })),
       { label: this.label("eg"), conds: players.map((p): Cond => ({ dword: { game: BUILDING_COUNTS + 4 * p }, compare: "exactly", value: 0 })), fields: players.map((p): [string, number, "value" | "player", number] => [G.buildings(p), p, "value", 0]) },
     ] : [];
+    // (The watch has been walked this frame, of the variable put back to 0 before it: beside the twelve players' bits.)
+    const WALKED = 2 ** GATE_PLAYERS, again = groups.map(() => this.label("ega"));
     if (gated) {
-      this.own.add(G.failed);
       groups.forEach((g, i) => {
-        // Its conditions all holding go on to the next group, or past the watch; one failing says which group and goes
-        // into the watch.
+        // Its conditions all holding go on to the next group, or past the watch; one failing goes into the watch, or,
+        // after it, has the group read again.
         const on = i + 1 < groups.length ? groups[i + 1].label : skip;
         if (i) this.land(g.label);
         this.branch(g.conds, on, this.at, i ? g.label + "t" : g.label);
-        this.write(G.failed, { c: i + 1, terms: [] });
+        this.branch([{ dword: { var: EVENT_OWNERS }, compare: "atLeast", value: WALKED }], again[i], this.at);
         this.goto(entry);
         // (The group's numbers as variables of the watch's own, each a place of a condition's field and nothing else.)
         for (const [id, cond, part, add] of g.fields) {
@@ -2654,20 +2655,8 @@ class Emitter {
         this.readAt(G.units(p), COUNT, { c: epdOf(UNIT_COUNTS + 4 * p), terms: [] }, this.at);
         this.readAt(G.buildings(p), COUNT, { c: epdOf(BUILDING_COUNTS + 4 * p), terms: [] }, this.at);
       };
-      const found = this.label("egf"), rearmed = this.label("egr");
-      this.branch([{ dword: { var: EVENT_TOUCHED }, compare: "atLeast", value: 1 }], found, this.at);
-      // Nothing found: the group that failed, read again.
-      const groupRead: (() => void)[] = [headAgain, () => players.slice(0, 6).forEach((p) => this.readAt(G.units(p), COUNT, { c: epdOf(UNIT_COUNTS + 4 * p), terms: [] }, this.at)), () => players.slice(6).forEach((p) => this.readAt(G.units(p), COUNT, { c: epdOf(UNIT_COUNTS + 4 * p), terms: [] }, this.at)), () => players.forEach((p) => this.readAt(G.buildings(p), COUNT, { c: epdOf(BUILDING_COUNTS + 4 * p), terms: [] }, this.at))];
-      groupRead.forEach((read, i) => {
-        const yes = this.label("egg"), no = this.label("egn");
-        this.branch([{ dword: { var: G.failed }, compare: "exactly", value: i + 1 }], yes, this.at);
-        this.goto(no);
-        this.land(yes);
-        read();
-        this.land(no);
-      });
-      this.goto(rearmed);
-      this.land(found);
+      const rearmed = this.label("egr");
+      this.branch([{ dword: { var: EVENT_TOUCHED }, compare: "atMost", value: 0 }], rearmed, this.at);
       const noneMade = this.label("egm");
       this.branch([{ dword: { var: EVENT_MADE_N }, compare: "atMost", value: 0 }], noneMade, this.at);
       headAgain();
@@ -2679,6 +2668,17 @@ class Emitter {
         this.land(other);
       }
       this.land(rearmed);
+      // Through the gate once more: a group that does not hold, of a player nothing was found of, is read again. (Left as it was, a unit
+      // given to him would make up for one of his killed the frame after, and nobody would hear of it until its place is freed.)
+      this.write(EVENT_OWNERS, { c: WALKED, terms: [] });
+      this.goto(groups[0].label);
+      const units = (ps: number[]) => () => ps.forEach((p) => this.readAt(G.units(p), COUNT, { c: epdOf(UNIT_COUNTS + 4 * p), terms: [] }, this.at));
+      const read = [headAgain, units(players.slice(0, 6)), units(players.slice(6)), () => players.forEach((p) => this.readAt(G.buildings(p), COUNT, { c: epdOf(BUILDING_COUNTS + 4 * p), terms: [] }, this.at))];
+      groups.forEach((_, i) => {
+        this.land(again[i]);
+        read[i]();
+        this.goto(groups[i + 1]?.label ?? skip);
+      });
     }
     this.land(skip);
   }
