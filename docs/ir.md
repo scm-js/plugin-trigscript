@@ -577,7 +577,8 @@ through variables of the program the front end makes, one for each name and kind
   catch changes none of them. `break`, `continue` and `return` leave a `try`'s body as they leave a block.
 - **`finally`** is not in the IR. The front end copies it before every `break`, `continue` and `return` that leaves
   the try, after the try, and inside a `try` around the whole whose catch puts the error in flight aside, runs the
-  finally, puts it back and throws on (`rethrow`).
+  finally, puts it back and throws on (`rethrow`). A copy that may throw sets `(left the try)` first, and the `catch` of
+  every `try` it stands in and leaves begins by throwing that error on.
 - **A stack that runs out** (*Recursion*) is a `RangeError`, "Maximum call stack size exceeded", thrown where the call
   is, before anything of it is kept, when the program has `errors`. Without them it ends the program as before.
 - **`uncaught`**: the front end puts the program's body and every task's body inside a `try` whose catch is this, and
