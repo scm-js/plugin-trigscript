@@ -4048,6 +4048,19 @@ the ledger is the list it can be written again from at 4.0.
   places that tell 13 by its type. `max` of an async `on.attacked()` is one number for all until the handler prints to `by`, and one for each player from then on (the hover says so);
   one number for the eight copies wants a task they share. `do { n++; } while (who === CurrentPlayer)` with `who` never changed in the loop is refused, where 4.8.0 took it for "no" and
   went through once: it may be true now, and would then freeze the game.
+  *Met in the closing review (2026-12-29) and left:*
+  - `once()` after a call that throws for some players, with nothing catching it, is one for all without a word (4.8.0: each his own). `function chk(n: number) { if (n < 2) throw new Error("few"); }`, in
+    `on.killed()` `score[by] += 1; total++; chk(score[by]); if (once(total > 0)) log.push(by);`, two kills each by P1, P2 and P3: 0, where 4.8.0 gave 0 1 2. The game prints the uncaught error each time. A throw
+    that is caught is right. `waysOut` in `structured.ts` sees the throws of the function the `once()` stands in alone; a call before it of a function of the script with a `throw` outside a `try` would have to count (an hour or two).
+  - The map's build ends in "RangeError: Maximum call stack size exceeded" where one variable is copied to more than about 100,000 places (4.8.0 too; the simulator runs the script). It takes no more than this, in one program of P1's:
+    `let x = 0, y = 0, z = 0; on.killed((u, by) => { for (let i = 0; i < 3; i++) { z = u.type; } }); on.killed((u, by) => { y = x - z; x = z % 2; for (let i = 0; i < 4; i++) { if (y * y !== 0) x++; } });`.
+    `bitsOf` in `backend/layout.ts` hands the whole list to `Math.max(...)`: `reduce()` mends it (tried by the reviewer, the map then walks as the simulator says). Why a copy has so many places (176,160 in the script it was found in) is worth a look first: a script this small is one somebody writes.
+  - `sim.faults` no longer tells of a read past a list's end in a program one of whose players is Player 1, once the player read there is compared with `CurrentPlayer`:
+    `const queue: Player[] = [P2]; while (true) { const p = queue.shift()!; if (p === CurrentPlayer) print("your turn"); await nextFrame(); }` with `{ owner: P1 }` or `[P1, P2]`; with `{ owner: P2 }` it does, as 4.8.0 did for all.
+    What the map does is the same. `orNobody` reads the cell only behind `index < length`; the simulator could record the fault on the other side of that question (two hours). The README's 4.9 notes say so.
+  - *`once()` in a handler with `by`* is one for all of what a unit's hit points, shields, type and owner say, whatever wrote them: `u.hp = s[by]`, `u.give(by)` and `stats(…).maxHp = s[by]` before the question do not make
+    it each player's. That is meant (a boss's phase comes once), and nothing says it at the line. Everything else read of the game is each player's own with the hint, also where nothing in the script writes it
+    (`once(countUnits(P8, units.ZergZergling, HERE) === 0)` comes for each player who kills one while it holds), and so is a loop that counts in its condition (`while (n++ < 3)`).
   *The simulator:* `stats()` of what the host does not give (cooldown, minimum range, factor, upgrade, sight, size, supply) reads 0, and says so.
   *`u?.owner == P1`* is true when there is no unit. `for (const t of [A, B] as const)` over constants of the script is refused ("A is not a
   variable of the program"); without `as const` it works. `entries()` over a list of the program's own is refused.
@@ -8034,9 +8047,9 @@ not give it reads 0, and a line says so: a weapon's cooldown, minimum range, fac
 
 ### Checked
 
-The whole suite: 2,100 tests, the ledger's four with its 918 rows among them, none wrong. `probes/game-combat.ts` has the event, the weapons and the table in
+The whole suite: 2,102 tests, the ledger's four with its 918 rows among them, none wrong. `probes/game-combat.ts` has the event, the weapons and the table in
 one script, with a program that writes hit points every frame ahead of the listener and a test of two players: 8 of 8
-in the lifted game. `probes/game-weapons.ts` 13 of 13, `probes/game-hits.ts` 12 of 12, `probes/game-current-player.ts` 4 of 4, `probes/game-attacked.ts` 7 of 7, `probes/game-nobody.ts` and `probes/game-nobody-kept.ts` 1 of 1 each; the other
+in the lifted game. `probes/game-weapons.ts` 13 of 13, `probes/game-hits.ts` 12 of 12, `probes/game-current-player.ts` 4 of 4, `probes/game-attacked.ts` 8 of 8, `probes/game-nobody.ts` and `probes/game-nobody-kept.ts` 1 of 1 each; the other
 probes as they were at 4.8.0. 240 seeds of random programs agree, and 200 random scripts of the events, six drives each. Held against Remastered's allowlist, `game-combat.ts` and the ten example
 scripts the user approved touch nothing that ends the game and nothing unseen. In fights of eight kinds the event
 heard what the units lost (2,421 of 2,417 points with Marines against Hydralisks; the script's sums cover two more frames).
@@ -8076,7 +8089,7 @@ weapon. More than 256 lines of a script may need `CurrentPlayer`'s answer as the
 
 *The last look at the whole (2026-12-29)* found 12 more. Seven are mended, each with a test that failed before; three as old as 4.8.0 are in the Open list, and two were sentences.
 - *`once()` and `rose()` in a handler that takes `by`, once for all of them,* is now done only where it is sure to be the same question whoever he is (`goesBy` in `structured.ts`): numbers,
-  the library's names and calls, the unit handed on, a parameter that was given one of these, a variable that is given nothing else, and no condition around it or way out before it
+  the library's names and calls (what a call or a field reads of the game no longer: below), the unit handed on, a parameter that was given one of these, a variable that is given nothing else, and no condition around it or way out before it
   that asks about him. Anywhere else each player has his own, as on 4.8.0, and the line says so ("for each player") unless it plainly asks about him. Before, a pattern (`const { kills } = rec[by]`), a `let` set later and a
   loop over the other players were one for all and lost what 4.8.0 had; and a function that was handed `by` and never asks about him was once for each.
 - *A handler that waits,* and a `start()` in one that does not, keeps what each task has seen, as on 4.8.0. The built map had one for all tasks, which the simulator did not show.
@@ -8116,6 +8129,16 @@ weapon. More than 256 lines of a script may need `CurrentPlayer`'s answer as the
   1,235 scripts of the earlier checks build the map they built before, but for the ones these faults are about. The new tests of `probes/game-attacked.ts` and `probes/game-nobody-kept.ts`, the scripts of the findings and the ten
   approved examples were run in the lifted 1.16.1 game (not Remastered); the examples gave the numbers they gave before.
   No file of 4.8.0's `examples/`, `probes/` and `ledger/` builds another map than before, so 48 still differ from 4.8.0's.
+
+*The closing review (2026-12-29)* found five. The two that were serious and new since 4.8.0 are mended by saying less, each with a test that failed before; the other three are in the Open list.
+- *`once()` and `rose()`* of what the handler had just written into the game for the player (`centerLocation(SPOT, x[by], …); if (once(countUnits(P8, units.ZergZergling, SPOT) === 0))`, `setDeaths()` and `deaths()`,
+  `setResources()` and `minerals()`, `stats()`, a unit's kills or energy) were one for all without a word, and the others never had theirs. What the handler reads of the game is each player's own now, with the hint, but for a
+  unit's hit points, shields, type and owner (`ASKS_NOTHING` and `THE_UNITS_OWN` in `structured.ts`): so also where nothing in the script writes it, where 4.9 had meant to have one. What the program's body, or a listener of
+  another event, has read into a variable is still one for all.
+- *A number counted in the condition of a `while` or `do … while`* (`while (n++ < score[by])`) was taken for the same whoever he is. How often a loop goes round counts for what stands in its condition too.
+- *Checked:* 3,156 random handlers of the reviewer's kinds against his model, with the decisions before the repair beside them: 26 of the `once()`s that were one for all are each player's own now, none the other way,
+  and no `once()` that is one for all asks what goes by the player. His scripts by hand too, but for the uncaught throw of the Open list. The new test of `probes/game-attacked.ts`, the scripts of the findings, eleven probes and the ten approved
+  examples were run in the lifted 1.16.1 game (not Remastered); the examples gave the numbers they gave before. No file of 4.8.0's `examples/`, `probes/` and `ledger/` builds another map than before, so 48 still differ from 4.8.0's.
 
 **Costs (Remastered's weights, not timed there):**
 
