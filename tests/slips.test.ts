@@ -11,6 +11,7 @@ import { scriptNames } from "../compiler/names";
 import { buildOwnMap, isRefused } from "../compiler/backend/build";
 import { simulatePrograms } from "../compiler/simulateIr";
 import { defaultLib } from "../bundle/lib.mjs";
+import { setCompilerMarkers } from "../monaco";
 import { OWN } from "./randomRun";
 import { scenario } from "./ownScenario";
 import { walkBuiltMap } from "./ownWalk";
@@ -262,5 +263,19 @@ describe("a library's function", () => {
   it("has what is wrong in it said at the script's own call", () => {
     const r = compile(`import { after } from "trigscript/timers";\nprogram(async () => {\n  on.created({ owner: P1 }, (u) => { after(10, () => { u.hp = 1; }); });\n});`);
     expect(r.diagnostics.map((d) => [d.file, d.line, d.message])).toEqual([["main.ts", 3, expect.stringMatching(/u may be gone .* \(Said of a line in trigscript\/timers\.\)$/)]]);
+  });
+});
+
+describe("the marks in the editor", () => {
+  it("are the compiler's words for what TypeScript finds too, but for what cannot be read", () => {
+    const marks = (source: string) => {
+      let set: { message: string; code?: string }[] = [];
+      const model = { getLineCount: () => 1 };
+      const monaco = { Uri: { parse: (s: string) => s }, MarkerSeverity: { Error: 8, Warning: 4 }, editor: { getModel: () => model, setModelMarkers: (_m: unknown, _o: string, all: typeof set) => { set = all; } } };
+      setCompilerMarkers(monaco as never, { "main.ts": source }, compile(source).diagnostics);
+      return set.map((m) => [m.message, m.code]);
+    };
+    expect(marks(program("let n = 3; n++; print(n);"))).toEqual([["print() takes a text: write `${n}`.", "2345"]]);
+    expect(marks("program(() => { print(; });")).toEqual([]);
   });
 });

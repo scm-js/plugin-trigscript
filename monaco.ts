@@ -67,7 +67,8 @@ function configure(monaco: MonacoApi) {
     types: [],
   });
   ts.typescriptDefaults.setEagerModelSync(true);
-  ts.typescriptDefaults.setDiagnosticsOptions({ noSemanticValidation: false, noSyntaxValidation: false });
+  // (What does not type-check is marked by `setCompilerMarkers`, in the compiler's words: one answer here, under Problems and at the build.)
+  ts.typescriptDefaults.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: false });
 
   monaco.editor.defineTheme(THEME, {
     base: "vs-dark",
@@ -364,7 +365,7 @@ export interface ScriptWarning {
   source?: "build";
 }
 
-/** The compiler's own diagnostics, drawn under the TypeScript ones, per file; `warnings` in the colour of a warning. */
+/** What the compiler said, under each file's own lines (a file it could not read Monaco marks itself, at each key); `warnings` in the colour of a warning. */
 export function setCompilerMarkers(monaco: MonacoApi, files: ScriptFiles, diagnostics: ScriptDiagnostic[], warnings: ScriptWarning[] = []) {
   for (const path of Object.keys(files)) {
     const model = monaco.editor.getModel(fileUri(monaco, path));
@@ -373,9 +374,10 @@ export function setCompilerMarkers(monaco: MonacoApi, files: ScriptFiles, diagno
       model,
       "trigscript",
       [
-        ...diagnostics.filter((d) => d.source !== "typescript" && normalizePath(d.file) === normalizePath(path)).map((d) => ({
+        ...diagnostics.filter((d) => !d.syntax && normalizePath(d.file) === normalizePath(path)).map((d) => ({
           severity: monaco.MarkerSeverity.Error,
           message: d.message,
+          ...(d.code ? { code: String(d.code) } : {}),
           startLineNumber: d.line,
           startColumn: d.column,
           endLineNumber: d.endLine,
