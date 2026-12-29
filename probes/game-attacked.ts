@@ -114,3 +114,27 @@ test("a text made longer under if (unit), and a list popped, before a field of t
   const lines = sim.printed();
   expect([lines.filter((l) => l == "x!").length > 3, lines.filter((l) => l == "x!").length == lines.filter((l) => l.startsWith("3 6")).length, lines.length == 2 * lines.filter((l) => l == "x!").length].join(" ")).toBe("true true true");
 });
+
+program(async () => {
+  let rich = false, men = 0;
+  const gold = [0, 0, 0, 0, 0, 0, 0, 0], log: number[] = [], check = () => { rich = true; };
+  on.killed({ owner: P4 }, (u, by) => {
+    gold[by] += 5;
+    rich = false;
+    if (gold[by] >= 10) check();
+    if (once(rich)) log.push(100 + by);
+    men = 0;
+    unitsOf(by).forEach(() => { men += 1; });
+    if (once(men >= 3)) log.push(200 + by);
+  });
+  while (true) await nextFrame();
+}, { owner: P1, name: "rich" });
+
+test("a once() of what a function or a callback sets for the killer is each killer's own", (sim) => {
+  sim.frames(3);
+  for (const p of [P1, P2, P3]) sim.place(p, units.TerranMedic, SPOT, 3);
+  const us = sim.place(P4, units.TerranCivilian, SPOT, 6);
+  sim.frames(3);
+  us.forEach((u, i) => sim.kill(u, [P1, P2, P3][i % 3]).frames(2));
+  expect((sim.program("rich").log as number[]).join(" ")).toBe("200 201 202 100 101 102");
+});

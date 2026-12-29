@@ -391,6 +391,21 @@ describe("once() in a handler that names the player", () => {
     expect([said(others), asked(others)]).toEqual([["0", "0", "1"], 1]);
   });
 
+  it("is each player's where a function that is called for some of them alone sets what it asks about, and the line says so", () => {
+    for (const body of ["const low = () => { hot = 1; }; on.killed((u, by) => { s[by] += 1; hot = 0; if (s[by] >= 2) low(); if (once(hot > 0))", "on.killed((u, by) => { s[by] += 1; hot = 0; when(s[by] >= 2, () => { hot = 1; }); if (once(hot > 0))", "on.killed((u, by) => { s[by] += 1; hot = 0; let men = 0; const add = () => { men++; }; for (let i = 0; i < s[by]; i++) add(); if (once(men >= 2))",
+      "on.killed((u, by) => { s[by] += 1; hot = 0; [0, 1, 2, 3, 4, 5, 6, 7].forEach((p) => { if (p === by) hot = s[p]; }); if (once(hot >= 2))", "const c = new Mark(); on.killed((u, by) => { s[by] += 1; hot = 0; if (s[by] >= 2) c.low(); else c.high(); if (once(low))"]) {
+      const r = kills(`let hot = 0; ${body} print(\`\${by}\`); });`, [0, 0, 2, 0, 7, 2, 7], "let low = shared(false);\nclass Mark { n = 0; low() { low = true; } high() { low = false; } }\nconst when = (c: boolean, f: () => void) => { if (c) f(); };\n");
+      expect([said(r), asked(r)], body).toEqual([["0", "2", "7"], 1]);
+    }
+    const first = kills("let hot = 0; on.killed({ by: P2 }, () => { hot = 1; }); on.killed((u, by) => { if (once(hot > 0)) print(`${by}`); });", [0, 1, 2, 3]);
+    expect([said(first), asked(first)]).toEqual([["1", "2", "3"], 1]);
+    // (The handler itself, or the program, may set it and it is one for all.)
+    const all = kills("let hot = 0; on.killed((u, by) => { hot = u.type; if (once(hot > 0 && g >= 0)) print(`${by}`); });", [0, 1, 2, 3]);
+    expect([said(all), asked(all)]).toEqual([["1"], 0]);
+    const left = kills("let hot = 5; on.created({ owner: P8 }, () => { hot++; }); on.killed((u, by) => { hot--; if (once(hot === 2)) print(`${by}`); if (rose(hot === 1)) print(`!${by}`); });", [0, 1, 2, 3, 4]);
+    expect([said(left), asked(left)]).toEqual([["2", "!3"], 0]);
+  });
+
   it("is one for all of them also in a function that is handed the player, and of what anybody's kills count up", () => {
     const boss = "function onBossHit(u: Unit, amount: number, by: Player) { if (once(u.hp < 60)) print(\"Phase 2!\"); if (u.hp == 0) print(`Victory ${by}`); }\nconst PHASE = { three: 30 };\n";
     const { lines, compiled } = played(`${boss}program(async () => { on.attacked({ owner: P8 }, (u, amount, by) => onBossHit(u, amount, by)); on.attacked({ owner: P8 }, (u, amount, by) => { if (once(u.hp < PHASE.three)) print("Phase 3!"); }); });`, 16, (g) => { g.make(MARINE, 7, 100); }, (f, g) => { if (f > 2 && f < 13) g.hit(0, f % 3, 10 * 256); });

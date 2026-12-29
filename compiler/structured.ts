@@ -1622,7 +1622,7 @@ export class Structured {
     // (A table with gaps: whether the key is one of its places at all, as past them no cell says whether it was set, and then whether it was.)
     const cond: BoolExpr = has ? { kind: "and", items: [...(index.kind === "const" && (index.value as number) >= 0 && (index.value as number) < a.length ? [] : [below(index, num(a.length))]), { kind: "element", array: has.id, index: again, at }] } : fixed ? below(index, num(a.length))
       : index.kind === "const" ? below(index, { kind: "length", array: a.id, at }) : { kind: "and", items: [{ kind: "compare", op: ">=", left: index, right: num(0), at, label }, below(again, { kind: "length", array: a.id, at })] };
-    return this.mark<NumExpr>({ kind: "ternary", cond, whenTrue: note({ ...v, index: again }, has ? "set" : "in"), whenFalse: num(-1), at, label }, e);
+    return this.mark<NumExpr>({ kind: "ternary", cond, whenTrue: note({ ...v, index: again }, has ? "set" : noted(v) === "bare" ? "bare" : "in"), whenFalse: num(-1), at, label }, e);
   }
 
   /** `xs.at(i)`, `xs.pop()`, `xs.shift()` of numbers, or the number `instead` gives where the list has none. Undefined for anything else. */
@@ -4922,13 +4922,13 @@ export class Structured {
     return { kind: "var", v };
   }
 
-  /** A copy of what a binding holds, under a name of its own — what a name in a pattern is, since numbers are copied; a record or a list stays itself, as an object does. */
-  private takenCopy(from: Binding, name: string, at: TS.Node): Binding {
+  /** A copy of what a binding holds, under a name of its own — what a name in a pattern is, since numbers are copied; a record or a list stays itself, as an object does. `beside`: whether there is one is copied beside it. */
+  private takenCopy(from: Binding, name: string, at: TS.Node, beside = false): Binding {
     // A row is itself, as an array is — the one it is now, whatever its index becomes.
     if (from.kind === "row") return { kind: "array", a: this.windowOf({ ...from, name }, at) };
     if (from.kind === "inner") return { kind: "array", a: this.innerOf(from.lists, from.index, at, name) };
     if (from.kind === "innerUnits") return this.unitsOf({ ...from, name }, at);
-    if (from.kind === "maybe") { const both = this.bothOf(from, at, true); return { kind: "maybe", value: this.takenCopy(both.value, name, at), there: this.takenCopy(both.there, `${name} (there)`, at) }; }
+    if (from.kind === "maybe") { const both = this.bothOf(from, at, true); return { kind: "maybe", value: this.takenCopy(both.value, name, at, true), there: this.takenCopy(both.there, `${name} (there)`, at) }; }
     if (from.kind === "textAt" || from.kind === "textOf") {
       const v = this.newVar(name, "text", this.sourceOf(at), { text: "made" });
       this.emit({ kind: "declare", decl: v, init: this.textAtCells(from, at), at: this.at(at), label: this.label(at) }, at);
@@ -4943,8 +4943,10 @@ export class Structured {
     const like = from.kind === "var" ? from.v : from.a;
     const v = this.newVar(name, like.kind, this.sourceOf(at), { ...(like.bits ? { bits: like.bits } : {}), ...(like.unsigned ? { unsigned: true } : {}) });
     let init: NumExpr | BoolExpr | UnitExpr | TextExpr = from.kind === "cell" ? { kind: "element", array: from.a.id, index: from.index, at: this.at(at) } : refOf(from.v);
+    // (Copied with what says whether there is one, it is read where that says so.)
+    if (beside && from.kind === "cell") note(init, "in");
     // (`const [next] = queue` of an empty queue, and a copy of a name that may be nobody's.)
-    if (from.kind === "cell" && from.a.kind === "number" && this.knowsNobody() && this.isPlayerNamed(at)) {
+    if (from.kind === "cell" && from.a.kind === "number" && !beside && this.knowsNobody() && this.isPlayerNamed(at)) {
       const held = this.keptApart(this.orNobody(init as NumExpr, at), at);
       this.who.set(v.id, held.who);
       init = held.value;
@@ -10721,7 +10723,7 @@ export class Structured {
       // (A place met more than once in a copy is a turn each of a loop written out, the same turns in every copy.)
       if (goes === "same" && met.every((m) => m.length === met[0].length)) met[0].forEach((_, i) => { const latch = ++this.latchCount; for (const m of met) m[i].latch = latch; });
       else if (goes !== "player" && met.filter((m) => m.length).length > 1) {
-        this.emit({ kind: "remark", short: "for each player", text: `${call.expression.getText()}() here is asked for each player ${who} can be on his own, so it can come up to eight times: what it asks, or what stands around it, may be different for each of them. For once whoever he is, keep it in a variable outside the handler: let done = false; … if (!done && …) { done = true; … }`, at: this.at(call) }, call);
+        this.emit({ kind: "remark", short: "for each player", text: `${call.expression.getText()}() here is asked for each player ${who} can be on his own, so it can come up to eight times: the compiler cannot tell that what it asks, and what stands around it, is the same for all of them. For once whoever he is, keep it in a variable outside the handler: let done = false; … if (!done && …) { done = true; … }`, at: this.at(call) }, call);
       }
     }
   }
@@ -10781,7 +10783,17 @@ export class Structured {
     if (first === "player" || this.isConst(d)) return first;
     const given = this.putInto(d);
     if (!given) return "unsure";
+    // (One given in a function: who calls it, and for whom, is not followed. In the body of a program or of another handler it is given whoever this one runs for.)
+    if (!given.every((g) => { const home = this.functionAround(g.at); return !home || home === handed.parent || this.runsByItself(home, handed.parent); })) return "unsure";
     return given.map((g) => worseOf(g.value ? on(g.value) : "same", this.standsBy(g.at, calls, inner, false))).reduce(worseOf, first) === "same" ? "same" : "unsure";
+  }
+
+  /** Whether a function is what `program()` or a listener is given, outside the handler `but`. (No other of kills or hits: its filter may name the player.) */
+  private runsByItself(fn: TS.Node, but: TS.Node): boolean {
+    const { ts } = this, call = fn.parent, of = ts.isCallExpression(call) && call.arguments.some((a) => a === fn) ? call.expression : undefined;
+    const lib = of && (ts.isIdentifier(of) ? of : ts.isPropertyAccessExpression(of) && ts.isIdentifier(of.expression) ? of.expression : undefined), name = lib && libraryName(ts, this.c.checker, lib);
+    for (let n: TS.Node | undefined = call; n; n = n.parent) if (n === but) return false;
+    return of === lib ? name === "program" : name === "on" && !["killed", "attacked"].includes((of as TS.PropertyAccessExpression).name.text);
   }
 
   /** What a parameter of a function was given in the one call of it the walk is inside of. */
@@ -14211,7 +14223,20 @@ export class Structured {
     }
   }
 
-  /** A number expression: a constant, a variable, arithmetic, an intrinsic, a call — or null, with a diagnostic. */
+  /**
+   * Whether a name of `Player | undefined` was tested before it is read here, for TypeScript has him there: only of a name that is given
+   * once, something that may be nothing. A `let` it calls tested may have been set to nothing by a function since, and one given `x!` was
+   * never tested; a field may be both.
+   */
+  private surelyThere(e: TS.Expression): boolean {
+    const { ts } = this, { checker } = this.c, d = ts.isIdentifier(e) ? declarationOf(ts, checker, e) : undefined;
+    // (By the type it is declared with: `(x: Player)` given `o.w!` has never been tested.)
+    if (!d || this.kindOf(checker.getTypeAtLocation(e)) !== "number" || !this.maybeKind(checker.getTypeAtLocation(d))) return false;
+    if (ts.isParameter(d)) return !d.initializer && !this.assigns(d.parent, d);
+    if (ts.isBindingElement(d)) return !d.initializer && this.isConst(d);
+    return ts.isVariableDeclaration(d) && !!d.initializer && this.isConst(d) && !!this.maybeKind(checker.getTypeAtLocation(d.initializer));
+  }
+
   /**
    * `++n`, `n--`, `n = v`, `n += v` used for their value (`return ++count`, `ids[next++] = id`): the update runs where
    * the expression is — a call inlined there, so a `&&`, a `?:` or a loop's condition runs it only when JavaScript would —
@@ -14264,7 +14289,14 @@ export class Structured {
     return this.mark<NumExpr>({ kind: "call", call: { name: "(update)", at, label, params: [], result: { decl: result, kind: "number" }, body } }, e);
   }
 
+  /** A number expression: a constant, a variable, arithmetic, an intrinsic, a call — or null, with a diagnostic. */
   private num(expr: TS.Expression): NumExpr | null {
+    const v = this.numOf(expr);
+    // (`m.get(k)!`, `f()!`: what says whether there is one is left behind.)
+    if (v && noted(v) === undefined && this.knowsNobody() && this.maybeKind(this.c.checker.getTypeAtLocation(this.unwrap(expr)))) note(v, "bare");
+    return v;
+  }
+  private numOf(expr: TS.Expression): NumExpr | null {
     const { ts } = this;
     const e = this.unwrap(expr);
     // A function as a value (B3): its number.
@@ -14424,7 +14456,7 @@ export class Structured {
         // Read as a number where the checker knows there is one (`if (x !== undefined)`, `x!`); elsewhere it may be nothing.
         if (this.maybeKind(this.c.checker.getTypeAtLocation(expr))) { this.c.error(e, `${e.getText(this.body.sf)} may be undefined here: test it first (if (x !== undefined) …), or say what it is then — ${e.getText(this.body.sf)} ?? 0.`); return null; }
         const value = this.valueOf(b.value, "number", e) as NumExpr | null;
-        return value && note(value, this.maybeKind(this.c.checker.getTypeAtLocation(e)) ? "bare" : "set");
+        return value && note(value, this.surelyThere(e) ? "set" : "bare");
       }
       if (b?.kind === "record") { this.c.error(e, "This is a record; use one of its fields."); return null; }
       if (ts.isIdentifier(e)) this.c.error(e, `${e.text} is not a variable of the program.`);

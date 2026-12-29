@@ -22,7 +22,7 @@ export type Note =
   | "in"
   /** The same, and somebody was put there: a test went before it. */
   | "set"
-  /** Read without asking whether there is one (`who!`). */
+  /** Read without asking whether there is one (`who!`), or where only TypeScript says there is: the `there` beside it is left behind. */
   | "bare";
 
 /** (Kept on the number itself, so that a copy of it has it too, and taken off again below: nothing after this pass sees one.) */
@@ -37,13 +37,13 @@ const BESIDE = 1, KEPT = 2, PAST = 4;
 
 /** The numbers worked out from others. */
 const WORKED: ReadonlySet<string> = new Set(["binary", "unary", "intrinsic"]);
-/** The numbers that are nobody else's: counts, chance, and what the game itself says. Any kind not named here or below may be nobody. */
-const OF_ITS_OWN: ReadonlySet<string> = new Set(["randomInt", "length", "read", "tableRead", "input", "unitDistance", "textLength", "textIndexOf", "textCode", "taskHandle"]);
+/** The numbers that are nobody else's: counts, chance. (Not what is read from the game: a count of deaths holds what the script put there.) Any kind not named here or below may be nobody. */
+const OF_ITS_OWN: ReadonlySet<string> = new Set(["randomInt", "length", "input", "unitDistance", "textLength", "textIndexOf", "textCode", "taskHandle"]);
 
 type Node = Record<string, unknown>;
 const isNode = (x: unknown): x is Node => !!x && typeof x === "object";
-/** The counters of the loops the lowering writes over a list, by what it calls them: they stay inside it. */
-export const counts = (index: { kind?: unknown; id?: unknown }): boolean => index.kind === "var" && /^\((?:index|entry|key) of /.test(index.id as string);
+/** The counters of the loops the lowering writes over a list, by what it calls them: they stay inside it. (No keys: those are what the script put in.) */
+export const counts = (index: { kind?: unknown; id?: unknown }): boolean => index.kind === "var" && /^\((?:index|entry) of /.test(index.id as string);
 
 export interface Followed { program: Program; /** The variables that keep nobody apart and may have missed him. */ unsure: ReadonlySet<string> }
 
@@ -82,7 +82,9 @@ export function settleNobody(programs: readonly Followed[]): At[] {
     for (const id of unsure) may(names.of(id), KEPT);
     const sides = new Set((program.sharedVars ?? []).map(({ decl }) => decl.name));
     for (const { decl } of program.sharedVars ?? []) { known(names.of(decl.id)); if (sides.has(`${decl.name} (there)`)) may(names.of(decl.id), BESIDE); }
-    for (const a of program.arrays) if (a.values || a.start) known(names.list(a.id));
+    const columns = new Set(program.arrays.map((a) => a.name));
+    // (A table of the script's with nothing in some of its rows holds 0 there, and beside it which.)
+    for (const a of program.arrays) if (a.values || a.start) { known(names.list(a.id)); if (columns.has(`${a.name} (there)`)) may(names.list(a.id), BESIDE); }
     const results = new Map((program.functions ?? []).map((f) => [f.id, f.result?.decl.id]));
     const walk = (x: unknown, result?: string): void => {
       if (Array.isArray(x)) { for (const y of x) walk(y, result); return; }
@@ -131,7 +133,9 @@ export function settleNobody(programs: readonly Followed[]): At[] {
         // (Worked out from a number that may be nobody's, it may be his too, and what says so is not beside it any more.)
         : WORKED.has(x.kind as string) ? ((x.kind === "intrinsic" ? x.args as Node[] : x.kind === "unary" ? [x.expr as Node] : [x.left as Node, x.right as Node]).some((y) => why(y, names)) ? KEPT : 0)
         : OF_ITS_OWN.has(x.kind as string) ? 0 : KEPT;
-      return said === "in" ? found & ~PAST : said === "set" ? found & ~(PAST | BESIDE) : said === "bare" && found & BESIDE ? (found & ~BESIDE) | KEPT : found;
+      // (What was asked is this place, or the `there` beside this name: what a name was given from a place that is not there it has all the same.)
+      const place = x.kind === "var" ? 0 : PAST;
+      return said === "in" ? found & ~place : said === "set" ? found & ~(place | BESIDE) : said === "bare" && found & BESIDE ? (found & ~BESIDE) | KEPT : found;
     };
     for (let more = true; more;) {
       more = false;

@@ -164,6 +164,39 @@ describe("a player of the program against CurrentPlayer", () => {
     expect(compile("program(() => { let turn = 0; while (turn < 9) { if ((turn % 3) as Player === CurrentPlayer) print(\"me\"); turn += 1; } });").hints.filter((h) => h.label === "false for Player 1")).toEqual([]);
   });
 
+  it("is not so of a field a constant row has not got, taken out of it by a pattern, and is so of one it has", () => {
+    const top = "const ROWS: { who?: Player; a: { who?: Player }; n: number }[] = [{ a: {}, n: 1 }, { who: P2, a: { who: P2 }, n: 2 }, { who: P1, a: { who: P1 }, n: 3 }];\nconst mine = ({ who, n }: { who?: Player; n: number }) => (who === CurrentPlayer ? `f${n}` : \"\");";
+    for (const [take, is] of [["const { who, n } = ROWS[k];", "who === CurrentPlayer"], ["const c = ROWS[k]; const { who, n } = c;", "who === CurrentPlayer"], ["const { a: { who }, n } = ROWS[k];", "who === CurrentPlayer"], ["const { who, n } = rows[k];", "who === CurrentPlayer"], ["const n = k + 1, t = mine(ROWS[k]);", "t !== \"\""]])
+      each(`let rows: { who?: Player; n: number }[] = [{ n: 1 }]; rows.push({ who: P2, n: 2 }); rows.push({ who: P1, n: 3 }); let k = 0; while (k < 3) { ${take} if (${is}) print(\`\${n} is mine\`); k++; }`, ["3 is mine"], ["2 is mine"], top);
+  });
+
+  it("is not so of a name nobody was put in yet that a function sets, where TypeScript takes it for undefined still", () => {
+    const tail = "if (t === 1) got(P1); t++; }";
+    for (const none of ["undefined", "null"]) for (const [ask, is] of [["", "(m.get(t) ?? last) === CurrentPlayer"], ["const w = m.get(t) ?? last;", "w === CurrentPlayer"]])
+      for (const lines of [forOne, forBoth].map((run) => run(`const m = new Map<number, Player>(); m.set(7, P2); let last: Player | ${none} = ${none}, t = 0; const got = (x: Player) => { last = x; }; while (t < 2) { ${ask} print(\`\${${is}}\`); ${tail}`))) expect(new Set(lines), `${none} ${ask}${is}`).toEqual(new Set(["false"]));
+    expect(printed("program(async () => { const show = async (x: Player | undefined) => { print(`${x === CurrentPlayer}`); await nextFrame(); }; let last: Player | undefined = undefined, t = 0; const got = (x: Player) => { last = x; }; start(show(t > 8 ? last : last)); await nextFrame(); if (t) got(P1); });")).toEqual(["false"]);
+  });
+
+  it("is not so of nobody written as somebody (x!) and handed on: to a function, a field, a closure, a list, a Map", () => {
+    const top = "const ROWS: { who?: Player }[] = [{}, { who: P2 }];\nconst isMe = (x: Player) => x === CurrentPlayer; const same = (x: Player): Player => x; function* give(x: Player): Generator<Player> { yield x; }\nclass Seat { by?: Player; constructor(public p: Player) {} put(x: Player) { this.p = x; } }";
+    const before = "let k = 0; const o = { w: undefined as Player | undefined }, seat = new Seat(P2), m = new Map<number, Player>(); if (k) { o.w = P2; seat.by = P2; } let lu = undefined as Player | undefined; if (k) lu = P2; let rs: { who?: Player }[] = [{}]; rs.push({ who: P2 });";
+    // (Each in a block of its own, for each way nobody comes.)
+    const ways = (no: string) => [["", `isMe(${no})`], ["", `same(${no}) === CurrentPlayer`], [`const s = new Seat(P2); s.put(${no});`, "s.p === CurrentPlayer"], [`let v: Player = P2; const set = (x: Player) => { v = x; }; set(${no});`, "v === CurrentPlayer"],
+      [`let xs: Player[] = [P2]; xs.push(${no});`, "xs[k + 1] === CurrentPlayer"], [`const b = new Map<number, Player>(); b.set(300, ${no});`, "b.get(300) === CurrentPlayer"], [`let v: Player = P2; for (const x of give(${no})) v = x;`, "v === CurrentPlayer"], [`const y: Player | undefined = ${no};`, "isMe(y!)"], ["", `(k ? P2 : ${no}) === CurrentPlayer`]];
+    for (const no of ["o.w!", "seat.by!", "lu!", "ROWS[k].who!", "rs[k].who!", "m.get(k)!"]) expect([no, ...forOne(`${before} let out = ""; ${ways(no).map(([take, is]) => `{ ${take} out += ${is} ? "y" : "n"; }`).join(" ")} print(out); if (k) k++;`, top, true)]).toEqual([no, "nnnnnnnnn"]);
+    // (Tested first, he is somebody.)
+    each("const m = new Map<number, Player>(); m.set(1, P1); m.set(2, P2); let t = 0, s = \"\"; while (t < 3) { const w = m.get(t); if (w !== undefined) s += isMe(w) ? \"y\" : \"n\"; t++; } print(s);", ["yn"], ["ny"], top);
+  });
+
+  it("is not so of nobody put in as a key, when the keys are gone through", () => {
+    const tables = (no: string) => [`const s = new Set<Player>(); s.add(${no}); for (const p of s)`, `const s = new Set<number>(); s.add(${no}); for (const n of s)`, `const s = new Map<Player, number>(); s.set(${no}, 5); for (const [p] of s)`, `const s = new Map<number, number>(); s.set(${no}, 5); for (const [n] of s)`];
+    for (const no of ["q.shift()!", "q[0]", "o.w!"]) expect([no, ...forOne(`let k = 0, t = "", q: Player[] = [P2]; q.shift(); const o = { w: undefined as Player | undefined }; if (k) o.w = P2; ${tables(no).map((loop) => `{ ${loop} t += ${/\bp\b/.test(loop) ? "p" : "(n as Player)"} === CurrentPlayer ? "y" : "n"; }`).join(" ")} print(t); if (k) k++;`, "", true)]).toEqual([no, "nnnn"]);
+  });
+
+  it("is not so of a count of deaths that nobody was kept in", () => {
+    expect(forOne("let q: Player[] = [P2]; q.shift(); setDeaths(P2, units.TerranGhost, \"set\", q[0]); print(`${deaths(P2, units.TerranGhost) as Player === CurrentPlayer}`);", "", true)).toEqual(["false"]);
+  });
+
   it("is so of a value written as a player, and of one awaited; a player written as a number is one", () => {
     each("for (let i = 0; i < 2; i++) { const p = i as Player; print(`${i as Player === CurrentPlayer} ${<Player>i === CurrentPlayer} ${p === CurrentPlayer} ${(p as number) === CurrentPlayer}`); }",
       ["true true true false", "false false false false"], ["false false false false", "true true true false"]);
