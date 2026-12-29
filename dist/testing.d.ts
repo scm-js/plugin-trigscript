@@ -298,6 +298,11 @@ export interface ScriptNames {
 	 * the game's None and the trigger's unit classes whatever the count.
 	 */
 	unitTypes: number;
+	/** Set when a data set other than the game's own is in use: what the editor calls it, and which of the weapons the game's own data leaves free it leaves free too (`defineWeapon`). */
+	dataSet?: {
+		name: string;
+		spareWeapons: readonly number[];
+	};
 }
 /** What a map contributes to the tables; every part is optional (the fixed lists stand without a map). */
 export interface NameSources {
@@ -516,6 +521,11 @@ export interface ArrayDecl {
 	 * one twice the size. Declared again (in a loop, in a function called again) it gives back the block it held.
 	 */
 	dynamic?: boolean;
+	/** One of the arrays a Map or a Set over any number is kept in, and what the script calls it: for a message about it. */
+	table?: {
+		of: "Map" | "Set";
+		name: string;
+	};
 	/**
 	 * The array is a window on another's cells — a row of a grid (`grid[y]`, which is `length` cells of one flat array):
 	 * cell i of it is cell `offset + i` of `of`, where `offset` is a variable of the program set before the window is
@@ -550,7 +560,7 @@ export type RaceId = 0 | 1 | 2;
  * What a `read` reads. `condition`: the quantity a trigger condition tests — the record is
  * that condition with "at least 0" in it, so whatever the condition can be asked (a force's
  * minerals, the Marines a player brought to a location) can be read. `player`: a byte of
- * the game's player tables. `supply`: a player's supply as the top bar shows it, of one
+ * the game's player tables, or (`self`) which player it is: with 13 the number of the one the program runs for. `supply`: a player's supply as the top bar shows it, of one
  * race or (`race` null) of the race the player is. `player` is a slot, or 13 for the
  * current player.
  */
@@ -564,7 +574,7 @@ export type ReadSource = {
 	epd?: NumExpr;
 } | {
 	source: "player";
-	fact: "race" | "slot" | "left";
+	fact: "race" | "slot" | "left" | "self";
 	player: number;
 } | {
 	source: "supply";
@@ -586,7 +596,7 @@ export interface UnitFilter {
 	at?: number;
 	place?: NumExpr;
 }
-type EventSource$1 = "created" | "died" | "killed" | "ordered" | "morphed";
+type EventSource$1 = "created" | "died" | "killed" | "ordered" | "morphed" | "attacked";
 /**
  * A number of a unit on the map. Hit points, shields and energy are whole points; the timers, the cooldown and the
  * remaining build time frames; `matrix` the defensive matrix's frames; `speed` the current speed in 256ths of a pixel a frame.
@@ -652,8 +662,11 @@ export type UnitExpr = {
 	at: At;
 };
 /** What a unit is told to do. `to` and `target` are known when the script is built; an amount is the program's. */
-export type UnitVerb = {
+export type UnitVerb = 
+/** `by`: the player whose kill it is, known when built, 13 (the current player) or a value of the program. */
+{
 	do: "kill";
+	by?: number | NumExpr;
 } | {
 	do: "remove";
 } | {
@@ -668,9 +681,16 @@ export type UnitVerb = {
 }
 /** Hit points down (at 0 the unit dies) or up (to the type's maximum), by points or by a percentage of the maximum. */
  | {
-	do: "damage" | "heal";
+	do: "heal";
 	amount: NumExpr;
 	percent: boolean;
+}
+/** (`by`: as a kill's, when it takes the last of them.) */
+ | {
+	do: "damage";
+	amount: NumExpr;
+	percent: boolean;
+	by?: number | NumExpr;
 }
 /** Centre a location on the unit, its size kept. */
  | {
@@ -796,10 +816,12 @@ export type NumExpr =
 	label: string;
 }
 /** A number of a unit on the map; 0 when the unit is none or gone. */
+/** `none`: 255 of no unit, or one that is gone, for asking whose it is (a 0 is Player 1). */
  | {
 	kind: "unitField";
 	unit: UnitExpr;
 	field: UnitNumField;
+	none?: true;
 	at: At;
 	label: string;
 }
@@ -1012,6 +1034,7 @@ export type BoolExpr = {
 /**
  * `unsigned` true: both sides are read as `u32`s (or neither can be below zero, which comes to the same and costs less).
  * "left" / "right": that side is a `u32` and the other a signed number, compared exactly — a number below zero is smaller than any `u32`.
+ * `mine`: the left side is a player and the right the one the program runs for; settled and taken off (`nobody.ts`) before anything else reads the program.
  */
  | {
 	kind: "compare";
@@ -1019,6 +1042,7 @@ export type BoolExpr = {
 	left: NumExpr;
 	right: NumExpr;
 	unsigned?: boolean | "left" | "right";
+	mine?: true | "beside";
 	at: At;
 	label: string;
 } | {
@@ -1065,11 +1089,12 @@ export type BoolExpr = {
 	at: At;
 	label: string;
 }
-/** `rose(c)` / `once(c)`: an edge on a condition, with a latch of its own. */
+/** `rose(c)` / `once(c)`: an edge on a condition, with a latch of its own, or the one all with the same number share (the copies of a handler, one a player). */
  | {
 	kind: "edge";
 	edge: "rose" | "once";
 	cond: BoolExpr;
+	latch?: number;
 	at: At;
 	label: string;
 } | {
@@ -1373,6 +1398,20 @@ export type Stmt =
 	boolean?: boolean;
 	at: At;
 	label: string;
+}
+/**
+ * Cells of the game's tables copied into others as the game has them now, one after another (`defineWeapon`): one routine for all of
+ * them, a cell each a few hundred bytes less than a read and a write. `low`: only so many of its lower bytes are, the rest set to 0.
+ */
+ | {
+	kind: "copyCells";
+	cells: {
+		from: TableCell;
+		to: TableCell;
+		low?: number;
+	}[];
+	at: At;
+	label: string;
 } | {
 	kind: "if";
 	cond: BoolExpr;
@@ -1477,6 +1516,8 @@ export type Stmt =
  * `listen` (on.created, on.died, on.chat, on.key): the task is a listener, whose body waits a frame at the top of a loop
  * that hands on what happened, so a turn when nothing did does nothing. Once it has begun, it is given a turn only in
  * a frame the events pass found units of `source`, or one of `inputs` arrived. A lowering may also give it every turn.
+ *
+ * `quiet`: with every one of its tasks running it starts nothing and says nothing (on.attacked()'s handler).
  */
  | {
 	kind: "start";
@@ -1488,6 +1529,7 @@ export type Stmt =
 		source?: EventSource$1;
 		inputs?: InputSource[];
 	};
+	quiet?: boolean;
 	at: At;
 	label: string;
 }
@@ -1660,7 +1702,7 @@ export type Stmt =
  * A map of our own only (`compiler/backend/units.ts`): the events pass's watch of the game's unit places — a trigger
  * for each, whose conditions read `fields` of the unit record where it is (`dword` into it, `mask`) against what the
  * trigger saw there last, its own numbers. A place as it was goes on to the next; one that changed runs `handler`,
- * with `@ev.e` the record's EPD and the current player at the trigger's first condition's number (`emit.ts`).
+ * with `@ev.e` the record's EPD and `@ev.wk` that of the first number the trigger keeps (`emit.ts`).
  */
  | {
 	kind: "watch";
@@ -1670,7 +1712,8 @@ export type Stmt =
 		compare: "atLeast" | "exactly";
 	}[];
 	handler: Stmt[];
-	gate?: boolean;
+	gate?: boolean; /** In a map with on.attacked(): the programs' own writes find what a place's trigger keeps. */
+	kept?: boolean;
 	at: At;
 	label: string;
 };
@@ -1688,6 +1731,8 @@ export interface Program {
 	 * game. A program whose owner is named runs only while that player is in the game, as a trigger of theirs does.
 	 */
 	always?: boolean;
+	/** The build's own (`defineWeapon`): its first turn comes before every other program's, wherever it is in the list. */
+	first?: boolean;
 	/** Every array of the program, those of inlined functions included: what a backend allocates before anything runs. */
 	arrays: ArrayDecl[];
 	/**
@@ -1797,6 +1842,21 @@ export interface SimUnit {
 	uid: number;
 	/** Once it has died in a fight: the player whose attack killed it (on.killed()). */
 	killedBy?: number;
+	/** The last player whose attack reached it, however long ago: whose kill it is when it dies of a hit without an attacker (on.killed()). */
+	lastBy?: number;
+	/** The player whose attack reached it since the programs' events pass before (`World.attacked`; on.attacked()). */
+	hurtBy?: number;
+	/** The hit points it had as a unit's own damage() killed it: what the turn that has it in hand still reads. */
+	hadHp?: number;
+	/** What `hit` leaves behind the whole points, in 256ths: how far under `hp` the hit points are, how far over `shields` the shields, while those still read as the hit left them. */
+	part?: {
+		hp: number;
+		under: number;
+		shields: number;
+		over: number;
+	};
+	/** What the defensive matrix still takes, in 256ths. */
+	matrixLeft?: number;
 }
 export type SimUnitInit = Partial<Omit<SimUnit, "alive" | "slot" | "uid">> & {
 	type: number;
@@ -1850,6 +1910,7 @@ export interface WorldOptions extends PlayersOptions {
 		hp?: number;
 		shields?: number;
 		energy?: number;
+		shielded?: boolean;
 	} | undefined;
 	/** What a Create Unit with Properties slot sets, by the slot's number in the action. */
 	properties?: (slot: number) => SimUnitProperties | undefined;
@@ -1864,6 +1925,7 @@ export declare class World {
 		hp?: number;
 		shields?: number;
 		energy?: number;
+		shielded?: boolean;
 	} | undefined;
 	/** A unit died by `kill`: the death is the caller's to count, in the table its script's counters are in. */
 	onDeath: (unit: SimUnit) => void;
@@ -1885,6 +1947,8 @@ export declare class World {
 	setOwner(unit: SimUnit, to: number): void;
 	/** Locations with no room, where a Create Unit makes nothing (a test's `noRoom`). */
 	readonly full: Set<number>;
+	/** The shields a type is made with: none for one without shields, whose cell of the game's table holds a number all the same. */
+	shieldsOf(type: number): number;
 	/** A unit of a type as the game makes one: the type's hit points and shields, at a point. */
 	create(type: number, owner: number, x: number, y: number, properties?: SimUnitProperties): SimUnit | null;
 	/**
@@ -1894,6 +1958,34 @@ export declare class World {
 	 * says so for all three (TrigScript 4, A2, 2026-10-16), as the editor's trigger reference does for Kill Unit.
 	 */
 	gone(unit: SimUnit, killed: boolean, by?: number, fought?: boolean): void;
+	/**
+	 * An attack of `by`'s reached a unit: the mark the game leaves (+0x90), none for a unit of the player's own. The pass of
+	 * the programs' events (`ProgramSimulation`) hands a unit so marked to on.attacked() when it has less `life` than the pass
+	 * before found. Whatever lands a hit in the simulator says so here and writes the unit's hit points and shields.
+	 */
+	attacked(unit: SimUnit, by: number | undefined): void;
+	/**
+	 * A unit that died of a hit, `by`'s when someone is named. Without him, or with the unit's own player, the game's record still
+	 * has the last attacker there was, and on.killed() goes by that, while no count of kills goes up. So it is in the game for a
+	 * sim.hit() without `by`; a shot that lands after its unit is gone still counts there as a kill of the shot's owner.
+	 */
+	private struck;
+	/** What a unit has to lose to an attack, in the game's 256ths: its hit points, and the shields of a type that has them. */
+	life(unit: SimUnit): number;
+	/** Its hit points in the game's 256ths, of which `hp` shows the points begun. */
+	points(unit: SimUnit): number;
+	/** The same written, by a program that takes some or gives some back. */
+	setPoints(unit: SimUnit, raw: number): void;
+	/** The parts of a point the last `hit` left, none where the hit points or the shields have been written since. */
+	private partsOf;
+	/** A unit killed in a fight, by `by` when someone is named: an attack that took all it had. */
+	slain(unit: SimUnit, by?: number): void;
+	/**
+	 * A hit of `amount` points as the game's own routine lands one of a weapon that ignores armour (0x479930), the damage
+	 * table at 100: twice on a hallucination, at least half a point, the matrix's points first, then the shields when there is a
+	 * whole one, then hit points — half a point of them when no shield took any of it — then the attacker's mark and the death in a fight.
+	 */
+	hit(unit: SimUnit, amount: number, by?: number): void;
 	/** The unit that was in a place when its uniqueness byte was `uid`: the one there now, or one long gone. */
 	at(slot: number, uid: number): SimUnit | null;
 	/**
@@ -2155,7 +2247,13 @@ export interface TestWorld {
 		hp?: number;
 		shields?: number;
 		energy?: number;
+		shielded?: boolean;
 	}>;
+	/**
+	 * What the game's tables start with, a list by index under the cell's name ("weapon.damage"), in the script's units: what
+	 * stats() reads before a program writes. Of a cell that is not in it the simulator says, where a program reads it, that it does not know.
+	 */
+	tables?: Record<string, readonly number[]>;
 	/** Create Unit with Properties slots, the first at 0. */
 	properties?: (SimUnitProperties | null)[];
 	heapCells?: number;
@@ -2197,6 +2295,9 @@ export interface TestWorldLike {
 	place(player: number, type: number, at: number, n?: number): SimUnit[];
 	noRoom(at: number, full?: boolean): this;
 	kill(unit: SimUnit, by?: number): this;
+	hit(unit: SimUnit, amount: number, options?: {
+		by?: number;
+	}): this;
 	remove(unit: SimUnit): this;
 	give(unit: SimUnit, to: number): this;
 	morph(unit: SimUnit, type: number): this;
@@ -2327,6 +2428,8 @@ export interface ProgramInfo {
 	perPlayer: boolean;
 	/** Given no owner: it runs as Player 1 whether or not Player 1 is in the game. */
 	always?: boolean;
+	/** Not one of the script's: the start-up defineWeapon() needs. Built and run like one, and left out where programs are listed. */
+	unlisted?: boolean;
 	/** Where the `program(` call is. */
 	source: TriggerSource;
 }
