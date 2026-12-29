@@ -477,9 +477,9 @@ export class World {
 
   /* ── actions ── */
 
-  /** The first `count` of the units at a location, as the game takes them: from left to right, whatever their age; 0 is all of them. */
+  /** The first `count` of the units at a location, as the game takes them: from left to right, whatever their age, and of several at the same x the newest first; 0 is all of them. */
   private some(list: SimUnit[], count: number): SimUnit[] {
-    return count > 0 ? [...list].sort((a, b) => a.x - b.x).slice(0, count) : list;
+    return count > 0 ? [...list].reverse().sort((a, b) => a.x - b.x).slice(0, count) : list;
   }
 
   /**

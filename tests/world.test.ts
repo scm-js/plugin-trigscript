@@ -114,6 +114,13 @@ print(\`\${deaths(P2, units.ZergZergling)} \${deaths(P2, units.AnyUnit)} \${deat
     expect(left(`moveLocation(P1, units.TerranMarine, ${HOME}, (2 as Location));`).locations.get(2)).toMatchObject({ left: 20 - (LOCATIONS[2].right - LOCATIONS[2].left) / 2 });
   });
 
+  it("of units one under the other those take the newest first", () => {
+    const start = [120, 150, 130, 170].map((y) => ({ type: MARINE, owner: 0, x: 100, y, hp: 40, maxHp: 40 })), places = { ...LOCATIONS, 1: { left: 0, top: 0, right: 200, bottom: 200 } };
+    const after = (body: string) => run(body, 1, { units: start, locations: places });
+    expect(after(`killUnitAt(P1, units.TerranMarine, 2, ${HOME});`).units.filter((u) => u.alive).map((u) => u.y)).toEqual([120, 150]);
+    expect(after(`moveLocation(P1, units.TerranMarine, ${HOME}, (2 as Location));`).locations.get(2)).toMatchObject({ top: 170 - (LOCATIONS[2].bottom - LOCATIONS[2].top) / 2 });
+  });
+
   it("a percentage of hit points keeps its part of a point, and one of shields is whole points", () => {
     const body = `const u = first({ owner: P1 }); if (u) { modifyHitPoints(P1, units.AnyUnit, 50, "All", ${HOME}); print(\`\${u.hp}\`); u.damage({ percent: 7 }); print(\`\${u.hp}\`); modifyShields(P1, units.AnyUnit, 33, "All", ${HOME}); print(\`\${u.shields}\`); }`;
     // 17.5 of 35, less 2.45, is 15.05; and 33 % of 50 is 16.5.
