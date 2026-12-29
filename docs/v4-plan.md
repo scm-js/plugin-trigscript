@@ -7971,10 +7971,10 @@ not give it reads 0, and a line says so: a weapon's cooldown, minimum range, fac
 
 ### Checked
 
-The whole suite: 2,034 tests and the ledger's 917 rows, none wrong. `probes/game-combat.ts` has the event, the weapons and the table in
+The whole suite: 2,027 tests, the ledger's four with its 918 rows among them, none wrong. `probes/game-combat.ts` has the event, the weapons and the table in
 one script, with a program that writes hit points every frame ahead of the listener and a test of two players: 8 of 8
-in the lifted game. `probes/game-weapons.ts` 13 of 13, `probes/game-hits.ts` 12 of 12, `probes/game-current-player.ts` 2 of 2; the other
-probes as they were at 4.8.0. 240 seeds of random programs agree. Held against Remastered's allowlist, `game-combat.ts` and the ten example
+in the lifted game. `probes/game-weapons.ts` 13 of 13, `probes/game-hits.ts` 12 of 12, `probes/game-current-player.ts` 2 of 2, `probes/game-attacked.ts` 2 of 2; the other
+probes as they were at 4.8.0. 240 seeds of random programs agree, and 200 random scripts of the events, six drives each. Held against Remastered's allowlist, `game-combat.ts` and the ten example
 scripts the user approved touch nothing that ends the game and nothing unseen. In fights of eight kinds the event
 heard what the units lost (2,421 of 2,417 points with Marines against Hydralisks; the script's sums cover two more frames).
 
