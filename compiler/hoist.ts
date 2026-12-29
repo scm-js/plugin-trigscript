@@ -1629,6 +1629,12 @@ export function hoistedFunction(ts: typeof TS, checker: TS.TypeChecker, plan: Pr
       const helper = f.createArrowFunction(undefined, undefined, [f.createParameterDeclaration(undefined, undefined, "v")], undefined, f.createToken(ts.SyntaxKind.EqualsGreaterThanToken), f.createConditionalExpression(f.createCallExpression(f.createPropertyAccessExpression(f.createIdentifier("Number"), "isInteger"), undefined, [v]), undefined, f.createBitwiseOr(abs, f.createNumericLiteral(0)), undefined, abs));
       return f.createCallExpression(f.createParenthesizedExpression(helper), undefined, [ts.visitNode(node.arguments[0], rewrite) as TS.Expression]);
     }
+    // (`Math.ceil(7 / 2)` is 4, as the game works it out, though `7 / 2` alone is 3.)
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) && node.expression.expression.text === "Math" && ["ceil", "round"].includes(node.expression.name.text) && node.arguments.length === 1) {
+      let of: TS.Expression = node.arguments[0];
+      while (ts.isParenthesizedExpression(of)) of = of.expression;
+      if (ts.isBinaryExpression(of) && of.operatorToken.kind === ts.SyntaxKind.SlashToken && wholeQuotient(ts, checker, of)) return f.createCallExpression(f.createPropertyAccessExpression(f.createIdentifier("Math"), node.expression.name.text), undefined, [f.createDivide(f.createParenthesizedExpression(ts.visitNode(of.left, rewrite) as TS.Expression), f.createParenthesizedExpression(ts.visitNode(of.right, rewrite) as TS.Expression))]);
+    }
     // (A shift by 32 or more, or by a number below zero, leaves nothing but the sign, as the game's does.)
     // (The negative of a whole number wraps as the game's does; a literal's negative is the literal's own.)
     if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.MinusToken && !ts.isNumericLiteral(node.operand) && brandOfType(ts, checker, checker.getTypeAtLocation(node.operand)) !== "fixed") {

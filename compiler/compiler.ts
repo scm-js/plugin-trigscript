@@ -855,7 +855,7 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     followed.push(emitted);
     workedOut.push(() => {
     // What every number is read as, written into the operations that care, before anything looks at the program.
-    const mixes = typeNumbers(emitted.program);
+    const mixes = typeNumbers(emitted.program, hints);
     // The values each number can take, for the lowering to take only the bits a value has.
     if (options.ranges !== false) rangeNumbers(emitted.program);
     syncSlots += numberSyncSlots(emitted.program, syncSlots);

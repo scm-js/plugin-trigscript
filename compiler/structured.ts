@@ -1250,6 +1250,12 @@ export class Structured {
       // stats(x): a table's index is a plain number when the script runs; its type says which table.
       if (this.isLibraryCall(e, "stats") && e.arguments.length === 1) args.push(this.brandOf(e.arguments[0]));
       try {
+        // (`Math.ceil(7 / 2)` is 4, though 7 / 2 alone is 3.)
+        if (callee.value === Math.ceil || callee.value === Math.round) {
+          const over = this.unwrap(e.arguments[0]);
+          const [a, b] = ts.isBinaryExpression(over) && over.operatorToken.kind === ts.SyntaxKind.SlashToken && wholeQuotient(ts, this.c.checker, over) ? [sub(over.left)?.value, sub(over.right)?.value] : [];
+          if (Number.isInteger(a) && Number.isInteger(b) && b !== 0) args[0] = (a as number) / (b as number);
+        }
         const before = made.n, value = (callee.value as (...a: unknown[]) => unknown).apply(self, args);
         if (value === undefined && made.n > before && runsUnseen(this.ts, this.c.checker, e)) throw new LowerError(LOST);
         // (Math.abs of a whole number is the game's: 32 bits, so abs(−2 147 483 648) is −2 147 483 648, as `| 0` has it.)
@@ -15875,7 +15881,10 @@ export class Structured {
       // Of a whole number nothing at all; of a fixed one, what numbers.ts makes of it.
       const name = callee === Math.floor ? "floor" : callee === Math.trunc ? "trunc" : callee === Math.round ? "round" : "ceil";
       const a = args(1, `Math.${name}()`);
-      return a ? this.mark<NumExpr>({ kind: "intrinsic", name, args: a, at: this.at(e), label: this.label(e) }, e) : null;
+      // (Of a product or a quotient with more than variables in it: somewhere to keep its sides, for numbers.ts to round it exactly.)
+      const of = a?.[0], keeps = of?.kind === "binary" && (of.op === "*" || of.op === "/") && [of.left, of.right].some((x) => x.kind !== "const" && x.kind !== "var");
+      const spare = keeps ? ["left side", "right side", "rounded"].map((what) => this.newVar(`(${what})`, "number", this.at(e), { temp: true })) : undefined;
+      return a ? this.mark<NumExpr>({ kind: "intrinsic", name, args: a, ...(spare ? { spare } : {}), at: this.at(e), label: this.label(e) }, e) : null;
     }
     if (this.isLibraryCall(e, "fixed")) {
       // A whole number as a fixed one: 3 is 3.0, so that 3 / fixed(2) is 1.5.

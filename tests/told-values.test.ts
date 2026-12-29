@@ -1,14 +1,16 @@
 /**
  * What the script says of a value and what it holds while the map is played: a table asked with a name TypeScript has narrowed, a helper
  * that reads the game, a value that may be missing in a text or left out of a call, a number as a test, a list looked through for a
- * value. JavaScript says what a script prints; the simulator and the built map are held to it.
+ * value, a quotient or a product rounded. JavaScript says what a script prints; the simulator and the built map are held to it.
  */
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { compileScript } from "../compiler/compiler";
 import { defaultScriptNames } from "../compiler/names";
 import { buildOwnMap, isRefused } from "../compiler/backend/build";
+import { asRatio, ratioRounded, roundedQuotient, type Rounding } from "../compiler/rounding";
 import { simulatePrograms } from "../compiler/simulateIr";
+import type { At, BoolExpr, NumExpr } from "../compiler/ir";
 import { defaultLib } from "../bundle/lib.mjs";
 import { OWN } from "./randomRun";
 import { scenario } from "./ownScenario";
@@ -17,6 +19,7 @@ import { walkBuiltMap } from "./ownWalk";
 const LIB = defaultLib(), NAMES = defaultScriptNames(), CHK = scenario();
 const compile = (source: string) => compileScript(ts, { "main.ts": source }, NAMES, { lib: LIB, own: OWN });
 const refused = (source: string) => compile(source).diagnostics.map((d) => `${d.line}: ${d.message}`);
+const hinted = (source: string) => compile(source).hints.filter((h) => h.label === "whole division").map((h) => h.line);
 
 async function asJavaScript(source: string): Promise<string[]> {
   const out: string[] = [], nextFrame = () => new Promise<void>((done) => setTimeout(done, 0));
@@ -153,6 +156,81 @@ program(() => { let t: UnitType = units.TerranMarine, p: Player = P1, k = 0; k++
   });
   it("takes one value", () => {
     expect(refused(`program(() => { let k = 1; k++; const at = [1, 2, 3]; print(\`\${at.includes(k, 2)}\`); });`)).toEqual(["1: includes() takes the value to look for."]);
+  });
+});
+
+describe("a quotient or a product rounded", () => {
+  it("rounds a quotient of whole numbers as JavaScript does", async () => {
+    await same(`program(() => { let n = 7; print(\`\${Math.ceil(n / 3)} \${Math.round(n / 4)} \${Math.ceil(7 / 2)} \${Math.round(5 / 2)}\`); });`);
+    await same(`program(() => { for (let b = -3; b <= 3; b++) { let line = ""; if (b !== 0) for (let a = -7; a <= 7; a += 2) line += \`\${Math.ceil(a / b)},\${Math.round(a / b)} \`; print(line); } });`);
+    await same(`program(() => { let k = 9; const next = () => { k++; return k; }; print(\`\${Math.ceil(next() / 3)} \${k} \${Math.round(next() / (next() - 8))} \${k}\`); });`);
+    built(`program(() => { let i = 7, w = 1; i++; w--; print(\`\${Math.ceil(i / w)} \${Math.round(-i / w)}\`); const u: u32 = u32(4000000000); print(\`\${Math.ceil(u / u32(3))} \${Math.round(u / u32(7))}\`); });`, ["0 0", "1333333334 571428571"]);
+  });
+  it("works a whole number times a few decimals out exactly, past 32 767 too", async () => {
+    await same(`program(() => { let n = 9; n++; print(\`\${Math.floor(n * 1.2)} \${Math.ceil(n * 1.2)} \${Math.round(n * 1.25)} \${n * 1.2 | 0} \${Math.floor(n / 0.1)}\`); n = 50000; n = Math.floor(n * 1.1); print(\`\${n} \${Math.floor(n / 1.5)}\`); n = -7; print(\`\${Math.floor(n * 1.5)} \${Math.ceil(n * 1.5)} \${Math.round(n * 1.5)} \${Math.trunc(n * 1.5)}\`); });`);
+    await same(`const TAX = 1.1;
+program(() => { let g = 40000; const next = () => { g += 1000; return g; }; print(\`\${Math.floor(next() * TAX)} \${g} \${Math.floor((g + 1) * 1.35)}\`); });`);
+  });
+  it("is right for any two whole numbers, and any such constant", () => {
+    const at: At = { file: "", line: 0, column: 0 };
+    const num = (e: NumExpr, v: Record<string, number>): number => {
+      if (e.kind === "const") return e.value | 0;
+      if (e.kind === "var") return v[e.id] | 0;
+      if (e.kind === "unary") return -num(e.expr, v) | 0;
+      if (e.kind === "ternary") return num(bool(e.cond, v) ? e.whenTrue : e.whenFalse, v);
+      if (e.kind !== "binary") throw new Error(e.kind);
+      const a = num(e.left, v), b = num(e.right, v);
+      switch (e.op) {
+        case "+": return (a + b) | 0;
+        case "-": return (a - b) | 0;
+        case "*": return Math.imul(a, b);
+        case ">>>": return (a >>> b) | 0;
+        case "/": return b === 0 ? 0 : (e.unsigned ? Math.floor((a >>> 0) / (b >>> 0)) : a / b) | 0;
+        case "%": return b === 0 ? 0 : (e.unsigned ? (a >>> 0) % (b >>> 0) : a % b) | 0;
+        default: throw new Error(e.op);
+      }
+    };
+    const bool = (b: BoolExpr, v: Record<string, number>): boolean => {
+      if (b.kind === "and") return b.items.every((x) => bool(x, v));
+      if (b.kind !== "compare") throw new Error(b.kind);
+      const l = b.unsigned ? num(b.left, v) >>> 0 : num(b.left, v), r = b.unsigned ? num(b.right, v) >>> 0 : num(b.right, v);
+      return b.op === "<" ? l < r : b.op === ">" ? l > r : l >= r;
+    };
+    const down = (p: bigint, q: bigint) => (p % q < 0n ? p / q - 1n : p / q);
+    const exact = (how: Rounding, p: bigint, q: bigint): bigint => {
+      if (q === 0n) return 0n;
+      if (q < 0n) [p, q] = [-p, -q];
+      return how === "floor" ? down(p, q) : how === "ceil" ? -down(-p, q) : how === "trunc" ? p / q : down(2n * p + q, 2n * q);
+    };
+    let s = 7;
+    const any = () => { s = (Math.imul(s, 1103515245) + 12345) | 0; return (s ^ (s >>> 13)) >> ((s >>> 5) & 31); };
+    const ends = [0, 1, 2, 3, -1, -2, -3, 7, -7, 2147483647, -2147483648, 2147483646, -2147483647, 1073741824];
+    const A: NumExpr = { kind: "var", id: "a" }, B: NumExpr = { kind: "var", id: "b" };
+    const wrong: unknown[] = [];
+    for (const [a, b] of [...ends.flatMap((x) => ends.map((y) => [x, y])), ...Array.from({ length: 2000 }, () => [any(), any()])])
+      for (const how of ["ceil", "round"] as const) for (const unsigned of [false, true]) for (const known of [false, true]) for (const above of a >= 0 && !unsigned ? [false, true] : [false]) {
+        const x = unsigned ? a >>> 0 : a, y = unsigned ? b >>> 0 : b;
+        const got = num(roundedQuotient(how, A, known ? { kind: "const", value: y } : B, { unsigned, above }, at, ""), { a, b });
+        if (got !== Number(BigInt.asIntN(32, exact(how, BigInt(x), BigInt(y))))) wrong.push([how, x, y, unsigned, known, above, got]);
+      }
+    for (const c of [1.1, 1.2, 0.07, 0.29, 1.5, 0.5, 0.25, 0.3333, -0.5, -1.1, 100.01, 1.15]) for (const over of [false, true]) {
+      const of = asRatio(Math.round(c * 65536), over);
+      if (!of) continue;
+      const [p, q] = over ? [10000n, BigInt(Math.round(c * 10000))] : [BigInt(Math.round(c * 10000)), 10000n];
+      for (const how of ["floor", "ceil", "round", "trunc"] as const) for (const a of [...ends, ...Array.from({ length: 100 }, any)]) for (const above of a >= 0 ? [false, true] : [false]) {
+        const want = exact(how, BigInt(a) * p, q);
+        if (want <= 2147483647n && want >= -2147483648n && num(ratioRounded(how, A, of, above, at, ""), { a }) !== Number(want)) wrong.push([how, a, c, over, above]);
+      }
+    }
+    expect(wrong.slice(0, 5)).toEqual([]);
+  });
+  it("says where the fraction of a quotient is lost, and only there", () => {
+    expect(hinted(`program(() => { let hp = 30, max = 80; hp++;
+print(\`\${hp / max * 100}\`);
+print(\`\${Math.round(100 * (hp / max))}\`);
+if (hp / max < 0.3) print("low");
+print(\`\${hp * 100 / max} \${Math.floor(hp / max) * 32} \${hp / 2 * 2} \${hp / max * max} \${fixed(hp) / max * 100}\`);
+if (hp / max > 2 || fixed(hp) / max < 0.3) print("fine"); });`)).toEqual([2, 3, 4]);
   });
 });
 
