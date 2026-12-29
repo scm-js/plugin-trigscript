@@ -164,7 +164,7 @@ export interface Entry { from: string; into: Dword; add: Num; scale?: number }
  */
 /** (A template with `at` is the game's own memory there — the line a print at the centre of the screen is written into — and its bytes are written by the program, not laid out.) */
 /**
- * `even`: the events pass's watch in a map with on.attacked() (`Emitter.evenWatch`): each a run of triggers `EVEN_BYTES`
+ * `even`: the events pass's watch (`Emitter.walk`): each a run of triggers `EVEN_BYTES`
  * apart in its order, so that where the k-th is, and any number in it, is its first's and k times that.
  */
 /**

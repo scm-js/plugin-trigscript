@@ -167,6 +167,23 @@ print(\`\${solve(n)} \${left}\`); });`)).toEqual(["true 3"]);
     expect(lines(`program(() => { let n = 0; while (n < 3) n++; const none = String(n).slice(1); let t = "abc" + none; let c2 = "x";
 for (const ch of t) { print(ch); t = "q" + ch; } const ns = ["abc" + none]; for (const ch of ns[0]) { print(ch); ns[0] = "zz" + ch; } });`)).toEqual(["a", "b", "c", "a", "b", "c"]);
   });
+  it("begin at the first line that does something, whatever empty loops stand before it", () => {
+    const top = "const STEPS = [1, 2, 3], TESTING: boolean = false, PLAYERS: Player[] = [P1, P2];\n";
+    expect(lines(`${top}program(() => { for (const s of STEPS) if (s === 9) print("nine"); for (const s of STEPS) { if (s < 3) break; print(\`step \${s}\`); } });`)).toEqual([]);
+    expect(lines(`${top}program(() => { for (const s of STEPS) { if (TESTING) print(\`t \${s}\`); } for (const s of STEPS) { if (s !== 1) print(\`s \${s}\`); } });`)).toEqual(["s 2", "s 3"]);
+    expect(lines(`${top}program(() => { for (const p of PLAYERS) { if (TESTING) print("t"); } for (const p of PLAYERS) { if (p !== CurrentPlayer) print(\`foe \${p}\`); } }, { owner: P2 });`)).toEqual(["foe 0"]);
+  });
+  it("end the program at a return of its own, before any wait and after one", () => {
+    expect(lines(`program(() => { print("a"); if (deaths(P1, units.TerranGhost) === 0) return; print("b"); });`)).toEqual(["a"]);
+    expect(lines(`program(() => { for (const t of [1, 2, 3]) { if (t !== 2) continue; print(\`tier \${t}\`); return; } print("none"); });`)).toEqual(["tier 2"]);
+    expect(lines(`program(async () => { print("a"); await sleep(frames(2)); if (deaths(P1, units.TerranGhost) === 0) return; print("b"); });`)).toEqual(["a"]);
+  });
+  it("go on with a kept generator where it was, and through a list's own iterator from where it stands", () => {
+    expect(lines(`function* waves() { yield 3; yield 5; yield 8; }
+const LEFT = waves(), VALUES = [1, 2, 3].values();
+program(() => { let first = 0, rest = 0; for (const n of LEFT) first += n; for (const n of LEFT) rest += n; print(\`\${first} \${rest}\`); let a = 0, b = 0; for (const n of VALUES) a += n; for (const n of VALUES) b += n; print(\`\${a} \${b}\`); });`)).toEqual(["16 0", "6 0"]);
+    expect(lines(`const M = new Map([["a", 1], ["b", 2]]); program(() => { let n = 0; for (let i = 0; i < 2; i++) for (const [, v] of M.entries()) n += v; print(\`\${n}\`); });`)).toEqual(["6"]);
+  });
 });
 
 describe("texts and maps", () => {
@@ -369,5 +386,28 @@ program(() => { setup(3); [1, 2].forEach(add); print(\`\${kept.length}\`); for (
   it("is refused: a loop only a task it starts could end", () => {
     expect(refused(`program(async () => { let left = 3; const guard = async () => { left--; await nextFrame(); print("gone"); };
   while (left > 0) { start(guard()); } print("all out"); });`)).toContain("condition never changes inside it");
+  });
+});
+
+describe("once() and rose() where they may not be asked at all", () => {
+  // (JavaScript's own answers, a latch each.)
+  const wait = "t++; await nextFrame(); } print(s);";
+  it("take their latch only when they are asked: the later part of && and ||, one of two, a helper", () => {
+    expect(lines(`program(async () => { let t = 0, s = ""; while (t < 24) { const w = Math.trunc(t / 6);
+ if (w == 1 && once(t > 3)) s += \`a\${t} \`; if (w == 1 && rose(t % 3 == 0)) s += \`b\${t} \`; if (w == 2 || once(t > 1)) s += \`c\${t} \`; const k = w >= 1 && once(t > 1) && w < 9; if (k) s += \`d\${t} \`; if (f(w == 3, t > 2)) s += \`e\${t} \`;
+ if ((w == 2 ? once(t > 4) : false)) s += \`g\${t} \`; ${wait} });
+const f = (a: boolean, c: boolean) => a && once(c);`)).toEqual(["c2 a6 b6 d6 b9 c12 g12 c13 c14 c15 c16 c17 e18 "]);
+  });
+  it("and random() in the place of a compound assignment are asked once for it", () => {
+    expect(lines(`program(async () => { let xs = [100, 0], ys = [0, 0, 0], t = 0, s = ""; while (t < 30) { xs[once(t > 3) ? 0 : 1] += 1; ys[random(3)]++; ${wait.replace("print(s)", "print(`${xs[0]} ${xs[1]} ${ys[0] + ys[1] + ys[2]}`)")} });`)).toEqual(["101 29 30"]);
+  });
+});
+
+describe("what a record or a list of the script's has no entry for", () => {
+  it("is what stands after ??, asked only then", () => {
+    expect(lines(`const PRICE: Record<number, number> = { 0: 0, 1: 25, 4: 5 }, L = [10, 20], HALF: Record<number, number> = { 2: 1.5 };
+const worth = (t: number) => PRICE[t] ?? 1;
+program(() => { let i = -1, calls = 0, s = ""; const other = () => { calls++; return 9; }; while (i < 6) { s += \`\${worth(i)} \${L[i] ?? (PRICE[i] ?? -1)} \${PRICE[i] ?? other()} \${(HALF[i] ?? 0.5) > 1}, \`; i++; } print(\`\${s}\${calls}\`); });`))
+      .toEqual(["1 -1 9 false, 0 10 0 false, 25 20 25 false, 1 -1 9 true, 1 -1 9 false, 5 5 5 false, 1 -1 9 false, 4"]);
   });
 });

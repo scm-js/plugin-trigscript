@@ -31,7 +31,8 @@ Everything TypeScript-specific is gone by the time a program reaches the IR:
 - `for` loops whose start, bound and step are known, and `for…of` over a known list,
   are unrolled into an `unrolled` node: the body once per value.
 - `if (false)` and `while (false)` are pruned; `if (true)` keeps only its then side.
-- `once()` / `rose()` are `edge` expressions; `random()` is a `random` expression;
+- `once()` / `rose()` are `edge` expressions, a latch each; the copies of a handler for each player share one by its
+  number (`latch`), unless what it asks goes by the player; `random()` is a `random` expression;
   `clamp(a, lo, hi)` is `min(max(a, lo), hi)`.
 - What a read reads is known: `minerals(P1)` and `deaths(P1, unit)` arrive as `read`
   nodes with the player, the unit and the location as numbers. `isHuman(p)` is a
@@ -252,13 +253,15 @@ Remastered's EUD layer gives the list's other end there. A cell for each unit
 slot holds the uniqueness byte of the unit last seen in it, and once that unit's death has been handed on,
 one more: a unit on the visible list whose cell is not its byte came on (`created`); a unit on the dying
 list whose cell is its byte has died or been removed (`died`), and is handed on once. A unit made and gone
-between two passes, a turret, a scanner sweep and a unit that never left its transport are neither. When the
+between two passes, a turret, a scanner sweep and a unit that never left its transport are neither. The guns of a Goliath, a Siege Tank and the like are no `created`
+unless the listener names their type. When the
 head and the record behind it are both as the pass before left them, the visible walk is passed by; when that
 record has left the list, the walk goes to the end. At most 512 of each a frame; the rest come in the next.
 
 A `created` turn is a unit still on the map (one gone since the pass is passed over); a `died` turn is the
 dying record, whose fields read as the unit was when it died — its slot is not given to another unit before
-the next frame's dying pass — and the front end only reads its fields. The visible list is the latest first;
+the next frame's dying pass — and the front end only reads its fields. Units made in one
+frame come in the order they were made (in the game, those in places nothing was in before);
 the order of a frame's deaths is the dying list's, which is not the same in the two games.
 
 The other three sources (version 19):
@@ -288,6 +291,10 @@ type that has them — and the player times `ATTACK_BY` (0x2000000) above it. `e
 - Every listener is handed every unit of the list, also one the hit or a listener before killed; such a unit's
   fields read as it died, and what is written to it does nothing. In a program the tasks that listen for attacks have
   their turn before the others, so a unit's last hit is heard before its death.
+- A unit a trigger of the script kills or removes in the frame it was hit is on the list. One a program killed or removed is
+  hit no more as it dies.
+- A unit that dies of a hit without an attacker is `killed` by the last player who hit it, as the game's byte says; the
+  game's counts of kills have nobody. The simulator does the same.
 - What burning takes in a frame is no hit. A building with less than a point left is given its last attacker back, for
   the game reads the byte again when it burns down and makes the kill that player's.
 - With 512 on the list the units left are left as they are, their attackers with them, for the next frame.
@@ -342,7 +349,7 @@ Numbers (`NumExpr`):
 | `binary` | `op: + - * / % & | ^ << >> >>>`, `left`, `right`, `unsigned?` (on `/` and `%`) |
 | `read` | `read` — a value of the game, taken when the expression is evaluated (below) |
 | `randomInt` | `bound` — a whole number from 0 to `bound` − 1, fresh at every evaluation; 0 when `bound` is 0 |
-| `unitField` | `unit`, `field` — a number of a unit; 0 when the unit is none or gone |
+| `unitField` | `unit`, `field`, `none` — a number of a unit; 0 when the unit is none or gone, or 255 with `none`, which asks whose a unit is (0 is Player 1) |
 | `unitDistance` | `from`, `to` — how far apart two units are as the game measures a range: the gaps between their boxes (each its type's dimensions in units.dat around its centre) along x and y, made one length by the game's `xy_length`; 0 when either is none or gone |
 | `tableRead` | `cell` — a cell of the game's tables in the script's units (stored ÷ `scale`, rounded down); a flag reads 1 or 0 |
 | `input` | `input` — what a player did, as it reached every computer (below): a key, a click and a typed line read 1 on their frame, the mouse its place on the map |
@@ -368,7 +375,7 @@ Booleans (`BoolExpr`):
 | `running` | `task` (a number) — `t.running`: the task that number stands for has not ended or been cancelled |
 | `unitSame` | `left`, `right` — both name one unit of the game (none is never the same as anything) |
 | `unitFlag` | `unit`, `flag: hallucinated | cloaked | burrowed | invincible | underAttack | speedUpgrade | hasTarget | inTransport | opticalFlare`; false when the unit is none or gone |
-| `edge` | `edge: rose | once`, `cond` |
+| `edge` | `edge: rose | once`, `cond`, `latch?` (a number: every `edge` with it has the one latch). One in the later part of an `and`/`or`, or on a side of a `ternary`, is asked only when that part is |
 | `ternary` | `cond`, `whenTrue`, `whenFalse` |
 | `call` | `call` (its boolean result) |
 
@@ -765,10 +772,9 @@ probe read that) and arrives as 1. `left` is 1 once a player the map's settings 
 human or a computer is gone (slots 0–7), asked as eudplib's `f_playerexist` asks, from the
 player's trigger list: the byte table at 0x581D62 reads 0 for a player who is there, but
 nobody has watched it change. `self` is no byte of the game's: it is the number of the player
-itself, with 13 the one the program runs for (`CurrentPlayer` compared, counted with, or as a place
-in a list). Only a program for several players has it, and the own build, which lays each player's
-run out by itself, writes that player's number in its place (`backend/own.ts`, `asPlayer`). What a script's own
-functions work out with `CurrentPlayer` as it is built is `currentPlayer.ts`'s.
+itself, with 13 the one the program runs for (`by === CurrentPlayer`, and `lives[CurrentPlayer]` of a
+list with no cell 13). Only a program for several players has it, and the own build, which lays each
+player's run out by itself, writes that player's number in its place (`backend/own.ts`, `asPlayer`).
 `supply` is as the top
 bar shows it — the tables hold half supplies, so used is rounded up and the others down —
 for one race, or for the race the player plays (`race` null), 0 when the slot plays none.

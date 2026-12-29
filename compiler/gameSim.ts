@@ -372,7 +372,9 @@ export class GameSim implements TestWorldLike {
     if (!where) throw new ExpectError(`place: there is no location ${at}`);
     const before = this.slots();
     this.within255(where, (loc) => this.act(this.record(ActionType.CreateUnit, { location: loc, player, unit: type, count: Math.min(255, n) }), player));
-    return [...this.slots()].filter((s) => !before.has(s)).map((s) => this.unit(s)).filter((u) => u.type === type && u.owner === player);
+    // In the order they were made, as the simulator gives them: the game puts a new unit second in its list, right after the one that is first.
+    const made = [...this.slots()].filter((s) => !before.has(s)), first = before.size ? [] : made.splice(0, 1);
+    return [...first, ...made.reverse()].map((s) => this.unit(s)).filter((u) => u.type === type && u.owner === player);
   }
   /** One unit, by the scratch location centred on it for one action. */
   private onOne(unit: SimUnit, run: (location: number) => void): this {

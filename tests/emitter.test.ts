@@ -2459,6 +2459,21 @@ describe("a map of our own, unit events", () => {
     });
     expect(got).toEqual(["5 late 5", "5 late 5", "10 late 5"]);
   });
+
+  it("hears of a death in its frame, also where a unit given to that player the frame before made up for it in the count", () => {
+    // (Frame 3: a unit of Player 2's comes on, which opens the gate, and one of his is given to Player 1, of which nothing
+    // is told. Frame 4: one of Player 1's dies, and his count is again what it was when the gate last read it.)
+    const UNITS_P1 = 0x581de4, UNITS_P2 = 0x581de8;
+    const got = run([
+      "program(async () => {",
+      "  on.died((u) => { print(`died ${u.type}`); });",
+      "});",
+    ].join("\n"), 10, (f, w) => {
+      if (f === 3) { w(place(1698) + 0x08, 40 * 256); w(place(1698) + 0x0c, 0x700001); w(place(1698) + 0x4c, 0x0301); w(place(1698) + 0xa4, 7 * 256); w(0x628438, place(1697)); w(UNITS_P1, 3); w(UNITS_P2, 1); }
+      if (f === 4) { w(place(1699) + 0x08, 0); w(place(1699) + 0x4c, 0x0000); w(UNITS_P1, 2); }
+    });
+    expect(got).toEqual(["4 died 37"]);
+  });
 });
 
 describe("a map of our own, the map's own triggers", () => {

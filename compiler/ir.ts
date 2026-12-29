@@ -376,7 +376,8 @@ export type NumExpr =
   /** `random(n)`: a whole number from 0 to n − 1, fresh at every evaluation; 0 when n is 0. */
   | { kind: "randomInt"; bound: NumExpr; at: At; label: string }
   /** A number of a unit on the map; 0 when the unit is none or gone. */
-  | { kind: "unitField"; unit: UnitExpr; field: UnitNumField; at: At; label: string }
+  /** `none`: 255 of no unit, or one that is gone, for asking whose it is (a 0 is Player 1). */
+  | { kind: "unitField"; unit: UnitExpr; field: UnitNumField; none?: true; at: At; label: string }
   /** How far apart two units are, in pixels, as the game measures a weapon's or a spell's range: between the edges of their boxes. 0 when either is none or gone. */
   | { kind: "unitDistance"; from: UnitExpr; to: UnitExpr; at: At; label: string }
   /** A cell of the game's tables, unscaled: a flag reads 1 or 0. */
@@ -507,8 +508,9 @@ export type BoolExpr =
   /**
    * `unsigned` true: both sides are read as `u32`s (or neither can be below zero, which comes to the same and costs less).
    * "left" / "right": that side is a `u32` and the other a signed number, compared exactly — a number below zero is smaller than any `u32`.
+   * `mine`: the left side is a player and the right the one the program runs for; settled and taken off (`nobody.ts`) before anything else reads the program.
    */
-  | { kind: "compare"; op: CompareOp; left: NumExpr; right: NumExpr; unsigned?: boolean | "left" | "right"; at: At; label: string }
+  | { kind: "compare"; op: CompareOp; left: NumExpr; right: NumExpr; unsigned?: boolean | "left" | "right"; mine?: true | "beside"; at: At; label: string }
   | { kind: "and"; items: BoolExpr[] }
   | { kind: "or"; items: BoolExpr[] }
   | { kind: "not"; expr: BoolExpr }
@@ -522,8 +524,8 @@ export type BoolExpr =
   | { kind: "unitSame"; left: UnitExpr; right: UnitExpr; at: At; label: string }
   /** A true / false of a unit; false when the unit is none or gone. */
   | { kind: "unitFlag"; unit: UnitExpr; flag: UnitFlag; at: At; label: string }
-  /** `rose(c)` / `once(c)`: an edge on a condition, with a latch of its own. */
-  | { kind: "edge"; edge: "rose" | "once"; cond: BoolExpr; at: At; label: string }
+  /** `rose(c)` / `once(c)`: an edge on a condition, with a latch of its own, or the one all with the same number share (the copies of a handler, one a player). */
+  | { kind: "edge"; edge: "rose" | "once"; cond: BoolExpr; latch?: number; at: At; label: string }
   | { kind: "ternary"; cond: BoolExpr; whenTrue: BoolExpr; whenFalse: BoolExpr; at: At; label: string }
   /** Two texts compared: the same characters, or the order of their characters' numbers (which is JavaScript's for every character the game draws). */
   | { kind: "textCompare"; op: CompareOp; left: TextExpr; right: TextExpr; at: At; label: string }
@@ -781,9 +783,9 @@ export type Stmt =
    * A map of our own only (`compiler/backend/units.ts`): the events pass's watch of the game's unit places — a trigger
    * for each, whose conditions read `fields` of the unit record where it is (`dword` into it, `mask`) against what the
    * trigger saw there last, its own numbers. A place as it was goes on to the next; one that changed runs `handler`,
-   * with `@ev.e` the record's EPD and the current player at the trigger's first condition's number (`emit.ts`).
+   * with `@ev.e` the record's EPD and `@ev.wk` that of the first number the trigger keeps (`emit.ts`).
    */
-  | { kind: "watch"; fields: { dword: number; mask?: number; compare: "atLeast" | "exactly" }[]; handler: Stmt[]; gate?: boolean; /** Laid out at an even distance (`Emitter.evenWatch`): a map with on.attacked(). */ even?: boolean; at: At; label: string };
+  | { kind: "watch"; fields: { dword: number; mask?: number; compare: "atLeast" | "exactly" }[]; handler: Stmt[]; gate?: boolean; /** In a map with on.attacked(): the programs' own writes find what a place's trigger keeps. */ kept?: boolean; at: At; label: string };
 
 export interface SharedVar { decl: VarDecl; start: number | boolean }
 

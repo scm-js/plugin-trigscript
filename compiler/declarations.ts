@@ -401,7 +401,11 @@ ${kw}interface Task extends Promise<void> {
 ${kw}function start(task: Promise<unknown> | (() => Promise<unknown>), options?: { max?: number }): Task;
 /** True on the frame its condition becomes true, false until it becomes false and true again. Inside program(), in an if: \`if (rose(bring(…)))\`. */
 ${kw}function rose(condition: Condition | boolean): boolean;
-/** True the first time its condition holds, never again. Inside program(), in an if. */
+/**
+ * True the first time its condition holds, never again. Inside program(), in an if. In an event's handler: once whoever
+ * \`by\` is, or once for each player where the condition asks about \`by\`: \`once(score[by] >= 10)\`. Each run of an async
+ * function has its own; keep a variable outside it instead.
+ */
 ${kw}function once(condition: Condition | boolean): boolean;
 /**
  * A variable that is shared, holding a number, true or false, or a list of them. At the top of a file it is every program's:
@@ -916,7 +920,7 @@ ${kw}const on: {
    * The hit is done: changing \`amount\` changes nothing, and a unit it killed is at 0 hit points and cannot be saved. That
    * last hit is handed on too, before on.killed() and on.died() in the same program. Storm and Irradiate are hits at each
    * tick. Shields always take the full damage. When several players hit it in the same frame, the last gets the whole
-   * amount and the others nothing.
+   * amount and the others nothing. Units hit in the same frame come in no particular order.
    *
    * It does not run for: healing, Stim, burning, Plague's ticks, EMP, the owner's own fire, what a script does to a unit
    * (damage(), \`u.hp = …\`), a hit in the frame the unit comes onto the map, and one whose attacker is gone: a Scourge,
@@ -1163,12 +1167,12 @@ function localNamespace(kw: string, typeKw: string): string {
   return lines.join("\n");
 }
 
-function playerAliases(kw: string, names: ScriptNames): string {
+function playerAliases(kw: string, names: ScriptNames, compact: boolean): string {
   const lines: string[] = [];
   for (const e of names.players.entries) {
     if (e.value < PLAYER_SLOTS) lines.push(`/** ${e.keys[1]} */\n${kw}const ${e.keys[0]}: Player<${e.value}>;`);
   }
-  lines.push(`/** The player the trigger is running for. In a program, the player the program runs for: \`if (u.owner === CurrentPlayer)\`, \`lives[CurrentPlayer] -= 1\`; as a number P1 is 0, P2 is 1. */\n${kw}const CurrentPlayer: Player & { readonly __current?: true };`);
+  lines.push(`/** The player the trigger or program is running for.${compact ? "" : " `if (by === CurrentPlayer) lives[CurrentPlayer] -= 1;` in a program is about that player; as a number it is 13, whoever he is."} */\n${kw}const CurrentPlayer: Player<13>;`);
   lines.push(`/** Every player. */\n${kw}const AllPlayers: Player<17>;`);
   return lines.join("\n");
 }
@@ -1210,7 +1214,7 @@ function body(kw: string, typeKw: string, names: ScriptNames, compact: boolean):
     ...[...ACTION_IDENTS].map(([ident, def]) => signature(kw, ident, def, "Action")),
     "",
     "// ── The map ──",
-    playerAliases(kw, names),
+    playerAliases(kw, names, compact),
     tables(kw, names, compact),
   ].join("\n");
 }
@@ -1249,11 +1253,6 @@ interface ArrayConstructor {
   new <T = number>(arrayLength: number): T[];
   <T = number>(arrayLength: number): T[];
 }
-`;
-
-/** In the full declarations alone: nothing a language model has to read. */
-const ASK = `/** What the build puts in place of an operation on CurrentPlayer. Not for scripts. */
-declare const __ask: unknown;
 `;
 
 /**
@@ -1491,6 +1490,6 @@ export function generateDeclarations(names: ScriptNames = defaultScriptNames(), 
   const globals = body("declare ", "", names, compact);
   if (compact) return `${HEADER}${globals}\n${ARRAYS}`;
   const module = `${body("export ", "export ", names, false)}\n${SAMPLED("export ")}\n${TESTING}`.split("\n").map((l) => (l ? `  ${l}` : l)).join("\n");
-  return `${HEADER}${globals}\n${SAMPLED("declare ")}\n${ARRAYS}${ASK}\n// ── The same names, as a module: import { trigger, units } from "${MODULE_NAME}"; ──\ndeclare module "${MODULE_NAME}" {\n${module}\n}\n${MEDIA_MODULES}`;
+  return `${HEADER}${globals}\n${SAMPLED("declare ")}\n${ARRAYS}\n// ── The same names, as a module: import { trigger, units } from "${MODULE_NAME}"; ──\ndeclare module "${MODULE_NAME}" {\n${module}\n}\n${MEDIA_MODULES}`;
 }
 

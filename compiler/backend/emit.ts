@@ -417,9 +417,9 @@ export const TRIGGER_LISTS = 0x51a280;
 const CURRENT_PLAYER_ADDRESS = 0x6509b0;
 /** The game's unit table: its places, how far apart, where the first one is (`watch`). */
 const UNIT_PLACES = 1700, UNIT_STRIDE = 336, UNIT_TABLE_ADDRESS = 0x59cca8, UNIT_TABLE_EPD = (UNIT_TABLE_ADDRESS - 0x58a364) / 4;
-/** The events pass's variables the watch writes (`units.ts`'s): the record's EPD, the trigger's first condition's number, the boundary. */
-const EVENT_RECORD = "@ev.e", EVENT_FIELDS = "@ev.wf", EVENT_BOUNDARY = "@ev.be";
-/** The even watch's (`evenWatch`): the EPD of the place's first kept number, and of place 0's. */
+/** The events pass's variables the watch writes (`units.ts`'s): the record's EPD, the boundary. */
+const EVENT_RECORD = "@ev.e", EVENT_BOUNDARY = "@ev.be";
+/** The watch's (`walk`): the EPD of the place's first kept number, and of place 0's. */
 const EVENT_KEPT = "@ev.wk", EVENT_KEPT_FIRST = "@ev.w0";
 /** The handler's word to the watch's gate (`units.ts`'s): how many units came on, whether any came on or went, and a bit for each player that had one. */
 const EVENT_MADE_N = "@ev.madeN", EVENT_TOUCHED = "@ev.touch", EVENT_OWNERS = "@ev.own";
@@ -1116,7 +1116,7 @@ interface Store { array: ArrayDecl; index: Linear; reads: CellRead[]; value: Lin
 /** (`at` on a copy or a call: the statement it is for, when its trigger is another's.) */
 /** (`label`: every place of `target` set to where `to` is — where a function that calls itself goes back to.) */
 /** (`route`: a variable's cell into these dwords, and nothing else of its places.) */
-type Item = { act: Act } | { write: Write } | { fill: { temp: string; target: string; apart?: boolean; top?: number } } | { copy: string; at?: At } | { bump: { target: string; add: number } } | { label: { target: string; to: string } } | { pointer: { target: string; to: Dword } } | { route: { from: string; into: Dword[]; add?: number } };
+type Item = { act: Act } | { write: Write } | { fill: { temp: string; target: string; apart?: boolean; top?: number } } | { copy: string; at?: At } | { bump: { target: string; add: number } } | { label: { target: string; to: string } } | { route: { from: string; into: Dword[]; add?: number } };
 /**
  * `keep`: an empty trigger that stays (a jump whose next pointer a place sets). `guarded`: an `if` in one trigger (its
  * conditions, its statements' actions), which may be followed by the copies of what it writes — a copy whether or not
@@ -1270,8 +1270,6 @@ class Emitter {
   frames: { result?: { id: string; kind: string }; end: string }[] = [];
   /** Where an error thrown here goes: the `catch` of each `try` around, in the function being laid out, innermost last. */
   handlers: string[] = [];
-  /** The variables whose cells nothing reads: a label or a pointer set for them is set at their other places only. */
-  cellless = new Set<string>();
   /** The runs of triggers laid out at an even distance (`Graph.even`). */
   even: string[][] = [];
   /**
@@ -2533,7 +2531,7 @@ class Emitter {
   ret(s: Extract<Stmt, { kind: "return" }>): void {
     const frame = this.frames[this.frames.length - 1];
     // At the top of the program: its end, for good.
-    if (!frame) { this.goto(END); return; }
+    if (!frame) { this.co.end(); return; }
     const r = frame.result;
     if (r && r.kind === "boolean" && s.value !== undefined) this.setBool(r.id, s.value as BoolExpr);
     else if (r) this.write(r.id, s.value === undefined ? { c: 0, terms: [] } : linear(s.value as NumExpr)!);
@@ -2597,94 +2595,52 @@ class Emitter {
    * place's record where it is against what the trigger saw there last — its own conditions' numbers, 0 for a place
    * never handed out. They are walked from the place the game will hand out next (the entry's next pointer, moved down
    * as places are first handed out) up to place 1 699 and then to place 0: the places the game has handed out, newest
-   * first. A place as it was is the one trigger: its conditions hold, and it puts the trigger before it back and goes
-   * on to the next. One that changed goes to its stub — the record's EPD into `@ev.e`, the trigger's first condition's
-   * number into `@ev.wf`, where to go on into `RET`, the place handed out after it into `NEXT` — and to the handler,
-   * laid out once, after which the boundary's check moves the entry down when the place was the one handed out next.
+   * first (`walk`). A place as it was is the one trigger: its conditions hold, and it puts the trigger before it back and
+   * goes on to the next. One that changed goes to its stub, and from there to the handler, laid out once, after which the
+   * boundary's check moves the entry down when the place was the one handed out next.
    */
   watch(s: Extract<Stmt, { kind: "watch" }>): void {
-    if (s.even) { this.evenWatch(s); return; }
-    const W = (k: number) => `${this.key}:w${k}`, S = (k: number) => `${this.key}:s${k}`;
-    const entry = this.label("ev"), handler = this.label("eh"), back = this.label("er"), exit = this.label("ex"), stays = this.label("eb"), move = this.label("emv");
+    const entry = this.label("ev");
+    // (Of a map with on.attacked(), for the programs' own writes: they tell the watch what they wrote.)
+    if (s.kept) { this.push({ conds: [], items: [{ act: { dword: { var: EVENT_KEPT_FIRST }, modifier: "set", value: { epd: { at: `${this.key}:w0`, field: { cond: 0 } } } } }] }); this.walk(s, entry); return; }
     // The gate (`s.gate`: no orders or types watched): one trigger before the walk whose conditions hold when nothing
     // can have changed since the watch last ran — the head of the game's list of free places and the place behind it
     // (a place handed out moves one or the other: every unit made pops the head, a place freed goes in behind it), and
     // each player's counts of units and of buildings (taken off as a unit starts to die or is removed). All holding,
     // the walk passes the watch by; otherwise it goes through it, and afterwards the gate's numbers are read again
     // from the game — the head and the place behind it when a unit came on, the counts of each player the handler
-    // marked, or every one of them when the gate opened and the handler found nothing (a unit given away, a morph).
-    // A number wrong only costs the next frames the watch: the gate holds only when all of them are right.
+    // marked, and then every group that does not hold (a unit given away, a morph): all of them are right when the watch
+    // is done, so that whatever happens after it shows.
     const gated = !!s.gate, skip = this.label("egs");
-    const G = { head: `${this.key}.egH`, behind: `${this.key}.egQ`, next: `${this.key}.egN`, units: (p: number) => `${this.key}.egU${p}`, buildings: (p: number) => `${this.key}.egB${p}`, failed: `${this.key}.egw` };
+    const G = { head: `${this.key}.egH`, behind: `${this.key}.egQ`, next: `${this.key}.egN`, units: (p: number) => `${this.key}.egU${p}`, buildings: (p: number) => `${this.key}.egB${p}` };
     const players = Array.from({ length: GATE_PLAYERS }, (_, p) => p);
     // (The gate in four triggers, each a group of its numbers — the head and the place behind it; the units of players
-    // 1 to 6; of 7 to 12; the buildings — so that when the handler finds nothing, the group that failed is read again
-    // and no other: a place freed moves the one behind the head, three reads, where every number would be twenty-seven.)
+    // 1 to 6; of 7 to 12; the buildings — so that only a group that does not hold is read again: a place freed moves
+    // the one behind the head, three reads, where every number would be twenty-seven.)
     const groups: { label: string; conds: Cond[]; fields: [string, number, "value" | "player", number][] }[] = gated ? [
       { label: this.label("eg"), conds: [{ dword: { game: FIRST_FREE_UNIT }, compare: "exactly", value: 0 }, { dword: { game: DEATHS_TABLE }, compare: "exactly", value: 0 }], fields: [[G.head, 0, "value", 0], [G.behind, 1, "player", epdOf(4)], [G.next, 1, "value", 0]] },
       ...[players.slice(0, 6), players.slice(6)].map((ps) => ({ label: this.label("eg"), conds: ps.map((p): Cond => ({ dword: { game: UNIT_COUNTS + 4 * p }, compare: "exactly", value: 0 })), fields: ps.map((p, i): [string, number, "value" | "player", number] => [G.units(p), i, "value", 0]) })),
       { label: this.label("eg"), conds: players.map((p): Cond => ({ dword: { game: BUILDING_COUNTS + 4 * p }, compare: "exactly", value: 0 })), fields: players.map((p): [string, number, "value" | "player", number] => [G.buildings(p), p, "value", 0]) },
     ] : [];
+    // (The watch has been walked this frame, of the variable put back to 0 before it: beside the twelve players' bits.)
+    const WALKED = 2 ** GATE_PLAYERS, again = groups.map(() => this.label("ega"));
     if (gated) {
-      this.own.add(G.failed);
       groups.forEach((g, i) => {
-        // Its conditions all holding go on to the next group, or past the watch; one failing says which group and goes
-        // into the watch.
+        // Its conditions all holding go on to the next group, or past the watch; one failing goes into the watch, or,
+        // after it, has the group read again.
         const on = i + 1 < groups.length ? groups[i + 1].label : skip;
         if (i) this.land(g.label);
         this.branch(g.conds, on, this.at, i ? g.label + "t" : g.label);
-        this.write(G.failed, { c: i + 1, terms: [] });
+        this.branch([{ dword: { var: EVENT_OWNERS }, compare: "atLeast", value: WALKED }], again[i], this.at);
         this.goto(entry);
         // (The group's numbers as variables of the watch's own, each a place of a condition's field and nothing else.)
         for (const [id, cond, part, add] of g.fields) {
           this.own.add(id);
-          this.cellless.add(id);
           this.placesOf(id).push({ dword: { at: i ? g.label + "t" : g.label, field: { cond, part } }, scale: 1, add });
         }
       });
     }
-    // (Variables whose places are next pointers and numbers, their cells read by nothing: what a stub sets is the
-    // places. Where the handler goes on to, and the place handed out after this one: the numbers of the two actions of
-    // `move` that point the walk's start and the handler's way on at it.)
-    const RET = `${this.key}.evRet`, NEXT = `${this.key}.evNext`;
-    for (const v of [RET, NEXT]) this.own.add(v);
-    for (const v of [RET, NEXT, EVENT_FIELDS]) this.cellless.add(v);
-    this.placesOf(RET).push({ dword: nextOf(back), scale: 1, add: 0 });
-    this.placesOf(NEXT).push({ dword: { at: move, field: { act: 0, part: "value" } }, scale: 1, add: 0 }, { dword: { at: move, field: { act: 1, part: "value" } }, scale: 1, add: 0 });
-    // (After place k in the walk: k + 1, then 0 after 1 699, the end after 0; before it, k − 1, and 1 699 before 0.)
-    const after = (k: number) => (k === 0 ? exit : k === UNIT_PLACES - 1 ? W(0) : W(k + 1));
-    const before = (k: number) => (k === 0 ? UNIT_PLACES - 1 : k - 1);
-    // (The place handed out after it: 1 699 after 0, then down; none after 1.)
-    const handedNext = (k: number) => (k === 0 ? UNIT_PLACES - 1 : Math.max(1, k - 1));
-    const putBack = (k: number): Item => ({ act: { dword: nextOf(W(k)), modifier: "set", value: { label: S(k) } } });
-    // (Kept, though empty: their next pointers are written.)
-    this.push({ label: entry, conds: [], items: [], next: W(0), keep: true });
-    for (let k = 0; k < UNIT_PLACES; k++) {
-      const record = UNIT_TABLE_ADDRESS + UNIT_STRIDE * k;
-      this.push({ label: W(k), conds: s.fields.map((f): Cond => ({ dword: { game: record + 4 * f.dword }, compare: f.compare, value: 0, ...(f.mask !== undefined ? { mask: f.mask } : {}) })), items: [putBack(before(k)), { act: { dword: nextOf(W(k)), modifier: "set", value: { label: after(k) } } }], next: S(k) });
-      const items: Item[] = [putBack(before(k))];
-      this.write(EVENT_RECORD, { c: UNIT_TABLE_EPD + (UNIT_STRIDE / 4) * k, terms: [] }, true, items);
-      items.push({ pointer: { target: EVENT_FIELDS, to: { at: W(k), field: { cond: 0 } } } }, { label: { target: RET, to: after(k) } }, { label: { target: NEXT, to: W(handedNext(k)) } });
-      this.push({ label: S(k), conds: [], items, next: handler });
-    }
-    this.land(handler);
-    this.stmts(s.handler);
-    // The place the game hands out next is the boundary (`EVENT_BOUNDARY` its distance from place 0, 0 to begin with):
-    // when it is handed out, the walk starts at the next one from now on, and goes on from there now — it was not
-    // walked in this frame.
-    const record: BoolExpr = { kind: "compare", op: "==", left: { kind: "var", id: EVENT_RECORD }, right: { kind: "binary", op: "+", left: { kind: "var", id: EVENT_BOUNDARY }, right: { kind: "const", value: UNIT_TABLE_EPD }, at: this.at!, label: "" }, at: this.at!, label: "" };
-    this.jump(record, false, stays, this.at);
-    this.push({ label: move, conds: [], items: [{ act: { dword: nextOf(entry), modifier: "set", value: 0 } }, { act: { dword: nextOf(back), modifier: "set", value: 0 } }] });
-    const first = this.label("e0"), moved = this.label("em");
-    this.jump({ kind: "compare", op: "==", left: { kind: "var", id: EVENT_RECORD }, right: { kind: "const", value: UNIT_TABLE_EPD }, at: this.at!, label: "" }, true, first, this.at);
-    this.write(EVENT_BOUNDARY, { c: u(-UNIT_TABLE_EPD - UNIT_STRIDE / 4), terms: [{ id: EVENT_RECORD, k: 1 }] });
-    this.goto(moved);
-    this.land(first);
-    this.write(EVENT_BOUNDARY, { c: (UNIT_STRIDE / 4) * (UNIT_PLACES - 1), terms: [] });
-    this.land(moved);
-    this.land(stays);
-    this.push({ label: back, conds: [], items: [], next: W(0), keep: true });
-    this.push({ label: exit, conds: [], items: [putBack(0)] });
+    this.walk(s, entry);
     if (gated) {
       // The gate's numbers read again from the game, as far as this frame's changes reach.
       const WHOLE: ConditionRecord = { location: 0, player: 0, amount: 0, unitId: 0, comparison: 0, type: DEATHS_TYPE, resource: 0, flags: 0, mask: 0 };
@@ -2699,20 +2655,8 @@ class Emitter {
         this.readAt(G.units(p), COUNT, { c: epdOf(UNIT_COUNTS + 4 * p), terms: [] }, this.at);
         this.readAt(G.buildings(p), COUNT, { c: epdOf(BUILDING_COUNTS + 4 * p), terms: [] }, this.at);
       };
-      const found = this.label("egf"), rearmed = this.label("egr");
-      this.branch([{ dword: { var: EVENT_TOUCHED }, compare: "atLeast", value: 1 }], found, this.at);
-      // Nothing found: the group that failed, read again.
-      const groupRead: (() => void)[] = [headAgain, () => players.slice(0, 6).forEach((p) => this.readAt(G.units(p), COUNT, { c: epdOf(UNIT_COUNTS + 4 * p), terms: [] }, this.at)), () => players.slice(6).forEach((p) => this.readAt(G.units(p), COUNT, { c: epdOf(UNIT_COUNTS + 4 * p), terms: [] }, this.at)), () => players.forEach((p) => this.readAt(G.buildings(p), COUNT, { c: epdOf(BUILDING_COUNTS + 4 * p), terms: [] }, this.at))];
-      groupRead.forEach((read, i) => {
-        const yes = this.label("egg"), no = this.label("egn");
-        this.branch([{ dword: { var: G.failed }, compare: "exactly", value: i + 1 }], yes, this.at);
-        this.goto(no);
-        this.land(yes);
-        read();
-        this.land(no);
-      });
-      this.goto(rearmed);
-      this.land(found);
+      const rearmed = this.label("egr");
+      this.branch([{ dword: { var: EVENT_TOUCHED }, compare: "atMost", value: 0 }], rearmed, this.at);
       const noneMade = this.label("egm");
       this.branch([{ dword: { var: EVENT_MADE_N }, compare: "atMost", value: 0 }], noneMade, this.at);
       headAgain();
@@ -2724,21 +2668,31 @@ class Emitter {
         this.land(other);
       }
       this.land(rearmed);
+      // Through the gate once more: a group that does not hold, of a player nothing was found of, is read again. (Left as it was, a unit
+      // given to him would make up for one of his killed the frame after, and nobody would hear of it until its place is freed.)
+      this.write(EVENT_OWNERS, { c: WALKED, terms: [] });
+      this.goto(groups[0].label);
+      const units = (ps: number[]) => () => ps.forEach((p) => this.readAt(G.units(p), COUNT, { c: epdOf(UNIT_COUNTS + 4 * p), terms: [] }, this.at));
+      const read = [headAgain, units(players.slice(0, 6)), units(players.slice(6)), () => players.forEach((p) => this.readAt(G.buildings(p), COUNT, { c: epdOf(BUILDING_COUNTS + 4 * p), terms: [] }, this.at))];
+      groups.forEach((_, i) => {
+        this.land(again[i]);
+        read[i]();
+        this.goto(groups[i + 1]?.label ?? skip);
+      });
     }
     this.land(skip);
   }
 
   /**
-   * The same watch in a map with on.attacked(), whose conditions are more than a trigger of 220 bytes has room for: a
-   * place's trigger is at an even distance from the one before it (`EVEN_BYTES`, `Graph.even`), and its stub, put in
-   * the same distance, says only which place it was. The rest is worked out from that number, once, ahead of the
-   * handler: the record's EPD, where the trigger keeps what it saw (`EVENT_KEPT`, the EPD of its first condition's
-   * number) and where to go on. (A stub that wrote all of these held six actions, and with what the handler read
-   * through them a map of 2.5 MB.) `EVENT_KEPT_FIRST` is the first place's, for the programs' own writes.
+   * The watch's walk of the places. A place's trigger is at an even distance from the one before it (`EVEN_BYTES`,
+   * `Graph.even`), and its stub, put in the same distance, says only which place it was. The rest is worked out from that
+   * number, once, ahead of the handler: the record's EPD, where the trigger keeps what it saw (`EVENT_KEPT`, the EPD of
+   * its first condition's number) and where to go on. (A stub that wrote all of these held six actions: half a megabyte
+   * more for a map with on.killed(), before it is packed.) `EVENT_KEPT_FIRST` is the first place's.
    */
-  private evenWatch(s: Extract<Stmt, { kind: "watch" }>): void {
+  private walk(s: Extract<Stmt, { kind: "watch" }>, entry: string): void {
     const W = (k: number) => `${this.key}:w${k}`, S = (k: number) => `${this.key}:s${k}`;
-    const entry = this.label("ev"), handler = this.label("eh"), back = this.label("er"), exit = this.label("ex"), stays = this.label("eb");
+    const handler = this.label("eh"), back = this.label("er"), exit = this.label("ex"), stays = this.label("eb");
     const place: Dword = { data: `${this.key}.evK` };
     const LAST_PLACE = UNIT_PLACES - 1, after = (k: number) => (k === 0 ? exit : k === LAST_PLACE ? W(0) : W(k + 1)), before = (k: number) => (k === 0 ? LAST_PLACE : k - 1);
     const putBack = (k: number): Item => ({ act: { dword: nextOf(W(k)), modifier: "set", value: { label: S(k) } } });
@@ -2748,7 +2702,6 @@ class Emitter {
       for (let bit = 1; bit < UNIT_PLACES; bit *= 2) this.push({ conds: [{ dword: place, compare: "atLeast", value: bit, mask: bit }], items: into.map(([dword, times]) => ({ act: { dword, modifier: "add", value: times * bit } })) });
     };
     const first: Value = { epd: { at: W(0), field: { cond: 0 } } };
-    this.push({ conds: [], items: [setTo({ var: EVENT_KEPT_FIRST }, first)] });
     // (Kept, though empty: its next pointer is written.)
     this.push({ label: entry, conds: [], items: [], next: W(0), keep: true });
     for (let k = 0; k < UNIT_PLACES; k++) {
@@ -2766,8 +2719,9 @@ class Emitter {
     // (Their cells are whole now: into the places that read them.)
     this.open().items.push({ copy: EVENT_RECORD }, { copy: EVENT_KEPT });
     this.stmts(s.handler);
-    // The boundary, as the other watch keeps it: the walk starts, and goes on now, at the place handed out after this
-    // one — 1 699 after 0, then down; none after 1, and no place's number is the boundary from then on.
+    // The place the game hands out next is the boundary (`EVENT_BOUNDARY` its distance from place 0, 0 to begin with). When
+    // it is handed out, the walk starts from now on, and goes on now, at the place handed out after it: 1 699 after 0, then
+    // down; none after 1, and no place's number is the boundary from then on.
     const zero = this.label("e0"), one = this.label("e1");
     this.jump({ kind: "compare", op: "==", left: { kind: "var", id: EVENT_RECORD }, right: { kind: "binary", op: "+", left: { kind: "var", id: EVENT_BOUNDARY }, right: { kind: "const", value: UNIT_TABLE_EPD }, at: this.at!, label: "" }, at: this.at!, label: "" }, false, stays, this.at);
     this.branch([{ dword: place, compare: "atMost", value: 0 }], zero, this.at);
@@ -4303,6 +4257,8 @@ class Emitter {
       while (alias.has(l)) l = alias.get(l)!;
       return l;
     };
+    // (Nor when the empty ones after it lead elsewhere than to the first that stays: two loops with nothing left in them, and then a branch not taken.)
+    if (kept.length && alias.has(this.protos[0].label) && resolve(this.protos[0].label) !== kept[0].label) { alias.delete(this.protos[0].label); kept.unshift(this.protos[0]); }
     // Routed variables: a variable whose writes would each be copied into its places (a call's result, one an island
     // writes, one copied for a loop of reads) is instead read where it is used — the dwords a trigger is about to read
     // refreshed from its cell just before it — when that is cheaper: its reads against its writes times its places,
@@ -4401,16 +4357,9 @@ class Emitter {
         else if ("fill" in it) pieces.push({ fill: it.fill });
         else if ("route" in it) pieces.push({ route: it.route });
         else if ("label" in it) {
-          for (const pl of this.placesOf(it.label.target).slice(this.cellless.has(it.label.target) ? 1 : 0)) {
+          for (const pl of this.placesOf(it.label.target)) {
             if (!pl.dword || pl.scale !== 1 || pl.add !== 0) throw new Error(`emitter: a place of ${it.label.target} that is no dword of its own`);
             acts().push({ dword: pl.dword, modifier: "set", value: { label: to(it.label.to) } });
-          }
-        }
-        else if ("pointer" in it) {
-          // (Every place of a variable set to a dword's EPD: the events pass's, `watch`.)
-          for (const pl of this.placesOf(it.pointer.target).slice(this.cellless.has(it.pointer.target) ? 1 : 0)) {
-            if (!pl.dword || pl.scale !== 1 || pl.add !== 0) throw new Error(`emitter: a place of ${it.pointer.target} that is no dword of its own`);
-            acts().push({ dword: pl.dword, modifier: "set", value: { epd: it.pointer.to } });
           }
         }
         else if ("copy" in it) {
@@ -4420,9 +4369,10 @@ class Emitter {
         }
       }
       if (p.conds.length && (pieces.slice(1).some((x) => !(p.guarded && "copy" in x)) || !("acts" in pieces[0]) || pieces[0].acts.length > MOST_ACTS)) {
-        // (An `if` in one trigger whose writes turned out to have more places than a trigger holds: once more, as a branch.)
-        if (p.guardOf) this.misfits.add(p.guardOf);
-        return this.crowded.size || this.misfits.size ? "crowded" : "a branch with too many actions";
+        // (An `if` in one trigger whose writes turned out to have more places than a trigger holds: once more, as a branch —
+        // with every other such `if` of this build: a handler that waits is laid out for each of its hundred tasks.)
+        if (p.guardOf) { this.misfits.add(p.guardOf); continue; }
+        return this.crowded.size || this.misfits.size ? "crowded" : `a branch with too many actions${refusedAt(p.at)}`;
       }
       // Routed variables: an action that reads one has its number refreshed from the cell just before its trigger
       // (again after a write of the variable earlier in the same run of actions); conditions likewise.
@@ -4517,6 +4467,7 @@ class Emitter {
       });
       triggers.push(...made);
     }
+    if (this.misfits.size) return "crowded";
     // Where each write's action writes, now that every place has its dword.
     const dwordOf = (p: Place): Dword => p.dword ?? at.get(p.act!)!;
     for (const { t, k, w } of later) t.acts[k].dword = dwordOf(w.into);
@@ -4621,6 +4572,7 @@ class Emitter {
     });
     if (on.size) {
       const past = (l: string): string => { while (on.has(l)) l = on.get(l)!; return l; };
+      if (on.has(triggers[0].label) && past(triggers[0].label) !== triggers.find((t) => !on.has(t.label))!.label) on.delete(triggers[0].label);
       const left = triggers.filter((t) => !on.has(t.label));
       // (One at a time: a call takes only so many arguments, and a program can have more triggers than that.)
       triggers.length = 0;
@@ -5133,12 +5085,12 @@ const isTemp = (id: string) => id.startsWith("@t");
 /** Whether a value is a test (true or false) and nothing a number could be. */
 const isTest = (e: NumExpr | BoolExpr): boolean => e.kind === "compare" || e.kind === "and" || e.kind === "or" || e.kind === "not" || e.kind === "test";
 
-/** Whether a value calls a function anywhere in it. */
+/** Whether a value does something as it is asked: it calls a function, or takes the latch of a `once()` or `rose()`. */
 function holdsCall(x: unknown): boolean {
   if (!x || typeof x !== "object") return false;
   if (Array.isArray(x)) return x.some(holdsCall);
   const o = x as Record<string, unknown>;
-  return o.kind === "call" || Object.values(o).some(holdsCall);
+  return o.kind === "call" || o.kind === "edge" || Object.values(o).some(holdsCall);
 }
 
 /**
@@ -5645,7 +5597,7 @@ class Rewriter {
   players: MapPlayers = ANY_PLAYERS;
 
   /** Each `rose()` and `once()`'s latch: a variable of the emitter's own, by the place in the script. */
-  latches = new Map<BoolExpr, string>();
+  latches = new Map<BoolExpr | number, string>();
 
   /**
    * A player's race or slot (a byte of the player table: its bits of the dword, moved down) or supply (the race's
@@ -5917,7 +5869,7 @@ class Rewriter {
           // range of its index knows from them does not hold there.)
           return { ...c, items: c.items.map((x, i) => (i === 0 ? this.cond(x, pre, where) : this.ahead(() => this.cond(x, pre, where)))) };
         }
-        // A later part calls: it runs only when the parts before it leave the answer open. The answer so far is kept
+        // A later part calls, or has a latch to take: it runs only when the parts before it leave the answer open. The answer so far is kept
         // in a variable of the emitter's own, each later part worked out under an `if` on it.
         const t = this.temp(), so: BoolExpr = { kind: "var", id: t };
         const first = this.cond(c.items[0], pre, where);
@@ -5934,8 +5886,8 @@ class Rewriter {
       // place in the script, 0 when the map starts, kept from one time to the next: so when it was so, it says no; so
       // now, the latch set; not so, a rise's latch cleared.)
       case "edge": {
-        let latch = this.latches.get(c);
-        if (!latch) this.latches.set(c, (latch = this.temp()));
+        let latch = this.latches.get(c.latch ?? c);
+        if (!latch) this.latches.set(c.latch ?? c, (latch = this.temp()));
         const held = this.temp(), t = this.temp();
         const v = (id: string): BoolExpr => ({ kind: "var", id });
         pre.push({ kind: "assignBool", target: held, value: this.cond(c.cond, pre, where), ...where });

@@ -16,7 +16,8 @@
  * - **What a test says, while it holds.** Inside `if (i < n)` the pass knows `i` is below the highest `n` can be,
  *   until something stores into `i`. Such facts are dropped at everything that could change what they are about
  *   behind their back: a wait (another task runs), a call of a kept function, a statement whose expressions hold a
- *   call, the top of a loop for everything the loop stores into, a `catch`. A loop's own test holds at the top of its
+ *   call, the top of a loop for everything the loop stores into, a `catch`. After a loop that was written out turn by turn
+ *   what is known is what was known at its end and at each `break`. A loop's own test holds at the top of its
  *   body and, when the body stores nothing into the variable and neither waits nor calls, at its update — so
  *   `for (let i = 0; i < 16; i++)` keeps `i` within 0 … 16 with no rule of its own.
  * - **Arrays** take a range only when nothing else can reach their cells: a table known when built (`values`), or an
@@ -375,7 +376,7 @@ export function rangeNumbers(program: Program): void {
     result = c.result?.decl;
     const f = new Map<string, Range>();
     for (const p of c.params) if (p.decl.kind === "number") { const r = vars.get(p.decl.id); if (r) f.set(p.decl.id, r); }
-    list(c.body, f);
+    leaving({}, () => list(c.body, f));
     result = saved;
   }
 
@@ -394,6 +395,20 @@ export function rangeNumbers(program: Program): void {
   function list(stmts: Stmt[], facts: Facts): void {
     for (const s of stmts) stmt(s, facts);
   }
+
+  /**
+   * What was known at each `break` and `continue` of the unrolled loop being walked, for what comes after it and for its next turn. A
+   * loop that runs again and a `switch` know nothing afterwards that a jump could change, so a jump of theirs keeps nothing.
+   */
+  let jumps: { breaks?: Facts[]; continues?: Facts[] } = {};
+  function leaving(to: typeof jumps, walk: () => void): void {
+    const was = jumps;
+    jumps = to;
+    walk();
+    jumps = was;
+  }
+  /** Only what is known on every one of the ways that meet here, and no more than each of them knows. */
+  const meeting = (facts: Facts, ways: Facts[]) => { for (const w of ways) for (const [k, r] of [...facts]) { const o = w.get(k); if (o) facts.set(k, join(r, o)!); else facts.delete(k); } };
 
   /** What is still known inside a loop (and after it): nothing when it waits or calls, else all but what it stores into. */
   function loop(body: Stmt[][], facts: Facts, cond?: BoolExpr): Facts {
@@ -418,7 +433,7 @@ export function rangeNumbers(program: Program): void {
       case "assignText": text(s.value, facts); return;
       case "storeText": num(s.index, facts); text(s.value, facts); reached.add(s.addr); reached.add(s.block); reached.add(s.chars); return;
       case "releaseText": num(s.index, facts); reached.add(s.block); return;
-      case "textLoop": text(s.of, facts); list(s.body, loop([s.body], facts)); forget(facts); return;
+      case "textLoop": text(s.of, facts); leaving({}, () => list(s.body, loop([s.body], facts))); forget(facts); return;
       case "declareArray": {
         const a = arrays.get(s.array);
         for (const v of [...(s.init ?? []), ...(s.fill ? [s.fill] : [])]) {
@@ -439,7 +454,7 @@ export function rangeNumbers(program: Program): void {
         if (s.was) store(s.was.id, ANY);
         const f = loop([s.body], facts);
         if (s.was) f.delete(s.was.id);
-        list(s.body, f);
+        leaving({}, () => list(s.body, f));
         forget(facts);
         return;
       }
@@ -462,7 +477,7 @@ export function rangeNumbers(program: Program): void {
       case "while": {
         const f = loop([s.body], facts, s.cond);
         if (s.cond) bool(s.cond, f);
-        list(s.body, s.cond ? withFacts(f, s.cond, true) : f);
+        leaving({}, () => list(s.body, s.cond ? withFacts(f, s.cond, true) : f));
         const after = loop([s.body], facts, s.cond);
         facts.clear();
         for (const [k, v] of after) facts.set(k, v);
@@ -470,7 +485,7 @@ export function rangeNumbers(program: Program): void {
       }
       case "do": {
         const f = loop([s.body], facts, s.cond);
-        list(s.body, f);
+        leaving({}, () => list(s.body, f));
         bool(s.cond, loop([s.body], facts, s.cond));
         facts.clear();
         for (const [k, v] of loop([s.body], f, s.cond)) facts.set(k, v);
@@ -484,7 +499,7 @@ export function rangeNumbers(program: Program): void {
         const f = loop([s.body, s.update], facts, s.cond);
         if (s.cond) bool(s.cond, f);
         const top = s.cond ? withFacts(f, s.cond, true) : f;
-        list(s.body, new Map(top));
+        leaving({}, () => list(s.body, new Map(top)));
         // The update, after the body: the test still holds of what the body stored nothing into, unless it waited or
         // called — and of a pinned counter even then.
         const atUpdate = new Map([...top].filter(([k]) => !stores.has(k) && (pinned.has(k) || !(waits || holdsCall(s.body, callCache)))));
@@ -495,21 +510,29 @@ export function rangeNumbers(program: Program): void {
         for (const [k, v] of after) facts.set(k, v);
         return;
       }
-      case "unrolled": for (const i of s.iterations) list(i, facts); return;
+      case "unrolled": {
+        // (The turns are written out one after another: a `continue` goes on with the next, a `break` past the last.)
+        const breaks: Facts[] = [];
+        for (const i of s.iterations) { const continues: Facts[] = []; leaving({ breaks, continues }, () => list(i, facts)); meeting(facts, continues); }
+        meeting(facts, breaks);
+        return;
+      }
       case "switch": {
         if (holdsCall(s.value, callCache)) forget(facts);
         num(s.value, facts);
-        for (const c of s.cases) list(c.body, new Map());
+        leaving({ ...(jumps.continues ? { continues: jumps.continues } : {}) }, () => { for (const c of s.cases) list(c.body, new Map()); });
         facts.clear();
         return;
       }
-      case "break": case "continue": case "remark": case "throw": case "uncaught": return;
+      case "break": jumps.breaks?.push(new Map(facts)); return;
+      case "continue": jumps.continues?.push(new Map(facts)); return;
+      case "remark": case "throw": case "uncaught": return;
       case "return":
         if (s.value && result) { const r = value(result.kind, s.value, facts); if (result.kind === "number") store(result.id, r); }
         else if (s.value) eachCall(s.value, (c) => call(c, new Map()));
         return;
       case "sleep": forget(facts); return;
-      case "parallel": for (const b of s.branches) list(b, new Map()); forget(facts); return;
+      case "parallel": leaving({}, () => { for (const b of s.branches) list(b, new Map()); }); forget(facts); return;
       case "start": {
         if (s.handle) assign(s.handle, ANY, facts);
         const was = inTask, saved = [...pinned];

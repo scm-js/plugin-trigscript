@@ -95,6 +95,13 @@ describe("throwing on, and nesting", () => {
 });
 
 describe("finally", () => {
+  it("runs before a return that ends the program, the innermost first, out of loops, a catch and a switch too", () => {
+    const ended = (body: string, frames = 1) => { const sim = run(body, frames); expect(sim.faults).toEqual([]); expect(shown(sim)).toEqual(js(`(() => {${body}})()`)); };
+    ended("let k = 0; k++; try { print('a'); try { if (k) return; print('no'); } finally { print('in'); } } finally { print('out'); } print('never');");
+    ended("let k = 0; for (const x of [1, 2, 3]) { try { k++; if (k === 2) return; print(`${x}`); } finally { print('f'); } } print('never');");
+    ended("let k = 1; k++; try { if (k === 2) throw new Error('x'); } catch (e) { print('c'); if (k) return; } finally { print('bye'); } print('never');");
+    ended("let k = 2; k++; const f = () => { try { if (k) return 5; return 1; } finally { print('fin'); } }; try { switch (k) { case 3: print(`${f()}`); return; default: print('d'); } } finally { print('bye'); }");
+  });
   it("runs after the try, after the catch, and on an error's way out", () => {
     same("let log = ''; let k = 0; try { log += 'a'; } finally { log += 'f'; } try { throw new Error('x'); } catch { log += 'c'; } finally { log += 'g'; } try { try { k = 1; throw new Error('y'); } finally { log += 'h'; } } catch (e) { if (e instanceof Error) log += e.message; } print(log);");
   });

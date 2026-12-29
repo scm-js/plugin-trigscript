@@ -9,7 +9,7 @@ import { compileScript, type CompileResult } from "../compiler/compiler";
 import { defaultScriptNames } from "../compiler/names";
 import { buildOwnMap, isRefused } from "../compiler/backend/build";
 import { ProgramSimulation, simulatePrograms } from "../compiler/simulateIr";
-import { SPARE_WEAPONS } from "../compiler/tables";
+import { SPARE_WEAPONS, TABLE_FIELDS } from "../compiler/tables";
 import { tableStart, type TestWorld } from "../compiler/testing";
 import { TURRET, weaponOfType } from "../compiler/weapons";
 import { startStats, startTables } from "../startTables";
@@ -97,12 +97,30 @@ program(() => { stats(units.ProtossPhotonCannon).groundWeapon = tower; });`, [[A
   });
 
   it("leaves a script's own names alone: each new one, as a type, as a value and beside a type", () => {
-    const names = ["AttackFilter", "DamageStats", "WeaponStats", "EventOptions", "KillFilter"];
+    const names = ["AttackFilter", "DamageStats"];
     for (const name of names) {
       expect(errors(`type ${name} = { min: number };\nconst a: ${name} = { min: 2 };\nprogram(() => { print(\`\${a.min}\`); });`), name).toEqual([]);
       expect(errors(`interface ${name} { min: number }\nconst a: ${name} = { min: 2 };\nprogram(() => { print(\`\${a.min}\`); });`), name).toEqual([]);
     }
+    // (A file of its own with an interface of the library's name adds to it, as it always did.)
+    expect(errors("interface WeaponStats { mine?: number }\nprogram(() => { stats(weapons.GaussRifle).damage = 2; });")).toEqual([]);
     expect(errors("interface Mine { n: number }\nconst damageTable: Mine = { n: 3 };\nfunction defineWeapon(m: Mine) { return m.n; }\nprogram(() => { print(`${damageTable.n} ${defineWeapon(damageTable)}`); });")).toEqual([]);
+  });
+
+  it("of a data table or a function of the script's own, also beside a second file, and where a file that imports the library's still has it", () => {
+    const files = (f: Record<string, string>) => compileScript(ts, f, NAMES, { lib: LIB, own: OWN }).diagnostics.map((d) => `${d.file}:${d.line} ${d.message}`);
+    const test = `import { test } from "trigscript";\ntest("t", (sim) => { sim.frames(2); });`;
+    expect(files({ "main.ts": "type Row = { a: number };\nconst damageTable: Row = { a: 5 };\nprogram(() => { print(`${damageTable.a}`); });", "main.test.ts": test })).toEqual([]);
+    expect(files({ "main.ts": "type Row = { a: number };\nfunction defineWeapon(n: Row) { return n.a + 1; }\nprogram(() => { print(`${defineWeapon({ a: 2 })}`); });", "main.test.ts": test })).toEqual([]);
+    expect(files({ "main.ts": "type Row = { a: number };\nconst n = 1, damageTable: Row[] = [{ a: 5 }];\nprogram(() => { print(`${damageTable[0].a + n}`); });", "main.test.ts": test })).toEqual([]);
+    expect(files({ "main.ts": "type Row = { a: number };\nconst damageTable: Row = { a: 5 };\nprogram(() => { print(`${damageTable.a}`); });\nprogram(() => { stats(defineWeapon2).damage = 3; });\nconst defineWeapon2 = weapons.GaussRifle;", "b.ts": `import { damageTable, defineWeapon, program, weapons } from "trigscript";\nconst w = defineWeapon({ from: weapons.GaussRifle });\nprogram(() => { damageTable.normal.small = 50; });` })).toEqual([]);
+    // (One that only uses the library's has it.)
+    expect(files({ "main.ts": "type Row = { a: number };\nconst gun = defineWeapon({ from: weapons.GaussRifle });\nconst r: Row = { a: 5 };\nprogram(() => { damageTable.normal.small = r.a; stats(units.TerranMarine).groundWeapon = gun; });", "main.test.ts": test })).toEqual([]);
+  });
+
+  it("a borrowed shot: what the hover says of a Mutalisk's", () => {
+    const doc = TABLE_FIELDS.weapon.find((f) => f.name === "projectile")!.doc;
+    expect(doc).toContain("weapons.GlaveWurm's bounces to two more units.");
   });
 
   it("is called by where it was defined", () => {
@@ -155,6 +173,8 @@ describe("the fields", () => {
 
   it("say what they take", () => {
     expect(errors(`program(() => { stats(units.TerranMarine).size = 4; });`)).toEqual(["stats(units.TerranMarine).size holds 0 … 3, not 4."]);
+    // (One tile more ends the game as such a unit comes onto the map; a sight meant in pixels does too.)
+    expect(errors(`program(() => { stats(units.TerranMarine).sight = 11; stats(units.TerranMarine).sight = 12; });`)).toEqual(["stats(units.TerranMarine).sight holds 0 … 11 tiles, not 12."]);
     expect(errors(`program(() => { const e = stats(weapons.GaussRifle).effect; if (e == "splash") print("a"); });`)[0]).toContain("stats(weapons.GaussRifle).effect can be set but not read");
     expect(errors(`program(() => { stats(weapons.GaussRifle).splash = [30, 20, 10]; });`)[0]).toContain("inner ≤ middle ≤ outer");
     expect(errors(`program(() => { stats(weapons.GaussRifle).splash = [1, 2, minerals(P1)]; });`)[0]).toContain("three whole numbers of pixels known when the script is built");
@@ -191,6 +211,12 @@ describe("damageTable", () => {
     expect(errors("program(() => { damageTable.normal.small = -5; damageTable.normal.small = 20000; });")).toEqual(["damageTable.normal.small is a percentage from 0 to 10000, not -5.", "damageTable.normal.small is a percentage from 0 to 10000, not 20000."]);
     expect(errors("damageTable.normal.small = 150;")).toEqual(["damageTable.normal.small is written while the game runs: inside program(), program(() => { damageTable.normal.small = 150; })."]);
   });
+
+  it("goes at the top of a file, a value of the program in it or not", () => {
+    for (const body of ["let d = 5; d += random(5); const w = defineWeapon({ from: weapons.GaussRifle, damage: d }); stats(units.TerranMarine).groundWeapon = w;", "stats(units.TerranMarine).groundWeapon = defineWeapon({ from: weapons.GaussRifle, damage: 30 });"])
+      expect(errors(`program(() => { ${body} });`)[0]).toMatch(/^defineWeapon\(\) goes at the top of a file, outside the programs/);
+    expect(errors("program(() => { let d = 5; d++; const w = defineWeapon({ from: weapons.GaussRifle, damage: d }); });")[0]).toContain("stats(w).damage = d;");
+  });
 });
 
 describe("warnings", () => {
@@ -203,6 +229,11 @@ describe("warnings", () => {
     says(program(`stats(weapons.LongboltMissile).bonus = 5;`), "stats(weapons.LongboltMissile).upgrade = upgrades.");
     says(program(`stats(weapons.GaussRifle).range = 300;`), "stats(units.TerranMarine).acquisitionRange = 10");
     says(program(`stats(weapons.PsiBlades).effect = "ensnare";`), "on.attacked()");
+    // (The game counts a range upgrade for these two: Schezar looks 8 tiles, Fenix 6, and any gun of his reaches 2 further.)
+    says(`const w = defineWeapon({ from: weapons.TwinAutocannons, damage: 40 });\n${program("stats(units.AlanSchezarGoliath).groundWeapon = w;")}`);
+    says(`const w = defineWeapon({ from: weapons.TwinAutocannons, range: 320 });\n${program("stats(units.AlanSchezarGoliath).groundWeapon = w;")}`, "looks only 8 tiles for something to attack and sees only 8 tiles, and this weapon reaches 10: write stats(units.AlanSchezarGoliath).acquisitionRange = 7 and stats(units.AlanSchezarGoliath).sight = 10");
+    says(`const w = defineWeapon({ from: weapons.PhaseDisruptor, range: 192 });\n${program("stats(units.FenixDragoon).groundWeapon = w;")}`, "looks only 6 tiles for something to attack, and this weapon reaches 8: write stats(units.FenixDragoon).acquisitionRange = 6");
+    says(`const w = defineWeapon({ from: weapons.PhaseDisruptor, range: 192 });\n${program("stats(units.FenixDragoon).groundWeapon = w; stats(units.FenixDragoon).acquisitionRange = 6;")}`);
     says(program(`stats(units.TerranMarine).airWeapon = weapons.C10CanisterRifle; stats(units.TerranMarine).acquisitionRange = 9;`), "stats(units.TerranMarine).groundWeapon");
     says(program(`stats(units.ProtossPhotonCannon).groundWeapon = weapons.LongboltMissile;`), "defineWeapon({ from: weapons.LongboltMissile })");
     says(`const w = defineWeapon({ from: weapons.GaussRifle, damage: 9 });\n${program(`stats(units.ProtossPhotonCannon).groundWeapon = w; stats(units.TerranMarine).groundWeapon = w;`)}`, "define the weapon a second time");
@@ -239,11 +270,50 @@ program(() => {
     const one = (source: string) => { const w = warnings(source); expect(w, source).toHaveLength(1); return w[0]; };
     const gun = `const gun = defineWeapon({ from: weapons.GaussRifle, damage: 9 });\n`;
     expect(one(gun + program("stats(units.TerranSupplyDepot).groundWeapon = gun;"))).toContain("units.TerranSupplyDepot has no attack of its own, so it never fires");
+    // (The three with no attack of their own that fire a groundWeapon all the same, seen in the 1.16.1 game; and one nobody could try.)
+    for (const type of ["ProtossHighTemplar", "ZergDefiler", "UncleanOneDefiler"]) expect(warnings(gun + program(`stats(units.${type}).groundWeapon = gun;`)), type).toEqual([]);
+    expect(one(gun + program("stats(units.ProtossHighTemplar).airWeapon = gun;"))).toContain("attacks ground units only");
+    expect(warnings(gun + program("stats(units.ZergEgg).groundWeapon = gun;"))).toEqual([]);
+    expect(one(program("stats(units.TerranMarine).groundWeapon = weapons.MindControl;"))).toMatch(/^\d+: weapons\.MindControl is a spell, and a unit that attacks with it ends the game at its first hit: give it a weapon of your own, defineWeapon\(\{ from: weapons\.MindControl, effect: "normal", damage: 10 \}\)\.$/);
+    expect(one(program("stats(units.TerranMarine).airWeapon = weapons.Feedback; stats(units.TerranMarine).groundWeapon = weapons.GaussRifle;"))).toContain("weapons.Feedback is a spell, and units.TerranMarine never hits with it");
+    expect(warnings(program(`stats(weapons.MindControl).effect = "normal"; stats(units.TerranMarine).groundWeapon = weapons.MindControl; stats(units.TerranMarine).acquisitionRange = 8;`)).filter((w) => w.includes("spell"))).toEqual([]);
     expect(one(gun + program("stats(units.ZergSporeColony).groundWeapon = gun;"))).toContain("units.ZergSporeColony attacks air units only");
     expect(one(`const far = defineWeapon({ from: weapons.GaussRifle, range: 320 });\n${program("stats(units.TerranMarine).groundWeapon = far; stats(units.TerranMarine).acquisitionRange = 10;")}`)).toContain("sees only 7 tiles, and this weapon reaches 10: write stats(units.TerranMarine).sight = 10 too");
     expect(warnings(`const far = defineWeapon({ from: weapons.GaussRifle, range: 320 });\n${program("stats(units.TerranMarine).groundWeapon = far; stats(units.TerranMarine).acquisitionRange = 10; stats(units.TerranMarine).sight = 10;")}`)).toEqual([]);
     expect(one(`const web = defineWeapon({ from: weapons.GaussRifle, damage: 5, effect: "ensnare" });\n${program("stats(units.TerranMarine).groundWeapon = web;")}`)).toContain(`The effect "ensnare" takes the place of the damage`);
     expect(one(program("damageTable.explosive.small = 2;"))).toContain("write 200 for 2 times the damage");
+  });
+
+  it("say of each of the game's weapons what new radii do there: what they are for, a line more to write, or nothing", () => {
+    const splash = new Set([6, 25, 26, 27, 28, 50, 51, 54, 70, 71, 82, 84, 98, 100, 103, 109]), spells = new Set([30, 32, 34, 56, 57, 58, 59, 60, 61, 83, 101, 102, 104, 105, 106, 107, 108]);
+    // (Nuclear Strike and EMP Shockwave have radii of their own, which work in the 1.16.1 game as they are written.)
+    const quiet = new Set([...splash, 31, 33]), hand = new Set([35, 36, 37, 40, 41, 42, 64, 65, 85, 86, 111]);
+    const all = NAMES.weapons.entries.filter((e) => e.value < 130), key = (e: { keys: string[] }) => `weapons[${JSON.stringify(e.keys[0])}]`;
+    expect(all.length).toBeGreaterThan(90);
+    const said = warnings(`program(() => {\n${all.map((e) => `stats(${key(e)}).splash = [20, 40, 60];`).join("\n")}\n});`);
+    for (const [i, e] of all.entries()) {
+      const mine = said.filter((w) => w.startsWith(`${i + 2}: `)).map((w) => w.slice(w.indexOf(" ") + 1)), what = `${e.value} ${e.keys[0]}`;
+      if (quiet.has(e.value) && !hand.has(e.value)) expect(mine, what).toEqual([]);
+      else if (spells.has(e.value)) expect(mine, what).toEqual([expect.stringMatching(/ has an effect of its own, and splash does nothing beside it: leave splash out\.$/)]);
+      else expect(mine[0], what).toMatch(/^The radii do nothing without a splash: write .*\.effect = "splash" too\.$/);
+      if (!quiet.has(e.value) && !spells.has(e.value)) expect(mine.length, what).toBe(hand.has(e.value) ? 2 : 1);
+    }
+  });
+
+  it("do not say of a type with no attack of its own that it strikes by hand", () => {
+    for (const type of ["ProtossHighTemplar", "ZergDefiler", "UncleanOneDefiler"]) expect(warnings(`const bolt = defineWeapon({ from: weapons.GaussRifle, damage: 9, effect: "splash", splash: [20, 40, 60] });\n${program(`stats(units.${type}).groundWeapon = bolt;`)}`), type).toEqual([]);
+  });
+
+  it("say what splash does beside an effect of its own, and that a range is in pixels", () => {
+    expect(warnings(program(`stats(weapons.GaussRifle).effect = "plague"; stats(weapons.GaussRifle).splash = [10, 20, 30];`))).toEqual([expect.stringContaining(`The effect "plague" has a reach of its own, and splash does nothing beside it: leave splash out.`)]);
+    expect(warnings(`const w = defineWeapon({ from: weapons.GaussRifle, damage: 0, effect: "lockdown", splash: [10, 20, 30] });\n${program("stats(units.TerranGhost).groundWeapon = w;")}`)).toEqual([expect.stringContaining(`The effect "lockdown" stops the one unit it hits`)]);
+    expect(warnings(program("stats(weapons.GaussRifle).range = 6;"))).toEqual([expect.stringContaining("write stats(weapons.GaussRifle).range = 192 for 6 tiles.")]);
+    expect(warnings(`const w = defineWeapon({ from: weapons.C10CanisterRifle, range: 5 });\n${program("stats(units.TerranGhost).groundWeapon = w;")}`)).toEqual([expect.stringContaining("write range: 160 for 5 tiles.")]);
+    expect(warnings(program("stats(weapons.Claws).range = 10; stats(weapons.GaussRifle).range = 0;"))).toEqual([]);
+  });
+
+  it("are not said of a type given its own air weapon back", () => {
+    expect(warnings(program("stats(units.TerranMarine).airWeapon = weapons.None; if (minerals(P1) > 5) stats(units.TerranMarine).airWeapon = weapons.GaussRifle; stats(units.ProtossDragoon).airWeapon = weapons.PhaseDisruptor;"))).toEqual([]);
   });
 
   it("know nothing of a data set's types", () => {

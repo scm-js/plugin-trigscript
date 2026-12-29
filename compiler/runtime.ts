@@ -26,7 +26,6 @@ import type { RaceId, ReadSource, TableCell, TextPart, KnownFilter } from "./ir"
 import { DEAF_KEYS, keyName, KEY_NAMES, LAST_SLOT, MOUSE_BUTTONS, parseChatPattern, type ChatPattern, type InputSource, type MouseButton } from "./input";
 import { JSX_FRAGMENT, TEXT_COLORS, builtText, jsxAtBuild } from "./jsx";
 import type { HoistedThunks } from "./hoist";
-import { askHelpers, newAsking } from "./asking";
 import { DAMAGE_TYPES, PLAYER_COLORS, SPARE_WEAPONS, TABLE_FIELDS, TABLE_SIZE, tableOfBrand, type TableField, type TableKind } from "./tables";
 import { TURRET, weaponOfType } from "./weapons";
 import { LOCAL_FIELDS, LOCATION_SIDES, localName, locationField, MEMORY_FIELDS, MEMORY_GROUPS, memoryTableField } from "./memory";
@@ -220,8 +219,6 @@ export class ScriptError extends Error {
 /** What a run of the script produces, in execution order. */
 export class Collector {
   readonly entries: Entry[] = [];
-  /** Whom what the script works out is for, once a program is being compiled (`currentPlayer.ts`). */
-  readonly asking = newAsking();
   /** The classes at the top of the script's files, by where each is (`file:position`): what their bodies compute when the script is built. */
   readonly classes = new Map<string, { hoisted: () => HoistedThunks }>();
   /** The functions at the top of the script's files, by where they are: what their bodies compute when the script is built. */
@@ -789,7 +786,6 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
   // program that makes an instance of it.
   rt.__class = (_cls: unknown, d: { at: [number, number]; pos: number; hoisted: () => HoistedThunks }) => { collector.classes.set(`${d.at[0]}:${d.pos}`, { hoisted: d.hoisted }); };
   rt.__fn = (_fn: unknown, d: { at: [number, number]; pos: number; hoisted: () => HoistedThunks }) => { collector.functions.set(`${d.at[0]}:${d.pos}`, { hoisted: d.hoisted }); };
-  rt.__ask = Object.freeze(askHelpers(collector.asking));
   rt.textColors = TEXT_COLORS;
   rt.__jsx = jsxAtBuild;
   rt.__fragment = JSX_FRAGMENT;
@@ -903,6 +899,6 @@ export function runtimeNames(names: ScriptNames): string[] {
   out.push("seconds", "minutes", "frames", "cycles", "sleep", "nextFrame", "until", "sync", "select", "local", "start", "rose", "once", "shared", "clamp", "u32", "i32", "fixed");
   out.push(...READER_NAMES, "races", "slots", "name", "color", "print");
   out.push(...UNIT_CALL_NAMES, "colors", ...INPUT_CALL_NAMES, "bounds");
-  out.push("textColors", "ui", "on", "reserveLocation", "cover", "tone", "noise", "silence", "mixdown", "together", "samples", "fm", "pluck", "__jsx", "__fragment", "__class", "__fn", "__listen", "__ask");
+  out.push("textColors", "ui", "on", "reserveLocation", "cover", "tone", "noise", "silence", "mixdown", "together", "samples", "fm", "pluck", "__jsx", "__fragment", "__class", "__fn", "__listen");
   return out;
 }
