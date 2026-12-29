@@ -74,8 +74,46 @@ export const HEAP_GLOBALS: readonly VarDecl[] = [HEAP_TOP, HEAP_SAID].map((id) =
 /** Whether an id is the map's own, the same in every run (the heap's). */
 export const isHeapGlobal = (id: string): boolean => id === HEAP || id === FREE || id === HEAP_TOP || id === HEAP_SAID;
 
+/**
+ * `for (const step of path)` of rows pushed to a list (`path.push([x, y])`): a row's cells are a window on a flat array
+ * that grows, whose own cells the heap keeps. Each cell read or stored through the window is the flat array's at the
+ * row's offset, inside the row's length as the window has it. A window something else is done with stays one.
+ */
+function onFlat(program: Program): Program {
+  const arrays = program.arrays ?? [], windows = new Map(arrays.filter((a) => a.slice && arrays.some((b) => b.id === a.slice!.of && b.dynamic && !b.through)).map((a) => [a.id, a]));
+  if (!windows.size) return program;
+  const plain = (x: unknown): void => {
+    if (Array.isArray(x)) { x.forEach(plain); return; }
+    if (!x || typeof x !== "object") return;
+    const o = x as { kind?: string; array?: string; index?: unknown };
+    for (const [key, v] of Object.entries(o)) {
+      if (typeof v !== "string" || !windows.has(v)) { plain(v); continue; }
+      if (key !== "array" || !(o.kind === "length" || ((o.kind === "element" || o.kind === "store") && !impure(o.index)))) windows.delete(v);
+    }
+  };
+  plain([program.body, program.functions]);
+  if (!windows.size) return program;
+  const change = (x: unknown): unknown => {
+    if (Array.isArray(x)) return x.map(change);
+    if (!x || typeof x !== "object") return x;
+    const o = Object.fromEntries(Object.entries(x).map(([key, v]) => [key, v && typeof v === "object" ? change(v) : v])) as { kind?: string; array?: string; index: NumExpr; value?: unknown; at: At; label?: string };
+    const w = typeof o.array === "string" ? windows.get(o.array) : undefined;
+    if (!w) return o;
+    const size: NumExpr = w.slice!.length ? V(w.slice!.length) : k(w.length);
+    if (o.kind === "length") return size;
+    const at = o.at ?? program.at, index: NumExpr = { kind: "binary", op: "+", left: V(w.slice!.offset), right: o.index, at, label: "" }, known = o.index.kind === "const" && !w.slice!.length && o.index.value >= 0 && o.index.value < w.length;
+    const cell = { ...o, array: w.slice!.of, index };
+    if (known) return cell;
+    const inside: BoolExpr = { kind: "compare", op: "<", left: o.index, right: size, unsigned: true, at, label: "" };
+    if (o.kind === "store") return { kind: "if", cond: inside, then: [cell], at, label: o.label ?? "" };
+    return w.kind === "boolean" ? { kind: "and", items: [inside, cell] } : { kind: "ternary", cond: inside, whenTrue: cell, whenFalse: k(0), at, label: "" };
+  };
+  return { ...program, arrays: arrays.filter((a) => !windows.has(a.id)), body: change(program.body) as Stmt[], ...(program.functions ? { functions: change(program.functions) as FuncDecl[] } : {}) };
+}
+
 /** What the growing arrays take, or why a program is left as it was. */
-export function growingArrays(program: Program, cells = HEAP_CELLS): Program {
+export function growingArrays(given: Program, cells = HEAP_CELLS): Program {
+  const program = onFlat(given);
   const handles = new Map<string, Handle>();
   // (An array that grows inside another — `rows[i]` of `number[][]` — is kept as one that grows alone, its numbers taken
   // from the outer arrays' cells at the row's index before what is done to it, and put back after.)

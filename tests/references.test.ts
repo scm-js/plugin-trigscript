@@ -27,6 +27,14 @@ const columns = (ir: Program[]) => ir.flatMap((p) => p.arrays).filter((a) => a.n
 
 const NODE = "class Node { next: Node | null = null; constructor(public v: number) {} }";
 
+describe("an instance a list and a name both hold", () => {
+  it("stays when pop() takes it out of the list inside a block", () => {
+    const sim = run("const l: Node[] = []; for (let i = 0; i < 3; i++) l.push(new Node(i)); let keep: Node | null = l[2]; let k = 1; if (k > 0) { k++; l.pop(); } await nextFrame(); await nextFrame(); await nextFrame(); const a = new Node(7), b = new Node(8), c = new Node(9); print(`${keep!.v} ${a.v} ${b.v} ${c.v}`);", 8, NODE);
+    expect(shown(sim)).toEqual(["2 7 8 9"]);
+    expect(sim.faults).toEqual([]);
+  });
+});
+
 describe("a reference that may be none", () => {
   it("a linked list: made, linked, walked", () => {
     same(`${NODE} let n = 3; let head: Node | null = null; while (n > 0) { const x = new Node(n); x.next = head; head = x; n--; } let s = ""; let c = head; while (c) { s += c.v; c = c.next; } print(s);`);

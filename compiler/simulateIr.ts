@@ -321,7 +321,7 @@ class ProgramRun {
     starts.sort((a, b) => a.task - b.task);
     for (const start of starts) {
       const slots = Array.from({ length: start.max }, (): TaskSlot => ({ exec: null, apart: [], gen: 0, ran: 0, vars: new Map(), units: new Map(), texts: new Map(), arrays: new Map(), latches: new Map() }));
-      this.pools.push({ start, vars: decls.filter((d) => d.task === start.task).map((d) => d.id), arrays: (program.arrays ?? []).filter((a) => a.task === start.task), slots, said: false });
+      this.pools.push({ start, vars: [...new Set(decls.filter((d) => d.task === start.task).map((d) => d.id))], arrays: (program.arrays ?? []).filter((a) => a.task === start.task), slots, said: false });
     }
   }
 

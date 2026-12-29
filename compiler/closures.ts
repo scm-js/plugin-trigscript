@@ -327,6 +327,8 @@ export function countReferences(program: Pick<Program, "body">, functions: FuncD
       const o = root as Record<string, unknown>;
       if (!top && typeof o.kind === "string" && isStmtKind(o.kind)) return;
       if (isCall(o)) { for (const p of (o as unknown as Call).params) look(p.init, false); return; }
+      // (A `pop()` standing on its own, in a block `s` holds, is that block's own statement: it has a label.)
+      if (o.kind === "pop" && "label" in o && !top) return;
       if (o.kind === "pop" && typeof o.array === "string" && !top && arrays.has(o.array)) found.push(o.array);
       for (const v of Object.values(o)) if (v && typeof v === "object") look(v, false);
     };
