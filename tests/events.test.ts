@@ -59,6 +59,14 @@ describe("events: in the simulator", () => {
     expect(printed(s)).toEqual(["3:made 7 40", "3:made 7 40"]);
   });
 
+  it("on.created gives the units of one frame in the order they were made, as the game does", () => {
+    const s = sim(compile(`
+      on.created({ owner: P8 }, (u) => { print(\`\${u.type}\`); });
+      await sleep(frames(2));
+      createUnit(P8, units.ZergZergling, 1, HOME); createUnit(P8, units.TerranMarine, 1, HOME); createUnit(P8, units.TerranGhost, 1, HOME);`)).run(5);
+    expect(printed(s)).toEqual(["3:37", "3:0", "3:1"]);
+  });
+
   it("on.died hands what the unit was and where, as it died, to a handler that may wait", () => {
     const r = compile(`
       on.died({ owner: P8 }, async (u) => { print(\`gone \${u.type} at \${u.x}\`); await sleep(frames(3)); createUnit(u.owner, u.type, 1, HOME); print("back"); });
@@ -187,9 +195,9 @@ program(async () => { await sleep(frames(2)); createUnit(P8, units.ZergZergling,
   it("what is wrong is said", () => {
     expect(messages(`on.order(units.TerranMarine, 999, (u) => {});`)[0]).toContain("on.order() takes the order after the filter");
     expect(messages(`on.killed({ by: P9 }, (u) => {});`)[0]).toContain("by is the player who killed the unit");
-    // (TypeScript says it first: 'by' does not exist in type 'UnitFilter'.)
-    expect(messages(`on.died({ by: P2 }, (u) => {});`).join("\n")).toContain("'by' does not exist");
-    expect(messages(`on.morphed({ order: orders.Move }, (u) => {});`).join("\n")).toContain("'order' does not exist");
+    // (TypeScript finds it first, and goes through every way to write the call: said in a sentence, tests/plain-refusals.test.ts.)
+    expect(messages(`on.died({ by: P2 }, (u) => {});`).join("\n")).toContain('on.died() has no filter "by"');
+    expect(messages(`on.morphed({ order: orders.Move }, (u) => {});`).join("\n")).toContain('on.morphed() has no filter "order"');
     expect(messages(`on.order({ order: orders.Move }, orders.Patrol, (u) => {});`).join("\n")).toContain("'order' does not exist");
   });
 });

@@ -5,5 +5,5 @@
 export { debugGameTest, drive, runGameTests, type GameDebugPayload, type GameTestPayload } from "./gameTests";
 export type { DebugRecording } from "./gameDebug";
 export { mergeCopies } from "./gameCopies";
-export { desyncMessage, GameSim, readLocations, readUnitStats, type Desync, type GameCopy, type GameHandle } from "./gameSim";
+export { desyncMessage, GameSim, readLocations, readTables, readUnitStats, type Desync, type GameCopy, type GameHandle } from "./gameSim";
 export { programVariables, readVariableMap, type VariableMap } from "./gameVariables";

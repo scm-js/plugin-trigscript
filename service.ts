@@ -25,6 +25,7 @@ import { printScript, type PrintOptions } from "./compiler/print";
 import { simulate, type SimulationEvent } from "./compiler/simulate";
 import type { TestResult, TestRunOptions, TestWorld } from "./compiler/testing";
 import { DEFAULT_DIST, DIST_STORAGE_KEY } from "./monaco";
+import { startStats, startTables } from "./startTables";
 import {
   DEFAULT_SETTINGS, buildScript, findBlock, hashFiles, hashSources, hashText, isBuiltSound, isScriptMember, librarySources, readLibraries, readManifest, readSettings, relocateManifest, scriptState, triggerAtLine, withFiles,
   withLibraries, withSettings, type ScriptSettings, type BuildOptions, type Extras, type LibraryCopy, type ScriptBlock, type ScriptState,
@@ -164,6 +165,9 @@ export interface BuildContribution {
  * after the script's; a `trigger()` in them is a problem (`check`), since nothing writes it into the trigger list.
  */
 export interface ContributedScript { files: ScriptFiles; entries: string[] }
+
+/** How many programs a script has, as a map maker counts them. */
+const listed = (r: CompileResult): number => r.programs.filter((p) => !p.unlisted).length;
 
 /** What `check` says of a contribution's source, as a build would compile it: each problem at its file and line. */
 export interface ContributionCheck { problems: { file: string; line: number; column: number; message: string }[]; programs: number }
@@ -542,8 +546,8 @@ export class ScriptService {
       const notice = this.dataSetNotice("programs");
       if (notice) say({ kind: "warning", message: notice });
       log(brought.entries.length
-        ? this.t("Built by TrigScript: {n, plural, one {# program} other {# programs}} laid out into the map, {contributors} among them", { n: compiled!.ir.length, contributors: [...new Set(brought.of.values())].map((c) => c.label).join(", ") })
-        : this.t("Built by TrigScript: {n, plural, one {# program} other {# programs}} laid out into the map", { n: compiled!.ir.length }));
+        ? this.t("Built by TrigScript: {n, plural, one {# program} other {# programs}} laid out into the map, {contributors} among them", { n: listed(compiled!), contributors: [...new Set(brought.of.values())].map((c) => c.label).join(", ") })
+        : this.t("Built by TrigScript: {n, plural, one {# program} other {# programs}} laid out into the map", { n: listed(compiled!) }));
       // (With the maps of where the triggers and the variables are, for a test run in the lifted game: `withVariableMap`.)
       const out = await this.builder({ chk, compiled: { ir: compiled!.ir, strings: compiled!.strings, input: compiled!.input, triggers: [] }, settings: { heapCells, stackDepth }, ...(this.variableMaps ? { maps: true } : {}) }, this.dist());
       if (isRefused(out)) {
@@ -589,12 +593,11 @@ export class ScriptService {
   world(): TestWorld {
     const scn = this.api.document.scenario();
     if (!scn) return {};
-    const unitStats: NonNullable<TestWorld["unitStats"]> = {};
-    for (const view of this.api.settings.unitTypes()) unitStats[view.id] = { hp: view.hitPoints, shields: view.shields };
+    const unitStats = startStats(this.api);
     const part = (max: number, percent: number, valid: boolean) => (valid ? Math.max(1, Math.ceil((max * Math.min(100, percent)) / 100)) : max);
     const units = scn.units.filter((u) => u.unitId !== START_LOCATION_UNIT).map((u) => {
       const t = unitStats[u.unitId] ?? {};
-      const hp = t.hp ?? 1, shields = t.shields ?? 0;
+      const hp = t.hp ?? 1, shields = t.shielded === false ? 0 : t.shields ?? 0;
       return {
         type: u.unitId, owner: u.owner, x: u.x, y: u.y,
         // validStates says which of a placed unit's own figures are set: 2 hit points, 4 shields, 64 the state flags.
@@ -619,8 +622,11 @@ export class ScriptService {
     });
     const computers = scn.playerTypes.slice(0, 8).flatMap((type, slot) => (type === OWNER_COMPUTER ? [slot] : []));
     const settings = this.settings();
-    return { units, locations, ...(players.length ? { players, forces, computers } : {}), unitStats, properties, heapCells: settings.heapCells, stackDepth: settings.stackDepth, mapSize: { width: scn.width, height: scn.height } };
+    return { units, locations, ...(players.length ? { players, forces, computers } : {}), unitStats, tables: this.startTables(), properties, heapCells: settings.heapCells, stackDepth: settings.stackDepth, mapSize: { width: scn.width, height: scn.height } };
   }
+
+  /** What the game's tables start with, as far as the editor knows them (`startTables.ts`). */
+  startTables(): NonNullable<TestWorld["tables"]> { return startTables(this.api, this.dataSet() === null); }
 
   /** With the map's setting on, a failing test refuses the build: said as the first of them, and how many. */
   private guardTests(compiled: CompileResult): void {
@@ -682,7 +688,7 @@ export class ScriptService {
     if (!set) return {};
     const n = this.api.names;
     const dataSet = dataSetNamesOf(set.name, { units: n.units(), weapons: n.weapons(), upgrades: n.upgrades(), techs: n.techs() });
-    return dataSet ? { dataSet } : {};
+    return { dataSet: dataSet ?? { name: set.name } };
   }
 
   /**
@@ -778,7 +784,7 @@ export class ScriptService {
     if (JSON.stringify(this.libraryStatus()) !== keptBefore) this.librariesChanged();
     if (block) {
       const b: ScriptBlock = block;
-      const n = compiled.ir.length;
+      const n = listed(compiled);
       const programs = n ? ` ${n} program${n === 1 ? "" : "s"} will be built into the saved map (StarCraft: Remastered).` : "";
       this.api.ui.status((b.count === 0 ? "Applied: the script defines no triggers." : `Applied ${b.count} trigger${b.count === 1 ? "" : "s"} → #${b.start + 1}–#${b.start + b.count}.`) + programs);
     }

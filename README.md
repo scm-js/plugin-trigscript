@@ -16,7 +16,7 @@ is applied, so loops, helpers, arrays and classes can write many triggers at onc
 
 Code inside `program(() => { … })` runs in the game. It has variables, arrays, text,
 functions, classes, loops, `sleep` and `await`. TrigScript builds programs into the map
-when you save. The build takes under a second and needs nothing else installed.
+when you save. That takes a second or two for most scripts and needs nothing else installed.
 
 The code is checked as you type against the open map. `locations.`, `units.`, `switches.`
 and `players.` complete to what the map has, and a location passed where a unit type
@@ -160,7 +160,7 @@ Each test gets `sim`, a fresh copy of the simulated world:
 
 | `sim.` | |
 | --- | --- |
-| `place(player, type, at, count?)`, `kill(unit, by?)`, `remove(unit)`, `give(unit, to)`, `move(unit, to)` | Change the world. `place` returns the units it made. |
+| `place(player, type, at, count?)`, `kill(unit, by?)`, `hit(unit, amount, { by })`, `remove(unit)`, `give(unit, to)`, `move(unit, to)` | Change the world. `place` returns the units it made. |
 | `frames(n)`, `seconds(n)`, `until(() => …, most?)`, `frame` | Let time pass. `until` fails the test if `most` frames (2400 by default) pass first. |
 | `press(key)`, `click(button)`, `type(line)`, `moveMouse(x, y)` | Act as a player. A player may be given as the last argument. |
 | `count(player, type, at?)`, `units(filter?)`, `resources(player)`, `deaths(player, type)`, `kills(player, type)`, `switch(n)`, `location(n)` | Read the world. |
@@ -184,6 +184,87 @@ Simulate](https://docs.scmjs.dev/trigscript/testing-and-simulate/) guide has mor
 
 A script from an older version builds into the same map. These are the changes that can
 affect one, by the version that made them.
+
+**4.9.** Most of these are mistakes put right. A script that worked around one may need a
+change.
+
+`CurrentPlayer` in a program:
+
+- `by === CurrentPlayer` and `u.owner === CurrentPlayer` are now true for the player the
+  program is running for. They were never true before, so what stood behind such an `if`
+  now happens, and what stood behind `!==` no longer does for that player.
+- Where there may be nobody (an empty queue, a key a table does not have, a place past the end
+  of a list), Player 1 can still get false for himself. The editor marks such a line "false for Player 1" and says
+  what to write.
+- `lives[CurrentPlayer]`, in a list the program changes, is now that player's own cell. It was
+  refused. A list of texts used to give no text there; now it needs a cell for every player the
+  program runs for.
+- As a number, `CurrentPlayer` is still 13: `CurrentPlayer + 1` is 14, and the editor says so
+  beside the line. A variable compared with it must be a `Player` to TypeScript, and
+  `let turn = shared(P1)` is a number. Write `let turn: Player = shared(P1)`.
+
+`once()` and `rose()`:
+
+- In an `on.killed()` handler that takes `by`, `once(…)` now comes once, whoever `by` is. It
+  used to come once for each player. A condition that asks about `by`, such as
+  `once(score[by] >= 10)`, still comes once for each. Where the compiler cannot tell, it stays
+  once for each player and the line is marked "for each player". That is so of whatever reads
+  the game, such as `countUnits()`, `deaths()`, `minerals()` or `stats()`. Of a unit, only its
+  hit points, shields, type and owner are the same question for all. `rose()` follows the same
+  rule. An `async` handler still has one for each of its tasks.
+- One case is not marked: after a call of a function that ends the handler with an error nobody
+  catches, for some players only, `once(…)` comes for the first player who gets past it.
+- Behind `&&` or `||`, as in `wave === 2 && once(t >= 5)`, they are now asked only when the
+  first part lets them be. Before, the game could use up the one time while `wave` was still 1,
+  and the line never came.
+
+Events:
+
+- `on.killed()` now hears kills of units that a Medic was healing, so a script that counts
+  kills may count more.
+- `on.created()` no longer hands on the turret of a Goliath or a Siege Tank as a second unit. A
+  listener that names the turret's own type still gets it.
+- `on.killed()`, `on.died()` and `on.created()` could come up to 18 frames late after a unit had
+  changed owner. They no longer do.
+
+Units and `stats()`:
+
+- `u.damage()` and `u.hp -= 1` in a loop over a player's units no longer destroy Goliaths and
+  Siege Tanks. Their turret counts as a unit with almost no hit points, and both now pass
+  it by.
+- `u.shields` and `u.maxShields` are 0 for a unit type without shields. They used to read
+  100.
+- `stats(units.TerranGoliath).groundWeapon`, and the same for `airWeapon` and Siege Tanks, is
+  now the weapon the unit fires. Writing it used to do nothing.
+- `stats(…).sight` takes 0 to 11 tiles, because more ends the game. A larger number in the script
+  is an error, and one the program works out is cut to 11.
+
+The language:
+
+- A `return` that a program reaches before its first `await` now ends the program in the game, as
+  it always did in Simulate. The program used to start again on the next frame.
+- A `return` that ends a program now runs the `finally` blocks around it first.
+- After `break` or `continue` in a loop over a list written in the script, a later test could go
+  by a wrong value: `if (total > 20)` held for a total of 15. In
+  `for (const { n } of WAVES)` they ended the whole program. Both are right now.
+- `xs[random(3)] += 1` reads and writes the same place. It used to draw twice.
+- `for (const v of LIST.values())` inside another loop goes through the list every time. It used
+  to do so only the first time.
+- A text made longer, or a list popped, inside `if (unit)` could come out wrong in the game when
+  the same block went on to read the unit. It is right now.
+- `PRICE[u.type] ?? 1`, over a table written in the script, now compiles, and gives 1 for a type the
+  table does not have.
+- `do { … } while (who === CurrentPlayer)`, where nothing in the loop changes `who` or waits, is
+  now an error. It can be true now, and would freeze the game.
+
+`sim.faults` no longer tells of `queue.shift()!`, or of a place past the end of a list, in a
+program that runs for Player 1 and compares the player it gave with `CurrentPlayer`. What the
+program does is the same.
+
+Simulate and tests follow the game in more places, so a test may need another number:
+`on.created()` gets the units of one frame in the order they were made,
+`u.damage({ percent: 10 })` keeps the part of a point the game keeps, and a unit killed by
+Players 9 to 12 is nobody's kill.
 
 **4.0.** Programs no longer need eudplib. TrigScript builds them itself when you save. The
 eudplib plugin is no longer required, and a map that used it keeps working.

@@ -25,6 +25,7 @@ import { UNIT_NAMES } from "../vendor/units";
 import { TECH_NAMES, UPGRADE_NAMES, WEAPON_NAMES } from "../vendor/gameNames";
 import { ORDER_NAMES } from "./orders";
 import { dataSetEntries, identifierOf } from "./dataSetNames";
+import { SPARE_WEAPONS } from "./tables";
 
 /** The location slot the game calls Anywhere (0-based); a script names it `locations.Anywhere`, value 64. */
 export const ANYWHERE_INDEX = 63;
@@ -64,6 +65,8 @@ export interface ScriptNames {
    * the game's None and the trigger's unit classes whatever the count.
    */
   unitTypes: number;
+  /** Set when a data set other than the game's own is in use: what the editor calls it, and which of the weapons the game's own data leaves free it leaves free too (`defineWeapon`). */
+  dataSet?: { name: string; spareWeapons: readonly number[] };
 }
 
 /** Every table, in the order the declarations list them. */
@@ -249,6 +252,7 @@ export function scriptNames(src: NameSources = {}): ScriptNames {
       : table("techs", "Tech", "Technologies, for stats().", TECH_NAMES.map((name, id) => ({ value: id, keys: keysFor(name) }))),
     orders: table("orders", "Order", "Orders, what a unit is doing: u.orderId, and what on.order() listens for.", ORDER_NAMES.map((name, id) => ({ value: id, keys: [name] }))),
     // `staredit\wav\bad apple.ogg` is sounds.BadApple — the file's name without its folder or extension — or by its path.
+    ...(set ? { dataSet: { name: set.name, spareWeapons: SPARE_WEAPONS.filter((id) => !set.weapons?.[id] || set.weapons[id] === WEAPON_NAMES[id]) } } : {}),
     unitTypes: set?.units ? Math.max(set.units.length, UNIT_NAMES.length + UNIT_CLASS_CHOICES.length + 1) : 0x10000,
     sounds: table("sounds", "Sound", "The map's sounds (the Sound Editor's list), for playWav() and transmission().", (src.sounds ?? []).filter((w) => w.stringIndex > 0).map((w) => {
       const file = w.path.split(/[\\/]/).pop() ?? w.path;

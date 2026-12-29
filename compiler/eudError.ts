@@ -116,7 +116,7 @@ export function placeOfAddress(address: number, list?: Allowlist): string {
   const named = list?.entries.find((e) => !/^0x[0-9a-f]+$/i.test(e.name) && covers(e, address));
   return named ? named.name : "no table TrigScript knows";
 }
-const TABLE_SIZE_OF: Record<TableKind, number> = { unit: 228, weapon: 130, upgrade: 61, tech: 44, player: 12 };
+const TABLE_SIZE_OF: Record<TableKind, number> = { unit: 228, weapon: 130, upgrade: 61, tech: 44, player: 12, damage: 5 };
 function covers(e: Allowlist["entries"][number], byte: number): boolean {
   const off = byte - e.base;
   if (off < 0) return false;

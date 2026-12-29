@@ -60,3 +60,12 @@ test("units placed, killed, given and moved", (sim) => {
   expect(made[2].x).toBeGreaterThanOrEqual(away.left);
   expect(made[2].x).toBeLessThanOrEqual(away.right);
 });
+
+test("units placed together are given back in the order they were made", (sim) => {
+  sim.frames(3);
+  sim.place(P1, units.TerranGhost, HOME);
+  const made = sim.place(P2, units.ZergZergling, AWAY, 4), later = sim.place(P2, units.ZergZergling, AWAY)[0];
+  // (units() goes by their places in the game's table, which are handed out from the end.)
+  const places = sim.units({ owner: P2, type: units.ZergZergling }).map((u) => [...made, later].indexOf(u)).filter((i) => i >= 0);
+  expect(places[0] === 0 ? places.join("") : places.reverse().join("")).toBe("01234");
+});

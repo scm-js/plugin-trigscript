@@ -9,7 +9,7 @@ import { describe, expect, it } from "vitest";
 import type { ArrayDecl, BoolExpr, Call, FuncDecl, NumExpr, Stmt, TableCell, TextPart, VarDecl } from "../compiler/ir";
 import { emitBody, emitterCounts } from "../compiler/backend/emit";
 import type { ConditionRecord } from "../vendor/triggers";
-import { END, SWITCHES, TRIGGER_BYTES, type Dword, type Graph, type Num } from "../compiler/backend/graph";
+import { END, SWITCHES, TRIGGER_BYTES, append, type Dword, type Graph, type Num } from "../compiler/backend/graph";
 import { layout, type OwnTriggerInput } from "../compiler/backend/layout";
 import { fixedAtan2, fixedDiv, fixedMul, fixedSin, fixedSqrt, fixedText } from "../compiler/fixedMath";
 import { SIN_SCALE, atanTable, sinTable } from "../compiler/numbers";
@@ -1480,6 +1480,8 @@ describe("a map of our own, units", () => {
       put(at + 0x4d, u.orderId ?? 3, 1);
       put(at + 0x60, (u.shields ?? 0) * 256);
       put(at + 0x64, u.type, 2);
+      // Whether the type has shields at all, a flag beside the number: here one whose units say so.
+      if (u.maxShields !== 0 && u.shields) put(0x6647b0 + u.type, 1, 1);
       put(at + 0x8f, u.kills ?? 0, 1);
       put(at + 0xa2, (u.energy ?? 0) * 256, 2);
       put(at + 0x38, u.speed ?? 0);
@@ -1540,6 +1542,13 @@ describe("a map of our own, units", () => {
     { type: 37, owner: 1, x: 1020, y: 1060 },
   ];
   const HOME = { 1: { left: 380, top: 280, right: 460, bottom: 360 } };
+
+  it("reads the shields of a type that has none as 0, whatever its number and the unit's cell hold", () => {
+    const body = "  for (const u of allUnits()) print(`${u.type} ${u.shields}`);";
+    same(body, [{ type: 0, owner: 0, shields: 10 }, { type: 34, owner: 0 }]);
+    // (The simulator's unit has none to begin with.)
+    expect(both(body, [{ type: 0, owner: 0, shields: 10, maxShields: 0 }]).got.map((t) => t.trim())).toEqual(both(body, [{ type: 0, owner: 0, shields: 0 }]).want);
+  });
 
   it("counts the units a filter matches, oldest first, and stops at a break", () => {
     same([
@@ -2450,6 +2459,21 @@ describe("a map of our own, unit events", () => {
     });
     expect(got).toEqual(["5 late 5", "5 late 5", "10 late 5"]);
   });
+
+  it("hears of a death in its frame, also where a unit given to that player the frame before made up for it in the count", () => {
+    // (Frame 3: a unit of Player 2's comes on, which opens the gate, and one of his is given to Player 1, of which nothing
+    // is told. Frame 4: one of Player 1's dies, and his count is again what it was when the gate last read it.)
+    const UNITS_P1 = 0x581de4, UNITS_P2 = 0x581de8;
+    const got = run([
+      "program(async () => {",
+      "  on.died((u) => { print(`died ${u.type}`); });",
+      "});",
+    ].join("\n"), 10, (f, w) => {
+      if (f === 3) { w(place(1698) + 0x08, 40 * 256); w(place(1698) + 0x0c, 0x700001); w(place(1698) + 0x4c, 0x0301); w(place(1698) + 0xa4, 7 * 256); w(0x628438, place(1697)); w(UNITS_P1, 3); w(UNITS_P2, 1); }
+      if (f === 4) { w(place(1699) + 0x08, 0); w(place(1699) + 0x4c, 0x0000); w(UNITS_P1, 2); }
+    });
+    expect(got).toEqual(["4 died 37"]);
+  });
 });
 
 describe("a map of our own, the map's own triggers", () => {
@@ -2844,5 +2868,34 @@ describe("a map of our own, the tasks' turn while the program sleeps", () => {
     expect(withTask.triggers.has("@wake")).toBe(true);
     const without = laid("program(async () => { print(\"now\"); await sleep(frames(200)); });");
     expect(without.triggers.has("@cur")).toBe(false);
+  });
+});
+
+describe("a variable copied to more places than a call takes arguments", () => {
+  // (One variable of a script of two short on.killed() handlers has 209,304 places; what a call spreads goes on the
+  // stack, which holds about 120,000. Whether the copy stands once in the graph or in two places, laid out once then.)
+  const N = 140_000, PLAIN = 0x700000, SCALED = 0x900000;
+  const copy = (label: string) => ({ label, conds: [], acts: [], copy: { from: "v", into: [
+    ...Array.from({ length: N }, (_, i) => ({ dword: { game: PLAIN + 4 * i }, add: i })),
+    ...Array.from({ length: N }, (_, i) => ({ dword: { game: SCALED + 4 * i }, add: i, scale: 0xffffffff })),
+  ], top: 7 } });
+  it.each([["once", 1], ["twice", 2]] as const)("written %s, every place holds its own number", (_, times) => {
+    const g: Graph = { entries: [], triggers: [
+      { label: "set", conds: [], acts: [{ dword: { var: "v" }, modifier: "set", value: 5 }] },
+      ...Array.from({ length: times }, (_, k) => copy(`copy${k}`)),
+      { label: "last", conds: [], acts: [{ dword: { game: PLAIN - 4 }, modifier: "add", value: 1 }] },
+    ] };
+    let read = (_: number) => 0;
+    runOwn(g, undefined, undefined, undefined, 1, (_frame, _write, rd) => { read = rd; });
+    const wrong: number[] = [];
+    for (let i = 0; i < N; i++) if (read(PLAIN + 4 * i) !== i + 5 || read(SCALED + 4 * i) !== u(i - 5)) wrong.push(i);
+    expect(wrong.slice(0, 5)).toEqual([]);
+    expect(read(PLAIN - 4)).toBe(1);
+  }, 60_000);
+
+  it("append() keeps the order, whatever the length", () => {
+    const to = [-1], from = Array.from({ length: 1_000_000 }, (_, i) => i);
+    append(to, from);
+    expect([to.length, to[0], to[1], to[1_000_000]]).toEqual([1_000_001, -1, 0, 999_999]);
   });
 });

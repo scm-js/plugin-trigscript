@@ -133,6 +133,8 @@ export interface ArrayDecl {
    * one twice the size. Declared again (in a loop, in a function called again) it gives back the block it held.
    */
   dynamic?: boolean;
+  /** One of the arrays a Map or a Set over any number is kept in, and what the script calls it: for a message about it. */
+  table?: { of: "Map" | "Set"; name: string };
   /**
    * The array is a window on another's cells — a row of a grid (`grid[y]`, which is `length` cells of one flat array):
    * cell i of it is cell `offset + i` of `of`, where `offset` is a variable of the program set before the window is
@@ -197,7 +199,7 @@ export type RaceId = 0 | 1 | 2;
  * What a `read` reads. `condition`: the quantity a trigger condition tests — the record is
  * that condition with "at least 0" in it, so whatever the condition can be asked (a force's
  * minerals, the Marines a player brought to a location) can be read. `player`: a byte of
- * the game's player tables. `supply`: a player's supply as the top bar shows it, of one
+ * the game's player tables, or (`self`) which player it is: with 13 the number of the one the program runs for. `supply`: a player's supply as the top bar shows it, of one
  * race or (`race` null) of the race the player is. `player` is a slot, or 13 for the
  * current player.
  */
@@ -207,7 +209,7 @@ export type RaceId = 0 | 1 | 2;
  */
 export type ReadSource =
   | { source: "condition"; record: ConditionRecord; epd?: NumExpr }
-  | { source: "player"; fact: "race" | "slot" | "left"; player: number }
+  | { source: "player"; fact: "race" | "slot" | "left" | "self"; player: number }
   | { source: "supply"; of: "used" | "max" | "provided"; race: RaceId | null; player: number };
 
 /** A unit filter every part of which is known when the script is built (`UnitFilter`): what `unitsOf()` and the rest give. */
@@ -245,9 +247,11 @@ export function mapAsk<T extends UnitAsk>(a: T, f: (e: NumExpr) => NumExpr): T {
 
 /**
  * Where the units of an events pass loop come from (`unitLoop.source`): the ones that came onto the map, died, died in a
- * fight, took up a new order, or turned into another type since the pass of the frame before.
+ * fight, took up a new order, turned into another type or were hit by another player since the pass of the frame before.
  */
-export type EventSource = "created" | "died" | "killed" | "ordered" | "morphed";
+export type EventSource = "created" | "died" | "killed" | "ordered" | "morphed" | "attacked";
+/** What `was` holds for an `attacked`: the whole points lost, and the player times this above them. */
+export const ATTACK_AMOUNT = 0x1ffffff, ATTACK_BY = 0x2000000;
 
 /**
  * A number of a unit on the map. Hit points, shields and energy are whole points; the timers, the cooldown and the
@@ -294,13 +298,16 @@ export type UnitExpr =
 
 /** What a unit is told to do. `to` and `target` are known when the script is built; an amount is the program's. */
 export type UnitVerb =
-  | { do: "kill" }
+  /** `by`: the player whose kill it is, known when built, 13 (the current player) or a value of the program. */
+  | { do: "kill"; by?: number | NumExpr }
   | { do: "remove" }
   | { do: "give"; to: number }
   /** The game's own Order, reaching this unit alone. `target` is a location. */
   | { do: "order"; order: "move" | "patrol" | "attack"; target: number }
   /** Hit points down (at 0 the unit dies) or up (to the type's maximum), by points or by a percentage of the maximum. */
-  | { do: "damage" | "heal"; amount: NumExpr; percent: boolean }
+  | { do: "heal"; amount: NumExpr; percent: boolean }
+  /** (`by`: as a kill's, when it takes the last of them.) */
+  | { do: "damage"; amount: NumExpr; percent: boolean; by?: number | NumExpr }
   /** Centre a location on the unit, its size kept. */
   | { do: "locate"; location: number }
   /** A worker sent to mine a mineral field or harvest a gas building, as a right-click on it sends one. */
@@ -369,7 +376,8 @@ export type NumExpr =
   /** `random(n)`: a whole number from 0 to n − 1, fresh at every evaluation; 0 when n is 0. */
   | { kind: "randomInt"; bound: NumExpr; at: At; label: string }
   /** A number of a unit on the map; 0 when the unit is none or gone. */
-  | { kind: "unitField"; unit: UnitExpr; field: UnitNumField; at: At; label: string }
+  /** `none`: 255 of no unit, or one that is gone, for asking whose it is (a 0 is Player 1). */
+  | { kind: "unitField"; unit: UnitExpr; field: UnitNumField; none?: true; at: At; label: string }
   /** How far apart two units are, in pixels, as the game measures a weapon's or a spell's range: between the edges of their boxes. 0 when either is none or gone. */
   | { kind: "unitDistance"; from: UnitExpr; to: UnitExpr; at: At; label: string }
   /** A cell of the game's tables, unscaled: a flag reads 1 or 0. */
@@ -500,8 +508,9 @@ export type BoolExpr =
   /**
    * `unsigned` true: both sides are read as `u32`s (or neither can be below zero, which comes to the same and costs less).
    * "left" / "right": that side is a `u32` and the other a signed number, compared exactly — a number below zero is smaller than any `u32`.
+   * `mine`: the left side is a player and the right the one the program runs for; settled and taken off (`nobody.ts`) before anything else reads the program.
    */
-  | { kind: "compare"; op: CompareOp; left: NumExpr; right: NumExpr; unsigned?: boolean | "left" | "right"; at: At; label: string }
+  | { kind: "compare"; op: CompareOp; left: NumExpr; right: NumExpr; unsigned?: boolean | "left" | "right"; mine?: true | "beside"; at: At; label: string }
   | { kind: "and"; items: BoolExpr[] }
   | { kind: "or"; items: BoolExpr[] }
   | { kind: "not"; expr: BoolExpr }
@@ -515,8 +524,8 @@ export type BoolExpr =
   | { kind: "unitSame"; left: UnitExpr; right: UnitExpr; at: At; label: string }
   /** A true / false of a unit; false when the unit is none or gone. */
   | { kind: "unitFlag"; unit: UnitExpr; flag: UnitFlag; at: At; label: string }
-  /** `rose(c)` / `once(c)`: an edge on a condition, with a latch of its own. */
-  | { kind: "edge"; edge: "rose" | "once"; cond: BoolExpr; at: At; label: string }
+  /** `rose(c)` / `once(c)`: an edge on a condition, with a latch of its own, or the one all with the same number share (the copies of a handler, one a player). */
+  | { kind: "edge"; edge: "rose" | "once"; cond: BoolExpr; latch?: number; at: At; label: string }
   | { kind: "ternary"; cond: BoolExpr; whenTrue: BoolExpr; whenFalse: BoolExpr; at: At; label: string }
   /** Two texts compared: the same characters, or the order of their characters' numbers (which is JavaScript's for every character the game draws). */
   | { kind: "textCompare"; op: CompareOp; left: TextExpr; right: TextExpr; at: At; label: string }
@@ -650,6 +659,11 @@ export type Stmt =
   | { kind: "unitDo"; unit: UnitExpr; verb: UnitVerb; at: At; label: string }
   /** `stats(units.TerranMarine).minerals = 25`. `scaled`: the value is already what the cell stores (a fraction known when the script was built); `boolean`: the value is a truth value, stored 1 or 0. */
   | { kind: "tableWrite"; cell: TableCell; value: NumExpr | BoolExpr | TextExpr; scaled?: boolean; boolean?: boolean; at: At; label: string }
+  /**
+   * Cells of the game's tables copied into others as the game has them now, one after another (`defineWeapon`): one routine for all of
+   * them, a cell each a few hundred bytes less than a read and a write. `low`: only so many of its lower bytes are, the rest set to 0.
+   */
+  | { kind: "copyCells"; cells: { from: TableCell; to: TableCell; low?: number }[]; at: At; label: string }
   | { kind: "if"; cond: BoolExpr; then: Stmt[]; else?: Stmt[]; at: At; label: string; /** A map of our own only (`compiler/backend/texts.ts`): what follows a start of this task, done to the slot that took it — `cond` its number — once a slot. */ slotOf?: number }
   /** `cond` absent means `while (true)`. */
   | { kind: "while"; cond?: BoolExpr; body: Stmt[]; at: At; label: string }
@@ -688,8 +702,10 @@ export type Stmt =
    * `listen` (on.created, on.died, on.chat, on.key): the task is a listener, whose body waits a frame at the top of a loop
    * that hands on what happened, so a turn when nothing did does nothing. Once it has begun, it is given a turn only in
    * a frame the events pass found units of `source`, or one of `inputs` arrived. A lowering may also give it every turn.
+   *
+   * `quiet`: with every one of its tasks running it starts nothing and says nothing (on.attacked()'s handler).
    */
-  | { kind: "start"; task: number; max: number; call: Call; handle?: string; listen?: { source?: EventSource; inputs?: InputSource[] }; at: At; label: string }
+  | { kind: "start"; task: number; max: number; call: Call; handle?: string; listen?: { source?: EventSource; inputs?: InputSource[] }; quiet?: boolean; at: At; label: string }
   /** `t.cancel()`: the task stops where it is. Nothing happens when it has ended, or the number is no task's. */
   | { kind: "cancel"; task: NumExpr; at: At; label: string }
   /** A trigger action; each of `variables` names a field that takes an expression's value instead of the record's. */
@@ -767,9 +783,9 @@ export type Stmt =
    * A map of our own only (`compiler/backend/units.ts`): the events pass's watch of the game's unit places — a trigger
    * for each, whose conditions read `fields` of the unit record where it is (`dword` into it, `mask`) against what the
    * trigger saw there last, its own numbers. A place as it was goes on to the next; one that changed runs `handler`,
-   * with `@ev.e` the record's EPD and the current player at the trigger's first condition's number (`emit.ts`).
+   * with `@ev.e` the record's EPD and `@ev.wk` that of the first number the trigger keeps (`emit.ts`).
    */
-  | { kind: "watch"; fields: { dword: number; mask?: number; compare: "atLeast" | "exactly" }[]; handler: Stmt[]; gate?: boolean; at: At; label: string };
+  | { kind: "watch"; fields: { dword: number; mask?: number; compare: "atLeast" | "exactly" }[]; handler: Stmt[]; gate?: boolean; /** In a map with on.attacked(): the programs' own writes find what a place's trigger keeps. */ kept?: boolean; at: At; label: string };
 
 export interface SharedVar { decl: VarDecl; start: number | boolean }
 
@@ -783,6 +799,8 @@ export interface Program {
    * game. A program whose owner is named runs only while that player is in the game, as a trigger of theirs does.
    */
   always?: boolean;
+  /** The build's own (`defineWeapon`): its first turn comes before every other program's, wherever it is in the list. */
+  first?: boolean;
   /** Every array of the program, those of inlined functions included: what a backend allocates before anything runs. */
   arrays: ArrayDecl[];
   /**

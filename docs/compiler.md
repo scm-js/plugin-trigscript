@@ -62,6 +62,14 @@ is unrolled like a `for…of`; an action with a variable argument carries the ex
 beside its record. The thunks are memoised in the bodies, so the script's build-time
 parts run once.
 
+`weapons.ts` turns the `defineWeapon()` calls of the script into a program of their own: one
+`copyCells` for the numbers copied from the game's weapons, and a table write for each field the
+script gives. It is last in the IR and marked `first`, so it is laid out ahead of the rest; the
+result's list of programs has it `unlisted`, so nothing that counts or names the script's
+programs shows it. The same file has the warnings about weapons the game takes without a word and
+that then do not do what they say.
+`startTables.ts` gives the editor's simulator the numbers `stats()` starts from.
+
 TrigScript's own build is `compiler/backend/` (see the `compiler/` row above): a program's
 body becomes one graph of triggers, laid out after the map's strings. Arithmetic is 32 bits
 that wrap, and each comparison, division, shift right, `min`, `max` and printed number reads

@@ -126,7 +126,7 @@ function owningDeclaration(ts: typeof TS, decl: TS.Declaration): TS.Node {
 }
 
 /** What `on.…` listens for (TrigScript 4, B2): `on.created(filter, handler)` and the rest. */
-export const ON_EVENTS = ["created", "died", "killed", "order", "morphed", "chat", "key"] as const;
+export const ON_EVENTS = ["created", "died", "killed", "order", "morphed", "attacked", "chat", "key"] as const;
 
 /** The library calls that must not appear inside a program body: they would run at build time, silently. */
 const FORBIDDEN_INSIDE = new Set(["trigger", "program", "hyperTriggers", "game"]);
@@ -180,7 +180,7 @@ function answeredByGame(ts: typeof TS, checker: TS.TypeChecker, id: TS.Identifie
 const READ_CALLS = new Set<string>([...READER_NAMES, ...UNIT_CALL_NAMES, ...INPUT_CALL_NAMES, "print"]);
 const isReadCall = (lib: string | null, args: number) => !!lib && (READ_CALLS.has(lib) || READ_ARITY.get(lib) === args);
 /** The library objects whose fields are cells of the game (`memory.vision.countdown`): a field is a value, but nothing around it is the script's. */
-const GAME_CELL_ROOTS = new Set(["memory", "local"]);
+const GAME_CELL_ROOTS = new Set(["memory", "local", "damageTable"]);
 /**
  * The methods that take a function — `xs.map((x) => x * 2)`, `unitsOf(P1).forEach((u) => u.kill())`. Where such a call
  * is the program's, the function written in it is part of the program as a function declared in the body is: its
@@ -388,8 +388,18 @@ export function keepsUnit(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, s
   return found;
 }
 
+/** Whether a type is a player's (`P1`, `u.owner`, `Player | null`), and not a plain number's. */
+export function isPlayerType(ts: typeof TS, checker: TS.TypeChecker, type: TS.Type): boolean {
+  const NOTHING = ts.TypeFlags.Undefined | ts.TypeFlags.Null;
+  const parts = (type.isUnion() ? type.types : [type]).filter((t) => !(t.flags & NOTHING));
+  return parts.length > 0 && parts.every((t) => {
+    const p = (checker.getBaseConstraintOfType(t) ?? t).getProperty("__kind"), of = p && checker.getTypeOfSymbol(p);
+    return !!of && (of.isUnion() ? of.types : [of]).some((x) => x.isStringLiteral() && x.value === "player");
+  });
+}
+
 /** Whether a value of a type is an action, or a list of them. */
-function givesAction(ts: typeof TS, checker: TS.TypeChecker, t: TS.Type, depth = 0): boolean {
+export function givesAction(ts: typeof TS, checker: TS.TypeChecker, t: TS.Type, depth = 0): boolean {
   if (depth > 4) return false;
   if (t.isUnion()) return t.types.some((m) => givesAction(ts, checker, m, depth + 1));
   if (checker.getPropertyOfType(t, "__action")) return true;
@@ -1708,6 +1718,12 @@ export function transformer(ts: typeof TS, checker: TS.TypeChecker, ctx: Transfo
             return f.updateCallExpression(node, node.expression, node.typeArguments, [descriptor, ...rest, at(node)]);
           }
         }
+      }
+      // `defineWeapon({ from: … })`: what kind of thing `from` is, a weapon or a unit type, which a plain number cannot say.
+      if (ts.isCallExpression(node) && node.arguments.length === 1 && libraryCallName(ts, checker, node) === "defineWeapon") {
+        const from = checker.getTypeAtLocation(node.arguments[0]).getProperty("from"), type = from && checker.getTypeOfSymbolAtLocation(from, node);
+        const kinds = new Set((type?.isUnion() ? type.types : type ? [type] : []).map((t) => brandOfType(ts, checker, t)));
+        return f.updateCallExpression(node, node.expression, node.typeArguments, [ts.visitNode(node.arguments[0], visit) as TS.Expression, f.createStringLiteral(kinds.size > 1 ? "either" : [...kinds][0] ?? "unknown")]);
       }
       // `on.died(…)` at the top of a file: handed to the run as a program of its own (`__listen`), which listens from the
       // start of the game.

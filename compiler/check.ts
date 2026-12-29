@@ -163,6 +163,8 @@ function scans(program: Program, out: LineHint[]) {
   const everywhere = (body: Stmt[], visit: (s: Stmt) => void) => { statements(body, visit); expressions(body, (e) => { if (e.kind === "call") statements(e.call.body, visit); }); };
   // on.order() / on.morphed(): the frame's events pass looks at every unit on the map, for as long as the game runs.
   for (const body of bodiesOf(program)) everywhere(body, (s) => { if (s.kind === "unitLoop" && (s.source === "ordered" || s.source === "morphed")) hint(s.at, "watches every unit", `Every frame, for the rest of the game, each unit on the map has its ${s.source === "ordered" ? "order" : "type"} looked at: about 100 conditions and actions a unit (on.order() and on.morphed() together, about 140), so 200 units cost about 20,000 a frame of Remastered's 500,000. Paid once however many listeners there are.`); });
+  // on.attacked(): the same, and five things of each.
+  for (const body of bodiesOf(program)) everywhere(body, (s) => { if (s.kind === "unitLoop" && s.source === "attacked") hint(s.at, "watches every unit", "Every frame, for the rest of the game, each unit on the map has its hit points, its shields, its type and its last attacker looked at: 200 units take about 0.02 ms a frame, and each hit about 0.013 ms more. A frame has about 15 ms on a fast computer before the game stutters. The map is about 120 KB larger. Paid once however many listeners there are, on.order() and on.morphed() among them."); });
   for (const body of bodiesOf(program)) everywhere(body, (s) => { if (s.kind === "unitLoop" && !s.source) hint(s.at, "scans units", `Looks at ${SLOTS} every time the line runs${each}, and runs the body for the ones that match. Fine once or a few times a second; inside a loop that runs every frame, ask whether it needs to.`); });
   for (const body of bodiesOf(program)) expressions(body, () => {}, (u) => hint(u.at, u.by === "random" ? "scans units ×2" : "scans units", u.by === "random"
     ? `Looks at ${SLOTS} twice every time the line runs${each}: once to count the units that match, once to take the one drawn.`
@@ -394,6 +396,16 @@ function leaves(body: Stmt[]): boolean {
   return body.some((s) => stmt(s, true, false));
 }
 
+/** Whether a condition is known to be `value`, by what it is made of: `who === CurrentPlayer` is two questions, and the ranges answer each. */
+function always(c: BoolExpr, value: boolean): boolean {
+  switch (c.kind) {
+    case "const": return c.value === value;
+    case "not": return always(c.expr, !value);
+    case "and": case "or": return (c.kind === "and") === value ? c.items.every((i) => always(i, value)) : c.items.some((i) => always(i, value));
+    default: return false;
+  }
+}
+
 function checkSleeps(body: Stmt[], out: ProgramDiagnostic[], functions: Map<string, FuncDecl>) {
   const stmt = (s: Stmt) => {
     switch (s.kind) {
@@ -407,7 +419,7 @@ function checkSleeps(body: Stmt[], out: ProgramDiagnostic[], functions: Map<stri
           if (fn?.result) own.add(fn.result.decl.id);
           if ([...assigned([{ kind: "call", call: c, at: s.at, label: s.label }], functions)].some((id) => !own.has(id))) moves = true;
         });
-        if (!moves && !sleepsOnEveryPath(s.body) && !leaves(s.body) && !(s.kind === "do" && s.cond.kind === "const" && s.cond.value === false)) out.push({ at: s.at, message: s.cond
+        if (!moves && !sleepsOnEveryPath(s.body) && !leaves(s.body) && !(s.kind === "do" && always(s.cond, false))) out.push({ at: s.at, message: s.cond
           ? "This loop's condition never changes inside it, and no path around it sleeps. A program runs until it sleeps or ends, all within one frame of the game, so this loop would never give the frame back and the game would freeze. Add sleep(frames(1)) inside it, or change what it tests."
           : "A loop without an end needs a sleep() on every path around it. A program runs until it sleeps or ends, all within one frame of the game, so this loop would freeze the game. Add sleep(frames(1)) at the end of its body." });
         s.body.forEach(stmt);

@@ -7,7 +7,7 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { compileScript } from "../compiler/compiler";
 import { defaultScriptNames } from "../compiler/names";
-import { buildOwnMap, isRefused, type OwnBuild } from "../compiler/backend/build";
+import { buildOwnMap, isRefused, largeNotice, type OwnBuild } from "../compiler/backend/build";
 import { Sections, freeCuwpSlot, intern, readFacts, readStrings, readTriggers, writeChunks, writeStrings } from "../compiler/backend/chk";
 import { scenario, u16 } from "./ownScenario";
 import { STRINGS } from "../compiler/backend/layout";
@@ -262,5 +262,12 @@ describe("the build in the editor", () => {
     const read = new Sections(odd);
     expect(read.chunks.map((c) => c.name)).toEqual(["VER "]);
     expect([...read.bytes()]).toEqual([...odd]);
+  });
+});
+
+describe("a map that takes much of the game's memory", () => {
+  it("is said to, from 64 MB on", () => {
+    expect([largeNotice(1_390_830), largeNotice(15_000_000), largeNotice(64 * 1024 * 1024 - 1)]).toEqual([null, null, null]);
+    expect(largeNotice(268_063_138)).toMatch(/^The script takes 256 MB of the game's memory, and StarCraft may not load the map\./);
   });
 });

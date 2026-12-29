@@ -28,8 +28,18 @@ export interface Walked {
   memory: { m: DataView; u8: Uint8Array };
 }
 
-/** `entries`: where each player's entry is (`OwnBuildStats.entries`), `players` who they are; `memory`: the game's dwords to start from. */
-export function walkBuiltMap(chk: Uint8Array, players: number[], entries: number[], frames: number, memory?: Map<number, number>): Walked {
+/** The game's dwords, for what the game does of itself before a frame's triggers. */
+export interface GameDwords { read(address: number): number; write(address: number, value: number): void }
+
+/** An action as the map holds it: its number, its player's place, its amount and its unit type. */
+export interface GameAction { type: number; player: number; amount: number; unit: number }
+
+/**
+ * `entries`: where each player's entry is (`OwnBuildStats.entries`), `players` who they are; `memory`: the game's dwords to
+ * start from; `before`: what the game does ahead of each frame's triggers (a unit moves, one is hit); `act`: what an action
+ * of the game's does that is none of the walk's own (Modify Unit Hit Points), which without it is an error.
+ */
+export function walkBuiltMap(chk: Uint8Array, players: number[], entries: number[], frames: number, memory?: Map<number, number>, before?: (frame: number, game: GameDwords) => void, act?: (action: GameAction, game: GameDwords) => void): Walked {
   const s = new Sections(chk);
   const strx = s.get("STRx");
   if (!strx) throw new Error("the map has no STRx");
@@ -55,6 +65,7 @@ export function walkBuiltMap(chk: Uint8Array, players: number[], entries: number
   const printed: { frame: number; text: string }[] = [];
   for (let frame = 1; frame <= frames; frame++) {
     game.set(GAME_TICK, frame);
+    before?.(frame, { read: rd, write: wr });
     entries.forEach((start, w) => {
       wr(CURRENT_PLAYER, players[w]);
       let pc = start;
@@ -93,6 +104,7 @@ export function walkBuiltMap(chk: Uint8Array, players: number[], entries: number
           }
           if (kind === 3) { wr(pc + 2376, rd(pc + 2376) | 4); continue; }
           if (kind === 47 || kind === 8 || kind === 11 || kind === 48) continue;
+          if (kind !== 45 && act) { act({ type: kind, player: rd(o + 16), amount: rd(o + 20), unit: u16(o + 24) }, { read: rd, write: wr }); continue; }
           if (kind !== 45) throw new Error(`action kind ${kind} at 0x${o.toString(16)}`);
           const dest = at(rd(o + 16)) + 48 * u16(o + 24), value = rd(o + 20), modifier = byte(o + 27), old = rd(dest);
           if (u16(o + 30) === 0x4353) {

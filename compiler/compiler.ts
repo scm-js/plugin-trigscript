@@ -17,10 +17,11 @@
  */
 import type * as TS from "typescript";
 import type { TriggerRecord } from "../vendor/triggers";
+import { weaponProgram, weaponWarnings } from "./weapons";
 import { MODULE_NAME } from "./api";
 import { isTestFile, listTests, runTests, TestRegistry, TESTING_NAMES, type TestReport, type TestRunOptions } from "./testing";
 import { DECLARATIONS_FILE, generateDeclarations } from "./declarations";
-import { isScriptClass, isScriptFunction, scriptArrow, scriptSources, sharedField, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
+import { isOnCall, isScriptClass, isScriptFunction, scriptArrow, scriptSources, sharedField, brandOfType, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
 import { locate, resolveModule, runModules, STDLIB_DIR, type LinkedFile } from "./link";
 import { isMediaFile, mediaValue } from "./media";
 import { STDLIB, stdlibImports, stdlibPath } from "./stdlib";
@@ -37,6 +38,7 @@ import { declarations, programDeclarations, type Program, type VarDecl } from ".
 import { LowerError, PLAYER_SLOTS } from "./lower";
 import { allTables, type ScriptNames } from "./names";
 import { Collector, createRuntime, type GameFunctionValue, type ProgramDescriptor, type ScriptString } from "./runtime";
+import { settleNobody, type Followed } from "./nobody";
 import { newBody, Structured, type Body, type StructuredContext, type TaskRef } from "./structured";
 import { english, type Translate } from "../i18n";
 import type { ClipFile } from "./sound";
@@ -133,6 +135,43 @@ export interface LineHint {
   note: string;
 }
 
+/** `CurrentPlayer + 1`, `player ${CurrentPlayer}` written in a program's body: 13 and not the player's own number, said on the line. */
+function currentPlayerHints(ts: typeof TS, checker: TS.TypeChecker, body: TS.Node): LineHint[] {
+  const out: LineHint[] = [], sf = body.getSourceFile(), K = ts.SyntaxKind;
+  const MATHS = new Set([K.PlusToken, K.MinusToken, K.AsteriskToken, K.SlashToken, K.PercentToken, K.AsteriskAsteriskToken, K.AmpersandToken, K.BarToken, K.CaretToken, K.LessThanLessThanToken, K.GreaterThanGreaterThanToken, K.GreaterThanGreaterThanGreaterThanToken,
+    K.PlusEqualsToken, K.MinusEqualsToken, K.AsteriskEqualsToken, K.SlashEqualsToken, K.PercentEqualsToken, K.AmpersandEqualsToken, K.BarEqualsToken, K.CaretEqualsToken]);
+  const is = (x: TS.Expression): boolean => {
+    let e = x;
+    while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e)) e = e.expression;
+    if (ts.isIdentifier(e)) return libraryName(ts, checker, e) === "CurrentPlayer";
+    return ts.isPropertyAccessExpression(e) && e.name.text === "Current" && ts.isIdentifier(e.expression) && libraryName(ts, checker, e.expression) === "players";
+  };
+  const isText = (x: TS.Expression) => !!(checker.getTypeAtLocation(x).flags & ts.TypeFlags.StringLike);
+  /** A text that is looked up or compared by, and not shown: `gold.get(`p${CurrentPlayer}`)`, `KEY[`…`]`. */
+  const isKey = (n: TS.Node): boolean => {
+    const p = n.parent;
+    if (ts.isElementAccessExpression(p)) return p.argumentExpression === n;
+    if (ts.isComputedPropertyName(p) || ts.isCaseClause(p)) return true;
+    if (ts.isBinaryExpression(p)) return ![K.PlusToken, K.PlusEqualsToken, K.EqualsToken].includes(p.operatorToken.kind);
+    if (ts.isCallExpression(p)) return ts.isPropertyAccessExpression(p.expression) && !!checker.getPropertyOfType(checker.getTypeAtLocation(p.expression.expression), "has") || ts.isPropertyAccessExpression(p.expression) && /^(?:includes|indexOf|lastIndexOf|startsWith|endsWith)$/.test(p.expression.name.text);
+    return ts.isParenthesizedExpression(p) && isKey(p);
+  };
+  const say = (n: TS.Node, note: string) => {
+    const line = sf.getLineAndCharacterOfPosition(n.getStart()).line + 1;
+    if (!out.some((h) => h.line === line)) out.push({ file: sf.fileName, line, label: "CurrentPlayer is 13", note });
+  };
+  const visit = (n: TS.Node): void => {
+    const shown = ts.isTemplateSpan(n) && is(n.expression) && !ts.isTaggedTemplateExpression(n.parent.parent) && !isKey(n.parent) ? n.expression
+      : ts.isBinaryExpression(n) && n.operatorToken.kind === K.PlusToken && !isKey(n) ? (is(n.left) && isText(n.right) ? n.left : is(n.right) && isText(n.left) ? n.right : undefined) : undefined;
+    if (shown) say(shown, "CurrentPlayer is 13 as a number, not the player's own, and that is what this text shows. Write ${name(CurrentPlayer)} for the player's name.");
+    else if ((ts.isBinaryExpression(n) && MATHS.has(n.operatorToken.kind) && (is(n.right) || is(n.left)) && !isText(n)) || (ts.isPrefixUnaryExpression(n) && [K.MinusToken, K.PlusToken, K.TildeToken].includes(n.operator) && is(n.operand)))
+      say(n, "CurrentPlayer is 13 as a number, not the player's own, and that is what this counts with. Keep a number for each player in a list of the program's, let slot = [1, 2, 3, 4, 5, 6, 7, 8]: slot[CurrentPlayer] is the cell of the player the program runs for.");
+    ts.forEachChild(n, visit);
+  };
+  visit(body);
+  return out;
+}
+
 export interface ProgramInfo {
   /** `const award = game(…)`: the name, when the program has one. */
   name?: string;
@@ -144,6 +183,8 @@ export interface ProgramInfo {
   perPlayer: boolean;
   /** Given no owner: it runs as Player 1 whether or not Player 1 is in the game. */
   always?: boolean;
+  /** Not one of the script's: the start-up defineWeapon() needs. Built and run like one, and left out where programs are listed. */
+  unlisted?: boolean;
   /** Where the `program(` call is. */
   source: TriggerSource;
 }
@@ -254,6 +295,86 @@ function renamedUnit(message: string): string {
     : message;
 }
 
+/** TypeScript's "No overload matches this call". */
+const NO_OVERLOAD = 2769, NOT_THE_PARAMETER = 2345;
+/** TypeScript's: a parameter has no type, as every one of a function no signature takes. */
+const IMPLICIT_ANY = 7006;
+/** What the events that hand on more than the unit hand on, and what the game cannot say. */
+const HANDS_ON: Record<string, string> = {
+  created: "on.created() hands on the unit.", died: "on.died() hands on the unit.",
+  killed: "on.killed() hands on the unit and the player who killed it. The game does not keep which unit it was.",
+  attacked: "on.attacked() hands on the unit, the amount and the player who hit it. The game does not keep which unit it was.",
+  order: "on.order() hands on the unit, the order it took up and the one it had.", morphed: "on.morphed() hands on the unit and the type it was.",
+};
+/** `on.attacked((u, amount, by, attacker) => …)`: the first parameter there is nothing for, and why. */
+function tooManyHanded(ts: typeof TS, checker: TS.TypeChecker, call: TS.CallExpression): { node: TS.Node; handler: number; why: string } | undefined {
+  if (!isOnCall(ts, checker, call)) return undefined;
+  const why = HANDS_ON[(call.expression as TS.PropertyAccessExpression).name.text];
+  const fn = call.arguments.find((a): a is TS.ArrowFunction | TS.FunctionExpression => ts.isArrowFunction(a) || ts.isFunctionExpression(a));
+  if (!why || !fn) return undefined;
+  let most = 0;
+  for (const sig of checker.getTypeAtLocation(call.expression).getCallSignatures()) for (const p of sig.parameters)
+    for (const f of checker.getTypeOfSymbol(p).getCallSignatures()) most = Math.max(most, f.parameters.length);
+  const node = fn.parameters[most];
+  return node && !node.initializer && !node.dotDotDotToken ? { node, handler: fn.getStart(), why } : undefined;
+}
+/** What a part of an event's filter is, by the kind its type says (`Brand`). */
+const FILTER_PARTS: Record<string, { a: string; named: string }> = {
+  unit: { a: "one unit type", named: "units.TerranMarine" }, player: { a: "one player", named: "P1" },
+  location: { a: "one location", named: "locations.Anywhere" }, order: { a: "one order", named: "orders.Move" }, weapon: { a: "one weapon", named: "weapons.GaussRifle" },
+};
+
+/**
+ * What is wrong with the filter of `on.killed(…)` and the other events of units, in a sentence, where TypeScript goes through
+ * every way the call can be written: a list, a part there is none of, a value of another kind. Undefined for anything else.
+ */
+function eventFilterFault(ts: typeof TS, checker: TS.TypeChecker, sf: TS.SourceFile, at: number): string | undefined {
+  let call: TS.CallExpression | undefined;
+  const find = (n: TS.Node): void => {
+    if (at < n.getStart(sf) || at >= n.getEnd()) return;
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.arguments.length && ts.isIdentifier(n.expression.expression) && libraryName(ts, checker, n.expression.expression) === "on" && at < (n.arguments[1] ?? n).getEnd()) call = n;
+    ts.forEachChild(n, find);
+  };
+  find(sf);
+  if (!call) return undefined;
+  const named = `on.${(call.expression as TS.PropertyAccessExpression).name.text}()`;
+  const parts = new Map<string, string>();
+  for (const sig of checker.getTypeAtLocation(call.expression).getCallSignatures()) {
+    const first = sig.parameters[0] && checker.getTypeOfSymbol(sig.parameters[0]);
+    for (const t of first ? (first.isUnion() ? first.types : [first]) : []) {
+      if (!/Filter$/.test(t.symbol?.name ?? "")) continue;
+      for (const p of checker.getPropertiesOfType(t)) { const kind = brandOfType(ts, checker, checker.getNonNullableType(checker.getTypeOfSymbol(p))); if (kind) parts.set(p.name, kind); }
+    }
+  }
+  if (!parts.size) return undefined;
+  const given = call.arguments[0], names = [...parts.keys()], known = `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  // (Of a part given a value: a list, or a value of another kind. A part of the right kind has nothing wrong with it.)
+  const fault = (name: string, value: TS.Expression, whole: boolean): string | undefined => {
+    const kind = parts.get(name)!, type = checker.getTypeAtLocation(value), what = whole ? named : `${named}'s ${name}`;
+    const is = FILTER_PARTS[kind] ?? { a: `one ${kind}`, named: "" };
+    // (A name there is none of has an error of its own.)
+    if (type.flags & ts.TypeFlags.Any) return undefined;
+    if (checker.isArrayLikeType(type)) return `${what} takes ${is.a}, not a list. Leave it out and ask in the function which it is, or write one ${named} for each.`;
+    const got = brandOfType(ts, checker, checker.getNonNullableType(type));
+    if (got === kind) return undefined;
+    return `${what} takes ${is.a}${is.named ? ` (${is.named})` : ""}${got && FILTER_PARTS[got] ? `, not ${FILTER_PARTS[got].a.replace("one ", got === "order" ? "an " : "a ")}` : ""}.`;
+  };
+  if (!ts.isObjectLiteralExpression(given)) {
+    if (checker.getTypeAtLocation(given).getCallSignatures().length) return undefined;
+    const why = parts.has("type") ? fault("type", given, true) : undefined;
+    return why && `${why} The rest of a filter is written out: { ${names.filter((n) => n !== "type").slice(0, 1).map((n) => `${n}: ${FILTER_PARTS[parts.get(n)!]?.named ?? "…"}`).join(", ")} }.`;
+  }
+  for (const p of given.properties) {
+    if (!p.name || ts.isComputedPropertyName(p.name)) continue;
+    const name = p.name.getText(sf).replace(/["']/g, "");
+    if (!parts.has(name)) return `${named} has no filter "${name}": it takes ${known}. Anything else is asked in the function it runs.`;
+    const value = ts.isPropertyAssignment(p) ? p.initializer : ts.isShorthandPropertyAssignment(p) ? p.name : undefined;
+    const why = value && fault(name, value, false);
+    if (why) return why;
+  }
+  return undefined;
+}
+
 /** An import of a library nobody has here: TypeScript says it cannot find the module; this says where one comes from. */
 function missingLibrary(message: string, libraries: ScriptLibraries): string {
   const m = /^Cannot find module '([^'./][^']*)'/.exec(message);
@@ -283,8 +404,8 @@ export function scriptCompilerOptions(ts: typeof TS, libraries: ScriptLibraries 
 
 /**
  * Whether every file of a script is a module of its own, by the files' texts. Not when a file with no import or export
- * line declares types: the other files have them from it, as they always had. Yes even so when one has a
- * `let score = shared(0)` at its top, which is a name of that file's and no other's.
+ * line declares types: the other files have them from it, as they always had, and `interface Array<T> { sum(): number }`
+ * adds to the library's. Yes even so when one has a `let score = shared(0)` at its top, which is a name of that file's and no other's.
  */
 export function filesAreModules(scripts: Iterable<string>): boolean {
   let types = false;
@@ -293,6 +414,26 @@ export function filesAreModules(scripts: Iterable<string>): boolean {
     if (/^(?:declare +)?(?:interface|type|const +enum) +\w/m.test(text) && !/^(?:import|export)\b/m.test(text)) types = true;
   }
   return !types;
+}
+
+/** The names that came with 4.9: a script from before it may have its own at the top of a file. */
+const NEW_NAMES = ["damageTable", "defineWeapon"] as const;
+/**
+ * The declarations (`generateDeclarations`) for a script's files. In a file that is no module (`filesAreModules`) a
+ * `const damageTable` of the script's own would be a second one of the library's name, as `const units` always was: the library's
+ * global of that name is left out then. `import { damageTable } from "trigscript"` has it still.
+ */
+export function declarationsFor(declarations: string, scripts: Iterable<string>): string {
+  const texts = [...scripts];
+  if (filesAreModules(texts)) return declarations;
+  const plain = texts.filter((t) => !/^(?:import|export)\b/m.test(t));
+  for (const name of NEW_NAMES) {
+    const own = new RegExp(`^(?:declare +)?(?:(?:(?:const +)?enum|async +function\\*?|function\\*?|class|namespace|const|let|var) +${name}\\b|(?:const|let|var)\\b.*, *${name} *(?::[^,=]+)?=(?![=>]))`, "m");
+    if (!plain.some((t) => own.test(t))) continue;
+    // (With what is said of it: a comment left behind would be the next name's.)
+    declarations = declarations.replace(new RegExp(`^/\\*\\*(?:(?!\\*/)[^])*\\*/\ndeclare (?:const ${name}: \\{[^]*?^\\} \\};|function ${name}\\(.*;)\n`, "m"), "");
+  }
+  return declarations;
 }
 
 /** The other plugins' libraries a script may import: by a valid id, never the standard library's own name. */
@@ -358,7 +499,7 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     return result();
   }
   const fileNames = [...scripts.keys()];
-  const texts = new Map<string, string>([...scripts, [DECLARATIONS_FILE, generateDeclarations(names)], [LIB_FILE, options.lib]]);
+  const texts = new Map<string, string>([...scripts, [DECLARATIONS_FILE, declarationsFor(generateDeclarations(names), scripts.values())], [LIB_FILE, options.lib]]);
 
   /* ── Check ── */
   const compilerOptions = scriptCompilerOptions(ts, libraries, scripts.values());
@@ -438,6 +579,28 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     };
     if (scripts.has(path)) look(program.getSourceFile(path)!);
   }
+  // `on.attacked({ weapon: … })`, `{ by: units.ZergZergling }`: what TypeScript says of them is that there is no such
+  // field, or which numbers are players. The reason is the game's.
+  const unheard: { sf: TS.SourceFile; from: number; to: number; only?: readonly number[] }[] = [];
+  for (const path of fileNames) {
+    const sf = program.getSourceFile(path)!;
+    const look = (n: TS.Node): void => {
+      const extra = ts.isCallExpression(n) ? tooManyHanded(ts, checker, n) : undefined;
+      if (extra) { nodeError(extra.node, extra.why); unheard.push({ sf, from: n.getStart(sf), to: n.getEnd(), only: [NO_OVERLOAD, IMPLICIT_ANY] }, { sf, from: extra.handler, to: extra.handler + 1, only: [NOT_THE_PARAMETER] }); }
+      const filter = ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "attacked" && isOnCall(ts, checker, n) ? n.arguments[0] : undefined;
+      if (filter && ts.isObjectLiteralExpression(filter)) for (const p of filter.properties) {
+        const key = p.name && (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name)) ? p.name.text : "";
+        const of = ts.isPropertyAssignment(p) && (ts.isPropertyAccessExpression(p.initializer) || ts.isElementAccessExpression(p.initializer)) && ts.isIdentifier(p.initializer.expression) ? libraryName(ts, checker, p.initializer.expression) : null;
+        const why = key === "weapon" || of === "weapons" ? "on.attacked() cannot look for a weapon: the game keeps which player hit a unit last, and not with what."
+          : key === "attacker" || (key === "by" && of === "units") ? "on.attacked() cannot look for the type of the attacking unit: the game keeps which player hit a unit last, and not which unit did. by is that player, P1 … P8, and type the type of the unit that was hit." : null;
+        if (!why) continue;
+        nodeError(p, why);
+        unheard.push({ sf, from: n.getStart(sf), to: n.getEnd() });
+      }
+      ts.forEachChild(n, look);
+    };
+    if (scripts.has(path)) look(sf);
+  }
   // The whole program, not just the scripts: a broken declaration file is a bug worth seeing.
   for (const d of ts.getPreEmitDiagnostics(program)) {
     if (d.category !== ts.DiagnosticCategory.Error) continue;
@@ -445,10 +608,11 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     const said = ts.flattenDiagnosticMessageText(d.messageText, "\n");
     if (isListOfUnitsGivenAnAction(said)) continue;
     const sf = d.file;
+    if (unheard.some((x) => x.sf === sf && d.start !== undefined && d.start >= x.from && d.start < x.to && (!x.only || x.only.includes(d.code)))) continue;
     const pos = sf && d.start !== undefined ? position(sf, d.start, d.start + (d.length ?? 0)) : { line: 1, column: 1, endLine: 1, endColumn: 1 };
     const file = sf ? sf.fileName : ENTRY_FILE;
     const where = sf && !scripts.has(sf.fileName) ? `${sf.fileName}: ` : "";
-    diagnostics.push({ file: scripts.has(file) ? file : ENTRY_FILE, ...pos, message: where + missingLibrary(renamedUnit(said), libraries) + (d.code === 2304 ? declaredElsewhere(said, file) : ""), source: "typescript" });
+    diagnostics.push({ file: scripts.has(file) ? file : ENTRY_FILE, ...pos, message: where + (sf && d.code === NO_OVERLOAD && eventFilterFault(ts, checker, sf, d.start ?? 0) || missingLibrary(renamedUnit(said), libraries)) + (d.code === 2304 ? declaredElsewhere(said, file) : ""), source: "typescript" });
   }
   if (diagnostics.length) return result();
 
@@ -541,6 +705,7 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
 
   /* ── Run ── */
   const collector = new Collector();
+  collector.where = () => where(new Error());
   collector.soundContents = options.sounds !== false;
   const registry = new TestRegistry();
   const where = (err: unknown) => { const at = locate(err, linked); return at.file ? { file: at.file, line: at.line ?? 1, ...(at.column ? { column: at.column } : {}) } : null; };
@@ -636,6 +801,8 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
   const variables: VariableInfo[] = [];
   const hints: LineHint[] = [];
   const ir: Program[] = [];
+  // Every program is walked first, and then worked out: who may be nobody is known when all of them are there.
+  const followed: Followed[] = [], workedOut: (() => void)[] = [];
   let syncSlots = 0;
   for (const entry of collector.entries) {
     const from = sourceOf(entry.kind === "trigger" ? entry.at : entry.descriptor.at);
@@ -679,6 +846,8 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     // A program given no owner is the map's own: it does not stop when Player 1 is not in the game.
     const always = !entry.options.owned;
     if (always) emitted.program.always = true;
+    followed.push(emitted);
+    workedOut.push(() => {
     // What every number is read as, written into the operations that care, before anything looks at the program.
     const mixes = typeNumbers(emitted.program);
     // The values each number can take, for the lowering to take only the bits a value has.
@@ -703,7 +872,30 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
       if (planned.has(`${d.at.file}:${d.at.line}`)) continue;
       diagnostics.push({ file: d.at.file, line: d.at.line, column: d.at.column, endLine: d.at.line, endColumn: d.at.column + 1, message: d.message, source: "compiler" });
     }
-    hints.push(...check.hints);
+    hints.push(...check.hints, ...currentPlayerHints(ts, checker, body.plan.body));
+    });
+  }
+  const told = new Set<string>();
+  for (const at of settleNobody(followed)) {
+    if (told.has(`${at.file}:${at.line}`)) continue;
+    told.add(`${at.file}:${at.line}`);
+    hints.push({ file: at.file, line: at.line, label: "false for Player 1", note: "In a run for Player 1 this comparison with CurrentPlayer is false even when it is him: the player may come from a place with nobody in it, which reads 0 as Player 1's number does. Compare the list's or the table's own cell (owners[i] === CurrentPlayer), or keep it in a const and compare that." });
+  }
+  for (const work of workedOut) work();
+  // The weapons defined at the top of a file: a program of the build's own, last in the list (a program keeps its place) and first to run.
+  const weaponsAt = (at: { file: string; line: number }, message: string) => { diagnostics.push({ file: at.file, line: at.line, column: 1, endLine: at.line, endColumn: 2, message, source: "compiler" }); };
+  const defining = weaponProgram(collector.weapons, ir, names, weaponsAt);
+  // A spare weapon taken by name as well would be the same weapon twice.
+  for (const r of refs) if (r.object === "weapons") {
+    const id = names.weapons.entries.find((e) => e.keys.includes(r.key))?.value;
+    if (collector.weapons.some((w) => w.id === id)) diagnostics.push({ file: r.file, line: r.line, column: r.column, endLine: r.endLine, endColumn: r.endColumn, message: `weapons.${r.key} is one of the spare weapons defineWeapon() hands out, and it has given this one away: use defineWeapon() for this one too.`, source: "compiler" });
+  }
+  hints.push(...weaponWarnings(ir, collector.weapons, names));
+  if (defining) {
+    typeNumbers(defining);
+    if (options.ranges !== false) rangeNumbers(defining);
+    ir.push(defining);
+    programs.push({ name: defining.name, owner: 0, owners: [0], perPlayer: false, always: true, unlisted: true, source: collector.weapons[0].at ?? { file: ENTRY_FILE, line: 1 } });
   }
   const input: InputPlan | null = inputPlan(ir, names.units);
   // The tests: listed whatever else, run when the caller gave them a world and the script is whole.

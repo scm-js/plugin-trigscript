@@ -31,7 +31,8 @@ Everything TypeScript-specific is gone by the time a program reaches the IR:
 - `for` loops whose start, bound and step are known, and `for…of` over a known list,
   are unrolled into an `unrolled` node: the body once per value.
 - `if (false)` and `while (false)` are pruned; `if (true)` keeps only its then side.
-- `once()` / `rose()` are `edge` expressions; `random()` is a `random` expression;
+- `once()` / `rose()` are `edge` expressions, a latch each; the copies of a handler for each player share one by its
+  number (`latch`) where what it asks is surely the same whoever he is (nothing the handler reads of the game but a unit's own hit points, shields, type and owner), and a task has its own; `random()` is a `random` expression;
   `clamp(a, lo, hi)` is `min(max(a, lo), hi)`.
 - What a read reads is known: `minerals(P1)` and `deaths(P1, unit)` arrive as `read`
   nodes with the player, the unit and the location as numbers. `isHuman(p)` is a
@@ -50,7 +51,7 @@ What is *not* settled is anything the lowering decides: what a temporary is, how
 ## Programs
 
 ```
-Program { name?, owner, owners, perPlayer, always?, arrays: ArrayDecl[], sharedVars?: { decl: VarDecl, start }[], functions?: FuncDecl[], errors?: { thrown, message, names }, body: Stmt[], at }
+Program { name?, owner, owners, perPlayer, always?, first?, arrays: ArrayDecl[], sharedVars?: { decl: VarDecl, start }[], functions?: FuncDecl[], errors?: { thrown, message, names }, body: Stmt[], at }
 ```
 
 `owner` is the first player slot among the owners (what a simulation runs the program
@@ -85,7 +86,7 @@ holds anyway.
 ## Arrays
 
 ```
-ArrayDecl { id, name, kind: "number" | "boolean", length, shared, across?, start?: number[], bits?: 8 | 16, unsigned?, values?: number[], dynamic?, slice?, through?, task?, at }
+ArrayDecl { id, name, kind: "number" | "boolean", length, shared, across?, start?: number[], bits?: 8 | 16, unsigned?, values?: number[], dynamic?, table?, slice?, through?, task?, at }
 ```
 
 `Program.arrays` lists every array of the program, those of inlined functions included, so a
@@ -126,6 +127,9 @@ front end meets the push, so a backend goes by the flag in `Program.arrays`, nev
 (`HEAP_CELLS`) every program's growing arrays share, handed out in powers of two, four at least. The
 array itself is a handle — where its block is (0: none yet), the cells in use, the block's room and its
 size class — a cell each, or a row of twelve each in a per-player program.
+
+`table` says that the array is one of those a `Map` or a `Set` over any number is kept in, and the
+script's name for it, for a message about it.
 
 - `push` at a full block takes a block twice the size, copies the cells over and gives the old one back;
   a block given back waits in its size's list for whoever wants that size next (its first cell links the
@@ -198,10 +202,11 @@ frame's `saves`, and a `slice` is never declared.
 | `store` | `array`, `index`, `value` | `hp[i] = value`; `hp[i] += v` arrives as a store of `hp[i] + v`. The index is evaluated, then the value, as JavaScript does; nothing is stored past either end. |
 | `assignBool` | `target`, `value` | `target = value` for a boolean. |
 | `assignUnit` | `target`, `value` | `target = value` for a unit variable. |
-| `unitLoop` | `decl`, `filter`, `source?`, `was?`, `event?`, `body` | `for (const u of unitsAt(…))`: the body once for every unit the filter matches, oldest first — the game's unit table from slot 0 and then from 1699 downwards, stopping once every unit in use has been met — within the frame (the compiler refuses a `sleep` inside). `decl` is the unit of the turn; `break` and `continue` are the loop's. With `source` (`on.created` / `on.died`, since version 18; `killed`, `ordered`, `morphed` since 19) the units are this frame's events pass's instead, `was` a number variable set at each turn and `event` a filter of the event's own (*Events*, below). |
+| `unitLoop` | `decl`, `filter`, `source?`, `was?`, `event?`, `body` | `for (const u of unitsAt(…))`: the body once for every unit the filter matches, oldest first — the game's unit table from slot 0 and then from 1699 downwards, stopping once every unit in use has been met — within the frame (the compiler refuses a `sleep` inside). `decl` is the unit of the turn; `break` and `continue` are the loop's. With `source` (`on.created` / `on.died`, since version 18; `killed`, `ordered`, `morphed` since 19; `attacked`) the units are this frame's events pass's instead, `was` a number variable set at each turn and `event` a filter of the event's own (*Events*, below). |
 | `unitWrite` | `unit`, `field`, `value` | `u.hp = 40`, `u.invincible = true`. Nothing happens when the unit is none or gone. Hit points at 0 kill. |
-| `unitDo` | `unit`, `verb` | `{ do: "kill" }`, `{ do: "remove" }`, `{ do: "give", to }`, `{ do: "order", order, target }` (a location), `{ do: "damage" \| "heal", amount, percent }`, `{ do: "locate", location }`, `{ do: "gather", target }` (an SCV, Drone or Probe sent to a mineral field or a gas building: the order MoveToMinerals or MoveToGas, its state 0 and its target written; anything else either way round is left alone), `{ do: "cast", tech, target }` (a spell at a unit: for Restoration, a Medic's CastRestoration, its state 0 and its target written; a caster of another type or a target gone is left alone), `{ do: "stop" }` (the order Stop, its state 0). These three write the order into the unit, so a unit that is burrowed or loaded (status bits 0x10 and 0x40), which the player has no command for, is left alone. Nothing happens when the unit is none or gone; an amount is evaluated either way. |
+| `unitDo` | `unit`, `verb` | `{ do: "kill", by? }`, `{ do: "remove" }`, `{ do: "give", to }`, `{ do: "order", order, target }` (a location), `{ do: "damage", amount, percent, by? }`, `{ do: "heal", amount, percent }`, `{ do: "locate", location }`, `{ do: "gather", target }` (an SCV, Drone or Probe sent to a mineral field or a gas building: the order MoveToMinerals or MoveToGas, its state 0 and its target written; anything else either way round is left alone), `{ do: "cast", tech, target }` (a spell at a unit: for Restoration, a Medic's CastRestoration, its state 0 and its target written; a caster of another type or a target gone is left alone), `{ do: "stop" }` (the order Stop, its state 0). These three write the order into the unit, so a unit that is burrowed or loaded (status bits 0x10 and 0x40), which the player has no command for, is left alone. `by`, a player known when the script is built or a number expression, is whose kill it is when the unit dies: its last attacker, and one more in the tables of kills and deaths; a player's own unit is nobody's. Nothing happens when the unit is none or gone; an amount and a `by` are evaluated either way. |
 | `tableWrite` | `cell`, `value`, `scaled?`, `boolean?` | A cell of the game's tables. `value` is a number expression, a boolean one (`boolean`), or `{ kind: "text", text }` for a name. `scaled`: the number is already what the cell stores. |
+| `copyCells` | `cells` | Cells of the game's tables copied into others as they are, one after another, through one routine a byte at a time (`{ from, to, low? }`; `low` is how many of the lower bytes are copied, the rest set to 0). Only `defineWeapon()`'s own program has it (`compiler/weapons.ts`), which is marked `first`: its turn comes before every other program's. |
 | `if` | `cond`, `then`, `else?` | As it reads. |
 | `while` | `cond?`, `body` | `cond` absent means `while (true)`, or a condition known true when the script was built. |
 | `do` | `body`, `cond`, `condLabel` | `do { … } while (cond)`. |
@@ -212,7 +217,7 @@ frame's `saves`, and a `slice` is never declared.
 | `return` | `value?` | Inside a `call` body: writes the result and leaves the call. |
 | `sleep` | `ms?`, `cycles?` | Park the program: a duration in milliseconds, or in frames (`cycles`). `cycles: 1` goes on in the very next frame. Inside a `parallel` branch it parks that branch alone. |
 | `parallel` | `mode`, `branches` | `await Promise.all([…])` (`all`) or `await Promise.race([…])` / `Promise.any` (`race`). Each branch is a coroutine of its own with its own place to go on from and its own wait: started here, in order, in this frame; then, every frame the program is at this statement, each branch that has not ended goes on, in order. The program goes on past it in the frame the last branch ends (`all`) or the first (`race`, which leaves the others where they are: they never run again). A branch is never left by `break`, `continue` or `return`. Not inside a called function, a `unitLoop` or a `textLoop`. Since version 15. |
-| `start` | `task`, `max`, `call`, `handle?`, `listen?` | `start(wave(n))`, `void wave(n)`: a task that runs beside what started it (*Tasks*, below). `call` is the async function's body inlined, its `params` copies of this start's arguments, worked out here; the body runs in the task. `handle` takes the task's number, or 0 when every slot was running. Since version 16. `listen` (`{ source }` or `{ inputs }`, since version 18): a listener's start (*Events*, below). |
+| `start` | `task`, `max`, `call`, `handle?`, `listen?` | `start(wave(n))`, `void wave(n)`: a task that runs beside what started it (*Tasks*, below). `call` is the async function's body inlined, its `params` copies of this start's arguments, worked out here; the body runs in the task. `handle` takes the task's number, or 0 when every slot was running. Since version 16. `listen` (`{ source }` or `{ inputs }`, since version 18): a listener's start (*Events*, below). `quiet`: nothing is said when every slot is running (an async `on.attacked` handler's). |
 | `cancel` | `task` (a number) | `t.cancel()`: the task stops where it is; nothing happens for a number that is no running task's. Since version 16. |
 | `buildText` | `buffer`, `parts`, `reset?` | The parts written onto the end of buffer `buffer` — emptied first when `reset` — which a `built` reads back (*Texts put together a piece at a time*, below). Since version 17. |
 | `print` | `parts`, `to`, `position` | Text with values in it. `parts` are `{ kind: "text", text }`, `{ kind: "number", expr, unsigned? }` (its digits, with a minus sign when it is below zero and not `unsigned`), `{ kind: "name", player }` and `{ kind: "color", player }` (the colour code of the player's colour), a player being a slot or 13 for the current player. `to` is who sees it: a slot, 13, All Players (17) or a force (18–21). `position` is `chat` or `center`, the line the game's own errors use. Every number is evaluated before anything is shown. |
@@ -229,7 +234,7 @@ frame's `saves`, and a `slice` is never declared.
 
 ### Events
 
-`on.created`, `on.died`, `on.killed`, `on.order`, `on.morphed`, `on.chat` and `on.key` are each a `start` with `max` 1 and `listen`, whose body is
+`on.created`, `on.died`, `on.killed`, `on.order`, `on.morphed`, `on.attacked`, `on.chat` and `on.key` are each a `start` with `max` 1 and `listen`, whose body is
 `while (true) { sleep 1; … }`: the first turn, in the frame it is started in, only waits, so a listener hands
 on what happens from the next frame. What it hands on is a `unitLoop` with a `source`, or for a typed line or
 a key an `if` on the `input` for each player it listens to, unrolled (the player is a value of the script in
@@ -248,18 +253,21 @@ Remastered's EUD layer gives the list's other end there. A cell for each unit
 slot holds the uniqueness byte of the unit last seen in it, and once that unit's death has been handed on,
 one more: a unit on the visible list whose cell is not its byte came on (`created`); a unit on the dying
 list whose cell is its byte has died or been removed (`died`), and is handed on once. A unit made and gone
-between two passes, a turret, a scanner sweep and a unit that never left its transport are neither. When the
+between two passes, a turret, a scanner sweep and a unit that never left its transport are neither. The guns of a Goliath, a Siege Tank and the like are no `created`
+unless the listener names their type. When the
 head and the record behind it are both as the pass before left them, the visible walk is passed by; when that
 record has left the list, the walk goes to the end. At most 512 of each a frame; the rest come in the next.
 
 A `created` turn is a unit still on the map (one gone since the pass is passed over); a `died` turn is the
 dying record, whose fields read as the unit was when it died — its slot is not given to another unit before
-the next frame's dying pass — and the front end only reads its fields. The visible list is the latest first;
+the next frame's dying pass — and the front end only reads its fields. Units made in one
+frame come in the order they were made (in the game, those in places nothing was in before);
 the order of a frame's deaths is the dying list's, which is not the same in the two games.
 
 The other three sources (version 19):
 
-- `killed`: the `died` turns whose record has no hit points (+0x08 is 0) and one of the eight players as the
+- `killed`: the `died` turns whose record has less than one hit point (+0x08 is under 256: a Medic that was healing
+  the unit gives it 200 in the frame it dies all the same) and one of the eight players as the
   last whose attack hurt the unit (+0x90, a byte; 8 when none has). That is what a death in a fight leaves; Kill
   Unit, Remove Unit, a program's `kill()` and a unit that went down with its transport leave the hit points and,
   unless the unit was hurt before, 8. `was` is that player. `event.by`: only the units that player killed (13,
@@ -272,6 +280,29 @@ The other three sources (version 19):
   seen, and a unit's first order is not a change. `event.order` (`ordered`): only the units whose order is now that
   one. This walk costs about 100 conditions and actions a unit on the map every frame for one of the two, 140 for
   both (lifted game, 2026-10-17).
+
+`attacked`: the units another player's attack reached since the pass before and that have less than they had. The
+game writes the attacker's player into +0x90 at every such attack and never takes it back, so the pass does: it
+writes 8 once it has read it. `was` is what the unit lost, in whole points rounded up — hit points, and shields of a
+type that has them — and the player times `ATTACK_BY` (0x2000000) above it. `event.by`: only the hits of that player.
+
+- The pass runs ahead of every program, also of those before the listener's, and a program's own write of hit points
+  or shields is told to it: neither hides a hit, nor is one.
+- Every listener is handed every unit of the list, also one the hit or a listener before killed; such a unit's
+  fields read as it died, and what is written to it does nothing. In a program the tasks that listen for attacks have
+  their turn before the others, so a unit's last hit is heard before its death.
+- A unit a trigger of the script kills or removes in the frame it was hit is on the list. One a program killed or removed is
+  hit no more as it dies.
+- A unit that dies of a hit without an attacker (a shot whose unit is gone when it lands) is `killed` by the last player who
+  hit it before, as the game's byte says, and by nobody when none had; the simulator does the same. The game's own counts of kills
+  have the owner of such a shot all the same. They have nobody only for a test's `sim.hit()` without `by`.
+- What burning takes in a frame is no hit. A building with less than a point left is given its last attacker back, for
+  the game reads the byte again when it burns down and makes the kill that player's.
+- With 512 on the list the units left are left as they are, their attackers with them, for the next frame.
+- In the simulator nothing fights: `World.attacked` is the game's mark, and a test's `sim.hit()` and `sim.kill()` set it.
+- A map with it watches all the kinds of event with one walk of 1,700 triggers, six conditions and two actions each,
+  420 bytes apart: about 100 ns a unit, 13 µs more for a unit hit, and 0.99 MB of the game's memory (lifted game,
+  2026-12-28).
 
 ### Tasks
 
@@ -319,7 +350,7 @@ Numbers (`NumExpr`):
 | `binary` | `op: + - * / % & | ^ << >> >>>`, `left`, `right`, `unsigned?` (on `/` and `%`) |
 | `read` | `read` — a value of the game, taken when the expression is evaluated (below) |
 | `randomInt` | `bound` — a whole number from 0 to `bound` − 1, fresh at every evaluation; 0 when `bound` is 0 |
-| `unitField` | `unit`, `field` — a number of a unit; 0 when the unit is none or gone |
+| `unitField` | `unit`, `field`, `none` — a number of a unit; 0 when the unit is none or gone, or 255 with `none`, which asks whose a unit is (0 is Player 1) |
 | `unitDistance` | `from`, `to` — how far apart two units are as the game measures a range: the gaps between their boxes (each its type's dimensions in units.dat around its centre) along x and y, made one length by the game's `xy_length`; 0 when either is none or gone |
 | `tableRead` | `cell` — a cell of the game's tables in the script's units (stored ÷ `scale`, rounded down); a flag reads 1 or 0 |
 | `input` | `input` — what a player did, as it reached every computer (below): a key, a click and a typed line read 1 on their frame, the mouse its place on the map |
@@ -345,7 +376,7 @@ Booleans (`BoolExpr`):
 | `running` | `task` (a number) — `t.running`: the task that number stands for has not ended or been cancelled |
 | `unitSame` | `left`, `right` — both name one unit of the game (none is never the same as anything) |
 | `unitFlag` | `unit`, `flag: hallucinated | cloaked | burrowed | invincible | underAttack | speedUpgrade | hasTarget | inTransport | opticalFlare`; false when the unit is none or gone |
-| `edge` | `edge: rose | once`, `cond` |
+| `edge` | `edge: rose | once`, `cond`, `latch?` (a number: every `edge` with it has the one latch). One in the later part of an `and`/`or`, or on a side of a `ternary`, is asked only when that part is |
 | `ternary` | `cond`, `whenTrue`, `whenFalse` |
 | `call` | `call` (its boolean result) |
 
@@ -724,7 +755,7 @@ Remastered by Magenta's probes.
 
 ```
 { source: "condition", record }                       what a comparing condition compares
-{ source: "player", fact: "race" | "slot" | "left", player }
+{ source: "player", fact: "race" | "slot" | "left" | "self", player }
 { source: "supply", of: "used" | "max" | "provided", race: 0 | 1 | 2 | null, player }
 ```
 
@@ -741,7 +772,11 @@ rescuable, 7 neutral — a computer of a Use Map Settings game is 5 in the game'
 probe read that) and arrives as 1. `left` is 1 once a player the map's settings have as a
 human or a computer is gone (slots 0–7), asked as eudplib's `f_playerexist` asks, from the
 player's trigger list: the byte table at 0x581D62 reads 0 for a player who is there, but
-nobody has watched it change. `supply` is as the top
+nobody has watched it change. `self` is no byte of the game's: it is the number of the player
+itself, with 13 the one the program runs for (`by === CurrentPlayer`, and `lives[CurrentPlayer]` of a
+list with no cell 13). Only a program for several players has it, and the own build, which lays each
+player's run out by itself, writes that player's number in its place (`backend/own.ts`, `asPlayer`).
+`supply` is as the top
 bar shows it — the tables hold half supplies, so used is rounded up and the others down —
 for one race, or for the race the player plays (`race` null), 0 when the slot plays none.
 In these two `player` is a slot or 13, the player the program is running as.

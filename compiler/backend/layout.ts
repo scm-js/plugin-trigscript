@@ -30,7 +30,7 @@
  * went on — a trigger of a few conditions and actions in a little over 200 bytes, not 2,408. A row a doubling trigger
  * walks (`Graph.rows`) is stacked as one, its triggers 2,408 bytes apart.
  */
-import { AFTER_END, END, NOW, PASS_END, TRIGGER_BYTES, TRIGGER_OFF, TRIGGER_ON, type Act, type Cond, type Dword, type Graph, type Value } from "./graph";
+import { AFTER_END, END, EVEN_BYTES, NOW, PASS_END, TRIGGER_BYTES, TRIGGER_OFF, TRIGGER_ON, append, type Act, type Cond, type Dword, type Graph, type Value } from "./graph";
 import { TRIGGER_LISTS, WAKE_AT, WAKE_NEXT, WAKE_TICK } from "./emit";
 import type { ScriptString } from "../runtime";
 import type { TriggerRecord } from "../../vendor/triggers";
@@ -226,7 +226,7 @@ function expandCopies(graph: Graph): { graph: Graph; routed: Set<string> } {
   /** How many bits of the value a copy's places take between them. */
   const bitsOf = (copy: NonNullable<T["copy"]>, places: { most?: number }[]) => {
     const bits = (n: number | undefined) => (n === undefined ? 32 : Math.max(1, 32 - Math.clz32(n)));
-    return Math.min(bits(copy.top), Math.max(...places.map((p) => bits(p.most))));
+    return Math.min(bits(copy.top), places.reduce((most, p) => Math.max(most, bits(p.most)), 0));
   };
   /** A copy as triggers from `label` on, the last going on to `after` (`falls`: by falling through to what follows). */
   const expand = (copy: NonNullable<T["copy"]>, label: string, after: string): T[] => {
@@ -275,7 +275,7 @@ function expandCopies(graph: Graph): { graph: Graph; routed: Set<string> } {
     if (!t.copy) { out.push(t); return; }
     const after = graph.triggers[i + 1]?.label ?? END;
     const key = keyOf(t.copy);
-    if ((sites.get(key) ?? 0) < 2) { out.push(...expand(t.copy, t.label, after)); return; }
+    if ((sites.get(key) ?? 0) < 2) { append(out, expand(t.copy, t.label, after)); return; }
     let s = shared.get(key);
     if (!s) {
       const start = `${t.label}.shared`;
@@ -288,7 +288,10 @@ function expandCopies(graph: Graph): { graph: Graph; routed: Set<string> } {
     // (After the graph, which goes nowhere by falling: its last trigger ends it.)
     const last = out[out.length - 1];
     if (last && last.next === undefined && !last.copy) last.next = END;
-    for (const s of shared.values()) out.push(...expand(s.copy, s.start, s.back), { label: s.back, conds: [], acts: [], next: END });
+    for (const s of shared.values()) {
+      append(out, expand(s.copy, s.start, s.back));
+      out.push({ label: s.back, conds: [], acts: [], next: END });
+    }
   }
   return { graph: { ...graph, triggers: out }, routed };
 }
@@ -348,7 +351,7 @@ export function layout(input: LayoutInput): OwnMap {
     { label: init(i), conds: [], acts: [{ dword: { at: wake(i), field: "next" }, modifier: "set", value: { label: graph.tasks ?? after(i) } }], next: graph.triggers[0]?.label ?? after(i) } satisfies T,
     ...graph.triggers.map((t, k) => ({ label: t.label, conds: t.conds, acts: t.acts, next: t.next !== undefined ? endOf(t.next) : graph.triggers[k + 1]?.label ?? after(i), ...(t.off ? { off: true } : {}) })),
   ]);
-  triggers.push(
+  append(triggers, [
     // (Every pass ends here: the game's wait before the next pass set to none, as eudplib's eudTurbo does, so the
     // triggers run every frame and not every few seconds.)
     { label: stop, conds: [], acts: [{ dword: { game: TRIGGER_WAIT }, modifier: "set", value: 0 }], next: 0x80000000 },
@@ -378,7 +381,7 @@ export function layout(input: LayoutInput): OwnMap {
     })),
     // Every entry and gate back to ending at its list's end, the count of frames one more, then the first run.
     { label: run, conds: [], acts: [...players.flatMap((p): Act[] => [{ dword: { at: entry(p), field: "next" }, modifier: "set", value: listEnd(p) }, { dword: { at: gate(p), field: "next" }, modifier: "set", value: listEnd(p) }]), { dword: { var: NOW }, modifier: "add", value: 1 }], next: first(0) },
-  );
+  ]);
   for (const t of runs.flatMap((r) => r.graph.triggers)) if (t.copy) throw new Error(`${t.label}: a copy was not made into triggers`);
   // The triggers stacked, a row as one.
   const space = new Space();
@@ -386,6 +389,11 @@ export function layout(input: LayoutInput): OwnMap {
   const rowOf = new Map<string, string[]>();
   for (const row of runs.flatMap((r) => r.graph.rows ?? [])) for (const l of row) rowOf.set(l, row);
   const byLabel = new Map(triggers.map((t) => [t.label, t]));
+  // The runs of triggers at an even distance first (`Graph.even`), each as one; the others go in between.
+  for (const run of runs.flatMap((r) => r.graph.even ?? [])) {
+    const n = space.stack(run.flatMap((l, i) => holds(byLabel.get(l)!.conds.length, byLabel.get(l)!.acts.length, false).map((d) => d + (EVEN_BYTES / 4) * i)));
+    run.forEach((l, i) => at.set(l, base + 4 * n + EVEN_BYTES * i));
+  }
   for (const t of triggers) {
     if (at.has(t.label)) continue;
     const row = rowOf.get(t.label) ?? [t.label];

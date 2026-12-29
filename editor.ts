@@ -49,12 +49,13 @@ import { isMachineLine, readTriggerMap, readVariableMap } from "./compiler/gameV
 import { mergeCopies } from "./compiler/gameCopies";
 import { costByLine, shortCount, shortMs, type TestCost } from "./compiler/gameCost";
 import { MOST_MS, SMOOTH_MS } from "./compiler/remasteredCost";
-import { isTestFile, type TestInfo, type TestReport, type TestResult, type TestRunOptions } from "./compiler/testing";
+import { isTestFile, tableStart, type TestInfo, type TestReport, type TestResult, type TestRunOptions } from "./compiler/testing";
 import { countTests, foldPlayers, idsUnder, marksOf, mergeReport, NO_TESTS, notesOf, playersLabel, stateOf, stateOfCounts, summary, testTree, warningsOf, type TestNode, type TestState, type TestStateName } from "./testState";
 import { testName } from "./service";
 import { applyMoves, buildTree, filesUnder, folderOf, movesOf, refuseMoves, tabLabels, validFolder, type Moves, type TreeNode } from "./tree";
 import { ProgramSimulation, type ProgramEvent, type ProgramSimulationOptions, type SimBounds, type SimUnitInit } from "./compiler/simulateIr";
 import { positionIn, type BuildRefusal, type MapNames, type OwnBuildEvent, type ScriptArtifact, type ScriptService } from "./service";
+import { startStats } from "./startTables";
 import { COMPACT_LAYOUT, DEFAULT_LAYOUT, SHELL_STYLE, createShell, type IconName, type ShellLayout } from "./shell";
 import { DEBUG_STYLE, Debugger, type DebugGameView } from "./debugger";
 import type { DebugRecording } from "./compiler/gameDebug";
@@ -694,8 +695,8 @@ function createWorkspace(svc: ScriptService, options: OpenOptions, mode: Workspa
   /** The programs and, under each, the variables it keeps in the game. */
   const renderPrograms = () => {
     const programs = outline?.programs ?? [];
-    programsSection.setHidden(programs.length === 0);
-    programList.replaceChildren(...programs.flatMap((p, i) => [
+    programsSection.setHidden(!programs.some((p) => !p.unlisted));
+    programList.replaceChildren(...programs.flatMap((p, i) => p.unlisted ? [] : [
       el("li", { className: "tsd-row", title: t("{name}, run as {owner}", { name: p.name ?? t("Program {n}", { n: i + 1 }), owner: ownerLabel(p, t) }), onClick: () => goTo(p.source.file, p.source.line) },
         shell.icon("symbol-method"),
         el("span", { className: "tsd-name" }, p.name ?? t("program {n}", { n: i + 1 })),
@@ -1238,6 +1239,9 @@ function createWorkspace(svc: ScriptService, options: OpenOptions, mode: Workspa
         el("span", { className: "where" }, where({ file: f.at.file, line: f.at.line }))));
     }
     if (faults.size > SIMULATE_FAULTS) list.append(el("li", { className: "tsd-plain" }, el("span", { className: "frame" }, "…"), el("span", { className: "msg" }, t("and {n} more lines with a fault", { n: faults.size - SIMULATE_FAULTS }))));
+    // What a program asked that the simulator does not know, and read as 0.
+    for (const n of (ps?.notes ?? []).slice(0, SIMULATE_FAULTS)) list.append(el("li", { title: n.message, onClick: () => goTo(n.at.file, n.at.line, n.at.column) },
+      el("span", { className: "frame" }, t("frame {n}", { n: n.frame })), shell.icon("warning"), el("span", { className: "msg" }, n.message), el("span", { className: "where" }, where({ file: n.at.file, line: n.at.line }))));
     // Hand triggers' events (trigger interpreter) and the programs' (program interpreter), in time order.
     // With several players in the game each line says whose it is, and what several of them did alike in a frame is one line.
     const several = sim.game.players.slots.length > 1;
@@ -1334,7 +1338,7 @@ function createWorkspace(svc: ScriptService, options: OpenOptions, mode: Workspa
     const state = svc.state();
     const block = state?.block ?? null;
     const stale = state?.stale ?? false;
-    const programs = outline ? outline.programs.length : state?.programs ?? 0;
+    const programs = outline ? outline.programs.filter((p) => !p.unlisted).length : state?.programs ?? 0;
 
     problemsItem.set(ready ? { icon: errors ? "error" : "pass", text: String(errors), kind: errors ? "error" : undefined, title: errors ? t("{n, plural, one {# problem} other {# problems}}", { n: errors }) : result ? t("No problems") : t("Checking…"), onClick: () => shell.togglePanel("problems") } : null);
     blockItem.set(stale ? null : block && !state?.unbuilt
@@ -1622,23 +1626,19 @@ function createWorkspace(svc: ScriptService, options: OpenOptions, mode: Workspa
    * What a simulated program finds on the map: the placed units, in the order the map has them, with
    * the hit points their type and their own percentage give, and the map's locations as boxes.
    */
-  const simulatedMap = (): Pick<ProgramSimulationOptions, "units" | "locations" | "players" | "forces" | "unitStats" | "properties"> & { computers?: number[] } => {
+  const simulatedMap = (): Pick<ProgramSimulationOptions, "units" | "locations" | "players" | "forces" | "unitStats" | "properties" | "table"> & { computers?: number[] } => {
     const scn = api.document.scenario();
     if (!scn) return {};
-    const types = new Map<number, { hp: number; shields: number }>();
-    const typeOf = (id: number) => {
-      let ty = types.get(id);
-      if (!ty) { const view = api.settings?.unitType(id); ty = { hp: view?.hitPoints ?? 1, shields: view?.shields ?? 0 }; types.set(id, ty); }
-      return ty;
-    };
+    const stats = api.settings ? startStats(api) : {}, tables = api.settings ? svc.startTables() : undefined;
+    const typeOf = (id: number) => ({ hp: 1, shields: 0, ...stats[id] });
     const part = (max: number, percent: number, valid: boolean) => (valid ? Math.max(1, Math.ceil((max * Math.min(100, percent)) / 100)) : max);
     const units: SimUnitInit[] = scn.units.filter((u) => u.unitId !== START_LOCATION_UNIT).map((u) => {
-      const ty = typeOf(u.unitId);
+      const ty = typeOf(u.unitId), shields = ty.shielded === false ? 0 : ty.shields;
       return {
         type: u.unitId, owner: u.owner, x: u.x, y: u.y,
         // validStates says which of a placed unit's own figures are set: 2 hit points, 4 shields, 64 the state flags.
         maxHp: ty.hp, hp: part(ty.hp, u.hitPointsPercent, (u.validStates & 2) !== 0),
-        maxShields: ty.shields, shields: ty.shields ? part(ty.shields, u.shieldPercent, (u.validStates & 4) !== 0) : 0,
+        maxShields: shields, shields: shields ? part(shields, u.shieldPercent, (u.validStates & 4) !== 0) : 0,
         resources: u.resourceAmount,
         ...((u.validStates & 64) !== 0 ? { cloaked: (u.stateFlags & 1) !== 0, burrowed: (u.stateFlags & 2) !== 0, hallucinated: (u.stateFlags & 8) !== 0, invincible: (u.stateFlags & 16) !== 0 } : {}),
       };
@@ -1660,7 +1660,7 @@ function createWorkspace(svc: ScriptService, options: OpenOptions, mode: Workspa
       };
     };
     const computers = scn.playerTypes.slice(0, 8).flatMap((type, slot) => (type === OWNER_COMPUTER ? [slot] : []));
-    return { units, locations, ...(players.length ? { players, forces, computers } : {}), unitStats: (id) => typeOf(id), properties };
+    return { units, locations, ...(players.length ? { players, forces, computers } : {}), unitStats: (id) => typeOf(id), table: (cell) => tableStart(tables, cell), properties };
   };
 
   /** Run the compiled triggers through the trigger-cycle interpreter and show what happened. */
@@ -1671,13 +1671,13 @@ function createWorkspace(svc: ScriptService, options: OpenOptions, mode: Workspa
     try {
       // The programs run from the IR; the trigger() records through the trigger interpreter, sharing one world.
       // One world for both: the map's units, locations and players.
-      const { unitStats, ...map } = simulatedMap();
+      const { unitStats, table, ...map } = simulatedMap();
       const owner = r.programs[0]?.owner;
       const player = owner !== undefined && owner < 12 && (!map.players || map.players.includes(owner)) ? owner : map.players?.[0] ?? owner;
       // On the game's schedule: a pass every 31 frames, sooner when a Wait runs out; a script with a program is built
       // with eudTurbo, a pass every frame, and its programs run inside the passes.
       const sim = new Simulation(r.triggers, { strings: r.strings, player, unitStats, everyFrame: r.ir.length > 0, ...map });
-      const programs = r.ir.length ? new ProgramSimulation(r.ir, { world: sim, strings: r.strings, player, heapCells: svc.settings().heapCells, stackDepth: svc.settings().stackDepth, unitStats }) : null;
+      const programs = r.ir.length ? new ProgramSimulation(r.ir, { world: sim, strings: r.strings, player, heapCells: svc.settings().heapCells, stackDepth: svc.settings().stackDepth, unitStats, table }) : null;
       for (let i = 0; i < SIMULATE_FRAMES; i++) if (sim.tick()) programs?.step();
       simulation = { sim, programs, result: r };
       const count = sim.events.length + (programs?.events.length ?? 0);

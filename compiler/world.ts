@@ -46,6 +46,16 @@ export interface SimUnit {
   uid: number;
   /** Once it has died in a fight: the player whose attack killed it (on.killed()). */
   killedBy?: number;
+  /** The last player whose attack reached it, however long ago: whose kill it is when it dies of a hit without an attacker (on.killed()). */
+  lastBy?: number;
+  /** The player whose attack reached it since the programs' events pass before (`World.attacked`; on.attacked()). */
+  hurtBy?: number;
+  /** The hit points it had as a unit's own damage() killed it: what the turn that has it in hand still reads. */
+  hadHp?: number;
+  /** What `hit` leaves behind the whole points, in 256ths: how far under `hp` the hit points are, how far over `shields` the shields, while those still read as the hit left them. */
+  part?: { hp: number; under: number; shields: number; over: number };
+  /** What the defensive matrix still takes, in 256ths. */
+  matrixLeft?: number;
 }
 export type SimUnitInit = Partial<Omit<SimUnit, "alive" | "slot" | "uid">> & { type: number; owner: number };
 export interface SimBounds { left: number; top: number; right: number; bottom: number }
@@ -115,7 +125,7 @@ export interface WorldOptions extends PlayersOptions {
   /** Whether a unit type is of a trigger class (229 any, 230 men, 231 buildings, 232 factories); default by id range. */
   unitClass?: (type: number, cls: number) => boolean;
   /** The hit points and shields a type is made with; default 1 and 0. */
-  unitStats?: (type: number) => { hp?: number; shields?: number; energy?: number } | undefined;
+  unitStats?: (type: number) => { hp?: number; shields?: number; energy?: number; shielded?: boolean } | undefined;
   /** What a Create Unit with Properties slot sets, by the slot's number in the action. */
   properties?: (slot: number) => SimUnitProperties | undefined;
 }
@@ -131,7 +141,7 @@ export class World {
   readonly locations = new Map<number, SimBounds>();
   readonly players: Players;
   /** What a type is made with. Replaceable: the programs' simulation answers from the tables a program may have written. */
-  stats: (type: number) => { hp?: number; shields?: number; energy?: number } | undefined;
+  stats: (type: number) => { hp?: number; shields?: number; energy?: number; shielded?: boolean } | undefined;
   /** A unit died by `kill`: the death is the caller's to count, in the table its script's counters are in. */
   onDeath: (unit: SimUnit) => void = () => {};
   private readonly table: (SimUnit | null)[] = [];
@@ -186,11 +196,17 @@ export class World {
   /** Locations with no room, where a Create Unit makes nothing (a test's `noRoom`). */
   readonly full = new Set<number>();
 
+  /** The shields a type is made with: none for one without shields, whose cell of the game's table holds a number all the same. */
+  shieldsOf(type: number): number {
+    const s = this.stats(type);
+    return s?.shielded === false ? 0 : Math.max(0, s?.shields ?? 0);
+  }
+
   /** A unit of a type as the game makes one: the type's hit points and shields, at a point. */
   create(type: number, owner: number, x: number, y: number, properties?: SimUnitProperties): SimUnit | null {
     const s = this.stats(type) ?? {};
     const maxHp = Math.max(1, s.hp ?? 1);
-    const maxShields = Math.max(0, s.shields ?? 0);
+    const maxShields = this.shieldsOf(type);
     const part = (max: number, percent: number | undefined, least: number) => (percent === undefined ? max : Math.max(least, Math.ceil((max * Math.min(100, Math.max(0, percent))) / 100)));
     return this.make({
       type, owner, x, y, maxHp, maxShields,
@@ -214,10 +230,87 @@ export class World {
     unit.alive = false;
     if (this.table[unit.slot] === unit) { this.table[unit.slot] = null; this.free.splice(Math.min(1, this.free.length), 0, unit.slot); }
     if (!killed || !fought) return;
+    // (Players 9 to 12 have no kills in the game: a unit one of theirs kills is a death and no more.)
+    if (by !== undefined && by >= 8) by = undefined;
     // (The game keeps no attacker for a unit its own player killed — a storm on your own units — so there is no killer then.)
-    if (by !== undefined && by !== unit.owner) unit.killedBy = by;
+    if (by === unit.owner) by = undefined;
+    if (by !== undefined) unit.killedBy = by;
     this.onDeath(unit);
     if (by !== undefined) this.killed.set(unit.type * 4096 + by, (this.killed.get(unit.type * 4096 + by) ?? 0) + 1);
+  }
+
+  /**
+   * An attack of `by`'s reached a unit: the mark the game leaves (+0x90), none for a unit of the player's own. The pass of
+   * the programs' events (`ProgramSimulation`) hands a unit so marked to on.attacked() when it has less `life` than the pass
+   * before found. Whatever lands a hit in the simulator says so here and writes the unit's hit points and shields.
+   */
+  attacked(unit: SimUnit, by: number | undefined): void {
+    if (by === undefined || by === unit.owner) return;
+    unit.lastBy = by < 8 ? by : undefined;
+    if (by < 8) unit.hurtBy = by;
+  }
+  /**
+   * A unit that died of a hit, `by`'s when someone is named. Without him, or with the unit's own player, the game's record still
+   * has the last attacker there was, and on.killed() goes by that, while no count of kills goes up. So it is in the game for a
+   * sim.hit() without `by`; a shot that lands after its unit is gone still counts there as a kill of the shot's owner.
+   */
+  private struck(unit: SimUnit, by: number | undefined): void {
+    this.gone(unit, true, by);
+    if (unit.killedBy === undefined) unit.killedBy = unit.lastBy;
+  }
+  /** What a unit has to lose to an attack, in the game's 256ths: its hit points, and the shields of a type that has them. */
+  life(unit: SimUnit): number {
+    const { under, over } = this.partsOf(unit);
+    return 256 * unit.hp - under + (unit.maxShields > 0 ? 256 * unit.shields + over : 0);
+  }
+  /** Its hit points in the game's 256ths, of which `hp` shows the points begun. */
+  points(unit: SimUnit): number { return unit.hp * 256 - this.partsOf(unit).under; }
+  /** The same written, by a program that takes some or gives some back. */
+  setPoints(unit: SimUnit, raw: number): void {
+    const { over } = this.partsOf(unit);
+    unit.hp = Math.ceil(raw / 256);
+    unit.part = { hp: unit.hp, under: unit.hp * 256 - raw, shields: unit.shields, over };
+  }
+  /** The parts of a point the last `hit` left, none where the hit points or the shields have been written since. */
+  private partsOf(unit: SimUnit): { under: number; over: number } {
+    const p = unit.part;
+    return { under: p?.hp === unit.hp ? p.under : 0, over: p?.shields === unit.shields ? p.over : 0 };
+  }
+  /** A unit killed in a fight, by `by` when someone is named: an attack that took all it had. */
+  slain(unit: SimUnit, by?: number): void {
+    if (!unit.alive) return;
+    if (by !== undefined) {
+      unit.hp = 0;
+      if (unit.maxShields > 0) unit.shields = 0;
+      this.attacked(unit, by);
+      this.struck(unit, by);
+    } else this.gone(unit, true);
+  }
+
+  /**
+   * A hit of `amount` points as the game's own routine lands one of a weapon that ignores armour (0x479930), the damage
+   * table at 100: twice on a hallucination, at least half a point, the matrix's points first, then the shields when there is a
+   * whole one, then hit points — half a point of them when no shield took any of it — then the attacker's mark and the death in a fight.
+   */
+  hit(unit: SimUnit, amount: number, by?: number): void {
+    if (!unit.alive || unit.invincible) return;
+    const part = this.partsOf(unit);
+    let left = Math.max(128, Math.round(amount * 256) * (unit.hallucinated ? 2 : 1) + (unit.acidSpores << 8));
+    if (unit.matrix > 0) {
+      const points = unit.matrixLeft ?? 250 * 256, took = Math.min(points, left);
+      left -= took;
+      unit.matrixLeft = points - took;
+      if (!unit.matrixLeft) unit.matrix = 0;
+    }
+    let shields = unit.shields * 256 + part.over, took = 0;
+    if (unit.maxShields > 0 && shields >= 256) { took = Math.min(shields, left); left -= took; shields -= took; }
+    if (!took) left = Math.max(128, left);
+    const hp = unit.hp * 256 - part.under - left;
+    unit.shields = Math.floor(shields / 256);
+    unit.hp = Math.max(0, Math.ceil(hp / 256));
+    unit.part = { hp: unit.hp, under: hp > 0 ? unit.hp * 256 - hp : 0, shields: unit.shields, over: shields % 256 };
+    this.attacked(unit, by);
+    if (hp <= 0) this.struck(unit, by);
   }
 
   /** The unit that was in a place when its uniqueness byte was `uid`: the one there now, or one long gone. */

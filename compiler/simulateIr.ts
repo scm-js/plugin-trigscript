@@ -42,12 +42,12 @@ import { fixedAtan2, fixedDiv, fixedMul, fixedSin, fixedSqrt, fixedText } from "
 import { ActionType, Comparison, ConditionType, SetModifier, SWITCH_COUNT, SwitchAction, SwitchState, type ActionRecord, type ConditionRecord } from "../vendor/triggers";
 import { emptyAction, ResourceType } from "../vendor/triggers";
 import { CAST_ORDERS, GATHER_ORDERS, GATHER_WORKERS, ORDER_OF_VERB, STOP_ORDER } from "./orders";
-import { BUILD_BYTES, ERROR_CODES, FIELD_AMONG, innerDeclarations, isAmong, HEAP_CELLS, HEAP_SMALLEST, MORPH_ORDERS, NO_UNIT_TYPE, STACK_DEPTH, STACK_OVERFLOW_MESSAGE, TEXT_BYTES, TEXT_FIELD_BYTES, UNIT_FLAGS, eachStart, heapCells, isNumExpr, isUnitExpr, isTextExpr, programDeclarations, stackDepth } from "./ir";
+import { ATTACK_BY, BUILD_BYTES, ERROR_CODES, FIELD_AMONG, innerDeclarations, isAmong, HEAP_CELLS, HEAP_SMALLEST, MORPH_ORDERS, NO_UNIT_TYPE, STACK_DEPTH, STACK_OVERFLOW_MESSAGE, TEXT_BYTES, TEXT_FIELD_BYTES, UNIT_FLAGS, eachStart, heapCells, isNumExpr, isUnitExpr, isTextExpr, programDeclarations, stackDepth } from "./ir";
 import type { ActionVariable, TextExpr, ArrayDecl, At, BoolExpr, Call, EventSource, KnownFilter, NumExpr, Program, ReadSource, Stmt, TableCell, TextPart, UnitAsk, UnitExpr, UnitFilter, UnitNumField, UnitVerb, VarDecl } from "./ir";
 import { cellMax, UNIT_DIMENSIONS } from "./tables";
 import { inputsOf, keyName, matchChat, parseChatPattern, type ChatPattern, type InputSource, type MouseButton } from "./input";
 import { Simulation, type SimulationOptions } from "./simulate";
-import { TABLE_FIELDS } from "./tables";
+import { DAMAGE_DEFAULTS, TABLE_FIELDS } from "./tables";
 import { FOG_SHAPES } from "./fogShapes";
 
 /** The tiles across and down the simulator's fog keeps: the largest map's. */
@@ -83,6 +83,8 @@ export interface ProgramEvent {
   text?: string;
 }
 
+/** The actions that take units away. */
+const KILLS: ReadonlySet<number> = new Set([ActionType.KillUnit, ActionType.KillUnitAt, ActionType.RemoveUnit, ActionType.RemoveUnitAt]);
 /** The most a field of a unit holds: a byte for the timers, the cooldown and the kills, 255 points of energy, a word of resources. */
 const UNIT_FIELD_MAX: Partial<Record<UnitNumField, number>> = { hp: 0xff_ffff, shields: 0xff_ffff, energy: 255, kills: 255, cooldown: 255, resources: 0xffff, stim: 255, ensnare: 255, plague: 255, lockdown: 255, maelstrom: 255, irradiate: 255, stasis: 255, buildTime: 0xffff, rank: 255, matrix: 255 };
 export interface ProgramSimulationOptions extends Pick<SimulationOptions, "player" | "condition" | "random" | "strings" | "players" | "forces" | "properties"> {
@@ -106,8 +108,8 @@ export interface ProgramSimulationOptions extends Pick<SimulationOptions, "playe
   units?: SimUnitInit[];
   /** The map's locations as boxes, by their 1-based number. A location the simulation does not know holds every unit. */
   locations?: Record<number, SimBounds>;
-  /** What a cell of the game's tables holds before the program writes it, in the script's units (points, seconds); default 0. */
-  table?: (cell: TableCell) => number | undefined;
+  /** What a cell of the game's tables holds before the program writes it, in the script's units (points, seconds); default 0. Null: the game has a number there and the caller does not know it, which a read says (`notes`). */
+  table?: (cell: TableCell) => number | null | undefined;
   /** Whether a unit type is of a trigger class (230 Men, 231 Buildings, 232 Factories); default by id range. */
   unitClass?: (type: number, cls: number) => boolean;
   /** The cells of the heap the programs' growing arrays share: the map's script setting; default `HEAP_CELLS`. */
@@ -154,7 +156,7 @@ interface TaskSlot {
   units: Map<string, SimUnit | null>;
   texts: Map<string, HeldText>;
   arrays: Map<string, Held>;
-  latches: Map<object, boolean>;
+  latches: Map<object | number, boolean>;
 }
 /** A `start` statement's tasks: its slots, and the ids of the variables and arrays a slot has a copy of. */
 interface TaskPool { start: Extract<Stmt, { kind: "start" }>; vars: string[]; arrays: ArrayDecl[]; slots: TaskSlot[]; said: boolean }
@@ -241,7 +243,7 @@ class ProgramRun {
   /** The `u32` variables. */
   readonly unsigned = new Set<string>();
   /** Every latch's state; a task has its own, swapped in while it runs. */
-  latches = new Map<object, boolean>();
+  latches = new Map<object | number, boolean>();
   /** The units of on.died() turns: read as they died, though they are gone. */
   readonly asDied = new Set<string>();
   /** The program's arrays: their cells, as a variable's value is kept. */
@@ -344,6 +346,13 @@ class ProgramRun {
     this.runTasks();
   }
 
+  /** The pools in the order they have their turn: those that listen for attacks first, for a hit to be heard before the death it is. */
+  private get inTurn(): readonly TaskPool[] {
+    const hears = (p: TaskPool) => p.start.listen?.source === "attacked";
+    return (this.turnOrder ??= [...this.pools.filter(hears), ...this.pools.filter((p) => !hears(p))]);
+  }
+  private turnOrder?: readonly TaskPool[];
+
   /** Whether a task of the program is still running. */
   get tasksRunning(): boolean { return this.pools.some((p) => p.slots.some((s) => s.exec)); }
 
@@ -356,7 +365,7 @@ class ProgramRun {
     this.taskFrame++;
     do {
       this.again = false;
-      for (const pool of this.pools) {
+      for (const pool of this.inTurn) {
         for (const slot of pool.slots) {
           if (!slot.exec || slot.ran === this.taskFrame) continue;
           slot.ran = this.taskFrame;
@@ -489,7 +498,7 @@ class ProgramRun {
     }
     const length = a.decl.dynamic ? a.cells.length : a.decl.length;
     if (i >= 0 && i < length) return { ...a, i };
-    this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a.decl.name}[${i}] is past the end of the array (its length is ${length}): ${what}.` });
+    this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a.decl.name.replace(/ \((?:has|there)\)$/, "")}[${i}] is past the end of the array (its length is ${length}): ${what}.` });
     return undefined;
   }
 
@@ -562,8 +571,8 @@ class ProgramRun {
       case "unitAt": { const ptr = (yield* this.num(e.ptr)) >>> 0; yield* this.num(e.epd); const uid = (yield* this.num(e.uid)) >>> 0; return ptr >= 1 ? this.sim.game.at(ptr - 1, uid) : null; }
       case "call": { yield* this.call(e.call); return e.call.result ? this.unitVars.get(e.call.result.decl.id) ?? null : null; }
       case "selected": return this.sim.selectedUnit(e.index);
-      case "unitOrderTarget": return (yield* this.living(e.unit))?.orderTarget ?? null;
-      case "unitMoveTarget": return (yield* this.living(e.unit))?.moveTarget ?? null;
+      case "unitOrderTarget": return (yield* this.reading(e.unit))?.orderTarget ?? null;
+      case "unitMoveTarget": return (yield* this.reading(e.unit))?.moveTarget ?? null;
     }
   }
 
@@ -593,9 +602,15 @@ class ProgramRun {
   /** The unit, when there is one and it is still on the map. */
   private *living(e: UnitExpr): Gen<SimUnit | null> {
     const u = yield* this.unit(e);
-    // The unit of an on.died() turn is read as it died.
-    if (u && e.kind === "unitVar" && this.asDied.has(e.id)) return u;
+    // The unit a loop or a handler has in hand is read as it is, dead or not, and so is one an attack killed in the frame on.attacked() hears of it.
+    if (u && ((e.kind === "unitVar" && this.asDied.has(e.id)) || this.sim.fallen.has(u))) return u;
     return u?.alive ? u : null;
+  }
+
+  /** The unit a number is read of: one the program killed in this frame still has its own, as in the game, where it dies in the units' next turn. */
+  private *reading(e: UnitExpr): Gen<SimUnit | null> {
+    const u = yield* this.unit(e);
+    return u && this.sim.felled.has(u) ? u : yield* this.living(e);
   }
 
   private *unitDo(e: UnitExpr, verb: UnitVerb, at: At): Gen<void> {
@@ -603,9 +618,12 @@ class ProgramRun {
     // The amount is computed whether or not there is a unit, as the game computes it.
     const amount = verb.do === "damage" || verb.do === "heal" ? yield* this.amount(verb.amount) : 0;
     const target = verb.do === "gather" || verb.do === "cast" ? yield* this.living(verb.target) : null;
-    if (!u) return;
+    const who = (verb.do === "damage" || verb.do === "kill") && verb.by !== undefined ? this.sim.slotOf(typeof verb.by === "object" ? yield* this.amount(verb.by) : verb.by) : undefined;
+    if (!u?.alive) return;
+    // Whose kill it is: a player's own unit is nobody's, as in the game.
+    const by = who !== undefined && who < 8 && who !== u.owner ? who : undefined;
     switch (verb.do) {
-      case "kill": case "remove": this.sim.game.gone(u, verb.do === "kill", undefined, false); this.sim.unitEvent(this, verb.do === "kill" ? ActionType.KillUnit : ActionType.RemoveUnit, u, at); break;
+      case "kill": case "remove": if (by !== undefined) u.hp = 0; this.sim.game.gone(u, verb.do === "kill", by, by !== undefined); this.sim.felled.add(u); this.sim.unitEvent(this, verb.do === "kill" ? ActionType.KillUnit : ActionType.RemoveUnit, u, at); break;
       case "give": { const to = this.sim.slotOf(verb.to); if (to < 12) this.sim.game.setOwner(u, to); break; }
       // (The unit takes up the order and keeps it here: the simulator moves nothing, so it never arrives.)
       case "order": u.orderId = ORDER_OF_VERB[verb.order]; this.sim.unitEvent(this, ActionType.Order, u, at, { location: verb.target, text: verb.order }); break;
@@ -628,9 +646,12 @@ class ProgramRun {
       case "damage": case "heal": {
         // In the game's own units, 256 to a point, as the lowering computes it.
         const step = verb.percent ? Math.floor((u.maxHp * 256 * amount) / 100) : amount * 256;
-        const raw = verb.do === "damage" ? Math.max(0, u.hp * 256 - step) : Math.min(u.maxHp * 256, u.hp * 256 + step);
-        u.hp = Math.ceil(raw / 256);
-        if (u.hp === 0) { this.sim.game.gone(u, true, undefined, false); this.sim.unitEvent(this, ActionType.KillUnit, u, at); }
+        const had = this.sim.game.points(u), raw = verb.do === "damage" ? Math.max(0, had - step) : Math.min(u.maxHp * 256, had + step);
+        // (One it kills still reads its own hit points in the turn that has it in hand, as in the game, unless it is somebody's kill.)
+        u.hadHp = raw > 0 || by !== undefined ? undefined : u.hp;
+        this.sim.game.setPoints(u, raw);
+        this.sim.wrote(u);
+        if (u.hp === 0) { this.sim.game.gone(u, true, by, by !== undefined); this.sim.felled.add(u); this.sim.unitEvent(this, ActionType.KillUnit, u, at); }
         break;
       }
     }
@@ -675,12 +696,13 @@ class ProgramRun {
       }
       case "read": return this.sim.read(e.read) | 0;
       case "unitField": {
-        const u = yield* this.living(e.unit);
+        const u = yield* this.reading(e.unit);
         if (u && e.field === "morphingInto" && !MORPH_ORDERS.includes(u.orderId)) return NO_UNIT_TYPE;
-        return u ? u[e.field] | 0 : 0;
+        if (u && e.field === "hp" && !u.alive && u.hadHp !== undefined) return u.hadHp;
+        return u ? u[e.field] | 0 : e.none ? 255 : 0;
       }
       case "unitDistance": {
-        const a = yield* this.living(e.from), b = yield* this.living(e.to);
+        const a = yield* this.reading(e.from), b = yield* this.reading(e.to);
         if (!a || !b) return 0;
         // Each unit's box from its type's dimensions (left, up, right, down), as the game's unit_sprite_bounding_box has it.
         const box = (u: SimUnit) => {
@@ -696,7 +718,7 @@ class ProgramRun {
         return x | 0;
       }
       case "unitPart": { const u = yield* this.unit(e.unit); return u ? (e.part === "uid" ? u.uid : u.slot + 1) : 0; }
-      case "tableRead": return this.sim.tableRead(e.cell) | 0;
+      case "tableRead": return this.sim.tableRead(e.cell, e.at, this.player) | 0;
       case "input": return this.sim.input(e.input) | 0;
       case "randomInt": {
         const n = (yield* this.num(e.bound)) >>> 0;
@@ -902,18 +924,18 @@ class ProgramRun {
       case "or": { for (const i of e.items) if (yield* this.bool(i)) return true; return false; }
       case "not": return !(yield* this.bool(e.expr));
       case "random": return this.sim.random() < 0.5;
-      case "unitAlive": return (yield* this.living(e.unit)) !== null;
+      case "unitAlive": return (yield* this.living(e.unit))?.alive === true;
       case "unitSame": { const a = yield* this.unit(e.left); const b = yield* this.unit(e.right); return a !== null && a === b; }
-      case "unitFlag": { const u = yield* this.living(e.unit); return u ? u[e.flag] : false; }
+      case "unitFlag": { const u = yield* this.living(e.unit); return u?.alive ? u[e.flag] : false; }
       case "edge": {
         const held = yield* this.bool(e.cond);
-        const was = this.latches.get(e) ?? false;
+        const latch = e.latch ?? e, was = this.latches.get(latch) ?? false;
         if (held) {
           if (was) return false;
-          this.latches.set(e, true);
+          this.latches.set(latch, true);
           return true;
         }
-        if (e.edge === "rose") this.latches.set(e, false);
+        if (e.edge === "rose") this.latches.set(latch, false);
         return false;
       }
       case "ternary": return (yield* this.bool(e.cond)) ? yield* this.bool(e.whenTrue) : yield* this.bool(e.whenFalse);
@@ -1114,10 +1136,11 @@ class ProgramRun {
         // The units as they are when the loop starts, in table order; one that dies on the way is passed over. Those of
         // the frame's events pass (`on.created` / `on.died`): the ones that came on, and the ones that died, read as they died.
         const dead = s.source === "died" || s.source === "killed";
-        if (dead) this.asDied.add(s.decl.id);
+        // (One the turn itself kills reads as it was till the turn ends, as in the game, whose loop has the unit in hand.)
+        this.asDied.add(s.decl.id);
         if (s.was) this.declare(s.was);
         for (const { u, was } of s.source ? this.sim.eventUnits(s.source, f.filter, s.event) : this.sim.matching(f.filter).map((u) => ({ u, was: 0 }))) {
-          if (!dead && !u.alive) continue;
+          if (!dead && !u.alive && s.source !== "attacked") continue;
           this.unitVars.set(s.decl.id, u);
           if (s.was) this.store(s.was.id, was);
           const flow = yield* this.block(s.body, ctx);
@@ -1129,10 +1152,16 @@ class ProgramRun {
       case "unitWrite": {
         const u = yield* this.living(s.unit);
         const field = s.field;
-        if ((UNIT_FLAGS as readonly string[]).includes(field)) { const on = yield* this.bool(s.value as BoolExpr); if (u) (u as unknown as Record<string, boolean>)[field] = on; return "next"; }
+        if ((UNIT_FLAGS as readonly string[]).includes(field)) { const on = yield* this.bool(s.value as BoolExpr); if (u?.alive) (u as unknown as Record<string, boolean>)[field] = on; return "next"; }
         const value = yield* this.amount(s.value as NumExpr);
-        if (!u) return "next";
+        if (!u?.alive) return "next";
         (u as unknown as Record<string, number>)[field] = Math.min(value, UNIT_FIELD_MAX[field as UnitNumField] ?? 0xffff_ffff);
+        // (Whole points are written, whatever part of one a hit had left.)
+        if (u.part && (field === "hp" || field === "shields")) u.part = { ...u.part, ...(field === "hp" ? { under: 0 } : { over: 0 }) };
+        // (And a type without shields has none, whatever is written: it reads 0, as in the game.)
+        if (field === "shields" && !u.maxShields) u.shields = 0;
+        if (field === "hp" || field === "shields") this.sim.wrote(u);
+        if (field === "matrix") u.matrixLeft = value > 0 ? 250 * 256 : 0;
         if (field === "hp" && u.hp === 0) { this.sim.game.gone(u, true, undefined, false); this.sim.unitEvent(this, ActionType.KillUnit, u, s.at); }
         return "next";
       }
@@ -1143,6 +1172,7 @@ class ProgramRun {
         this.sim.tableWrite(s.cell, value, s.scaled === true);
         return "next";
       }
+      case "copyCells": for (const c of s.cells) this.sim.tableCopy(c.from, c.to); return "next";
       case "assign": this.store(s.target, yield* this.num(s.value)); return "next";
       case "declareArray": {
         const a = this.arrays.get(s.array);
@@ -1302,6 +1332,8 @@ class ProgramRun {
         if (wrong) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at: s.at, message: noSuch(wrong.of.among === FIELD_AMONG.location ? "location" : "player", wrong.value, "the action is not done") });
         if (s.text) { const v = yield* this.text(s.text); if (!wrong) this.sim.act(this, record, s.at, this.shown(v, s.at, "this action")); this.used(v); return "next"; }
         const made = wrong ? [] : this.sim.act(this, record, s.at);
+        if (!wrong && (record.type === ActionType.ModifyHitPoints || record.type === ActionType.ModifyShields)) this.sim.rewrote();
+        if (!wrong && KILLS.has(record.type)) this.sim.slew = true;
         if (s.made !== undefined) this.unitVars.set(s.made, made[0] ?? null);
         return "next";
       }
@@ -1354,7 +1386,7 @@ class ProgramRun {
         const i = pool.slots.findIndex((slot) => !slot.exec);
         if (i < 0) {
           for (const v of values) if (v && typeof v === "object" && "room" in v && v.room) this.sim.heap.give(v.room);
-          if (!pool.said) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at: s.at, message: `${s.call.name ?? "The task"} did not start: all ${s.max} of this start's tasks are running. start(…, { max: … }) lets more run at once.` });
+          if (!pool.said && !s.quiet) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at: s.at, message: `${s.call.name ?? "The task"} did not start: all ${s.max} of this start's tasks are running. start(…, { max: … }) lets more run at once.` });
           pool.said = true;
           if (s.handle) this.store(s.handle, 0);
           return "next";
@@ -1482,6 +1514,12 @@ class ProgramRun {
   }
 }
 
+/** The most units of a kind a pass hands on in a frame, as the game's (`backend/units.ts`). */
+const EVENT_CAP = 512;
+/** Whether a piece of the IR loops over the events pass's units of a source. */
+const hears = (x: unknown, source: EventSource): boolean => (Array.isArray(x) ? x.some((y) => hears(y, source))
+  : !!x && typeof x === "object" && (((x as { kind?: string }).kind === "unitLoop" && (x as { source?: string }).source === source) || Object.values(x).some((y) => !!y && typeof y === "object" && hears(y, source))));
+
 export class ProgramSimulation {
   readonly world: Simulation;
   readonly runs: ProgramRun[];
@@ -1524,7 +1562,7 @@ export class ProgramSimulation {
   /** The units, the locations and who the players are: the trigger interpreter's, so both see one game. */
   readonly game: World;
   /** What the programs wrote into the game's tables, as the cell stores it; a name as its text. */
-  readonly tables = new Map<string, number | string>();
+  readonly tables = new Map<string, number | string | null>();
   private readonly tableOf?: ProgramSimulationOptions["table"];
   /** Ore and gas by player slot, as the programs' own setResources actions leave them. */
   private readonly resources = new Map<number, [ore: number, gas: number]>();
@@ -1596,6 +1634,8 @@ export class ProgramSimulation {
       const slots = this.ownersOf(p);
       return (p.perPlayer ? slots : slots.slice(0, 1)).map((slot) => new ProgramRun(this, i, p, slot, common, across));
     });
+    // (The weapons' program before the rest, as in the map.)
+    this.runs.sort((a, b) => Number(!!b.program.first) - Number(!!a.program.first));
   }
 
   /** The simulated player: the only one without the map's player settings, else the one a key, a click and a log default to. */
@@ -1667,6 +1707,7 @@ export class ProgramSimulation {
 
   /** What a read finds: the caller's answer, else the simulation's own, else 0. */
   read(r: ReadSource): number {
+    if (r.source === "player" && r.fact === "self") return this.slotOf(r.player);
     const given = this.readOf?.(r, this);
     if (given !== undefined) return Math.max(0, Math.trunc(given)) % U32;
     if (r.source === "condition") return this.quantity(r.record) ?? 0;
@@ -1791,8 +1832,23 @@ export class ProgramSimulation {
     return `${c.name}:${c.player ? this.slotOf(c.index) : c.index}${c.key !== undefined ? `:${c.base.toString(16)}:${c.key}` : ""}`;
   }
 
-  /** A cell of the game's tables, in the script's units: what a program wrote, else the caller's answer, else 0. */
-  tableRead(c: TableCell): number {
+  /** What a program asked of the game's tables that the caller does not know, once a line and column of a table: it read 0. */
+  readonly notes: { at: At; frame: number; player: number; message: string }[] = [];
+  private unknown(c: TableCell, at: At, player: number): void {
+    const [table, field] = c.name.split("."), what = `${table === "upgrade" ? "an" : "a"} ${table === "tech" ? "technology" : table === "unit" ? "unit type" : table}'s ${field}`;
+    const message = `The simulator does not know ${what} before a program writes it: this reads 0, and the game has a number of its own.`;
+    if (!this.notes.some((n) => n.message === message && n.at.file === at.file && n.at.line === at.line)) this.notes.push({ at, frame: this.frame, player, message });
+  }
+
+  /** A cell copied into another as it is: known or not. */
+  tableCopy(from: TableCell, to: TableCell): void {
+    const stored = this.tables.get(this.cellKey(from));
+    if (stored === null || (stored === undefined && this.tableOf?.(from) === null)) this.tables.set(this.cellKey(to), null);
+    else this.tableWrite(to, this.tableRead(from), false);
+  }
+
+  /** A cell of the game's tables, in the script's units: what a program wrote, else the caller's answer, else 0. `at`: the program's read of it. */
+  tableRead(c: TableCell, at?: At, player = this.player): number {
     // The game's own count of frames, which a program can read and never write (memory.ts).
     if (c.name === "memory.game.frame") return this.frame;
     // The vision countdown, run down by the frames (visionStep) as much as written by the programs.
@@ -1803,7 +1859,10 @@ export class ProgramSimulation {
     if (c.name.startsWith("location.")) return this.locations.get(c.index + 1)?.[c.name.slice("location.".length) as keyof SimBounds] ?? 0;
     const stored = this.tables.get(this.cellKey(c));
     if (typeof stored === "number") return Math.floor(stored / (c.scale ?? 1));
-    const given = this.tableOf?.(c);
+    // (The damage table is the game's own whatever the map; its cells are 256ths, and the numbers here percent.)
+    const start = stored === null ? null : this.tableOf?.(c);
+    if (start === null && at) this.unknown(c, at, player);
+    const given = start ?? (c.name.startsWith("damage.") ? DAMAGE_DEFAULTS[c.index]?.[(c.base - 0x515b88) / 4] * 2.56 : undefined);
     return given === undefined ? 0 : Math.max(0, Math.trunc(given));
   }
 
@@ -1888,7 +1947,7 @@ export class ProgramSimulation {
     // The game asks the type's table for a unit's most, so the units on the map have the new one at once.
     if (c.name === "unit.maxHp" || c.name === "unit.maxShields") {
       const most = this.tableRead(c);
-      for (const u of this.game.units) if (u.alive && u.type === c.index) { if (c.name === "unit.maxHp") u.maxHp = Math.max(1, most); else u.maxShields = most; }
+      for (const u of this.game.units) if (u.alive && u.type === c.index) { if (c.name === "unit.maxHp") u.maxHp = Math.max(1, most); else u.maxShields = this.game.shieldsOf(u.type); }
     }
   }
 
@@ -1959,13 +2018,40 @@ export class ProgramSimulation {
    * passes is neither. Each list is the latest first, as the game's lists keep them.
    */
   private eventsFrom = 0;
-  /** Each unit seen on the map, with its order and type as the pass before found them (on.order / on.morphed). */
-  private readonly seen = new Map<SimUnit, { order: number; type: number }>();
-  private events_: Record<EventSource, { u: SimUnit; was: number }[]> = { created: [], died: [], killed: [], ordered: [], morphed: [] };
+  /** Each unit seen on the map, with its order and type as the pass before found them (on.order / on.morphed), and what it had to lose (on.attacked). */
+  private readonly seen = new Map<SimUnit, { order: number; type: number; life: number }>();
+  private events_: Record<EventSource, { u: SimUnit; was: number }[]> = { created: [], died: [], killed: [], ordered: [], morphed: [], attacked: [] };
+  /** The units an attack killed that this frame's pass hands to on.attacked(): read as they died in it. */
+  readonly fallen = new Set<SimUnit>();
+  /** The units a program killed or removed in this frame. */
+  readonly felled = new Set<SimUnit>();
+  /** Whether a program of the script listens to on.attacked(). */
+  private hearsAttacks?: boolean;
+  /** A program wrote a unit's hit points or shields: what the pass finds it has lost starts from there. */
+  wrote(u: SimUnit): void { const last = this.seen.get(u); if (last) last.life = this.game.life(u); }
+  /** The same after a modifyHitPoints() or a modifyShields() of a program's. */
+  rewrote(): void { for (const [u, last] of this.seen) if (u.alive) last.life = this.game.life(u); }
+  /** A program killed or removed units by an action since the last pass: of one that is gone with a point or more no hit is heard. */
+  slew = false;
   private eventsPass(): void {
-    const out: Record<EventSource, { u: SimUnit; was: number }[]> = { created: [], died: [], killed: [], ordered: [], morphed: [] };
+    const out: Record<EventSource, { u: SimUnit; was: number }[]> = { created: [], died: [], killed: [], ordered: [], morphed: [], attacked: [] };
+    const attacks = (this.hearsAttacks ??= this.runs.some((r) => hears(r.program, "attacked")));
+    this.fallen.clear();
+    this.felled.clear();
     // Latest first, as the game's lists keep them: what was seen before this pass, then what came on since.
     for (const [u, last] of [...this.seen].reverse()) {
+      if (attacks) {
+        // (With the list full a unit attacked waits as it is for the next frame's pass, its death with it.)
+        if (u.hurtBy !== undefined && out.attacked.length >= EVENT_CAP) continue;
+        // (Another type has another type's numbers: no loss.)
+        const life = this.game.life(u), lost = u.type === last.type ? last.life - life : 0;
+        if (u.hurtBy !== undefined && lost > 0 && (u.alive || u.hp < 1 || !this.slew)) {
+          out.attacked.push({ u, was: Math.ceil(lost / 256) + u.hurtBy * ATTACK_BY });
+          if (!u.alive) this.fallen.add(u);
+        }
+        last.life = life;
+        u.hurtBy = undefined;
+      }
       if (!u.alive) {
         out.died.push({ u, was: 0 });
         if (u.killedBy !== undefined) out.killed.push({ u, was: u.killedBy });
@@ -1976,22 +2062,23 @@ export class ProgramSimulation {
       if (u.type !== last.type) { out.morphed.push({ u, was: last.type }); last.type = u.type; }
     }
     const all = this.game.units;
-    for (; this.eventsFrom < all.length; this.eventsFrom++) { const u = all[this.eventsFrom]; if (u.alive) { out.created.push({ u, was: 0 }); this.seen.set(u, { order: u.orderId, type: u.type }); } }
-    out.created.reverse();
+    for (; this.eventsFrom < all.length; this.eventsFrom++) { const u = all[this.eventsFrom]; if (u.alive) { out.created.push({ u, was: 0 }); u.hurtBy = undefined; this.seen.set(u, { order: u.orderId, type: u.type, life: this.game.life(u) }); } }
+    // (Those that came on in one frame in the order they did, as the game goes over places nothing was in before.)
+    this.slew = false;
     this.events_ = out;
   }
 
   /**
    * What this frame's events pass found that a filter matches, each with what the unit was (the killer, the order it had,
-   * the type it was): the units that came on, took up an order or turned into another type and are still here, or the
-   * ones that died, as they died.
+   * the type it was, what it lost and who hit it): the units that came on, took up an order or turned into another type
+   * and are still here, or the ones that died, as they died, and the ones hit, dead of it or not.
    */
   eventUnits(source: EventSource, f: KnownFilter, event: { order?: number; by?: number } = {}): { u: SimUnit; was: number }[] {
     const owners = f.owner === undefined ? undefined : this.slotsOf(f.owner);
     const by = event.by === undefined ? undefined : this.slotsOf(event.by);
-    const dead = source === "died" || source === "killed";
+    const dead = source === "died" || source === "killed" || source === "attacked";
     return this.events_[source].filter(({ u, was }) => (dead || u.alive) && this.game.fits(u, owners, f.type, f.at)
-      && (event.order === undefined || u.orderId === event.order) && (!by || by.includes(was)));
+      && (event.order === undefined || u.orderId === event.order) && (!by || by.includes(source === "attacked" ? Math.floor(was / ATTACK_BY) : was)));
   }
 
   /** One frame: every program in order, from where it left off. */

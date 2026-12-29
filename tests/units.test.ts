@@ -138,6 +138,20 @@ describe("units: in the simulated game", () => {
     const sim = run(`for (const u of unitsOf(P1, { type: units.TerranMarine })) { u.damage({ percent: 50 }); } const cc = first({ type: units.TerranCommandCenter }); if (cc) { cc.damage(2000); } const z = first({ owner: P2 }); if (z) { z.damage(5); z.heal(100); }`);
     expect(sim.units.map((u) => [u.hp, u.alive])).toEqual([[20, true], [5, true], [35, true], [35, true], [0, false]]);
   });
+  it("a tenth of 45 hit points is four and a half each time, until whole points are written", () => {
+    // (The numbers the lifted 1.16.1 game gives.)
+    const sim = run(`const log: number[] = []; const u = first(); if (u) { for (let i = 0; i < 6; i++) { u.damage({ percent: 10 }); log.push(u.hp); } u.damage({ percent: 10 }); u.hp = 14; u.damage({ percent: 10 }); log.push(u.hp); u.heal({ percent: 10 }); log.push(u.hp); }`, 1, { units: [{ type: MARINE, owner: 0, x: 100, y: 100, hp: 45 }] });
+    expect(sim.list("log")).toEqual([41, 36, 32, 27, 23, 18, 10, 14]);
+  });
+  it("a type without shields has none, whatever is written", () => {
+    const body = "const log: number[] = []; const u = first(); if (u) { u.shields = 7; log.push(u.shields); u.shields += 5; log.push(u.shields); }";
+    expect(run(body).list("log")).toEqual([0, 0]);
+    expect(run(body, 1, { units: [{ type: MARINE, owner: 0, x: 100, y: 100, hp: 20, maxShields: 20, shields: 20 }] }).list("log")).toEqual([7, 12]);
+  });
+  it("a unit in hand keeps its hit points through a killing damage(), as in the game, and has none a frame later", () => {
+    const sim = run(`let now = 0; let later = 9; const z = first({ owner: P2 }); let kept = z; if (z) { z.hp = 3; z.damage(3); now = z.hp; } sleep(frames(1)); later = kept ? kept.hp : 0;`, 3);
+    expect([sim.value("now"), sim.value("later")]).toEqual([3, 0]);
+  });
   it("fields stop at what the game's cell holds", () => {
     const sim = run(`const u = first(); if (u) { u.energy = 900; u.kills += 300; u.stim = 1000; u.invincible = true; u.cooldown = 24; }`);
     expect(sim.units[0]).toMatchObject({ energy: 255, kills: 255, stim: 255, invincible: true, cooldown: 24 });

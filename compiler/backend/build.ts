@@ -182,9 +182,17 @@ export function buildOwnMap(input: OwnBuildInput): OwnBuildOutcome {
   lines.push(`${stats.runs} run${stats.runs === 1 ? "" : "s"} (${stats.runNames.join(", ")}), ${stats.graphTriggers} triggers of the programs, payload ${stats.payloadBytes} bytes at 0x${stats.address.toString(16)}, ${stats.mapTriggers} trigger${stats.mapTriggers === 1 ? "" : "s"} of the map's own (${stats.mapTriggerCopies} copies${stats.hyperTriggersLeftOut ? `, ${stats.hyperTriggersLeftOut} hyper triggers left out` : ""}${stats.mapTriggersUnlisted ? `, ${stats.mapTriggersUnlisted} in no list` : ""}), start-up ${stats.startUpTriggers} triggers, ${stats.stringsAfter - stats.stringsBefore} strings added`);
   // What the map maker should hear of, beyond the log: the editor shows each as a notice.
   const warnings: string[] = [];
+  const large = largeNotice(stats.payloadBytes);
+  if (large) warnings.push(large);
   if (stats.hyperTriggersLeftOut) warnings.push(`${stats.hyperTriggersLeftOut} hyper trigger${stats.hyperTriggersLeftOut === 1 ? "" : "s"} of the map's own ${stats.hyperTriggersLeftOut === 1 ? "was" : "were"} left out: a map with a program in it goes through its triggers every frame as it is, and with hyper triggers in a list the game would hold it to every second frame.`);
   if (stats.mapTriggersUnlisted) warnings.push(`${stats.mapTriggersUnlisted} trigger${stats.mapTriggersUnlisted === 1 ? "" : "s"} of the map's own ${stats.mapTriggersUnlisted === 1 ? "is" : "are"} for a player group the game runs no triggers for (Players 9 to 12, Foes, Allies, Neutral, Non-Allied Victory Players): ${stats.mapTriggersUnlisted === 1 ? "it" : "they"} never run, in this build as in the game.`);
   return { chk: s.bytes(), lines, stats, warnings, ...(maps ? { maps } : {}) };
+}
+
+/** Said of a map whose programs take this much of the game's memory and more. (Not a limit of the game's that is known: the largest played took about 15 MB.) */
+const LARGE_BYTES = 64 * 1024 * 1024;
+export function largeNotice(bytes: number): string | null {
+  return bytes < LARGE_BYTES ? null : `The script takes ${Math.round(bytes / (1024 * 1024))} MB of the game's memory, and StarCraft may not load the map. Most of it is usually one calculation written out many times, such as a multiplication of two variables in a handler that takes \`by\`, or in a loop with a fixed number of turns.`;
 }
 
 export const isRefused = (o: OwnBuildOutcome): o is { refused: string } => "refused" in o;

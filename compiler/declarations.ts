@@ -123,6 +123,7 @@ ${TRIGGER_OPTION_NAMES.map(([, name]) => `  ${name}?: boolean;`).join("\n")}
  * A variable may keep a unit across a sleep(). The game reuses a dead unit's place for a new one, so
  * every use checks that the unit is still the one that was kept: once it is gone, its numbers read 0,
  * its booleans false, and writing to it or telling it something does nothing. \`if (u)\` asks whether it is still there.
+ * A dying unit's numbers still read what they were, right after \`u.kill()\` too: ask \`if (u)\` whether it lives, not \`u.hp > 0\`.
  */
 ${kw}interface Unit {
   readonly __unit: true;
@@ -130,9 +131,9 @@ ${kw}interface Unit {
   hp: number;
   /** The type's hit points. */
   readonly maxHp: number;
-  /** Shield points. */
+  /** Shield points; 0 for a unit whose type has no shields. */
   shields: number;
-  /** The type's shield points. */
+  /** The type's shield points; 0 for a type without shields. */
   readonly maxShields: number;
   /** Energy, 0 … 255. */
   energy: number;
@@ -208,8 +209,9 @@ ${kw}interface Unit {
   readonly cloaked: boolean;
   readonly burrowed: boolean;
   /**
-   * True for about a second after the game raised its "under attack" alert for the unit: a hit out of the player's view.
-   * A unit hit on the player's screen does not count — the game keeps no other "recently hit" mark a map may read.
+   * True for a while after a unit of the player at this computer was hurt within 11 tiles of this one: the game's "under attack"
+   * alert, which each computer keeps for its own player. So it is not the same on every computer: fit for showing something, never
+   * for changing the game. on.attacked() is what tells a program of a hit.
    */
   readonly underAttack: boolean;
   /** True while the unit's order is aimed at another unit (attacking, following, repairing …). */
@@ -220,11 +222,20 @@ ${kw}interface Unit {
   order(order: "move" | "patrol" | "attack", target: Location): void;
   /** Hand the unit to another player. */
   give(player: Player): void;
-  kill(): void;
+  /**
+   * Kill the unit. With \`by\` it is that player's kill: on.killed() hears of it, and the game's tables of kills and deaths
+   * count it, though not the score. Without, it is nobody's, and no table counts it. The player may be in a variable; a
+   * player's own unit is nobody's kill.
+   */
+  kill(options?: { by?: Player }): void;
   /** Take the unit off the map without a death. */
   remove(): void;
-  /** Take hit points away — so many, or a percentage of the type's maximum; at 0 the unit dies. Shields are left alone. */
-  damage(amount: number | { percent: number }): void;
+  /**
+   * Take hit points away — so many, or a percentage of the type's maximum; at 0 the unit dies. Shields, armor and the
+   * damage table do not count, and it is no attack: on.attacked() does not hear of it. \`by\` is the player whose kill it is
+   * when the unit dies of it, as kill()'s: \`u.damage(3, { by: P1 })\`.
+   */
+  damage(amount: number | { percent: number }, options?: { by?: Player }): void;
   /** Give hit points back, up to the type's maximum. */
   heal(amount: number | { percent: number }): void;
   /** Centre a location on the unit, its size kept: then createUnit(), moveUnit() and the rest can happen where the unit is. */
@@ -390,17 +401,22 @@ ${kw}interface Task extends Promise<void> {
 ${kw}function start(task: Promise<unknown> | (() => Promise<unknown>), options?: { max?: number }): Task;
 /** True on the frame its condition becomes true, false until it becomes false and true again. Inside program(), in an if: \`if (rose(bring(…)))\`. */
 ${kw}function rose(condition: Condition | boolean): boolean;
-/** True the first time its condition holds, never again. Inside program(), in an if. */
+/**
+ * True the first time its condition holds, never again. Inside program(), in an if. In an event's handler: once whoever
+ * \`by\` is, or once a player if it asks about \`by\` (\`once(score[by] >= 10)\`) or the game (but a unit's hp).
+ * In a task, once for each that can wait beside another, not each run: use a variable.
+ */
 ${kw}function once(condition: Condition | boolean): boolean;
 /**
- * A variable that is shared, holding a number, true or false, or a list of them. At the top of a file it is every program's:
- * \`let score = shared(0)\`, and any program reads and writes it. In a program that runs for several players it is
- * one for all of them instead of one each.
+ * A shared variable: a number, true or false, or a list of them. At the top of a file it is every program's:
+ * \`let score = shared(0)\`, and any program reads and writes it. In a program for several players it is
+ * one for all of them, not one each.
  *
- * It starts once, as the game starts, at a value known when the script is built; a loop around the declaration does not
+ * It starts as the game starts, at a value known when the script is built; a loop around the declaration does not
  * put it back. Programs run in the order they are written, each one's players in slot order: a write is seen at once by
  * what runs later in the frame, and by what ran before it on the next frame. A shared list has a fixed number of places:
- * \`shared([0, 0, 0])\`, not one to push() to. For a number with a fraction say so: \`let speed: fixed = shared(1.5)\`.
+ * \`shared([0, 0, 0])\`, and no push(). For a fraction or a player say so:
+ * \`let speed: fixed = shared(1.5)\`, \`let turn: Player = shared(P1)\`.
  * In a test: \`sim.program("waves").score\`, of any program that uses it.
  */
 ${kw}function shared(initial: number): number;
@@ -503,6 +519,21 @@ ${kw}function stats(weapon: Weapon): WeaponStats;
 ${kw}function stats(upgrade: Upgrade): UpgradeStats;
 ${kw}function stats(tech: Tech): TechStats;
 ${kw}function stats(player: Player): PlayerStats;
+/**
+ * How much of each damage type reaches the hit points of each size of unit, in percent, one table for the whole game:
+ * \`damageTable.explosive.small = 150;\` is half as much again. Armor comes off first, shields take everything whatever is
+ * here, and a hit always costs half a point, so 0 is not immunity. Changing ignoreArmor changes Psionic Storm and Irradiate too.
+ */
+${kw}const damageTable: { readonly [type in "normal" | "explosive" | "concussive" | "ignoreArmor" | "independent"]: {
+${TABLE_FIELDS.damage.map((f) => `  /** ${f.doc} */\n  ${f.name}: number;`).join("\n")}
+} };
+/**
+ * A weapon of the map's own, at the top of a file: \`const heavy = defineWeapon({ from: units.ProtossPhotonCannon, damage: 40 });\`
+ * It starts as a copy of \`from\`, a weapon or the unit type that has it, and the fields written here change the copy. Give it
+ * to a unit type inside a program: \`stats(units.ProtossPhotonCannon).groundWeapon = heavy;\` A map has room for fourteen. By
+ * name, the towers' weapons are weapons.STSPhotonCannon, SubterraneanTentacle (Sunken Colony), SeekerSpores (Spore Colony) and LongboltMissile (Missile Turret).
+ */
+${kw}function defineWeapon(weapon: { from: Weapon | UnitType } & Partial<WeaponStats>): Weapon;
 /**
  * For a library: a location of the map's first 63 that the map does not use, taken when the script is
  * built, so the library's users never have to give it one. The same reason gives the same location; the
@@ -829,11 +860,11 @@ ${kw}interface DeadUnit {
   readonly x: number;
   readonly y: number;
 }
-/** How many of an event's handlers can be waiting at once, when the handler is async (16 unless said, up to 255). */
+/** How many async handlers wait at once (16, up to 255), each a copy of the code; per player if on.killed() has \`by\` or on.attacked() prints to him. */
 ${kw}interface EventOptions { max?: number }
 /** What on.order() looks for: a unit filter and, if you like, the order the unit takes up. */
 ${kw}interface OrderFilter extends UnitFilter { order?: Order }
-/** What on.killed() looks for: a unit filter and, if you like, the player who killed it. */
+/** What on.killed() and on.attacked() look for: a unit filter and, if you like, the player who did it. */
 ${kw}interface KillFilter extends UnitFilter { by?: Player }
 /**
  * What happens in the game, as it happens: on.created(…), on.died(…), on.chat(…) and the rest each runs its function for
@@ -883,6 +914,26 @@ ${kw}const on: {
    */
   morphed(handler: (unit: Unit, was: UnitType) => void, options?: EventOptions): Task;
   morphed(filter: UnitType | UnitFilter, handler: (unit: Unit, was: UnitType) => void, options?: EventOptions): Task;
+  /**
+   * A unit lost hit points or shields to another player's attack, an ally's too: once a unit a frame. \`amount\` is all it lost
+   * in the frame, in whole points rounded up; \`by\` is the last player to hit it. Which unit or weapon, the game does not say.
+   *
+   * The hit is done: changing \`amount\` changes nothing, and a unit it killed is at 0 hit points and cannot be saved. That
+   * last hit is handed on too, before on.killed() and on.died() in the same program. Storm and Irradiate are hits at each
+   * tick. Shields always take the full damage. When several players hit it in the same frame, the last gets the whole
+   * amount and the others nothing. Units hit in the same frame come in no particular order.
+   *
+   * It does not run for: healing, Stim, burning, Plague's ticks, EMP, the owner's own fire, what a script does to a unit
+   * (damage(), \`u.hp = …\`), a hit in the frame the unit comes onto the map, and one whose attacker is gone: a Scourge,
+   * a storm that outlives its owner. (on.killed() has the kill, if an attacker was known.) A trigger() that gives hit
+   * points back every frame hides every hit; a program hides none.
+   *
+   * A list looked up with \`by\` has 8 cells, P1 to P8. An async handler is a task for each hit; if 16 are still waiting,
+   * the next is skipped: raise \`max\` for more.
+   * \`on.attacked({ owner: P8 }, (u, amount, by) => setResources(by, "add", amount, "ore"))\`
+   */
+  attacked(handler: (unit: Unit, amount: number, by: Player) => void, options?: EventOptions): Task;
+  attacked(filter: UnitType | KillFilter, handler: (unit: Unit, amount: number, by: Player) => void, options?: EventOptions): Task;
   /**
    * A player types a line that fits the pattern, which is chatted()'s: \`on.chat("-give {n}", (p, { n }) => setResources(p, "add", n, "ore"))\`.
    * Every player P1 … P8 unless \`from\` names one (CurrentPlayer in a program for several players); \`p\` is known
@@ -988,7 +1039,7 @@ function tableDecl(kw: string, t: NameTable, keep: (key: string, index: number) 
 
 const identifierKey = (k: string) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(k);
 
-const STATS_INTERFACES: Record<TableKind, [name: string, doc: string]> = {
+const STATS_INTERFACES: Record<Exclude<TableKind, "damage">, [name: string, doc: string]> = {
   unit: ["UnitTypeStats", "units.dat, for one unit type. Most fields reach the units made after the write; the ones already on the map keep what they were made with."],
   weapon: ["WeaponStats", "weapons.dat, for one weapon: every unit using it follows at once."],
   upgrade: ["UpgradeStats", "upgrades.dat, for one upgrade."],
@@ -998,12 +1049,15 @@ const STATS_INTERFACES: Record<TableKind, [name: string, doc: string]> = {
 
 /** The interfaces `stats()` returns, from the one list of fields (`tables.ts`). */
 function statsTypes(kw: string): string {
-  return (Object.keys(TABLE_FIELDS) as TableKind[]).map((kind) => {
+  // (The damage table's rows are written where it is: a name for them would be taken from every script.)
+  return (Object.keys(STATS_INTERFACES) as (keyof typeof STATS_INTERFACES)[]).map((kind) => {
     const [name, doc] = STATS_INTERFACES[kind];
     const lines = [`/** ${doc} */`, `${kw}interface ${name} {`];
     for (const f of TABLE_FIELDS[kind]) {
       const type = f.type ?? (f.boolean ? "boolean" : "number");
       lines.push(`  /** ${f.doc}${f.writeOnly ? " Set only." : ""} */`);
+      // (Written as a word or as the number, read as the number.)
+      if (f.words && !f.writeOnly) { lines.push(`  get ${f.name}(): number;`, `  set ${f.name}(value: number | ${Object.keys(f.words).map((w) => `"${w}"`).join(" | ")});`); continue; }
       lines.push(f.keyed ? `  readonly ${f.name}: { [${f.keyed.kind}: number]: ${type} };` : `  ${f.readonly ? "readonly " : ""}${f.name}: ${type};`);
     }
     lines.push("}");
@@ -1114,12 +1168,12 @@ function localNamespace(kw: string, typeKw: string): string {
   return lines.join("\n");
 }
 
-function playerAliases(kw: string, names: ScriptNames): string {
+function playerAliases(kw: string, names: ScriptNames, compact: boolean): string {
   const lines: string[] = [];
   for (const e of names.players.entries) {
     if (e.value < PLAYER_SLOTS) lines.push(`/** ${e.keys[1]} */\n${kw}const ${e.keys[0]}: Player<${e.value}>;`);
   }
-  lines.push(`/** The player the trigger is running for. */\n${kw}const CurrentPlayer: Player<13>;`);
+  lines.push(`/** The player the trigger or program is running for.${compact ? "" : " `if (by === CurrentPlayer) lives[CurrentPlayer] -= 1;` in a program is about that player; as a number it is 13, whoever he is."} */\n${kw}const CurrentPlayer: Player<13>;`);
   lines.push(`/** Every player. */\n${kw}const AllPlayers: Player<17>;`);
   return lines.join("\n");
 }
@@ -1161,7 +1215,7 @@ function body(kw: string, typeKw: string, names: ScriptNames, compact: boolean):
     ...[...ACTION_IDENTS].map(([ident, def]) => signature(kw, ident, def, "Action")),
     "",
     "// ── The map ──",
-    playerAliases(kw, names),
+    playerAliases(kw, names, compact),
     tables(kw, names, compact),
   ].join("\n");
 }
@@ -1229,8 +1283,15 @@ export interface Sim {
   place(player: Player, type: UnitType, at: Location, count?: number): SimUnit[];
   /** No room at a location: createUnit() there makes nothing and gives null, until noRoom(at, false). In the simulator only. */
   noRoom(at: Location, full?: boolean): this;
-  /** A unit dies: what a fight is in a test. \`by\`: the player whose kill it is, and on.killed()'s killer. */
+  /** A unit dies: what a fight is in a test. \`by\`: the player whose kill it is, who took all it had left: on.attacked() and on.killed() hear of it. */
   kill(unit: SimUnit, by?: Player): this;
+  /**
+   * A hit of so many points, as an attack lands one: the defensive matrix takes it first, then the shields, then the hit points,
+   * and a unit left with none dies. Armor and damageTable do not count: \`amount\` is what gets through them. \`by\`: the player
+   * whose attack it is, who gets the kill; on.attacked() hears it unless the unit is that player's own. The script has to have
+   * seen the unit: run sim.frames(2) after making it.
+   */
+  hit(unit: SimUnit, amount: number, options?: { by?: Player }): this;
   /** A unit goes without dying. */
   remove(unit: SimUnit): this;
   give(unit: SimUnit, to: Player): this;
@@ -1261,7 +1322,7 @@ export interface Sim {
   selectUnits(units: readonly SimUnit[], player?: Player): this;
 
   count(player: Player, type: UnitType, at?: Location): number;
-  /** The units on the map, oldest first, as a loop over them comes to them. */
+  /** The units on the map: the oldest first in the simulator, not in the game. */
   units(filter?: { owner?: Player; type?: UnitType; at?: Location }): SimUnit[];
   resources(player: Player): { ore: number; gas: number };
   deaths(player: Player, type: UnitType): number;

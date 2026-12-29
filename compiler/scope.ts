@@ -152,6 +152,9 @@ export class Scope {
     }
     return undefined;
   }
+  /** How many names it has, and only the first `n` of them again: what a walk that is taken back bound. */
+  get size(): number { return this.map.size; }
+  cut(n: number) { for (const k of [...this.map.keys()].slice(n)) this.map.delete(k); }
   /** Every binding of this scope itself, not its parents'. */
   own(): IterableIterator<Binding> { return this.map.values(); }
 }
