@@ -7955,8 +7955,10 @@ export class Structured {
     // `${cost ?? "none"}`: the number, or the text where there is none.
     if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken && this.isTextTyped(e.right)) {
       const kind = this.kindOf(this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(e.left)));
-      if (kind === "number" || kind === "boolean") return this.numberOrText(e, kind);
+      if (kind === "number" || kind === "boolean") return this.missing.may(e.left) ? this.numberOrText(e.left, kind, e, () => this.text(e.right)) : this.textOf(e.left);
     }
+    // `${u?.hp}` of a unit that is not there: "undefined", as JavaScript writes it.
+    if (this.optionalField(e)) return this.numberOrText(e, this.kindOf(this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(e))) === "boolean" ? "boolean" : "number", e, () => ({ kind: "text", text: "undefined" }));
     // A variable of the program holds its own kind, whatever TypeScript has narrowed its name to.
     const held = ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e) ? this.bindingOf(e) : undefined;
     const ownKind = held?.kind === "var" && held.v.kind !== "text";
@@ -7992,18 +7994,17 @@ export class Structured {
     return kinds.size > 1 && !kinds.has(null);
   }
 
-  /** `${cost ?? "none"}` in a text. */
-  private numberOrText(e: TS.BinaryExpression, kind: "number" | "boolean"): TextPart[] | null {
-    if (!this.missing.may(e.left)) return this.textOf(e.left);
-    const at = this.at(e), label = this.label(e), width = kind === "number" ? this.widthOf(this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(e.left))) : {};
+  /** `${cost ?? "none"}` in a text: the number or boolean `x`, or `or` where there is none. */
+  private numberOrText(x: TS.Expression, kind: "number" | "boolean", e: TS.Expression, or: () => TextExpr | null): TextPart[] | null {
+    const at = this.at(e), label = this.label(e), width = kind === "number" ? this.widthOf(this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(x))) : {};
     const text = this.ownCall("(or)", "text", e, () => {
-      const given = this.maybeValue(e.left, kind);
-      if (!given || !this.maySay(e.left)) return null;
+      const given = this.maybeValue(x, kind);
+      if (!given || !this.maySay(x)) return null;
       const value = this.newVar("(value)", kind, at, { temp: true, ...width }), there = this.newVar("(there)", "boolean", at, { temp: true });
       this.emit({ kind: "declare", decl: value, init: given.value, at, label }, e);
       this.emit({ kind: "declare", decl: there, init: given.there, at, label }, e);
       let other: TextExpr | null = null;
-      const before = this.collect(() => { other = this.text(e.right); });
+      const before = this.collect(() => { other = or(); });
       if (!other) return null;
       this.emit({ kind: "if", cond: { kind: "not", expr: boolRef(there) }, then: [...before, { kind: "return", value: other, at, label }], at, label }, e);
       return kind === "number" ? this.textFrom([{ kind: "number", expr: varRef(value) }], e) : { kind: "textTernary", cond: boolRef(value), whenTrue: { kind: "text", text: "true" }, whenFalse: { kind: "text", text: "false" }, at, label };

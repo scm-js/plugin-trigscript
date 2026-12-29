@@ -521,6 +521,22 @@ describe("a unit that is not there", () => {
   });
 });
 
+describe("a field of a unit that is not there, in a text", () => {
+  it("is undefined, as in JavaScript, wherever the text is made, and the unit is worked out once", () => {
+    const r = compile(`program(async () => { let asked = 0; const who = (): Player => { asked++; return P8; }; const u = first({ owner: P8 }), say = (v: Unit | null) => print("say " + v?.hp);
+      print(\`\${u?.hp} \${u?.hp === undefined} \${u?.cloaked} \${u?.owner} \${u?.kills ?? 0} \${u?.hp ?? "none"}\`); say(u); say(null);
+      print(\`\${first({ owner: who() })?.type} \${asked}\`); print(\`\${u?.orderTarget?.hp}\`); });`);
+    expect(r.diagnostics).toEqual([]);
+    const said = ["undefined true undefined undefined 0 none", "say undefined", "say undefined", "undefined 1", "undefined"];
+    expect(simulatePrograms(r.ir, 5, { strings: r.strings }).events.map((e) => e.text)).toEqual(said);
+    const out = buildOwnMap({ chk: CHK, compiled: r });
+    if (isRefused(out)) throw new Error(out.refused);
+    expect(walkBuiltMap(out.chk, out.stats.players, out.stats.entries, 5).printed.map((p) => p.text)).toEqual(said);
+    const there = compile(`program(async () => { const u = first({ owner: P1 }); print(\`\${u?.hp} \${u?.cloaked} \${u?.owner}\`); });`);
+    expect(simulatePrograms(there.ir, 5, { strings: there.strings, units: [{ type: 0, owner: 0, hp: 40, maxHp: 40 }] }).events.map((e) => e.text)).toEqual(["40 false 0"]);
+  });
+});
+
 describe("a name that only holds 0 for what was missing", () => {
   const PRICE = "const PRICE: Record<number, number> = { 0: 0, 2: 60 };\n", ROWS = `${PRICE}type R = { c: number };\n`;
   const LIST = "is 0 where what the list was given was missing. Give the list a number that means none: list.push(PRICE[i] ?? -1).";
