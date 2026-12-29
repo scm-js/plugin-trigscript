@@ -66,6 +66,7 @@ import { TECH_NAMES } from "../vendor/gameNames";
 import { DEAF_KEYS, KEY_NAMES, keyName, parseChatPattern, type ChatPattern, type InputSource } from "./input";
 import { scriptParams } from "./api";
 import { brandOfType, runsUnseen, wholeArithmetic, wholeQuotient } from "./hoist";
+import { moduleOfFile } from "./link";
 import { Missing } from "./missing";
 import { hasTextMark, isAction, isBuilder, isChat, isCondition, isDuration, isGameFunction, isGameValue, isInput, isMouse, isPrint, isRead, isReader, isTable, isTrigger, isUnitPick, isUnitQuery, made, NO_TEXT, NO_TEXT_SAID, playerColor, READ_ARITY, ScriptError, textParts, type ConditionValue, type DurationValue, type GameFunctionValue, type InputValue, type ReadValue, type ScriptString, type TableValue, type UnitPickValue, type UnitQueryValue, isSelected, isSelectionCount, SELECTION_ADDRESS } from "./runtime";
 import { cellMax, PERCENT_MOST } from "./tables";
@@ -215,9 +216,9 @@ type Kind = "number" | "boolean" | "unit";
 const MAX_INLINE_DEPTH = 16;
 /** A call of the script's own function that made actions or showed lines while the script was built, and gave none of them back. */
 const LOST = "This function shows a line or makes actions, which only the program can do, but it was made when the script was built and gives nothing back: what it does would be lost. Write it as a function of its own at the top of the file and call it by its name, or as an arrow that is the one call — run: () => print(\"…\").";
-const LABEL_LENGTH = 48;
 /** `wait(500)` in a program: a trigger's action, which would hold every trigger of the player's and not the program. */
 const waitSaid = (ms?: number): string => `wait() is for a trigger: it holds the player's triggers, and a program would run on past it. In a program write sleep(${ms && ms >= 100 ? `seconds(${ms / 1000})` : ms === undefined ? "seconds(1)" : "frames(1)"}).`;
+const LABEL_LENGTH = 48;
 /** The most iterations a `for` is unrolled to. */
 export const MAX_UNROLL = 256;
 /** The most statements a program has with every turn of a loop that is written out, and every call that is a copy, counted: loops in loops come to millions. */
@@ -363,6 +364,8 @@ const TEXT_LINES = 11;
 const TRUE: BoolExpr = { kind: "const", value: true };
 const FALSE: BoolExpr = { kind: "const", value: false };
 const num = (value: number): NumExpr => ({ kind: "const", value });
+/** How many frames a duration known when the script is built is: twenty-four a second. */
+const framesIn = (d: DurationValue): number => d.cycles ?? Math.max(1, Math.round((d.ms ?? 0) * 24 / 1000));
 const varRef = (v: VarDecl): NumExpr => ({ kind: "var", id: v.id });
 const boolRef = (v: VarDecl): BoolExpr => ({ kind: "var", id: v.id });
 
@@ -533,11 +536,11 @@ export interface Emitted {
   boxes?: TS.Node[];
   /** The variables that hold an environment (a function that calls itself may not declare one yet). */
   envVars?: ReadonlySet<string>;
+  /** The variables that could not be declared, each with an error of its own: what else is said where one is used says nothing new. */
+  undeclared?: ReadonlySet<TS.VariableDeclaration>;
   /** Classes this walk found the program needs to keep by reference that it did not: walk again with them in `refs`. */
   refs?: TS.ClassDeclaration[];
   /** Which of them a start() asked for (`keepOwn`). */
-  /** The variables that could not be declared, each with an error of its own: what else is said where one is used says nothing new. */
-  undeclared?: ReadonlySet<TS.VariableDeclaration>;
   refsForTasks?: TaskRef[];
 }
 
@@ -743,7 +746,18 @@ export class Structured {
         return (v as (...a: unknown[]) => unknown).bind(target);
       },
     });
-    this.c = { ...c, checker };
+    this.c = {
+      ...c, checker,
+      // (A library's function is looked at once more when all is walked: what is wrong then is said where the script called it, once.)
+      error: (node, message, source) => {
+        const file = node.getSourceFile()?.fileName, module = file === undefined ? undefined : moduleOfFile(file);
+        let fn: TS.Node | undefined = module ? node : undefined;
+        while (fn && !this.calledFrom.has(fn)) fn = fn.parent;
+        const call = fn && this.calledFrom.get(fn);
+        if (!call) c.error(node, message, source);
+        else if (!this.saidLate.has(call)) { this.saidLate.add(call); c.error(call, `${message} (Said of a line in ${module}.)`, source); }
+      },
+    };
     this.ts = c.ts;
     this.body = c.body;
     this.main = c.body;
@@ -1791,6 +1805,19 @@ export class Structured {
     this.c.error(call, `${callee.getText()}() ${this.sharesIn(call) ? "uses what every program shares, which only a program can do" : "makes actions, which only the program can run"}, and a program runs such a function when it calls it by its name. Import it by name (import { ${name} } from …) and call ${name}(…), or have it return its actions.`);
   }
 
+  /** `hero.hit()` of an instance made outside the program, where the method changes its fields: said, and true. */
+  private changesOutside(call: TS.CallExpression): boolean {
+    const { ts } = this, callee = this.unwrap(call.expression);
+    if (!ts.isPropertyAccessExpression(callee) || !this.keepsState(call)) return false;
+    let of = this.unwrap(callee.expression);
+    while (ts.isPropertyAccessExpression(of) || ts.isElementAccessExpression(of)) of = this.unwrap(of.expression);
+    const decl = ts.isIdentifier(of) && !this.gameDeclaration(of) ? declarationOf(ts, this.c.checker, of) : undefined;
+    if (!decl || !ts.isVariableDeclaration(decl)) return false;
+    const made = decl.initializer?.getText().replace(/\s+/g, " ") ?? "", name = of.getText();
+    this.c.error(call, `${name} was made when the script was built, and ${callee.name.text}() changes it, which a program cannot. Make it inside the program${made && made.length <= 40 ? `: const ${name} = ${made};` : "."}`);
+    return true;
+  }
+
   private notConstant(expr: TS.Expression, what: string) {
     // Date.now(), Math.random(): the plan has said what to write instead.
     if (clockCall(this.ts, this.c.checker, this.unwrap(expr))) return;
@@ -1805,33 +1832,6 @@ export class Structured {
       : `${what} must be known when the script is built.`);
   }
 
-  /* ── Statements ── */
-
-  private block(statements: readonly TS.Statement[], ctx: Ctx, scope = new Scope(this.scope)) {
-  /** `hero.hit()` of an instance made outside the program, where the method changes its fields: said, and true. */
-  private changesOutside(call: TS.CallExpression): boolean {
-    const { ts } = this, callee = this.unwrap(call.expression);
-    if (!ts.isPropertyAccessExpression(callee) || !this.keepsState(call)) return false;
-    let of = this.unwrap(callee.expression);
-    while (ts.isPropertyAccessExpression(of) || ts.isElementAccessExpression(of)) of = this.unwrap(of.expression);
-    const decl = ts.isIdentifier(of) && !this.gameDeclaration(of) ? declarationOf(ts, this.c.checker, of) : undefined;
-    if (!decl || !ts.isVariableDeclaration(decl)) return false;
-    const made = decl.initializer?.getText().replace(/\s+/g, " ") ?? "", name = of.getText();
-    this.c.error(call, `${name} was made when the script was built, and ${callee.name.text}() changes it, which a program cannot. Make it inside the program${made && made.length <= 40 ? `: const ${name} = ${made};` : "."}`);
-    return true;
-  }
-
-    const outer = this.scope;
-    this.scope = scope;
-    this.flushBoxes();
-    // A function declared here sees this block's variables, as JavaScript's does.
-    for (const s of statements) if (this.ts.isFunctionDeclaration(s)) this.declaredIn.set(s, scope);
-    this.inTurn(statements, ctx);
-    this.scope = outer;
-  }
-
-  /** The statements walked so far, one in a loop written out or a function inlined once for each copy. */
-  private statementsWalked = 0;
   /** The argument, or the option of one, that hangs on a variable of the program: `PATH[i]` of `bring(P1, units.TerranMarine, PATH[i])`. */
   private variablePart(expr: TS.Expression): TS.Expression {
     const { ts } = this, e = this.unwrap(expr);
@@ -1888,6 +1888,20 @@ export class Structured {
     return { at: e, said: `${whole}() cannot be used on a variable of the program. ${what}` };
   }
 
+  /* ── Statements ── */
+
+  private block(statements: readonly TS.Statement[], ctx: Ctx, scope = new Scope(this.scope)) {
+    const outer = this.scope;
+    this.scope = scope;
+    this.flushBoxes();
+    // A function declared here sees this block's variables, as JavaScript's does.
+    for (const s of statements) if (this.ts.isFunctionDeclaration(s)) this.declaredIn.set(s, scope);
+    this.inTurn(statements, ctx);
+    this.scope = outer;
+  }
+
+  /** The statements walked so far, one in a loop written out or a function inlined once for each copy. */
+  private statementsWalked = 0;
 
   /** The statements of a block, one after another in the scope that is now. */
   private inTurn(statements: readonly TS.Statement[], ctx: Ctx) {
@@ -2898,6 +2912,15 @@ export class Structured {
   }
 
   private declare(list: TS.VariableDeclarationList) {
+    this.declareEach(list);
+    // (Every one that could be declared is bound: of the others an error is said, and nothing more where they are used.)
+    for (const d of list.declarations) if (this.ts.isIdentifier(d.name) && !this.body.plan.consts.has(d) && !this.scope.lookup(d)) this.undeclared.add(d);
+  }
+
+  /** The variables of the program that could not be declared. */
+  private readonly undeclared = new Set<TS.VariableDeclaration>();
+
+  private declareEach(list: TS.VariableDeclarationList) {
     const { ts } = this;
     for (const d of list.declarations) {
       // Computed when the script is built — now, so a helper it calls runs where the source has it — and its uses are hoisted expressions.
@@ -2912,15 +2935,6 @@ export class Structured {
         // `const [x, y] = await sync(P1, a, b)` (B5): every value sent on the same frame, a name for each.
         if (all && ts.isCallExpression(all) && this.isLibraryCall(all, "sync") && ts.isArrayBindingPattern(d.name)) {
           const vars = this.syncValues(all);
-    this.declareEach(list);
-    // (Every one that could be declared is bound: of the others an error is said, and nothing more where they are used.)
-    for (const d of list.declarations) if (this.ts.isIdentifier(d.name) && !this.body.plan.consts.has(d) && !this.scope.lookup(d)) this.undeclared.add(d);
-  }
-
-  /** The variables of the program that could not be declared. */
-  private readonly undeclared = new Set<TS.VariableDeclaration>();
-
-  private declareEach(list: TS.VariableDeclarationList) {
           if (vars) this.bindPattern(d.name, d, vars.map((v) => ({ kind: "var", v }) as Binding), this.scope);
           continue;
         }
@@ -3175,21 +3189,6 @@ export class Structured {
     }
   }
 
-  /** `declare` with its initial value; a number's that fails to compile still declares the variable (as before, the cell is taken). */
-  private emitDeclare(v: VarDecl, initializer: TS.Expression | undefined, at: TS.Node) {
-    const { ts } = this;
-    if (v.kind === "number") {
-      const once = this.setOnce(at), often = !once && this.setToNobody(at), held = initializer && (once || often) ? this.mayBeNobody(initializer) : undefined;
-      const who = held?.who ?? (often ? this.newVar("(who)", "number", this.at(at), { temp: true }) : undefined);
-      if (who) this.who.set(v.id, who);
-      // (`let who: Player;`: nobody sees what it starts at.)
-      const value = !initializer ? note(num(0), "given") : held === undefined ? this.num(initializer) : held && held.value;
-      // (`const p = OWN[i];` of a parameter known at the call is known there too.)
-      if (this.attempts && value && ts.isVariableDeclaration(at) && at.parent.flags & ts.NodeFlags.Const && this.allKnown(value)) this.knownAtCall.add(v.id);
-      this.emit({ kind: "declare", decl: v, init: value ?? num(0), ...(value ? {} : { failed: true }), at: this.at(at), label: this.label(at) }, at);
-      if (who && !held?.who) this.emit({ kind: "declare", decl: who, init: value ? like(varRef(v), value) : varRef(v), at: this.at(at), label: this.label(at) }, at);
-    } else if (v.kind === "unit") {
-      const value = initializer ? this.unitExpr(initializer) : NO_UNIT;
   /**
    * `let n: number;`: TypeScript has seen that it is given a value before it is read, so what it starts at is never
    * seen: 0, false, no unit, the empty text. A list, a Map, a record and an instance are made by what they are declared
@@ -3213,6 +3212,21 @@ export class Structured {
     return null;
   }
 
+  /** `declare` with its initial value; a number's that fails to compile still declares the variable (as before, the cell is taken). */
+  private emitDeclare(v: VarDecl, initializer: TS.Expression | undefined, at: TS.Node) {
+    const { ts } = this;
+    if (v.kind === "number") {
+      const once = this.setOnce(at), often = !once && this.setToNobody(at), held = initializer && (once || often) ? this.mayBeNobody(initializer) : undefined;
+      const who = held?.who ?? (often ? this.newVar("(who)", "number", this.at(at), { temp: true }) : undefined);
+      if (who) this.who.set(v.id, who);
+      // (`let who: Player;`: nobody sees what it starts at.)
+      const value = !initializer ? note(num(0), "given") : held === undefined ? this.num(initializer) : held && held.value;
+      // (`const p = OWN[i];` of a parameter known at the call is known there too.)
+      if (this.attempts && value && ts.isVariableDeclaration(at) && at.parent.flags & ts.NodeFlags.Const && this.allKnown(value)) this.knownAtCall.add(v.id);
+      this.emit({ kind: "declare", decl: v, init: value ?? num(0), ...(value ? {} : { failed: true }), at: this.at(at), label: this.label(at) }, at);
+      if (who && !held?.who) this.emit({ kind: "declare", decl: who, init: value ? like(varRef(v), value) : varRef(v), at: this.at(at), label: this.label(at) }, at);
+    } else if (v.kind === "unit") {
+      const value = initializer ? this.unitExpr(initializer) : NO_UNIT;
       this.emit({ kind: "declare", decl: v, init: value ?? NO_UNIT, ...(value ? {} : { failed: true }), at: this.at(at), label: this.label(at) }, at);
     } else {
       this.emit({ kind: "declare", decl: v, init: initializer ? this.boolValue(initializer) : FALSE, at: this.at(at), label: this.label(at) }, at);
@@ -6920,6 +6934,8 @@ export class Structured {
     const isNumber = (t: TS.Type): boolean => { t = this.resolveType(t); return (t.flags & ts.TypeFlags.NumberLike) !== 0 || (t.isIntersection() && t.types.some(isNumber)) || (t.isUnion() && t.types.every(isNumber)); };
     if (type.flags & ts.TypeFlags.BooleanLike) return "boolean";
     if (isNumber(type)) return "number";
+    // `number | Duration`, how a library takes a time: frames.
+    if (type.isUnion() && type.types.some(isNumber) && type.types.every((t) => isNumber(t) || !!t.getProperty("__duration"))) return "number";
     // `Unit | null`: a unit of the game, or none.
     const bare = this.membersOf(type).filter((t) => (t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) === 0);
     if (bare.length > 0 && bare.every((t) => (t.flags & ts.TypeFlags.BooleanLike) !== 0)) return "boolean";
@@ -7010,8 +7026,10 @@ export class Structured {
   private emitAction(a: ActionRecord, at: TS.Node) {
     // Every generated trigger is preserved already: a word, and nothing emitted.
     if (a.type === ActionType.PreserveTrigger) { this.emit({ kind: "remark", short: "does nothing in a program", text: "preserve() keeps a trigger running after it has fired. A program runs on its own until it ends, so this does nothing here and can go.", at: this.at(at) }, at); return; }
+    if (a.type === ActionType.Wait) { this.c.error(at, waitSaid(a.time)); return; }
     if (a.flags & ActionFlag.Disabled) { this.c.error(at, "disabled() switches an action of a trigger off, which the game then skips. In a program, leave the action out instead."); return; }
     const s = a.text > 0 ? this.c.strings[a.text - 1] : undefined;
+    if (s && "text" in s && s.text.includes(NO_TEXT)) { this.c.error(at, NO_TEXT_SAID); return; }
     if (s && "text" in s && hasTextMark(s.text)) {
       // name() or color() in the text: only displayText has a form the game fills in.
       if (a.type !== ActionType.DisplayText) { this.c.error(at, "name() and color() are filled in while the game runs, which displayText() and print() can do; this action's text is fixed when the script is built."); return; }
@@ -7025,11 +7043,10 @@ export class Structured {
 
   private emitPrint(parts: TextPart[], to: number, position: "chat" | "center", at: TS.Node) {
     if (!parts.length) return;
+    if (parts.some((p) => p.kind === "text" && p.text.includes(NO_TEXT))) { this.c.error(at, NO_TEXT_SAID); return; }
     this.emit({ kind: "print", parts: mergeText(parts), to, position, at: this.at(at), label: this.label(at) }, at);
-    if (a.type === ActionType.Wait) { this.c.error(at, waitSaid(a.time)); return; }
   }
 
-    if (s && "text" in s && s.text.includes(NO_TEXT)) { this.c.error(at, NO_TEXT_SAID); return; }
   /* ── Texts ── */
 
   /** Whether a type is a string's: `string`, a text written out, a union of those (`undefined` beside it is what `at()` adds, and is nothing here). */
@@ -7043,7 +7060,6 @@ export class Structured {
   private isTextTyped(e: TS.Expression): boolean {
     return this.isTextType(this.c.checker.getTypeAtLocation(e));
   }
-    if (parts.some((p) => p.kind === "text" && p.text.includes(NO_TEXT))) { this.c.error(at, NO_TEXT_SAID); return; }
 
   /** A text the script has, as the program's: one of the table, or — with name() or color() in it — one the game fills in. */
   private literalText(value: string, at: TS.Node): TextExpr {
@@ -8012,6 +8028,8 @@ export class Structured {
       const v = h.value;
       if (typeof v === "string") return textParts(v);
       if (typeof v === "number" || typeof v === "boolean") return [{ kind: "text", text: String(v) }];
+      // `${bring(…)}`: whether it holds, as a boolean shows.
+      if (isCondition(v)) return [{ kind: "value", text: { kind: "textTernary", cond: this.bool(e), whenTrue: { kind: "text", text: "true" }, whenFalse: { kind: "text", text: "false" }, at: this.at(e), label: this.label(e) } }];
       this.c.error(e, `Expected text or a number, got ${describe(v)}.`);
       return null;
     }
@@ -8028,8 +8046,6 @@ export class Structured {
     if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.PlusToken && this.isText(e)) {
       const l = this.textOf(e.left);
       const r = this.textOf(e.right);
-      // `${bring(…)}`: whether it holds, as a boolean shows.
-      if (isCondition(v)) return [{ kind: "value", text: { kind: "textTernary", cond: this.bool(e), whenTrue: { kind: "text", text: "true" }, whenFalse: { kind: "text", text: "false" }, at: this.at(e), label: this.label(e) } }];
       return l && r ? [...l, ...r] : null;
     }
     // `${cost === undefined ? "none" : cost}`: sides of different kinds.
@@ -8182,20 +8198,27 @@ export class Structured {
    */
   private variableSleep(call: TS.CallExpression, arg: TS.Expression) {
     const { ts } = this;
-    const e = this.unwrap(arg);
-    const unit = ts.isCallExpression(e) && e.arguments.length === 1 ? ["frames", "cycles", "seconds", "minutes"].find((n) => this.isLibraryCall(e, n)) : undefined;
-    if (!unit || !ts.isCallExpression(e)) { this.notConstant(arg, "A duration"); return; }
-    if (unit === "seconds" && this.widthOf(this.c.checker.getTypeAtLocation(e.arguments[0])).fixed) { this.c.error(e.arguments[0], "seconds() needs a number known when the script is built. For a value the game holds, use frames: sleep(frames(n)), 24 frames a second."); return; }
-    const n = this.num(e.arguments[0]);
-    if (!n) return;
+    const e = this.unwrap(arg), frames = ts.isCallExpression(e) ? this.timeCall(e, call) : undefined;
+    if (frames === undefined) { this.notConstant(arg, "A duration"); return; }
+    if (!frames) return;
     const at = this.at(call), label = this.label(call);
-    const frames: NumExpr = unit === "seconds" ? { kind: "binary", op: "*", left: n, right: num(24), at, label } : unit === "minutes" ? { kind: "binary", op: "*", left: n, right: num(1440), at, label } : n;
     const left = this.newVar("(frames left)", "number", at);
     this.emit({ kind: "declare", decl: left, init: frames, at, label }, call);
     this.emit({ kind: "do", body: [
       { kind: "sleep", cycles: 1, at, label },
       { kind: "assign", target: left.id, value: { kind: "binary", op: "-", left: varRef(left), right: num(1), at, label }, at, label },
     ], cond: { kind: "compare", op: ">", left: varRef(left), right: num(0), at, label }, condLabel: label, at, label }, call);
+  }
+
+  /** The frames of `seconds(t)`, `minutes(t)` or `frames(t)` of a number the game holds; undefined of another call. */
+  private timeCall(e: TS.CallExpression, where: TS.Node = e): NumExpr | null | undefined {
+    const unit = e.arguments.length === 1 ? ["frames", "cycles", "seconds", "minutes"].find((n) => this.isLibraryCall(e, n)) : undefined;
+    if (!unit) return undefined;
+    if (unit === "seconds" && this.widthOf(this.c.checker.getTypeAtLocation(e.arguments[0])).fixed) { this.c.error(e.arguments[0], "seconds() needs a number known when the script is built. For a value the game holds, use frames: sleep(frames(n)), 24 frames a second."); return null; }
+    const n = this.num(e.arguments[0]);
+    if (!n) return null;
+    const at = this.at(where), label = this.label(where);
+    return unit === "seconds" ? { kind: "binary", op: "*", left: n, right: num(24), at, label } : unit === "minutes" ? { kind: "binary", op: "*", left: n, right: num(1440), at, label } : n;
   }
 
   /** `await until(() => condition)`: the program waits, asking again every frame, until the condition holds — not at all when it holds now. */
@@ -12837,6 +12860,16 @@ export class Structured {
     return this.mark(out, e);
   }
 
+  /** Whether working an expression out does more than give its value: a call in it, or something assigned. */
+  private doesSomething(e: TS.Node): boolean {
+    const { ts } = this;
+    if (ts.isFunctionLike(e)) return false;
+    if (ts.isCallExpression(e) || ts.isNewExpression(e) || ts.isAwaitExpression(e) || ts.isPostfixUnaryExpression(e)) return true;
+    if (ts.isPrefixUnaryExpression(e) && (e.operator === ts.SyntaxKind.PlusPlusToken || e.operator === ts.SyntaxKind.MinusMinusToken)) return true;
+    if (ts.isBinaryExpression(e) && e.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && e.operatorToken.kind <= ts.SyntaxKind.LastAssignment) return true;
+    return !!ts.forEachChild(e, (c) => this.doesSomething(c) || undefined);
+  }
+
   /** An argument handed to a task, worked out at the start into a parameter of the task's; undefined for one the script knows, or a function; null with a diagnostic. */
   private takenArg(arg: TS.Expression, params: Call["params"]): Binding | null | undefined {
     const h = this.evaluate(arg);
@@ -14035,7 +14068,7 @@ export class Structured {
         const held = b.kind === "maybe" && b.there.kind === "var" ? b.value : b;
         if (held.kind === "var" && !held.v.shared && !held.v.temp && (this.ts.isVariableDeclaration(decl) || this.ts.isParameter(decl) || this.ts.isBindingElement(decl))) { this.boxesFound.add(decl); return; }
         const what = (decl as { name?: TS.Node }).name?.getText((decl.getSourceFile?.() ?? this.body.sf)) ?? "a variable";
-        const message = `${name} is kept as a value, and uses ${what}, a variable of the function or the block it was written in: by the time ${name} is called, ${what} may be gone or hold another call's value. A function kept as a value may use the program's own variables and what the script knows when it is built — hand ${what} over as an argument, or keep it in a variable of the program.`;
+        const message = `${name} is kept as a value, and uses ${what}, a variable of the function or the block it was written in: by the time ${name} is called, ${what} may be gone or hold another call's value. A function kept as a value may use the program's own variables and what the script knows when it is built — hand ${what} over as an argument, or keep it in a variable of the program. (A handler that is async can wait itself: await sleep(seconds(1));)`;
         // (Through a function that is called: right when what it names is made once, known when the walk is done.)
         if (this.through) this.reached.push({ ids: this.keptIn(b).ids, node, message });
         else this.c.error(node, message);
@@ -14389,6 +14422,8 @@ export class Structured {
       for (const t of [...live].sort((a, b) => a.id - b.id)) {
         if (t.params.length > d.params.length || t.params.some((k, i) => k !== d.params[i]) || (d.result !== "void" && t.result !== d.result)) continue;
         const call: Call = { name: t.name, fn: t.fd.id, at, label, params: t.fd.params.map((p, i) => ({ decl: p, init: p === t.env && env ? varRef(env) : refOf(d.fd.params[i + 1]), label })), body: [] };
+        // (`every(10, () => k++)`: nobody takes the number, and it is worked out all the same for what that does.)
+        if (d.result === "void" && t.result !== "void" && this.givesByCalling(t.fd.body)) call.result = { decl: this.newVar(`(${t.name} result)`, t.result, at, { temp: true, ...(t.result === "text" ? { text: "made" as const } : {}) }), kind: t.result };
         if (d.result === "void" || t.result === "void") { cases.push({ value: base + t.id, body: [{ kind: "call", call, at, label }, { kind: "break", at, label }] }); continue; }
         call.result = { decl: this.newVar(`(${t.name} result)`, d.result, at, { temp: true }), kind: d.result };
         const value = d.result === "text" ? ({ kind: "textCall", call } as TextExpr) : ({ kind: "call", call } as NumExpr);
@@ -14403,6 +14438,13 @@ export class Structured {
       ] : [];
       d.fd.body = cases.length ? [...open, { kind: "switch", value: varRef(which), cases, at, label }] : [];
     }
+  }
+
+  /** Whether a `return` in a body gives something a call works out: `k++` and `k += 5` are calls too. */
+  private givesByCalling(body: readonly Stmt[]): boolean {
+    const calls = (x: unknown): boolean => !!x && typeof x === "object" && (((x as Stmt).kind as string) === "call" || ((x as Stmt).kind as string) === "textCall" || Object.values(x).some(calls));
+    const look = (x: unknown): boolean => !!x && typeof x === "object" && (((x as Stmt).kind === "return" && calls((x as { value?: unknown }).value)) || Object.values(x).some(look));
+    return look(body);
   }
 
   private gameCall(call: TS.CallExpression, fn: GameFunctionValue): Call | undefined {
@@ -14422,12 +14464,32 @@ export class Structured {
   private inline(call: TS.Expression, parameters: readonly TS.ParameterDeclaration[], body: TS.Block | TS.Expression | undefined, target: Body, name: string | undefined, decl: TS.Node, as: MethodCall = {}): Call | undefined {
     // Generics: a method of an instance of a generic class, a generic function at this call — their type parameters stand
     // for what they are here, while the call is worked out (its parameters' kinds included).
-        // (`every(10, () => k++)`: nobody takes the number, and it is worked out all the same for what that does.)
-        if (d.result === "void" && t.result !== "void" && this.givesByCalling(t.fd.body)) call.result = { decl: this.newVar(`(${t.name} result)`, t.result, at, { temp: true, ...(t.result === "text" ? { text: "made" as const } : {}) }), kind: t.result };
     const own = this.callTypeArgs(decl, call);
     const fromSelf = as.self?.kind === "record" ? as.self.typeArgs : undefined;
     const args = own?.size && fromSelf?.size ? new Map([...fromSelf, ...own]) : own?.size ? own : fromSelf;
-    return this.withTypeArgs(args, () => this.inlineWith(call, parameters, body, target, name, decl, as, args));
+    return this.fromOutside(call, target, name, decl, () => this.withTypeArgs(args, () => this.inlineWith(call, parameters, body, target, name, decl, as, args)));
+  }
+
+  /** Where the script last called each function of a library's, and the calls at which something was said after the walk. */
+  private readonly calledFrom = new Map<TS.Node, TS.Expression>();
+  private readonly saidLate = new Set<TS.Expression>();
+  /** What is wrong inside a library's function is said at the script's own call of it: at `every(5, …)`, not at a line of trigscript/timers. */
+  private fromOutside<T>(call: TS.Expression, target: Body, name: string | undefined, decl: TS.Node, walked: () => T): T {
+    const module = moduleOfFile(target.sf.fileName);
+    if (!module) return walked();
+    if (moduleOfFile(call.getSourceFile().fileName)) {
+      let around: TS.Node | undefined = call;
+      while (around && !this.calledFrom.has(around)) around = around.parent;
+      if (around) this.calledFrom.set(decl, this.calledFrom.get(around)!);
+      return walked();
+    }
+    this.calledFrom.set(decl, call);
+    const { error } = this.c;
+    (this.c as { error: StructuredContext["error"] }).error = (node, message, source) => {
+      if (moduleOfFile(node.getSourceFile().fileName)) error(call, `${message} (Said of a line in ${name ? `${name}() of ` : ""}${module}.)`, source);
+      else error(node, message, source);
+    };
+    try { return walked(); } finally { (this.c as { error: StructuredContext["error"] }).error = error; }
   }
 
   private inlineWith(call: TS.Expression, parameters: readonly TS.ParameterDeclaration[], body: TS.Block | TS.Expression | undefined, target: Body, name: string | undefined, decl: TS.Node, as: MethodCall, typeArgs: TypeArgs | undefined): Call | undefined {
@@ -14440,13 +14502,6 @@ export class Structured {
     for (const arg of written) {
       if (!ts.isSpreadElement(arg)) { given.push(arg); continue; }
       const known = this.evaluate(arg.expression);
-  /** Whether a `return` in a body gives something a call works out: `k++` and `k += 5` are calls too. */
-  private givesByCalling(body: readonly Stmt[]): boolean {
-    const calls = (x: unknown): boolean => !!x && typeof x === "object" && (((x as Stmt).kind as string) === "call" || ((x as Stmt).kind as string) === "textCall" || Object.values(x).some(calls));
-    const look = (x: unknown): boolean => !!x && typeof x === "object" && (((x as Stmt).kind === "return" && calls((x as { value?: unknown }).value)) || Object.values(x).some(look));
-    return look(body);
-  }
-
       const list = known ? undefined : this.listOf(arg.expression);
       const items: Binding[] | null = known ? (Array.isArray(known.value) ? (known.value as unknown[]).map((value): Binding => ({ kind: "value", value })) : null)
         : list?.kind === "array" && isFixedSize(list.a) ? Array.from({ length: list.a.length }, (_, k): Binding => ({ kind: "cell", a: list.a, index: num(k) }))
@@ -14628,7 +14683,9 @@ export class Structured {
         asCalled({ binding: b });
         return;
       }
-      const h = this.evaluate(arg);
+      let h = this.evaluate(arg);
+      // `every(seconds(2), …)`, whose time is a number of frames or a duration: the frames it is.
+      if (h && isDuration(h.value) && this.kindOf(this.c.checker.getTypeAtLocation(p.name)) === "number") h = { value: framesIn(h.value) };
       // A text that may be missing (`f(ITEMS[i].note)`): a copy of it and of whether there is one.
       if (!h) { const given = this.missingArgument(p, arg, target, out.params, label); if (given === null) { ok = false; return; } if (given) { scope.bind(p, given); asCalled(`${p.name.text} may be undefined, a value and whether there is one`); return; } }
       const missing = this.isTextType(this.c.checker.getTypeAtLocation(p.name)) && this.membersOf(this.c.checker.getTypeAtLocation(p.name)).some((t) => t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) ? this.maybeOf(arg) : undefined;
@@ -14789,7 +14846,8 @@ export class Structured {
     else if (as.self?.kind === "record" && as.self.ref) asCalled({ init: as.self.ref.place, label: `L${line}: this`, self: as.self.ref.classes });
     else if (as.self) asCalled({ binding: as.self });
     if (!ok) return out;
-    if (given.length > parameters.length && !parameters.some((p) => p.dotDotDotToken)) { this.c.error(call, `${what} takes ${parameters.length} argument${parameters.length === 1 ? "" : "s"}.`); return out; }
+    // `every(10, () => spawn())`, which hands its function a count: one it does not take is worked out, for what it does, and dropped.
+    if (!parameters.some((p) => p.dotDotDotToken)) for (const extra of given.slice(parameters.length)) if (this.doesSomething(extra) && this.takenArg(extra, out.params) === null) return out;
 
     const at = this.sourceOfIn(target, (decl as { name?: TS.Node }).name ?? decl);
     // A generic function is one copy for each set of what its type parameters are, as it is one for each array.
@@ -15392,6 +15450,8 @@ export class Structured {
 
   /** `num` without diagnostics, for a probe that may fail. */
   private numQuietly(expr: TS.Expression): NumExpr | null { return this.quietly(() => this.num(expr)); }
+  /** What the last `quietly` left unsaid. */
+  private unsaid: Parameters<StructuredContext["error"]>[] = [];
   /** What `made` gives, and null, with nothing said, where it would be refused. */
   private quietly<T>(made: () => T): T | null {
     const { error } = this.c;
@@ -15401,6 +15461,7 @@ export class Structured {
     (this.c as { error: StructuredContext["error"] }).error = (...said) => { failed = true; unsaid.push(said); };
     try {
       const out = made();
+      this.unsaid = unsaid;
       return failed ? null : out;
     } finally {
       (this.c as { error: StructuredContext["error"] }).error = error;
@@ -15452,8 +15513,6 @@ export class Structured {
       const member = this.unitMember(place);
       if (member) {
         const t = this.newVar("(unit)", "unit", at, { temp: true });
-  /** What the last `quietly` left unsaid. */
-  private unsaid: Parameters<StructuredContext["error"]>[] = [];
         this.emit({ kind: "declare", decl: t, init: member.unit, at, label }, e);
         this.pinnedUnits.set((ofUnit = this.unwrap((place as TS.PropertyAccessExpression).expression)), unitRef(t));
       }
@@ -15461,7 +15520,6 @@ export class Structured {
       if (ts.isPostfixUnaryExpression(e)) {
         const old = this.num(target);
         if (!old) { ok = false; return; }
-      this.unsaid = unsaid;
         before = this.newVar("(before)", "number", at, { temp: true, ...this.widthOf(this.c.checker.getTypeAtLocation(target)) });
         this.emit({ kind: "declare", decl: before, init: old, at, label }, e);
       }
@@ -15558,6 +15616,7 @@ export class Structured {
       }
     }
     if (h) {
+      if (isDuration(h.value)) return num(framesIn(h.value));
       if (isRead(h.value)) return this.readValue(h.value, e);
       if (isTable(h.value)) return this.tableRead(h.value, e);
       if (isSelected(h.value)) { this.c.error(e, "local.selected is a unit, not a number: keep it and read one of its fields — const u = local.selected; if (u) … u.hp."); return null; }
@@ -15570,6 +15629,9 @@ export class Structured {
       if (typeof h.value === "number" && Number.isInteger(h.value) && this.brandOf(e) === "fixed") return this.fixedConst(h.value, e);
       return this.constOf(h, e);
     }
+    // `every(seconds(n), …)` of a number the game holds.
+    const time = ts.isCallExpression(e) ? this.timeCall(e) : undefined;
+    if (time !== undefined) return time;
     if (ts.isPropertyAccessExpression(e)) {
       const member = this.unitMember(e);
       if (member) return this.unitField(e, member);
@@ -15971,6 +16033,7 @@ export class Structured {
    * the backend does the action with the expressions' values in those fields.
    */
   private actionWithVars(e: TS.CallExpression, ident: string, def: Parameters<typeof scriptParams>[0]) {
+    if (def.type === ActionType.Wait) { this.c.error(e, waitSaid()); return; }
     const parts = this.actionParts(e, ident, def);
     if (parts) this.emit({ kind: "action", ...parts, at: this.at(e), label: this.label(e) }, e);
   }
@@ -16033,7 +16096,6 @@ export class Structured {
     const e = this.unwrap(expr);
     if (!ts.isPropertyAccessExpression(e) || !ts.isIdentifier(e.name) || !this.isUnitTyped(e.expression)) return null;
     const unit = this.pinnedUnits.get(this.unwrap(e.expression)) ?? this.unitExpr(e.expression);
-    if (def.type === ActionType.Wait) { this.c.error(e, waitSaid()); return; }
     return unit ? { unit, name: e.name.text } : null;
   }
 

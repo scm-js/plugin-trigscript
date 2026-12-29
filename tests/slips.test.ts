@@ -237,3 +237,30 @@ describe("a variable where the game needs a value the script has", () => {
     expect(r.diagnostics.map((d) => `${d.line}: ${d.message}`)).toEqual([expect.stringMatching(/^1: What to read must be known when the script is built, but u is a variable of the program\. .*u\.owner/)]);
   });
 });
+
+describe("a library's function", () => {
+  const timers = (body: string) => `import { every, after, Cooldown, Countdown, now } from "trigscript/timers";\n${program(body)}`;
+  it("hands its function more than it takes, as JavaScript does", () => {
+    expect(printed(timers('let k = 0; every(3, () => k++, 3); every(4, async () => { print("a"); await nextFrame(); }, 2); await sleep(frames(10)); print(`${k}`);'))).toEqual(["a", "a", "3"]);
+    // What is handed over is worked out all the same, in its order.
+    expect(printed(`function side(n: number) { print(\`s\${n}\`); return n; }\nfunction run(f: (a: number, b: number) => number) { return f(side(1), side(2)); }\n${program("let k = 7; k++; print(`${run(() => k)}`); print(`${run((a) => a)}`);")}`)).toEqual(["s1", "s2", "8", "s1", "s2", "1"]);
+  });
+
+  it("does what a function kept as a value works out, though nobody takes what that gives", () => {
+    expect(printed(program("let k = 0; const fs: (() => void)[] = [() => k++, () => { k += 10; }, () => k += 100]; for (const f of fs) f(); print(`${k}`);"))).toEqual(["111"]);
+    expect(printed(program("let k = 0; function nm() { k++; return `a${k}`; } function un() { k += 50; return first(); } const fs: (() => void)[] = [() => nm(), () => un(), () => k > 90 || (k = 7) > 1, () => k--]; for (const f of fs) f(); print(`${k}`);"))).toEqual(["6"]);
+    expect(printed(timers("let k = 0; after(2, () => k++); every(3, (n) => k += n * 10, 2); await sleep(frames(9)); print(`${k}`);"))).toEqual(["31"]);
+  });
+
+  it("takes a time as seconds() or as frames", () => {
+    const both = (second: string, two: string, k: string) => printed(timers(`const t0 = now(); let k = 1; k++; every(${second}, (n) => { print(\`e\${n} \${now() - t0}\`); }); after(${k}, () => { print(\`k \${now() - t0}\`); }); const c = new Cooldown(${second}); if (c.use()) print(\`\${c.left()}\`); const d = new Countdown(${two}); d.add(${second}); print(\`\${d.left()}\`); d.restart(${second}); print(\`\${d.left()}\`);`), 60);
+    expect(both("seconds(1)", "seconds(2)", "frames(k * 5)")).toEqual(["24", "72", "24", "k 10", "e1 24", "e2 48"]);
+    expect(both("24", "48", "k * 5")).toEqual(both("seconds(1)", "seconds(2)", "frames(k * 5)"));
+    expect(printed(timers("const t0 = now(); let k = 1; k++; after(seconds(k), () => { print(`${now() - t0}`); });"), 60)).toEqual(["48"]);
+  });
+
+  it("has what is wrong in it said at the script's own call", () => {
+    const r = compile(`import { after } from "trigscript/timers";\nprogram(async () => {\n  on.created({ owner: P1 }, (u) => { after(10, () => { u.hp = 1; }); });\n});`);
+    expect(r.diagnostics.map((d) => [d.file, d.line, d.message])).toEqual([["main.ts", 3, expect.stringMatching(/u may be gone .* \(Said of a line in trigscript\/timers\.\)$/)]]);
+  });
+});
