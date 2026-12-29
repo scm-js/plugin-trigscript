@@ -1985,10 +1985,18 @@ export class Structured {
     return made?.kind === "record" ? this.atOnePlace(made, at) as T : made;
   }
 
+  /** The `finally` blocks a `return` of the program itself leaves, where the walk is: those of a function are its own (`Ctx.fn`). */
+  private programFinallies: TS.Block[] = [];
+
   private returnStatement(s: TS.ReturnStatement, ctx: Ctx) {
     if (!ctx.fn) {
       // `if (!raider) return;` at the top of a program: the program ends there, for good.
       if (s.expression) { this.c.error(s.expression, "A program cannot return a value. Use return; on its own to end it."); return; }
+      // (Out through the finally blocks it is in, the innermost first, as a function's does.)
+      const through = this.programFinallies;
+      this.programFinallies = [];
+      for (let i = through.length - 1; i >= 0; i--) this.finallyBody(through[i], undefined);
+      this.programFinallies = through;
       this.emit({ kind: "return", at: this.at(s), label: this.label(s) }, s);
       return;
     }
@@ -2419,10 +2427,13 @@ export class Structured {
     const inner: Ctx = fin
       ? { ...ctx, ...(ctx.fn ? { fn: { ...ctx.fn, finallies: [...(ctx.fn.finallies ?? []), fin] } } : {}), exits: { break: [...(ctx.exits?.break ?? []), fin], continue: [...(ctx.exits?.continue ?? []), fin] } }
       : ctx;
+    const through = this.programFinallies;
+    if (fin && !ctx.fn) this.programFinallies = [...through, fin];
     this.tries++;
     let body: Stmt[];
     try { body = this.collect(() => this.block(s.tryBlock.statements, inner)); } finally { this.tries--; }
     const guarded: Stmt = s.catchClause ? { kind: "try", body, catch: this.catchBody(s.catchClause, inner), at, label } : { kind: "block", body, at };
+    this.programFinallies = through;
     if (!fin) { this.emit(guarded, s); return; }
     const { save, restore } = this.keepFlight(at, label);
     const onError = this.collect(() => {
