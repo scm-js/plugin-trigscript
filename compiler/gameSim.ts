@@ -115,6 +115,8 @@ export function desyncMessage(d: Desync, names: Map<number, string> = new Map())
 }
 
 // 1.16.1's addresses, which Remastered's emulation keeps.
+/** units.dat's group flags, and the bits of Men, Buildings and Factories in them. */
+const GROUPS = 0x6637a0, CLASS_BITS = [0x08, 0x10, 0x20];
 const UNITS = 0x59cca8, UNIT_BYTES = 336, UNIT_COUNT = 1700, FIRST_UNIT = 0x628430;
 const ORE = 0x57f0f0, GAS = 0x57f120, DEATHS = 0x58a364, KILLS = 0x5878a4, SWITCHES = 0x58dc40, LOCATIONS = 0x58dc60;
 /** The fog of war's tiles (a pointer) and the map's size in tiles. */
@@ -523,10 +525,14 @@ export class GameSim implements TestWorldLike {
     const b = this.location(at);
     return !!b && u.x >= b.left && u.x <= b.right && u.y >= b.top && u.y <= b.bottom;
   }
+  /** Whether a type is the one asked for, or of the class asked for: Any Unit, Men, Buildings, Factories, by the game's own flags. */
+  private typed(type: number, asked: number | undefined): boolean {
+    return asked === undefined || asked === 229 || (asked >= 230 && asked <= 232 ? (this.game.u8[GROUPS + type] & CLASS_BITS[asked - 230]) !== 0 : type === asked);
+  }
   units(filter: { owner?: number; type?: number; at?: number } = {}): SimUnit[] {
     const owners = filter.owner === undefined ? null : this.owners(filter.owner);
     return [...this.slots()].sort((a, b) => a - b).map((s) => this.unit(s))
-      .filter((u) => (owners === null || owners.includes(u.owner)) && (filter.type === undefined || u.type === filter.type) && (filter.at === undefined || this.within(u, filter.at)));
+      .filter((u) => (owners === null || owners.includes(u.owner)) && this.typed(u.type, filter.type) && (filter.at === undefined || this.within(u, filter.at)));
   }
   count(player: number, type: number, at?: number): number { return this.units({ owner: player, type, at }).length; }
   resources(player: number): { ore: number; gas: number } {
@@ -534,7 +540,10 @@ export class GameSim implements TestWorldLike {
     return { ore: m.getUint32(ORE + 4 * player, true), gas: m.getUint32(GAS + 4 * player, true) };
   }
   deaths(player: number, type: number): number { return this.game.m.getUint32(DEATHS + 4 * (player + 12 * type), true); }
-  kills(player: number, type: number): number { return this.owners(player).reduce((n, p) => n + this.game.m.getUint32(KILLS + 4 * (p + 12 * type), true), 0); }
+  kills(player: number, type: number): number {
+    const types = type >= 229 && type <= 232 ? Array.from({ length: 228 }, (_, t) => t).filter((t) => this.typed(t, type)) : [type];
+    return this.owners(player).reduce((n, p) => types.reduce((sum, t) => sum + this.game.m.getUint32(KILLS + 4 * (p + 12 * t), true), n), 0);
+  }
   switch(n: number): boolean { return ((this.game.u8[SWITCHES + (n >> 3)] >> (n & 7)) & 1) === 1; }
   /** The fog of war as the game keeps it: a dword a tile from the pointer at 0x6D1260, its low byte a bit a player set while the tile is not seen now, the next one while it was never seen. */
   fog(player: number, area?: { x: number; y: number; width: number; height: number }): string[] | null {
