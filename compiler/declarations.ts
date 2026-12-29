@@ -911,7 +911,7 @@ ${kw}const on: {
   morphed(filter: UnitType | UnitFilter, handler: (unit: Unit, was: UnitType) => void, options?: EventOptions): Task;
   /**
    * A unit lost hit points or shields to another player's attack, an ally's too: once a unit a frame. \`amount\` is all it lost
-   * in the frame, in whole points, rounded up; \`by\` is the last player to hit it. Which unit or weapon, the game does not say.
+   * in the frame, in whole points rounded up; \`by\` is the last player to hit it. Which unit or weapon, the game does not say.
    *
    * The hit is done: changing \`amount\` changes nothing, and a unit it killed is at 0 hit points and cannot be saved. That
    * last hit is handed on too, before on.killed() and on.died() in the same program. Storm and Irradiate are hits at each
@@ -921,10 +921,10 @@ ${kw}const on: {
    * It does not run for: healing, Stim, burning, Plague's ticks, EMP, the owner's own fire, what a script does to a unit
    * (damage(), \`u.hp = …\`), a hit in the frame the unit comes onto the map, and one whose attacker is gone: a Scourge,
    * a storm that outlives its owner. (on.killed() has the kill, if an attacker was known.) A trigger() that gives hit
-   * points back every frame hides every hit; a program that does hides none.
+   * points back every frame hides every hit; a program hides none.
    *
-   * \`by\` can be any of P1 to P8, so a list looked up with it has 8 cells. An async handler is a task for each hit; if 16
-   * are still waiting, the next hit is skipped: raise \`max\` for more.
+   * A list looked up with \`by\` has 8 cells, P1 to P8. An async handler is a task for each hit; if 16 are still waiting,
+   * the next is skipped: raise \`max\` for more.
    * \`on.attacked({ owner: P8 }, (u, amount, by) => setResources(by, "add", amount, "ore"))\`
    */
   attacked(handler: (unit: Unit, amount: number, by: Player) => void, options?: EventOptions): Task;
