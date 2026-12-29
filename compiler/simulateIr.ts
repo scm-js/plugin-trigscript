@@ -42,7 +42,7 @@ import { fixedAtan2, fixedDiv, fixedMul, fixedSin, fixedSqrt, fixedText, fixedVa
 import { ActionType, Comparison, ConditionType, SWITCH_COUNT, SwitchAction, SwitchState, type ActionRecord, type ConditionRecord } from "../vendor/triggers";
 import { emptyAction } from "../vendor/triggers";
 import { CAST_ORDERS, GATHER_ORDERS, GATHER_WORKERS, ORDER_OF_VERB, STOP_ORDER } from "./orders";
-import { ATTACK_BY, BUILD_BYTES, ERROR_CODES, FIELD_AMONG, innerDeclarations, isAmong, HEAP_CELLS, HEAP_SMALLEST, MORPH_ORDERS, NO_UNIT_TYPE, STACK_DEPTH, STACK_OVERFLOW_MESSAGE, TEXT_BYTES, TEXT_FIELD_BYTES, UNIT_FLAGS, eachStart, heapCells, isNumExpr, isUnitExpr, isTextExpr, programDeclarations, stackDepth, variableNamesOf } from "./ir";
+import { ATTACK_BY, BUILD_BYTES, ERROR_CODES, FIELD_AMONG, innerDeclarations, isAmong, HEAP_CELLS, HEAP_SMALLEST, MORPH_ORDERS, NO_UNIT_TYPE, STACK_DEPTH, STACK_OVERFLOW_MESSAGE, TEXT_BYTES, TEXT_FIELD_BYTES, CENTRE_TEXT_BYTES, UNIT_FLAGS, eachStart, heapCells, isNumExpr, isUnitExpr, isTextExpr, programDeclarations, stackDepth, variableNamesOf } from "./ir";
 import type { ActionVariable, TextExpr, ArrayDecl, At, BoolExpr, Call, EventSource, KnownFilter, NumExpr, Program, ReadSource, Stmt, TableCell, TextPart, UnitAsk, UnitExpr, UnitFilter, UnitNumField, UnitVerb, VarDecl } from "./ir";
 import { cellMax, UNIT_DIMENSIONS } from "./tables";
 import { inputsOf, keyName, matchChat, parseChatPattern, type ChatPattern, type InputSource, type MouseButton } from "./input";
@@ -887,11 +887,11 @@ class ProgramRun {
     this.textVars.set(id, v);
   }
 
-  /** A made text where the game shows at most `TEXT_FIELD_BYTES` of one: an action's field, a unit type's name. */
-  private shown(v: TextValue, at: At, where: string): string {
-    if (!v.room || bytesOf(v.s) <= TEXT_FIELD_BYTES) return v.s;
-    this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `This text is ${bytesOf(v.s)} bytes, and ${where} shows ${TEXT_FIELD_BYTES} of a text that was made: it is cut off there, as it is in the game.` });
-    return cutTo(v.s, TEXT_FIELD_BYTES);
+  /** A made text where the game shows at most `most` bytes of one: an action's field, a unit type's name, the centre of the screen. */
+  private shown(v: Pick<TextValue, "s" | "room">, at: At, where: string, most = TEXT_FIELD_BYTES): string {
+    if (!v.room || bytesOf(v.s) <= most) return v.s;
+    this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `This text is ${bytesOf(v.s)} bytes, and ${where} shows ${most} of a text that was made: it is cut off there, as it is in the game.` });
+    return cutTo(v.s, most);
   }
 
   /** A number as the game takes one: the 32 bits from 0 up. What goes to a unit, a table, an action or the map is never below zero by then (the compiler saw to it). */
@@ -1340,7 +1340,14 @@ class ProgramRun {
         }
         if (wrong) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at: s.at, message: noSuch(wrong.of.among === FIELD_AMONG.location ? "location" : "player", wrong.value, "the action is not done") });
         if (nobody && !wrong) return "next";
-        if (s.text) { const v = yield* this.text(s.text); if (!wrong) this.sim.act(this, record, s.at, this.shown(v, s.at, "this action")); this.used(v); return "next"; }
+        if (s.text) {
+          const v = yield* this.text(s.text);
+          // (A text of written pieces and numbers alone is a string of the map as long as it needs, and shows whole.)
+          const whole = s.text.kind === "template" && s.text.parts.every((p) => p.kind === "text" || p.kind === "number" || p.kind === "char");
+          if (!wrong) this.sim.act(this, record, s.at, whole ? v.s : this.shown(v, s.at, "this action"));
+          this.used(v);
+          return "next";
+        }
         const made = wrong ? [] : this.sim.act(this, record, s.at);
         if (!wrong && (record.type === ActionType.ModifyHitPoints || record.type === ActionType.ModifyShields)) this.sim.rewrote();
         if (!wrong && KILLS.has(record.type)) this.sim.slew = true;
@@ -1351,7 +1358,7 @@ class ProgramRun {
         const used: TextValue[] = [];
         const text = yield* this.parts(s.parts, used);
         this.used(...used);
-        this.sim.print(this, text, s.to, s.at);
+        this.sim.print(this, s.position === "center" ? this.shown({ s: text, room: 1 }, s.at, "the line at the centre of the screen", CENTRE_TEXT_BYTES) : text, s.to, s.at);
         return "next";
       }
       case "buildText": {

@@ -12,7 +12,7 @@
  * (`variableNote`), which takes a `Translate`.
  */
 import type * as TS from "typescript";
-import { compileScript, declarationsFor, filesAreModules, LIB_FILE, normalizePath, scriptCompilerOptions, usableLibraries, variableNote, type CompileResult, type ScriptFiles, type SourceRange } from "./compiler/compiler";
+import { compileScript, declarationsFor, filesAreModules, LIB_FILE, normalizePath, scriptCompilerOptions, usableLibraries, variableNote, type CompileResult, type OwnCheck, type ScriptFiles, type SourceRange } from "./compiler/compiler";
 import { DECLARATIONS_FILE, generateDeclarations } from "./compiler/declarations";
 import { libraryName } from "./compiler/hoist";
 import { isMediaFile } from "./compiler/media";
@@ -276,10 +276,11 @@ export class ScriptLanguage {
 
   /**
    * The script compiled as a build would, its sounds named but not made: `diagnostics` are the errors to show, by file.
-   * The result is kept for the hovers of a program's variables.
+   * The result is kept for the hovers of a program's variables. A program the build never takes is an error among them;
+   * `own` is the map it is asked for (who plays, its size), false for not asking.
    */
-  check(): CompileResult {
-    this.last = compileScript(this.ts, this.files(), this.names, { lib: this.lib, libraries: this.libraries, sounds: false });
+  check(own?: OwnCheck | false): CompileResult {
+    this.last = compileScript(this.ts, this.files(), this.names, { lib: this.lib, libraries: this.libraries, sounds: false, ...(own !== undefined ? { own } : {}) });
     return this.last;
   }
 

@@ -19,7 +19,7 @@
  * falls through one trigger whose conditions failed (13.4 ns); a branch is a trigger that sets its own next pointer to
  * where it goes, put back by an action at the place it went to.
  */
-import { FIELD_AMONG, NOT_A_PLAYER, STACK_DEPTH, acrossWaits, borrowed, eachCall, type ActionVariable, type ArrayDecl, type BoolExpr, type Call, type FuncDecl, type NumExpr, type ProgramErrors, type ReadSource, type Stmt, type TableCell, type TextPart, type VarDecl, type At } from "../ir";
+import { FIELD_AMONG, NOT_A_PLAYER, STACK_DEPTH, CENTRE_TEXT_BYTES, TEXT_FIELD_BYTES, acrossWaits, borrowed, eachCall, type ActionVariable, type ArrayDecl, type BoolExpr, type Call, type FuncDecl, type NumExpr, type ProgramErrors, type ReadSource, type Stmt, type TableCell, type TextPart, type VarDecl, type At } from "../ir";
 import type { Range } from "../ranges";
 import { startCell } from "../numbers";
 import { PlayerGroup, type ActionRecord, type ConditionRecord } from "../../vendor/triggers";
@@ -411,7 +411,8 @@ const FORGET_COUNTS: ActionRecord = { location: 0, text: 0, wav: 0, time: 0, pla
  * 218 bytes each), the game's first free unit (0 makes Create Unit fail with "Cannot create more units", which shows
  * that line), and the player at this computer.
  */
-const CENTRE_LINE = 0x640b60 + 218 * 12, CENTRE_BYTES = 218, FIRST_FREE_UNIT = 0x628438, LOCAL_PLAYER = 0x512684;
+export const CENTRE_LINE = 0x640b60 + 218 * 12, CENTRE_BYTES = CENTRE_TEXT_BYTES + 1;
+const FIRST_FREE_UNIT = 0x628438, LOCAL_PLAYER = 0x512684;
 /** The players' trigger lists: 12 bytes each, +4 the last node, +8 the first (the list's own end, ~(list + 4), when empty). */
 export const TRIGGER_LISTS = 0x51a280;
 /** Where the game keeps the current player: whom Display Text shows to, and what "the current player" names. */
@@ -478,9 +479,10 @@ function settled(e: NumExpr): NumExpr {
   return (e.name === "max" ? r[0] >= c.value : r[1] <= c.value) ? settled(x) : e;
 }
 
-/** About the bytes a printed text's template takes (`Emitter.template`): its texts, 12 for a number and 8 more for a fraction, a char 1, and the end. */
-function centreBytes(parts: TextPart[]): number {
-  return parts.reduce((n, p) => n + (p.kind === "text" ? new TextEncoder().encode(p.text).length : p.kind === "number" ? 15 + (p.fixed ? 9 : 0) : 1), 1);
+/** About the bytes a printed text's template takes (`Emitter.template`): its texts, 12 for a number and 8 more for a fraction, a char 1, a text of a few its longest, and the end. */
+export function centreBytes(parts: TextPart[]): number {
+  const bytes = (text: string) => new TextEncoder().encode(text).length;
+  return parts.reduce((n, p) => n + (p.kind === "text" ? bytes(p.text) : p.kind === "number" ? 15 + (p.fixed ? 9 : 0) : p.kind === "pick" ? 3 + 4 * Math.ceil(Math.max(0, ...p.cases.map((c) => bytes(c.text))) / 4) : 1), 1);
 }
 
 /** Statements with the blocks around them taken away, and the remarks. */
@@ -1007,6 +1009,7 @@ class Scope {
         // (Display Text shows to the current player: a text for others goes to each player of its group in turn —
         // Players 1 to 8, All Players, a force: the map's slots.)
         if (playersOf(s.to, this.owner, this.players) === null) return this.no("a text shown to a group of players other than P1 to P8, All Players and the forces") || this.refuse(s);
+        if (s.fill) return this.stmts(s.fill, false) || this.refuse(s);
         if (s.position === "center" && centreBytes(s.parts) > CENTRE_BYTES) return this.no(`a text at the centre longer than its line (${CENTRE_BYTES} bytes)`) || this.refuse(s);
         if ((s.position === "chat" || s.position === "center") && s.parts.every((p) => this.printed(p))) return true;
         return this.refuse(s);
@@ -1977,10 +1980,11 @@ class Emitter {
       (record as unknown as Record<string, number>)[v.field] = 0;
       places[FIELD_PART[v.field]!] = { id: this.near(t.id), scale: mul(scale, t.k), add: u(mul(scale, v.l.c) + add) };
     }
-    // (A text made while the game runs: its template filled first, the action's text field naming it.)
-    const textOf = s.text?.kind === "template" ? this.template(s.text.parts) : undefined;
+    // (A text made while the game runs: its template filled first, or its block made already, the action's text field naming it.)
+    if (s.shows !== undefined) this.block(s.shows, TEXT_FIELD_BYTES + 1);
+    const textOf = s.text?.kind === "template" ? this.template(s.text.parts) : record.type === SET_DEATHS_ACTION ? undefined : s.shows;
     // (A Set Deaths whose amount is a text's number — `Rewriter.tableWrite`'s name — the shift its mask's.)
-    const amountText = s.text?.kind === "text" && record.type === SET_DEATHS_ACTION ? { text: s.text.text, shift: record.location ? 31 - Math.clz32(record.location & -record.location) : 0 } : undefined;
+    const amountText = s.text?.kind === "text" && record.type === SET_DEATHS_ACTION ? { text: s.text.text, ...(s.shows !== undefined ? { block: s.shows } : {}), shift: record.location ? 31 - Math.clz32(record.location & -record.location) : 0 } : undefined;
     const act: Act = { dword: { game: 0 }, modifier: "set", value: 0, record, ...(textOf !== undefined ? { textOf } : {}), ...(amountText ? { amountText } : {}) };
     const items: Item[] = [{ act }, ...this.forgets(record)];
     if (record.type === TRANSMISSION_ACTION) return this.transmission(act, varied.length ? places : undefined);
@@ -2313,7 +2317,8 @@ class Emitter {
       this.branch([{ dword: { game: LOCAL_PLAYER }, compare: "exactly", value: p }], here, s.at);
       this.goto(past);
       this.land(here);
-      this.template(s.parts, CENTRE_LINE);
+      if (s.fill) this.stmts(s.fill);
+      else this.template(s.parts, CENTRE_LINE);
       this.land(past);
     }
     if (players.some((p) => p !== owner)) this.open().items.push(current(owner));
@@ -5587,7 +5592,7 @@ class Rewriter {
    * dword it is in — masked for a byte, a word or a bit — its amount a place of the value, which is times the field's
    * scale (unless written so) and stopped at the field's top. A player's colour is its byte and the minimap's. A name
    * known when built is its text's number among the map's strings. A top speed is the unit type's flingy's (`speed`).
-   * Null for a name made while the game runs.
+   * Null for a name made while the game runs that `texts.ts` did not make (one it did: `shows`, its block).
    */
   tableWrite(s: Extract<Stmt, { kind: "tableWrite" }>, where: { at: At; label: string }): Stmt[] | null {
     const c = s.cell;
@@ -5597,7 +5602,7 @@ class Rewriter {
       const t = s.value as { kind: string; text?: string };
       if (t.kind !== "text" || t.text === undefined) return null;
       const w = this.cellWrite(this.cellAddress(c), 2, { kind: "const", value: 0 }, where) as Extract<Stmt, { kind: "action" }>;
-      return [{ ...w, text: { kind: "text", text: t.text } } as Stmt];
+      return [{ ...w, text: { kind: "text", text: t.text }, ...(s.shows !== undefined ? { shows: s.shows } : {}) } as Stmt];
     }
     let value: NumExpr;
     if (s.boolean && (s.value as BoolExpr).kind === "const") value = { kind: "const", value: (s.value as Extract<BoolExpr, { kind: "const" }>).value ? 1 : 0 };
@@ -6114,6 +6119,7 @@ class Rewriter {
       case "print": {
         // The values of a printed text, as the emitter takes them and in JavaScript's order: each worked out before a
         // later one's call, a value more than a sum into a variable of the emitter's own first.
+        if (s.fill) return [{ ...s, fill: this.stmts(s.fill) }];
         if (s.parts.every((p) => (p.kind !== "number" && p.kind !== "char") || plain(p.expr))) return [s];
         const pre: Stmt[] = [];
         const valued = s.parts.filter((p): p is Extract<TextPart, { kind: "number" | "char" }> => p.kind === "number" || p.kind === "char");

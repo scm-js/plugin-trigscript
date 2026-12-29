@@ -410,6 +410,8 @@ export type NumExpr =
 export const TEXT_BYTES = 1023;
 /** The most bytes of a made text an action's field or a unit type's name shows: the room of the table string it is written over. */
 export const TEXT_FIELD_BYTES = 255;
+/** The most bytes a text at the centre of the screen shows: the game's line of errors is 218 bytes with the 0 it ends with. */
+export const CENTRE_TEXT_BYTES = 217;
 
 /**
  * A text. `text` is one known when the script was built; a variable is one of the two ways `VarDecl.text` says; `textOf`
@@ -657,8 +659,8 @@ export type Stmt =
   | { kind: "unitWrite"; unit: UnitExpr; field: UnitNumField | UnitFlag; value: NumExpr | BoolExpr; at: At; label: string }
   /** `u.kill()`, `u.order("move", there)`: nothing happens when the unit is none or gone. */
   | { kind: "unitDo"; unit: UnitExpr; verb: UnitVerb; at: At; label: string }
-  /** `stats(units.TerranMarine).minerals = 25`. `scaled`: the value is already what the cell stores (a fraction known when the script was built); `boolean`: the value is a truth value, stored 1 or 0. */
-  | { kind: "tableWrite"; cell: TableCell; value: NumExpr | BoolExpr | TextExpr; scaled?: boolean; boolean?: boolean; at: At; label: string }
+  /** `stats(units.TerranMarine).minerals = 25`. `scaled`: the value is already what the cell stores (a fraction known when the script was built); `boolean`: the value is a truth value, stored 1 or 0. `shows`: a map of our own only, for a name made while the map is played: the block it was made into just before. */
+  | { kind: "tableWrite"; cell: TableCell; value: NumExpr | BoolExpr | TextExpr; scaled?: boolean; boolean?: boolean; shows?: string; at: At; label: string }
   /**
    * Cells of the game's tables copied into others as the game has them now, one after another (`defineWeapon`): one routine for all of
    * them, a cell each a few hundred bytes less than a read and a write. `low`: only so many of its lower bytes are, the rest set to 0.
@@ -716,8 +718,10 @@ export type Stmt =
    * game reads the string again whenever it draws; past `TEXT_FIELD_BYTES` it is cut.
    *
    * `made`: a unit variable that takes the unit a Create Unit of one unit made, or none when the game made none.
+   *
+   * `shows`: a map of our own only (`compiler/backend/texts.ts`): the block its text was made into just before.
    */
-  | { kind: "action"; record: ActionRecord; variables?: ActionVariable[]; text?: TextExpr; made?: string; at: At; label: string }
+  | { kind: "action"; record: ActionRecord; variables?: ActionVariable[]; text?: TextExpr; made?: string; shows?: string; at: At; label: string }
   /** Centre a location on a point of the map, in pixels, its size kept. */
   /** `size`: the location takes it too, centred on the point (nothing of the old size is read). */
   /**
@@ -736,8 +740,11 @@ export type Stmt =
   /**
    * Text with values in it, shown to `to` — a slot, 13 for the current player, All Players or a
    * force — in the chat area or on the line in the middle of the screen the game's own errors use.
+   *
+   * `fill`: a map of our own only, at the centre (`compiler/backend/texts.ts`): what writes the text into that line, in
+   * place of `parts`, on the computers of those who see it.
    */
-  | { kind: "print"; parts: TextPart[]; to: number; position: "chat" | "center"; at: At; label: string }
+  | { kind: "print"; parts: TextPart[]; to: number; position: "chat" | "center"; fill?: Stmt[]; at: At; label: string }
   /**
    * The parts written at the end of buffer `buffer` (`reset`: the buffer emptied first): a text put together a piece at a
    * time, read back with `built`. A buffer is one place for the whole game, used up within the frame it is built in.

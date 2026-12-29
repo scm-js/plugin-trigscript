@@ -117,7 +117,7 @@ export function buildOwnMap(input: OwnBuildInput): OwnBuildOutcome {
   for (const t of [...graphs.flatMap((g) => g.triggers), ...lowered.triggers]) for (const a of t.acts) {
     if (a.display !== undefined) want(a.display);
     for (const x of [a.strings?.text, a.strings?.wav]) if (x && "text" in x) want(x.text);
-    if (a.amountText) want(a.amountText.text);
+    if (a.amountText && a.amountText.block === undefined) want(a.amountText.text);
   }
   // A string for each text printed with values in it, as long as its template and three bytes more: once the strings
   // are laid out, the template is written over it from its first dword's start, and the string's offset moved there

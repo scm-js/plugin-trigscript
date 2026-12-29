@@ -68,6 +68,8 @@ export const vorbisUrl = (dist: string = DEFAULT_DIST) =>
 export const workerModuleUrl = (dist: string = DEFAULT_DIST) => (ENTRY_URL.startsWith("blob:") && !blobRefused ? ENTRY_URL : compilerUrl(dist));
 
 export const COMPILE_TIMEOUT_MS = 15_000;
+/** How long a check that said its errors first waits before it asks whether the map takes the programs: typing on, it is never asked. */
+export const REFUSAL_PAUSE_MS = 400;
 /** A build's compile makes the script's sounds too — a long song mixed and encoded — and gets longer. */
 export const BUILD_TIMEOUT_MS = 60_000;
 
@@ -80,14 +82,21 @@ export interface CompileInput {
   sounds?: boolean;
   /** Ask whether TrigScript's own build takes the programs for this map (`CompileResult.ownRefusal`). */
   own?: OwnCheck;
+  /**
+   * Given the result as soon as the script is compiled and its tests have run, before it is asked whether the map takes the
+   * programs: that takes as long again, and waits for a pause in the typing. What the compile resolves with is whole.
+   */
+  first?: (result: CompileResult) => void;
   /** Files that run as entries after `main.ts`, in order: what another plugin contributes to the build (`CompileOptions.entries`). */
   entries?: readonly string[];
   /** Other plugins' libraries the script may import, by id (`CompileOptions.libraries`). */
   libraries?: ScriptLibraries;
 }
 
-interface CompileRequest extends CompileInput {
+interface CompileRequest extends Omit<CompileInput, "first"> {
   id: number;
+  /** Say the result first, then what of it changes once the map has been asked. */
+  pause?: number;
   moduleUrl: string;
   libUrl: string;
   vorbisUrl?: string;
@@ -104,6 +113,10 @@ interface BuildRequest {
 interface CompileResponse {
   id: number;
   result?: CompileResult | OwnBuildOutcome;
+  /** The result is not whole yet: whether the map takes the programs comes after it, as `rest`. */
+  more?: boolean;
+  /** What of the result sent before is otherwise, now that the map has been asked. */
+  rest?: Partial<CompileResult>;
   error?: string;
   /** The worker could not load its compiler at all: every later request would fail the same way. */
   fatal?: boolean;
@@ -113,8 +126,10 @@ export const WORKER_SOURCE = `
 importScripts(${JSON.stringify(TS_URL)});
 let loading = null;
 let lib = null;
+let newest = 0;
 self.onmessage = async (e) => {
-  const { id, moduleUrl, libUrl, vorbisUrl, files, names, tests, own, entries, libraries, build } = e.data;
+  const { id, moduleUrl, libUrl, vorbisUrl, files, names, tests, own, entries, libraries, build, pause } = e.data;
+  if (!build) newest = id;
   try {
     if (!loading) loading = import(moduleUrl);
     let mod;
@@ -133,13 +148,19 @@ self.onmessage = async (e) => {
       lib = await r.text();
     }
     // A check names the script's clips and makes none of them; a build makes them, the long ones encoded below.
-    const result = mod.compileScript(self.ts, files, names, { lib, tests, sounds: Boolean(vorbisUrl), own, entries, libraries });
+    const result = mod.compileScript(self.ts, files, names, { lib, tests, sounds: Boolean(vorbisUrl), own: pause === undefined ? own : false, entries, libraries });
     // A build's long clips encoded as Ogg Vorbis; a check's left as names, their samples not sent.
     if (typeof mod.finishSounds === "function") {
       const encoder = vorbisUrl && result.sounds.some((s) => s.vorbis) ? await mod.loadVorbis(vorbisUrl) : null;
       mod.finishSounds(result.sounds, encoder);
     }
-    postMessage({ id, result });
+    if (pause === undefined || !result.ok || !result.ir.length) { postMessage({ id, result }); return; }
+    postMessage({ id, result, more: true });
+    await new Promise((done) => setTimeout(done, pause));
+    // (Typed on meanwhile: the newer check answers.)
+    if (newest !== id) return;
+    const whole = mod.withRefusal(result, files, own);
+    postMessage({ id, rest: whole === result ? {} : { ownRefusal: whole.ownRefusal, diagnostics: whole.diagnostics, ok: whole.ok } });
   } catch (err) {
     postMessage({ id, error: String((err && err.message) || err) });
   }
@@ -163,7 +184,10 @@ let blobRefused = false;
 let unavailable: { reason: string; at: number } | null = null;
 let seq = 0;
 /** What is in flight: a compile, which a newer compile supersedes, or a build, which nothing does. */
-const pending = new Map<number, { resolve: (r: CompileResult | OwnBuildOutcome) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout>; build: boolean }>();
+const pending = new Map<number, { resolve: (r: CompileResult | OwnBuildOutcome) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout>; build: boolean; first?: (r: CompileResult) => void; said?: CompileResult }>();
+
+/** Whether a compile or a build is under way: a check asked for now would end the compile. */
+export const compiling = (): boolean => pending.size > 0;
 
 /**
  * The worker is a whole TypeScript instance (tens of MB of heap) and it is only busy while
@@ -245,7 +269,7 @@ function timeOut(id: number, ms: number) {
   worker?.terminate();
   worker = null;
   rejectAll("The compile was stopped.");
-  p.reject(new Error(p.build ? `The build did not finish in ${ms / 1000} seconds.` : `The script did not finish in ${ms / 1000} seconds. Is there an endless loop outside program()?`));
+  p.reject(new Error(p.said ? `Whether the map takes the programs was not found out in ${ms / 1000} seconds.` : p.build ? `The build did not finish in ${ms / 1000} seconds.` : `The script did not finish in ${ms / 1000} seconds. Is there an endless loop outside program()?`));
 }
 
 /** The worker, started if there is none. Throws `CompilerUnavailable` when one cannot be made, or could not a moment ago. */
@@ -268,9 +292,16 @@ function getWorker(): Worker {
     if (data.fatal) { breakWorker(`${data.error ?? "the compiler module did not load"}`); return; }
     const p = pending.get(data.id);
     if (!p) return;
-    pending.delete(data.id);
     clearTimeout(p.timer);
-    if (data.result) p.resolve(data.result);
+    if (data.more && data.result) {
+      p.said = data.result as CompileResult;
+      p.timer = setTimeout(() => timeOut(data.id, COMPILE_TIMEOUT_MS), COMPILE_TIMEOUT_MS);
+      p.first?.(p.said);
+      return;
+    }
+    pending.delete(data.id);
+    if (data.rest && p.said) p.resolve({ ...p.said, ...data.rest });
+    else if (data.result) p.resolve(data.result);
     else p.reject(new Error(data.error ?? "Compile failed."));
     settle();
   };
@@ -299,8 +330,8 @@ export function compileInBackground(input: CompileInput, dist: string = DEFAULT_
   }
   return new Promise<CompileResult>((resolve, reject) => {
     const ms = input.sounds ? BUILD_TIMEOUT_MS : COMPILE_TIMEOUT_MS;
-    pending.set(id, { resolve: (r) => resolve(r as CompileResult), reject, timer: setTimeout(() => timeOut(id, ms), ms), build: false });
-    const req: CompileRequest = { id, moduleUrl: workerModuleUrl(dist), libUrl: libUrl(dist), files: input.files, names: input.names, ...(input.tests ? { tests: input.tests } : {}), ...(input.sounds ? { vorbisUrl: vorbisUrl(dist) } : {}), ...(input.own ? { own: input.own } : {}), ...(input.entries ? { entries: input.entries } : {}), ...(input.libraries ? { libraries: input.libraries } : {}) };
+    pending.set(id, { resolve: (r) => resolve(r as CompileResult), reject, timer: setTimeout(() => timeOut(id, ms), ms), build: false, ...(input.first ? { first: input.first } : {}) });
+    const req: CompileRequest = { id, moduleUrl: workerModuleUrl(dist), libUrl: libUrl(dist), files: input.files, names: input.names, ...(input.tests ? { tests: input.tests } : {}), ...(input.sounds ? { vorbisUrl: vorbisUrl(dist) } : {}), ...(input.own ? { own: input.own } : {}), ...(input.first ? { pause: REFUSAL_PAUSE_MS } : {}), ...(input.entries ? { entries: input.entries } : {}), ...(input.libraries ? { libraries: input.libraries } : {}) };
     w.postMessage(req);
   }).catch((err: Error) => {
     if (err.message === RETRY) return compileInBackground(input, dist);

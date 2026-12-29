@@ -22,8 +22,8 @@ const PRE = `let n = 0; while (n < 12) n += 5; let one = 0; while (one < 1) one 
 const none = String(n).slice(0, 0);
 function same(s: string): string { return none + s; }`;
 
-const compile = (body: string) => {
-  const r = compileScript(ts, { "main.ts": `program(() => {\n${PRE}\n${body}\n});\n` }, NAMES, { lib: LIB, own: OWN });
+const compile = (body: string, own: typeof OWN | false = OWN) => {
+  const r = compileScript(ts, { "main.ts": `program(() => {\n${PRE}\n${body}\n});\n` }, NAMES, { lib: LIB, own });
   expect(r.diagnostics.map((d) => `${d.line}: ${d.message}`)).toEqual([]);
   return r;
 };
@@ -256,7 +256,8 @@ describe("a text read in a function that calls itself", () => {
   recursive("a slice whose end moves its start", `function f(d: number): number { if (d <= 0) return 0; let q = 1; print(\`\${s.slice(q, (q += 2))} \${q} \${f(d - 1)}\`); return d; } f(2);`, ["(7 3 0", "(7 3 1"]);
 
   it("a made text the call may change is kept in the simulator, and refused in words by the build", () => {
-    const r = compile(`${SCRIPT} function f(d: number): number { if (d <= 0) return 0; s += "c"; print(\`\${s} \${f(d - 1)}\`); return d; } f(2);`);
+    const body = `${SCRIPT} function f(d: number): number { if (d <= 0) return 0; s += "c"; print(\`\${s} \${f(d - 1)}\`); return d; } f(2);`, r = compile(body, false);
+    expect(compileScript(ts, { "main.ts": `program(() => {\n${PRE}\n${body}\n});\n` }, NAMES, { lib: LIB, own: OWN }).diagnostics).toMatchObject([{ message: expect.stringMatching(/^f\(\) calls itself, and holds a text while it does/) }]);
     expect(simulatePrograms(r.ir, 1, { strings: r.strings }).events.flatMap((e) => e.text ?? [])).toEqual(["((7)3)cc 0", "((7)3)c 1"]);
     const out = buildOwnMap({ chk: CHK, compiled: r });
     expect(isRefused(out) && out.refused).toMatch(/a text \(kept\) made in f, which calls itself and keeps only numbers around the call: put what is needed of the text in a number first/);

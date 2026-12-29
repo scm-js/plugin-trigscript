@@ -32,6 +32,7 @@ import { typeNumbers } from "./numbers";
 import { rangeNumbers } from "./ranges";
 import type { MapPlayers } from "./backend/emit";
 import { emitOwn } from "./backend/own";
+import { isOfTheMap, refusalAt, sayRefusal } from "./refusals";
 import { markRecursion, settleRecursion } from "./recursion";
 import { inputPlan, numberSyncSlots, type InputPlan } from "./input";
 import { declarations, programDeclarations, type Program, type VarDecl } from "./ir";
@@ -233,21 +234,24 @@ export interface CompileResult {
    */
   modules?: [string, LinkedFile][];
   /**
-   * Why a map of our own does not take the programs (`backend/own.ts`, `emitOwn`), when the compile was asked
-   * (`CompileOptions.own`) and it does not: the first part it never takes, with its line. Absent when it takes them,
-   * when there are none, or when the script did not compile.
+   * Why a map of our own does not take the programs (`backend/own.ts`, `emitOwn`): the first part it never takes, with
+   * its line. It is among the `diagnostics` too, as an error said to the author (`refusals.ts`), unless it is about the
+   * map and not the script (nobody plays for the program). Absent when the programs are taken, when there are none, when
+   * the script did not compile, or when it was not asked (`CompileOptions.own`).
    */
   ownRefusal?: string;
   /** No errors: `triggers` and `ir` are the complete output. */
   ok: boolean;
 }
 
-/** The map a compile is checked against for a map of our own (`CompileOptions.own`): who plays, and the map's size in pixels. */
+/** The map a compile is checked against for a map of our own (`CompileOptions.own`): who plays, the map's size in pixels, and the script's settings the build is given. */
 export interface OwnCheck {
   players: MapPlayers;
   humans: number[];
   width: number;
   height: number;
+  heapCells?: number;
+  stackDepth?: number;
 }
 
 export interface CompileOptions {
@@ -263,10 +267,11 @@ export interface CompileOptions {
    */
   sounds?: boolean;
   /**
-   * Ask whether a map of our own takes the programs as they are, for this map (`ownRefusal`): what the editor shows
-   * as a problem while the script is typed, so that a map does not change builds without anyone seeing.
+   * The map the programs are to be built into, for asking whether it takes them (`ownRefusal`). A script it never takes is
+   * an error of the script's, whether or not its tests would pass: it is asked without this too, as for a map of any
+   * players. false: not asked here (`withRefusal` asks afterwards).
    */
-  own?: OwnCheck;
+  own?: OwnCheck | false;
   /**
    * Files among `files` that run as entries of their own after the entry, in order — what another plugin contributes
    * to the build (`service.ts`, `contribute`): their `program()`s come after the script's. One that is not among the
@@ -900,6 +905,9 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     programs.push({ name: defining.name, owner: 0, owners: [0], perPlayer: false, always: true, unlisted: true, source: collector.weapons[0].at ?? { file: ENTRY_FILE, line: 1 } });
   }
   const input: InputPlan | null = inputPlan(ir, names.units);
+  // Whether a map of our own takes the programs: before the tests, which say nothing of a script that cannot be built.
+  const ownRefusal = options.own !== false && diagnostics.length === 0 ? refusalOf({ ir, triggers, strings: collector.strings, input }, options.own) : undefined;
+  if (ownRefusal !== undefined) diagnostics.push(...refusalError(ownRefusal, files, programs));
   // The tests: listed whatever else, run when the caller gave them a world and the script is whole.
   let tests: TestReport | null = null;
   if (!registry.empty) {
@@ -907,17 +915,47 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
       ? runTests(registry, { triggers, sources, ir, strings: collector.strings, locate: where }, options.tests)
       : { list: listTests(registry).list, results: [], only: [], ms: 0 };
   }
-  // A map of our own asked whether it takes the programs: on a copy, since its passes rewrite what they read.
-  let ownRefusal: string | undefined;
-  if (options.own && ir.length && diagnostics.length === 0) {
-    try {
-      const own = emitOwn({ ir: structuredClone(ir), triggers, strings: collector.strings, input }, options.own.players, 1, { humans: options.own.humans, width: options.own.width, height: options.own.height, cuwp: 64 });
-      if (typeof own === "string") ownRefusal = own;
-    } catch (err) {
-      ownRefusal = `the build failed: ${err instanceof Error ? err.message : String(err)}`;
-    }
-  }
   return result({ ir, input, triggers, sources, strings: collector.strings, sounds: [...collector.sounds.values()], variables, programs, buildTime, hints, tests, ...(registry.empty ? {} : { modules: [...linked] }), ...(ownRefusal !== undefined ? { ownRefusal } : {}) });
+}
+
+/** The map a script is asked about when no map is known: every player in the game and a person, a player or two in each force, as large as maps come. */
+const ANY_MAP: OwnCheck = { players: { slots: [0, 1, 2, 3, 4, 5, 6, 7], forces: [0, 1, 2, 3, 0, 1, 2, 3] }, humans: [0, 1, 2, 3, 4, 5, 6, 7], width: 256 * 32, height: 256 * 32 };
+
+/** Why a map of our own does not take the programs, asked of `map`, or of any map when none is given. On a copy: the build's passes rewrite what they read. */
+function refusalOf(r: Pick<CompileResult, "ir" | "triggers" | "strings" | "input">, map: OwnCheck | undefined): string | undefined {
+  if (!r.ir.length) return undefined;
+  const ask = (m: OwnCheck, oneRunEach: boolean): string | undefined => {
+    try {
+      const own = emitOwn({ ...r, ir: structuredClone(r.ir) }, m.players, 1, { humans: m.humans, width: m.width, height: m.height, cuwp: 64 }, { ...(m.heapCells !== undefined ? { heapCells: m.heapCells } : {}), ...(m.stackDepth !== undefined ? { stackDepth: m.stackDepth } : {}), ...(oneRunEach ? { oneRunEach } : {}) });
+      return typeof own === "string" ? own : undefined;
+    } catch (err) {
+      return `the build failed: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  };
+  if (!map) return ask(ANY_MAP, true);
+  const refusal = ask(map, false);
+  // (Something about the map is said first, whatever else is wrong: the script's own fault goes before it.)
+  return refusal !== undefined && isOfTheMap(refusalAt(refusal).reason) ? ask({ ...ANY_MAP, ...(map.heapCells !== undefined ? { heapCells: map.heapCells } : {}), ...(map.stackDepth !== undefined ? { stackDepth: map.stackDepth } : {}) }, true) ?? refusal : refusal;
+}
+
+/** A refusal as the script's error, on its line: none for one that is about the map. */
+function refusalError(refusal: string, files: ScriptFiles, programs: ProgramInfo[]): ScriptDiagnostic[] {
+  const at = refusalAt(refusal);
+  if (isOfTheMap(at.reason)) return [];
+  // (A refusal of an owner names no line: the first program with such an owner.)
+  const owned = at.line === null ? programs.find((p) => p.owners.some((o) => o > 7 && o < 12))?.source ?? programs[0]?.source : undefined;
+  const line = at.line ?? owned?.line ?? 1, file = at.file ?? owned?.file ?? entryOf(Object.keys(files));
+  const text = (files[file] ?? "").split(/\r?\n/)[line - 1] ?? "", column = text.length - text.trimStart().length + 1;
+  return [{ file, line, column, endLine: line, endColumn: Math.max(column + 1, text.trimEnd().length + 1), message: sayRefusal(at.reason), source: "compiler" }];
+}
+
+/** A compile that was not asked whether a map takes its programs (`own: false`), asked now: the same result when it does. */
+export function withRefusal(r: CompileResult, files: ScriptFiles, own?: OwnCheck): CompileResult {
+  if (!r.ok) return r;
+  const ownRefusal = refusalOf(r, own);
+  if (ownRefusal === undefined) return r;
+  const diagnostics = refusalError(ownRefusal, files, r.programs);
+  return { ...r, ownRefusal, diagnostics, ok: diagnostics.length === 0 };
 }
 
 /** A program's declarations with the shared ones where they are written; those at the top of a file come first. */
