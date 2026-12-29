@@ -244,18 +244,29 @@ function describe(v: unknown): string {
 
 /** The player a trigger is running for, as a player number. */
 const CURRENT_PLAYER = 13;
+const namesCurrent = (text: string): boolean => /CurrentPlayer|players\s*\.\s*Current\b/.test(text);
+/** What the owner of no unit is read as where that is asked (`unitField.none`): more than any player's number. */
+const NOBODY = 255;
 /** What gives a player's own number and never 13: a field of a unit, a read. */
 const NEVER_13: ReadonlySet<string> = new Set(["unitField", "read", "input"]);
-/** What went through once is empty after (`TOWERS.entries()`), and an expression is worked out once however often its place is walked: the items are kept. */
-const gone = new WeakMap<object, unknown[]>();
-function itemsOf(of: Iterable<unknown>): unknown[] {
-  if (typeof of !== "object" || typeof (of as Partial<Iterator<unknown>>).next !== "function") return Array.from(of);
-  let items = gone.get(of);
-  if (!items) gone.set(of, items = Array.from(of));
+/**
+ * What a loop over a list, a Map or an iterator goes through. An iterator is empty after it was gone through once, and the
+ * expression that made it (`TOWERS.entries()`) is worked out once however often its loop is walked: its items are kept for that
+ * loop. One kept in a name (`const LEFT = waves()`) is empty for the next loop, as in JavaScript.
+ */
+const gone = new WeakMap<object, Map<TS.Expression, unknown[]>>();
+function itemsOf(ts: typeof TS, of: Iterable<unknown>, at: TS.Expression): unknown[] {
+  if (!ts.isCallExpression(at) || typeof of !== "object" || typeof (of as Partial<Iterator<unknown>>).next !== "function") return Array.from(of);
+  let by = gone.get(of);
+  if (!by) gone.set(of, by = new Map());
+  let items = by.get(at);
+  if (!items) by.set(at, items = Array.from(of));
   return items;
 }
 /** A view of ui.lines nothing changed is shown again after this many frames: the game's lines fade in less than six seconds. */
 const REFRESH_FRAMES = 24;
+/** How many times statements of a program are built once for each side of whether it runs for a player (`eachWay`): two players asked of in one make four. */
+const MAX_WAYS = 256;
 
 /** JSX that is a text: an element, one that closes itself, or a fragment. */
 type JsxNode = TS.JsxElement | TS.JsxSelfClosingElement | TS.JsxFragment;
@@ -444,6 +455,8 @@ interface FunctionSite {
   making?: FuncDecl;
   /** What its body names from outside it, for the calls that do not walk it. */
   names?: [Binding, Scope, TS.Node][];
+  /** Whether a copy of its own for CurrentPlayer has a list with no cell for one of the program's players; undefined until that was tried. */
+  short?: boolean;
   /** How many inlined copies of the body are being walked right now: above zero, a call met is the function inside itself. */
   walking?: number;
 }
@@ -772,8 +785,33 @@ export class Structured {
       return s;
     }
     this.out.push(this.mark(s, node));
+    const has = s.kind === "store" && this.gaps.size ? this.gaps.get(s.array) : undefined;
+    if (has && typeof has !== "function" && s.kind === "store") {
+      const [index, again] = this.twice(s.index, node);
+      s.index = index;
+      this.out.push(this.mark<Stmt>({ kind: "store", array: has.id, index: again, value: TRUE, at: s.at, label: s.label }, node));
+    }
     return s;
   }
+
+  /** Whether a function's body writes CurrentPlayer, or calls one of the script's whose does. */
+  private readonly asking = new Map<TS.Node, boolean>();
+  private asksWho(body: TS.Node): boolean {
+    const known = this.asking.get(body);
+    if (known !== undefined) return known;
+    this.asking.set(body, false);
+    const { ts } = this, calls = (n: TS.Node): boolean => {
+      const to = ts.isCallExpression(n) ? this.c.checker.getResolvedSignature(n)?.declaration : undefined;
+      const inner = to && !to.getSourceFile().isDeclarationFile ? (to as { body?: TS.Node }).body : undefined;
+      return (!!inner && this.asksWho(inner)) || !!ts.forEachChild(n, (c) => calls(c) || undefined);
+    };
+    const asks = this.namesCurrent() && (namesCurrent(body.getText()) || calls(body));
+    this.asking.set(body, asks);
+    return asks;
+  }
+
+  /** Whether the script writes CurrentPlayer anywhere: only then can a player be compared with it. */
+  private namesCurrent(): boolean { return !this.c.files || this.c.files.some((sf) => namesCurrent(sf.text)); }
 
   /** A statement list filled by `fill`, handed back. */
   private collect(fill: () => void): Stmt[] {
@@ -789,6 +827,7 @@ export class Structured {
   private readonly tables = new Map<unknown, ArrayDecl>();
   /** A keyed object of the script as the list with gaps it is looked up in, and a Map or a Set of the script as the tables it became: once each. */
   private readonly objects = new Map<object, unknown[]>();
+  private readonly gapsIn = new WeakMap<object, ReadonlySet<number>>();
   private readonly collections = new Map<object, Keyed>();
   private readonly recordLists = new Map<object, Extract<Binding, { kind: "records" }>>();
   private readonly columnLists = new Map<object, (index: NumExpr) => Binding>();
@@ -1291,7 +1330,8 @@ export class Structured {
   /* ── CurrentPlayer in a program: 13, but for being asked whether a player is him, and for a place of the program's ── */
 
   /** The players the program may be running for: the one it is for, or its several — any of the eight for a group, which the map settles. */
-  private selves(): readonly number[] {
+  private selves(): readonly number[] { return this.runsFor ?? this.players(); }
+  private players(): readonly number[] {
     const { owners } = this.c;
     return owners.length === 1 && owners[0] < 12 || owners.every((o) => o < 8) ? owners : [0, 1, 2, 3, 4, 5, 6, 7];
   }
@@ -1318,10 +1358,14 @@ export class Structured {
     }
   }
 
-  /** Whether an expression is a player by its type; by the one it was declared with where TypeScript has nothing left of it (`let boss: Player | null = null`, set in a callback). */
+  /**
+   * Whether an expression is a player by its type, as it is written: `i as Player` is one and `p as number` is none. By the type it was
+   * declared with where TypeScript has nothing left of it (`let boss: Player | null = null`, set in a callback).
+   */
   private isPlayerTyped(e: TS.Expression): boolean {
-    const { ts } = this, { checker } = this.c, x = this.unwrap(e), type = checker.getTypeAtLocation(x);
-    if (isPlayerType(ts, checker, type)) return true;
+    const { ts } = this, { checker } = this.c, x = this.unwrap(e);
+    if (isPlayerType(ts, checker, checker.getTypeAtLocation(e))) return true;
+    const type = checker.getTypeAtLocation(x);
     if (!(type.flags & (ts.TypeFlags.Never | ts.TypeFlags.Null | ts.TypeFlags.Undefined)) || !(ts.isIdentifier(x) || ts.isPropertyAccessExpression(x))) return false;
     const symbol = checker.getSymbolAtLocation(ts.isIdentifier(x) ? x : x.name);
     return !!symbol && isPlayerType(ts, checker, checker.getTypeOfSymbol(symbol));
@@ -1342,6 +1386,7 @@ export class Structured {
     const other = l === CURRENT_PLAYER ? r : l;
     if (typeof other !== "number" || !this.isPlayerTyped(e.left) || !this.isPlayerTyped(e.right)) return undefined;
     const is = this.selves().filter((p) => p === other).length;
+    if (is && is < this.selves().length) this.unsettled.add(other);
     return is && is < this.selves().length ? {} : { value: (is > 0) === (op === "==") };
   }
 
@@ -1350,8 +1395,11 @@ export class Structured {
     const { ts } = this, u = this.unwrap(x), at = this.at(e), label = `L${this.line(e)}: ${e.getText(this.body.sf).replace(/\s+/g, " ")}`;
     const is = (left: NumExpr, right: NumExpr): BoolExpr => this.mark<BoolExpr>({ kind: "compare", op: "==", left, right, at, label }, e);
     const either = (v: NumExpr): BoolExpr => (this.maybe13(v) ? { kind: "or", items: [is(v, this.self(e)), is(v, num(CURRENT_PLAYER))] } : is(v, this.self(e)));
+    const kept = this.whoOf(x);
+    if (kept) return either(varRef(kept));
     // A number or nothing (B9), and what a Map has for a key: there is one, and it is him.
-    const got = ts.isCallExpression(u) && ts.isPropertyAccessExpression(u.expression) && u.expression.name.text === "get" && ["hash", "keyed"].includes(this.bindingOf(u.expression.expression)?.kind ?? "");
+    const method = ts.isCallExpression(u) && ts.isPropertyAccessExpression(u.expression) ? u.expression : undefined;
+    const got = !!method && (method.name.text === "get" ? ["hash", "keyed"].includes(this.bindingOf(method.expression)?.kind ?? "") : ["find", "findLast"].includes(method.name.text) && !this.evaluate(x) && !!this.overOf(method.expression));
     if (got || this.maybeOf(x)) {
       const m = this.maybeValue(x, "number");
       if (!m) return null;
@@ -1371,6 +1419,8 @@ export class Structured {
     const { ts } = this, e = this.unwrap(x), at = this.at(e), label = this.label(e);
     const h = this.evaluate(x);
     if (h) return h.value === undefined || h.value === null ? num(-1) : this.num(x);
+    const kept = this.whoOf(x);
+    if (kept) return varRef(kept);
     if (ts.isConditionalExpression(e)) {
       const known = this.knownCondition(e.condition);
       if (known !== undefined) return this.playerOrNone(known ? e.whenTrue : e.whenFalse);
@@ -1383,11 +1433,101 @@ export class Structured {
     }
     const taken = this.takenOr(e, () => num(-1), e);
     if (taken !== undefined) return taken;
+    // `t?.who` of a row find() gave.
+    const found = this.foundBase(e);
+    if (found) {
+      const value = this.num(x);
+      return value && this.mark<NumExpr>({ kind: "ternary", cond: boolRef(found), whenTrue: value, whenFalse: num(-1), at, label }, e);
+    }
     // (`boss.target?.who` through a reference (B9): no instance.)
     const base = this.optionalBase(e);
-    if (!base) return this.num(x);
+    if (!base) { const v = this.num(x); return v && this.orNobody(v, e); }
     const there = this.num(base), value = there && this.num(x);
     return value && there && this.mark<NumExpr>({ kind: "ternary", cond: { kind: "compare", op: "!=", left: there, right: num(0), at, label }, whenTrue: value, whenFalse: num(-1), at, label }, e);
+  }
+
+  /** The tables that have gaps, by the ids of the arrays of what they hold: which of their cells were set. A constant record's is made when it is asked. */
+  private readonly gaps = new Map<string, ArrayDecl | (() => ArrayDecl)>();
+
+  /**
+   * The names that hold a player who may be nobody (`const owner = u?.owner`, `const next = queue[0]`) and are never assigned: the variable
+   * beside each that says so, by the id of the name's own, which holds 0 then as it always did.
+   */
+  private readonly who = new Map<string, VarDecl>();
+  private whoOf(x: TS.Expression): VarDecl | undefined {
+    const e = this.unwrap(x), b = this.ts.isIdentifier(e) ? this.bindingOf(e) : undefined, held = b?.kind === "maybe" ? b.value : b;
+    return held?.kind === "var" ? this.who.get(held.v.id) : undefined;
+  }
+
+  /** What a player's number here is when there is none: undefined where there always is one. */
+  private noneIn(v: NumExpr): number | undefined {
+    if (v.kind === "const") return v.value === -1 ? -1 : undefined;
+    if (v.kind === "unitField") return v.none ? NOBODY : undefined;
+    if (v.kind === "var") return [...this.who.values()].some((w) => w.id === v.id) ? NOBODY : undefined;
+    return v.kind === "ternary" ? this.noneIn(v.whenTrue) ?? this.noneIn(v.whenFalse) : undefined;
+  }
+
+  /**
+   * The player a name is given, where he may be nobody and the program may be Player 1's: `value` as ever, 0 for nobody, and `who` the variable that
+   * tells the two apart, set ahead of it (among a call's `params`, for one of its arguments). Undefined for every other value.
+   */
+  private mayBeNobody(x: TS.Expression, params?: Call["params"]): { value: NumExpr; who?: VarDecl } | null | undefined {
+    const { ts } = this, e = this.unwrap(x);
+    if (!this.selves().includes(0) || !this.namesCurrent() || !this.isPlayerTyped(x) || this.evaluate(x)) return undefined;
+    if (!ts.isElementAccessExpression(e) && !ts.isCallExpression(e) && !ts.isIdentifier(e) && !(ts.isPropertyAccessExpression(e) && e.questionDotToken)) return undefined;
+    const v = this.playerOrNone(x);
+    if (!v || this.noneIn(v) === undefined) return v && { value: v };
+    const at = this.at(e), label = this.label(e), who = this.newVar("(who)", "number", at, { temp: true });
+    // (No player is as much as 255, and -1 is more than that from 0 up.)
+    if (params) params.push({ decl: who, init: v, label });
+    else this.emit({ kind: "declare", decl: who, init: v, at, label }, e);
+    return { who, value: this.mark<NumExpr>({ kind: "ternary", cond: { kind: "compare", op: "<", left: varRef(who), right: num(NOBODY), unsigned: true, at, label }, whenTrue: varRef(who), whenFalse: num(0), at, label }, e) };
+  }
+
+  /**
+   * Whether a player's `let` is given one who may be nobody (`next = queue[0]`), by itself on a line of the function it is declared in, as every other
+   * assignment to it is: then the variable beside it is kept with it. One assigned anywhere else (from another function, in a pattern) goes without.
+   */
+  private setToNobody(d: TS.Node): boolean {
+    const { ts } = this;
+    if (!ts.isVariableDeclaration(d) || !ts.isIdentifier(d.name) || !d.initializer || !this.selves().includes(0) || !this.namesCurrent() || !this.isPlayerTyped(d.name)) return false;
+    const given = [d.initializer], home = this.functionAround(d), plain = (n: TS.Node): boolean => {
+      if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(n.left) && declarationOf(ts, this.c.checker, n.left) === d) {
+        if (!ts.isExpressionStatement(n.parent) || this.functionAround(n) !== home) return false;
+        given.push(n.right);
+      } else if ((ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment || ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && this.assigns(n, d, true)) return false;
+      else if (ts.isForOfStatement(n) && !ts.isVariableDeclarationList(n.initializer)) return false;
+      return !ts.forEachChild(n, (c) => !plain(c) || undefined);
+    };
+    return plain(home ?? d.getSourceFile()) && given.some((x) => { const e = this.unwrap(x); return ts.isElementAccessExpression(e) || ts.isCallExpression(e) || (ts.isPropertyAccessExpression(e) && !!e.questionDotToken); });
+  }
+
+  /** Whether a declaration's name is given a value where it is declared and nowhere else. */
+  private setOnce(d: TS.Node): boolean {
+    const { ts } = this;
+    return ts.isVariableDeclaration(d) && ts.isIdentifier(d.name) && ((d.parent.flags & ts.NodeFlags.Const) !== 0 || !this.assigns(d.getSourceFile(), d));
+  }
+
+  /** What was read from a cell, and -1 where there is none: past the end of a list, a key a table has not got. Player 1 alone, who is 0 as such a cell reads, needs it. */
+  private orNobody(v: NumExpr, e: TS.Node): NumExpr {
+    if (!this.selves().includes(0)) return v;
+    if (v.kind === "call" && v.call.name === "(row)") {
+      const last = v.call.body[v.call.body.length - 1];
+      if (last?.kind === "return" && last.value) last.value = this.orNobody(last.value as NumExpr, e);
+      return v;
+    }
+    if (v.kind !== "element") return v;
+    const a = this.arrays.find((x) => x.id === v.array), at = this.at(e), label = this.label(e);
+    if (!a) return v;
+    let has = this.gaps.get(a.id);
+    if (typeof has === "function") this.gaps.set(a.id, has = has());
+    const fixed = isFixedSize(a);
+    if (!has && fixed && v.index.kind === "const") return v;
+    const [index, again] = this.twice(v.index, e), below = (left: NumExpr, right: NumExpr): BoolExpr => ({ kind: "compare", op: "<", left, right, unsigned: true, at, label });
+    // (Beside a length, which is never below zero, a comparison is of the signs the two have: a place below zero is asked for by itself.)
+    const cond: BoolExpr = has ? { kind: "element", array: has.id, index, at } : fixed ? below(index, num(a.length))
+      : index.kind === "const" ? below(index, { kind: "length", array: a.id, at }) : { kind: "and", items: [{ kind: "compare", op: ">=", left: index, right: num(0), at, label }, below(again, { kind: "length", array: a.id, at })] };
+    return this.mark<NumExpr>({ kind: "ternary", cond, whenTrue: { ...v, index: again }, whenFalse: num(-1), at, label }, e);
   }
 
   /** `xs.at(i)`, `xs.pop()`, `xs.shift()` of numbers, or the number `instead` gives where the list has none. Undefined for anything else. */
@@ -1416,6 +1556,9 @@ export class Structured {
     return this.mark<NumExpr>({ kind: "ternary", cond: { kind: "compare", op: ">", left: { kind: "length", array: list.a.id, at }, right: num(0), at, label: this.label(e) }, whenTrue: popped, whenFalse: other, at, label: this.label(e) }, e);
   }
 
+  /** How many places by CurrentPlayer were met in a list with no cell for one of the program's players. */
+  private shortPlaces = 0;
+
   /**
    * `lives[CurrentPlayer]` of a list of the program's with no cell 13: the cell of the player the program runs for. Undefined
    * for any other place, 13 of a longer list too; null, with a sentence, when the list has no cell for one of the players. `h`: what the
@@ -1425,9 +1568,10 @@ export class Structured {
     if (!length || length > CURRENT_PLAYER) return undefined;
     this.asksOf(e);
     if (!h || !this.isCurrent(e, h)) return undefined;
-    const all = this.selves(), past = all.find((p) => p >= length);
+    const all = this.players(), past = all.find((p) => p >= length);
     if (past === undefined) return this.self(e);
     const has = `${name} has ${length} ${what}${length === 1 ? "" : "s"}`;
+    this.shortPlaces++;
     this.c.error(e, all === this.c.owners ? `${has}, and this program runs for P${past + 1}: give it one for every player the program is for, P${past + 1}'s is ${name}[${past}].`
       : `${has}, and this program may run for any player from P1 to P8: give it 8.`);
     return null;
@@ -1529,17 +1673,80 @@ export class Structured {
     this.flushBoxes();
     // A function declared here sees this block's variables, as JavaScript's does.
     for (const s of statements) if (this.ts.isFunctionDeclaration(s)) this.declaredIn.set(s, scope);
-    for (const s of statements) {
+    this.inTurn(statements, ctx);
+    this.scope = outer;
+  }
+
+  /** The statements of a block, one after another in the scope that is now. */
+  private inTurn(statements: readonly TS.Statement[], ctx: Ctx) {
+    // For which players each statement asked whether the program runs for him, where the answer is not the same for all it may run for.
+    const several = this.selves().length > 1, asked: { players: Set<number>; out: number; names: number }[] = [], before = this.unsettled;
+    for (const [i, s] of statements.entries()) {
+      asked.push({ players: this.unsettled = new Set(), out: this.out.length, names: this.scope.size });
+      const said: Parameters<StructuredContext["error"]>[] = [], { error } = this.c;
+      if (several) this.hold((...what) => { said.push(what); });
       try {
         this.statement(s, ctx);
       } catch (err) {
         if (!(err instanceof LowerError)) throw err;
         if (err instanceof ValueError) this.c.error(err.node, err.message, "script");
         else this.c.error(s, err.message);
+      } finally { (this.c as { error: StructuredContext["error"] }).error = error; }
+      if (!said.length) continue;
+      const from = asked.findIndex((a) => a.players.size);
+      if (from >= 0) {
+        const done = this.eachWay(statements, from, i, [...asked[from].players][0], asked[from], ctx);
+        if (done === "rest") break;
+        if (done === true) continue;
+        // (What is wrong on either side is what is wrong, and not that a thing has to be known.)
+        if (done) said.splice(0, said.length, ...done);
+        else for (const what of said) if (/ (?:must|has to|have to) be known when the script is built/.test(what[1])) what[1] = `${what[1].split(/(?<=\.) /)[0]} This one hangs on whether a player is CurrentPlayer, which differs from one run of the program to another: ask it in an if, if (p === CurrentPlayer) … else …, and write the line in each.`;
       }
+      for (const what of said) this.c.error(...what);
     }
-    this.scope = outer;
+    for (const a of asked) for (const p of a.players) before.add(p);
+    this.unsettled = before;
   }
+
+  /** Has what is said go to `to`, which has been told what the one before it was. */
+  private hold(to: StructuredContext["error"]) {
+    const told = this.toldOf.get(this.c.error);
+    if (told) this.toldOf.set(to, told);
+    (this.c as { error: StructuredContext["error"] }).error = to;
+  }
+
+  /**
+   * `setAllianceStatus(p, p === CurrentPlayer ? "ally" : "enemy")` for a `p` known when the script is built, in a program for several
+   * players: what has to be known then is known on either side of asking whether the program runs for him. The statements `from` … `to` of the
+   * block (all the rest where one of them names something) are built once for each, in an if. Where that does not do nothing is changed: what was wrong with it, or undefined where it was not tried.
+   */
+  private eachWay(statements: readonly TS.Statement[], from: number, to: number, player: number, was: { out: number; names: number }, ctx: Ctx): "rest" | true | Parameters<StructuredContext["error"]>[] | undefined {
+    const { ts } = this, node = statements[from];
+    const rest = statements.slice(from, to + 1).some((s) => !ts.isExpressionStatement(s) && !ts.isBlock(s) && !ts.isIfStatement(s) && !ts.isIterationStatement(s, false));
+    if (this.waysTried >= MAX_WAYS || (rest && (this.boxed.size || statements.some((s) => ts.isFunctionDeclaration(s))))) return undefined;
+    this.waysTried++;
+    const part = statements.slice(from, rest ? undefined : to + 1), scope = this.scope, { error } = this.c, all = this.selves(), were = this.runsFor;
+    const first = this.out.splice(was.out);
+    scope.cut(was.names);
+    const wrong: Parameters<StructuredContext["error"]>[] = [];
+    this.hold((...what) => { wrong.push(what); });
+    const way = (players: readonly number[]) => this.collect(() => {
+      this.runsFor = players;
+      this.scope = new Scope(scope);
+      if (!wrong.length) this.inTurn(part, ctx);
+    });
+    const at = this.at(node), label = this.label(node), is: BoolExpr = this.mark<BoolExpr>({ kind: "compare", op: "==", left: this.self(node), right: num(player), at, label }, node);
+    try {
+      const mine = way([player]), theirs = way(all.filter((p) => p !== player));
+      if (!wrong.length) this.emit({ kind: "if", cond: is, then: mine, else: theirs, at, label }, node);
+    } finally { this.scope = scope; this.runsFor = were; (this.c as { error: StructuredContext["error"] }).error = error; }
+    if (wrong.length) { this.out.push(...first); return wrong; }
+    return rest ? "rest" : true;
+  }
+  /** The players `inTurn` is told of (`knownOfPlayer`), who the program runs for on the side of an if that is being built, and how many such ifs were tried. */
+  private unsettled = new Set<number>();
+  private runsFor?: readonly number[];
+  private waysTried = 0;
 
   /** A statement's IR, as a list of its own (a block a backend scopes). */
   private sub(s: TS.Statement, ctx: Ctx): Stmt[] {
@@ -2591,10 +2798,14 @@ export class Structured {
   private emitDeclare(v: VarDecl, initializer: TS.Expression, at: TS.Node) {
     const { ts } = this;
     if (v.kind === "number") {
-      const value = this.num(initializer);
+      const once = this.setOnce(at), often = !once && this.setToNobody(at), held = once || often ? this.mayBeNobody(initializer) : undefined;
+      const who = held?.who ?? (often ? this.newVar("(who)", "number", this.at(at), { temp: true }) : undefined);
+      if (who) this.who.set(v.id, who);
+      const value = held === undefined ? this.num(initializer) : held && held.value;
       // (`const p = OWN[i];` of a parameter known at the call is known there too.)
       if (this.attempts && value && ts.isVariableDeclaration(at) && at.parent.flags & ts.NodeFlags.Const && this.allKnown(value)) this.knownAtCall.add(v.id);
       this.emit({ kind: "declare", decl: v, init: value ?? num(0), ...(value ? {} : { failed: true }), at: this.at(at), label: this.label(at) }, at);
+      if (who && !held?.who) this.emit({ kind: "declare", decl: who, init: varRef(v), at: this.at(at), label: this.label(at) }, at);
     } else if (v.kind === "unit") {
       const value = this.unitExpr(initializer);
       this.emit({ kind: "declare", decl: v, init: value ?? NO_UNIT, ...(value ? {} : { failed: true }), at: this.at(at), label: this.label(at) }, at);
@@ -3732,6 +3943,9 @@ export class Structured {
     const values = as === "set" ? undefined : this.newArray(name, kind as "number" | "boolean", domain.size, where, kind === "number" ? this.widthOf(valueType!) : {});
     const present = as === "record" ? undefined : this.newArray(`${name} (has)`, "boolean", domain.size, where);
     const size = as === "record" ? undefined : this.newVar(`${name}.size`, "number", where);
+    // (A record of players that one is asked of: a key it has not got is no Player 1. `emit` notes each that is set.)
+    const has = as === "record" && values && isPlayerType(ts, checker, valueType!) && this.namesCurrent() ? this.newArray(`${name} (has)`, "boolean", domain.size, where) : undefined;
+    if (has) { this.gaps.set(values!.id, has); this.emit({ kind: "declareArray", array: has.id, fill: FALSE, at: atIr, label }, at); }
     const keyed: Keyed = { kind: "keyed", as, name, domain: domain.size, key, ...(values ? { values } : {}), ...(present ? { present } : {}), ...(size ? { size } : {}), ...(literals ? { literals } : {}) };
     if (values) this.emit({ kind: "declareArray", array: values.id, fill: values.kind === "number" ? num(0) : FALSE, at: atIr, label }, at);
     if (present) this.emit({ kind: "declareArray", array: present.id, fill: FALSE, at: atIr, label }, at);
@@ -3810,6 +4024,7 @@ export class Structured {
       ...(as === "map" ? { values: this.newArray(name, booleans ? "boolean" : "number", length, at, { shared: true, values: cells, ...(cells.some((v) => v > I32_MAX) ? { unsigned: true } : {}) }) } : {}),
       present: this.newArray(`${name} (has)`, "boolean", length, at, { shared: true, values: has }),
     };
+    if (keyed.values) this.gaps.set(keyed.values.id, keyed.present!);
     this.collections.set(value, keyed);
     return keyed;
   }
@@ -5138,7 +5353,9 @@ export class Structured {
     const v = this.evaluate(expr)?.value;
     // (A text's characters, a list and a query are the others' (`overOf`).)
     if (typeof v !== "object" || v === null || isGameValue(v) || !(Symbol.iterator in v)) return undefined;
-    return { kind: "values", name: expr.getText(this.body.sf).replace(/\s+/g, " ").slice(0, 40), items: itemsOf(v as Iterable<unknown>) };
+    // (An iterator kept in a name gives its items to one loop only, and which turn of which loop that is the game alone knows.)
+    if (typeof (v as Partial<Iterator<unknown>>).next === "function" && !this.ts.isCallExpression(this.unwrap(expr))) return undefined;
+    return { kind: "values", name: expr.getText(this.body.sf).replace(/\s+/g, " ").slice(0, 40), items: itemsOf(this.ts, v as Iterable<unknown>, this.unwrap(expr)) };
   }
 
   private queryOver(v: UnitQueryValue, values: AskParts): Extract<Over, { kind: "query" }> {
@@ -6076,6 +6293,7 @@ export class Structured {
           const booleans = Object.values(list).every((v) => typeof v === "boolean");
           dense = new Array<unknown>(Math.max(...keys.map(Number)) + 1).fill(booleans ? false : 0);
           for (const k of keys) dense[Number(k)] = (list as Record<string, unknown>)[k];
+          if (keys.length < dense.length) this.gapsIn.set(dense, new Set(keys.map(Number)));
           this.objects.set(list, dense);
         }
         list = this.objects.get(list as object) ?? list;
@@ -6101,6 +6319,8 @@ export class Structured {
         const name = e.expression.getText(this.body.sf).replace(/\s+/g, " ");
         a = this.newArray(name, booleans ? "boolean" : "number", values.length, this.at(e.expression), { shared: true, values, ...(cells.fixed ? { fixed: true } : {}), ...(values.some((v) => v > I32_MAX) ? { unsigned: true } : {}) });
         this.tables.set(list, a);
+        const set = this.gapsIn.get(list);
+        if (set) this.gaps.set(a.id, () => this.newArray(`${name} (has)`, "boolean", values.length, this.at(e.expression), { shared: true, values: values.map((_, k) => (set.has(k) ? 1 : 0)) }));
       }
     }
     const h = this.evaluate(e.argumentExpression), own = this.ownPlace(e.argumentExpression, h, a.name, a.dynamic ? 0 : a.length, "cell");
@@ -7348,9 +7568,19 @@ export class Structured {
     return this.isLibraryCall(e, "sleep") || this.isLibraryCall(e, "nextFrame");
   }
 
+  /** What to say of a wait in the handler of an `on.attacked(…)` that is not async; undefined anywhere else. */
+  private handlerWaits(wait: TS.CallExpression): string | undefined {
+    const { ts } = this, fn = this.functionAround(wait);
+    let call: TS.Node | undefined = fn?.parent;
+    while (call && ts.isParenthesizedExpression(call)) call = call.parent;
+    if (!fn || !call || !ts.isCallExpression(call) || !ts.isPropertyAccessExpression(call.expression) || !isOnCall(ts, this.c.checker, call)) return undefined;
+    const { name } = call.expression, given = (fn as TS.ArrowFunction).parameters.map((p) => p.name.getText()).join(", ");
+    return `A handler that waits is async and awaits: on.${name.text}(…, async (${given}) => { await ${wait.expression.getText()}(${wait.arguments.length ? "…" : ""}); … }).`;
+  }
+
   /** `sleep(seconds(2))`: the duration is a build-time value; what it makes of it is the target's. */
   private sleepStatement(call: TS.CallExpression) {
-    if (this.inCallback > 0) { this.c.error(call, "sleep() inside a function given to an array method: the method is one loop within the frame. A for…of over the same list can sleep between its turns."); return; }
+    if (this.inCallback > 0) { this.c.error(call, this.handlerWaits(call) ?? "sleep() inside a function given to an array method: the method is one loop within the frame. A for…of over the same list can sleep between its turns."); return; }
     if (this.isLibraryCall(call, "nextFrame")) {
       if (call.arguments.length) { this.c.error(call, "nextFrame() takes nothing: await nextFrame(); waits for the next frame."); return; }
       this.emit({ kind: "sleep", cycles: 1, at: this.at(call), label: this.label(call) }, call);
@@ -7389,7 +7619,7 @@ export class Structured {
   /** `await until(() => condition)`: the program waits, asking again every frame, until the condition holds — not at all when it holds now. */
   private untilStatement(call: TS.CallExpression) {
     const { ts } = this;
-    if (this.inCallback > 0) { this.c.error(call, "until() inside a function given to an array method: the method is one loop within the frame. A for…of over the same list can await between its turns."); return; }
+    if (this.inCallback > 0) { this.c.error(call, this.handlerWaits(call) ?? "until() inside a function given to an array method: the method is one loop within the frame. A for…of over the same list can await between its turns."); return; }
     if (call.arguments.length !== 1) { this.c.error(call, "until() takes a function that answers true or false: await until(() => countUnits(P8, units.ZergZergling) === 0)."); return; }
     const arg = call.arguments[0];
     const fn = this.unwrap(arg);
@@ -7425,7 +7655,7 @@ export class Structured {
     const assigned = ts.isVariableDeclaration(host) || ts.isExpressionStatement(host) || (ts.isBinaryExpression(host) && host.operatorToken.kind === ts.SyntaxKind.EqualsToken);
     if (!assigned) { this.c.error(e, "sync() waits, and its value is kept where it is awaited: const x = await sync(P1, local.camera.x), or x = await sync(…) on a line of its own."); return null; }
     if (!this.inAsync(e)) { this.c.error(e, "sync() waits, and a program waits in an async function: program(async () => { … await sync(P1, local.camera.x); … })."); return null; }
-    if (this.inCallback > 0) { this.c.error(e, "sync() inside a function given to an array method: the method is one loop within the frame. A for…of over the same list can await between its turns."); return null; }
+    if (this.inCallback > 0) { this.c.error(e, this.handlerWaits(e) ?? "sync() inside a function given to an array method: the method is one loop within the frame. A for…of over the same list can await between its turns."); return null; }
     if (e.arguments.length < 2 || e.arguments.length > 5) { this.c.error(e, "sync() takes the player whose values they are and one to four values: await sync(P1, local.camera.x), const [x, y] = await sync(P1, a, b)."); return null; }
     const who = this.evaluate(e.arguments[0])?.value;
     if (typeof who !== "number" || !Number.isInteger(who) || (who !== CURRENT_PLAYER && (who < 0 || who >= 8))) { this.c.error(e.arguments[0], "sync() sends from one player's computer: P1 … P8, or CurrentPlayer, known when the script is built."); return null; }
@@ -7611,7 +7841,7 @@ export class Structured {
   private parallel(call: TS.CallExpression, mode: "all" | "race" | "any", into?: { decl: VarDecl; kind: "number" | "boolean" }, intos?: ({ decl: VarDecl; kind: "number" | "boolean" } | undefined)[]) {
     const { ts } = this;
     const name = `Promise.${mode}`;
-    if (this.inCallback > 0) { this.c.error(call, `${name}() inside a function given to an array method: the method is one loop within the frame.`); return; }
+    if (this.inCallback > 0) { this.c.error(call, this.handlerWaits(call) ?? `${name}() inside a function given to an array method: the method is one loop within the frame.`); return; }
     const list = call.arguments.length === 1 ? this.unwrap(call.arguments[0]) : undefined;
     if (!list || !ts.isArrayLiteralExpression(list)) { this.c.error(call, `${name}() takes a list written where it is called: ${name}([wave(1), sleep(seconds(90))]).`); return; }
     if (!list.elements.length) { this.c.error(list, mode === "all" ? "Promise.all([]) has nothing to wait for." : `${name}([]) never ends.`); return; }
@@ -7819,8 +8049,15 @@ export class Structured {
         const { truth, ...rest } = b;
         return { ...rest, fields: new Map([...b.fields].map(([key, f]) => [key, this.asParams(f, `${name}.${key}`, at, params)])), ...(truth ? { truth: (param("boolean", boolRef(truth)) as { v: VarDecl }).v } : {}) };
       }
-      case "maybe": return { kind: "maybe", value: this.asParams(b.value, name, at, params, read), there: this.asParams(b.there, `${name} (there)`, at, params, read) };
-      case "var": return param(b.v.kind, refOf(b.v), b.v);
+      case "maybe": {
+        const value = this.asParams(b.value, name, at, params, read), there = this.asParams(b.there, `${name} (there)`, at, params, read);
+        return { kind: "maybe", value, there };
+      }
+      case "var": {
+        const value = param(b.v.kind, refOf(b.v), b.v), who = this.who.get(b.v.id);
+        if (who && value.kind === "var") this.who.set(value.v.id, (this.asParams({ kind: "var", v: who }, "(who)", at, params, read) as { v: VarDecl }).v);
+        return value;
+      }
       case "cell": return param(b.a.kind, { kind: "element", array: b.a.id, index: b.index, at: this.at(at) }, b.a);
       case "row": {
         param("number", b.of?.index ?? b.offset);
@@ -8590,8 +8827,9 @@ export class Structured {
           return;
         }
         if (op === ts.SyntaxKind.EqualsToken) {
-          const value = this.num(e.right);
+          const who = this.who.get(target.id), held = who && this.mayBeNobody(e.right), value = held === undefined ? this.num(e.right) : held && held.value;
           if (value) this.emit({ kind: "assign", target: target.id, value, at: this.at(e), label: this.label(e) }, e);
+          if (value && who) this.emit({ kind: "assign", target: who.id, value: varRef(held?.who ?? target), at: this.at(e), label: this.label(e) }, e);
           return;
         }
         const arith = compoundOp(ts, op);
@@ -9235,7 +9473,7 @@ export class Structured {
     try {
       const iterable = typeof h.value === "string" || (typeof h.value === "object" && h.value !== null && Symbol.iterator in h.value);
       if (!iterable) { this.c.error(s.expression, `for…of runs over a list, got ${describe(h.value)}.`); return; }
-      items = itemsOf(h.value as Iterable<unknown>);
+      items = itemsOf(ts, h.value as Iterable<unknown>, this.unwrap(s.expression));
     } catch (err) {
       this.c.error(s.expression, `for…of: ${(err as Error).message}`);
       return;
@@ -12051,6 +12289,7 @@ export class Structured {
     const there = this.newVar(`${name} (there)`, "boolean", where);
     const given = init ? this.maybeValue(init, kind) : { value: kind === "number" ? num(0) : FALSE, there: FALSE };
     if (!given) return null;
+    if ("who" in given && given.who && this.setOnce(at)) this.who.set(value.id, given.who);
     this.emit({ kind: "declare", decl: value, init: given.value, at: this.at(at), label: this.label(at) }, at);
     this.emit({ kind: "declare", decl: there, init: given.there, at: this.at(at), label: this.label(at) }, at);
     return { kind: "maybe", value: { kind: "var", v: value }, there: { kind: "var", v: there } };
@@ -12098,7 +12337,7 @@ export class Structured {
    * another such variable, `xs.find(…)`, `m.get(k)`, `c ? a : b`. Null, with a diagnostic, for anything else. The value is
    * to be worked out first: what the two share (a place, a key) is worked out there.
    */
-  private maybeValue(expr: TS.Expression, kind: "number" | "boolean"): { value: NumExpr | BoolExpr; there: BoolExpr } | null {
+  private maybeValue(expr: TS.Expression, kind: "number" | "boolean"): { value: NumExpr | BoolExpr; there: BoolExpr; who?: VarDecl } | null {
     const { ts } = this;
     const e = this.unwrap(expr);
     const at = this.at(e), label = this.label(e);
@@ -12149,9 +12388,10 @@ export class Structured {
         }
       }
     }
-    const value = kind === "number" ? this.num(e) : this.boolValue(e);
+    const held = kind === "number" ? this.mayBeNobody(expr) : undefined;
+    const value = held !== undefined ? held && held.value : kind === "number" ? this.num(e) : this.boolValue(e);
     const truth = this.foundBase(e);
-    return value ? { value, there: truth ? boolRef(truth) : TRUE } : null;
+    return value ? { value, there: truth ? boolRef(truth) : TRUE, ...(held?.who ? { who: held.who } : {}) } : null;
   }
 
   /** `best = x`, `best = undefined`, `best += 1` of a number or nothing (B9): both cells, worked out before either is written. */
@@ -12381,6 +12621,7 @@ export class Structured {
       const copyArgsAt = this.copyArgsAt;
       this.inlineDepth = 0;
       this.copyArgsAt = -1;
+      this.runsFor = undefined;
       try {
         fd.body = this.walkFunction(fn.body, result, target, scope);
       } finally {
@@ -13023,14 +13264,22 @@ export class Structured {
         asCalled({ binding: copies ? binding : own });
         return;
       }
+      // (`mine(u?.owner)` of a function that asks who he is: whether he is anybody goes with him, in a copy of the function's body.)
+      const asksWho = !copies && !this.assigns(body, p) && !(this.walkingBodies.get(decl) ?? 0) && this.asksWho(body);
       const variable = binding?.kind === "var" ? binding.v : undefined;
       if (variable) {
         const init = variable.kind === "number" ? varRef(variable) : variable.kind === "unit" ? unitRef(variable) : boolRef(variable);
-        asCalled({ init, label });
+        const nobody = asksWho ? this.who.get(variable.id) : undefined;
+        asCalled(nobody ? `${p.name.text} may be nobody` : { init, label });
         // By value, as in TypeScript: a copy. One the function never assigns is the caller's variable again where nothing changes that one meanwhile (`settleCopies`).
         const copy = this.newVar(p.name.text, variable.kind, this.sourceOfIn(target, p.name), { ...(variable.bits ? { bits: variable.bits } : {}), ...(variable.unsigned ? { unsigned: true } : {}), ...(variable.fixed ? { fixed: true } : {}) });
         if (!this.assigns(body, p) && !copies) this.copiedArgs.add(copy.id);
         out.params.push({ decl: copy, init, label });
+        if (nobody) {
+          const who = this.newVar("(who)", "number", this.sourceOfIn(target, p.name), { temp: true });
+          out.params.push({ decl: who, init: varRef(nobody), label });
+          this.who.set(copy.id, who);
+        }
         scope.bind(p, { kind: "var", v: copy });
         return;
       }
@@ -13055,13 +13304,15 @@ export class Structured {
         asCalled({ init: test, label });
         return;
       }
-      const value = plain ? null : this.numQuietly(arg);
+      const held = !plain && asksWho ? this.quietly(() => this.mayBeNobody(arg, out.params)) : undefined;
+      const value = plain ? null : held === undefined ? this.numQuietly(arg) : held && held.value;
       if (value) {
         // An expression over variables: computed into a variable of the parameter's own.
         const copy = this.newVar(p.name.text, "number", this.sourceOfIn(target, p.name), this.widthOf(this.c.checker.getTypeAtLocation(p.name)));
         out.params.push({ decl: copy, init: value, label });
         scope.bind(p, { kind: "var", v: copy });
-        asCalled({ init: value, label });
+        if (held?.who) this.who.set(copy.id, held.who);
+        asCalled(held?.who ? `${p.name.text} may be nobody` : { init: value, label });
         return;
       }
       this.notConstant(arg, "An argument");
@@ -13078,17 +13329,35 @@ export class Structured {
 
     const at = this.sourceOfIn(target, (decl as { name?: TS.Node }).name ?? decl);
     // A generic function is one copy for each set of what its type parameters are, as it is one for each array.
-    const siteNow = () => (args ? this.siteOf(decl, args, as.closure ?? undefined, [...(typeArgs ? [...typeArgs.values()].map((t) => this.c.checker.typeToString(t)) : []), ...(acts ? ["(its action)"] : [])].join(",") || undefined) : undefined);
+    const siteKey = () => [...(typeArgs ? [...typeArgs.values()].map((t) => this.c.checker.typeToString(t)) : []), ...(acts ? ["(its action)"] : [])].join(",") || undefined;
+    const siteNow = () => (args ? this.siteOf(decl, args, as.closure ?? undefined, siteKey()) : undefined);
     // A function that asks who a parameter is, given CurrentPlayer for it: one of its own. True when that was not known before.
+    let asShared: CallArgument[] | undefined;
     const settle = (): boolean => {
       parameters.forEach((p, i) => { if (given[i] && this.askedOf.has(p)) this.asksOf(given[i]); });
       if (!args) return false;
       const mine = current.filter((i) => args![i] !== CURRENT_ARGUMENT && this.askedOf.has(parameters[i]));
-      if (mine.length) args = args.map((a, i) => (mine.includes(i) ? CURRENT_ARGUMENT : a));
+      if (mine.length) { asShared = args; args = args.map((a, i) => (mine.includes(i) ? CURRENT_ARGUMENT : a)); }
       return mine.length > 0;
     };
     settle();
     let site = siteNow();
+    // Where its own copy has a list with no cell for a player the program is for, which the function's own test may keep it from
+    // (`p < 3 && lives[p] > 0`): the copy the other calls share, if there is one, where the parameter is a number like any other.
+    const mine = asShared as CallArgument[] | undefined, sharedSite = mine && args ? this.siteOf(decl, mine, as.closure ?? undefined, siteKey()) : undefined;
+    const shares = !!sharedSite && !!site && !site.fn && !site.first && !sharedSite.never && !!(sharedSite.fn || sharedSite.first || sharedSite.making);
+    if (shares && site!.short === undefined) {
+      site!.short = false; // (Until it is known: it may call itself, by way of another.)
+      const { error } = this.c, short = this.shortPlaces;
+      (this.c as { error: StructuredContext["error"] }).error = () => {};
+      this.attempts++;
+      const outer = this.out;
+      this.out = [];
+      site!.walking = (site!.walking ?? 0) + 1;
+      try { this.walkFunction(body, kind, target, scope, () => { patterns.forEach((take) => take()); as.first?.(scope); }, as.instance); } finally { this.out = outer; this.attempts--; site!.walking--; (this.c as { error: StructuredContext["error"] }).error = error; }
+      site!.short = this.shortPlaces > short;
+    }
+    if (shares && site!.short) { args = mine!; current.length = 0; site = sharedSite; }
     if (site && args) {
       if (site.fn) {
         // What its body names from outside it, for a kept function that calls it: the body is not walked again.
@@ -13388,6 +13657,8 @@ export class Structured {
     const placed = this.placedKnown, functions = this.functions.length, began = this.nextId;
     this.tried.push(began);
     this.placedKnown = false;
+    const { runsFor } = this;
+    this.runsFor = undefined;
     let better = false;
     const watching = Scope.watch, names: NonNullable<FunctionSite["names"]> = site.names = [];
     Scope.watch = (b, found, d) => { if (found.serial < scope.serial) names.push([b, found, d]); watching?.(b, found, d); };
@@ -13397,6 +13668,7 @@ export class Structured {
       Scope.watch = watching;
       better = this.placedKnown;
       this.placedKnown = placed;
+      this.runsFor = runsFor;
       this.attempts--;
       this.tried.pop();
       this.inlineDepth = depth;
@@ -13532,7 +13804,7 @@ export class Structured {
   }
 
 
-  private assigns(body: TS.Node, decl: TS.Node): boolean {
+  private assigns(body: TS.Node, decl: TS.Node, alone = false): boolean {
     const { ts } = this;
     let found = false;
     const target = (e: TS.Expression): boolean => {
@@ -13546,7 +13818,7 @@ export class Structured {
       if (found) return;
       if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment && target(n.left)) { found = true; return; }
       if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken) && target(n.operand)) { found = true; return; }
-      ts.forEachChild(n, walk);
+      if (!alone) ts.forEachChild(n, walk);
     };
     walk(body);
     return found;
@@ -13586,12 +13858,14 @@ export class Structured {
   }
 
   /** `num` without diagnostics, for a probe that may fail. */
-  private numQuietly(expr: TS.Expression): NumExpr | null {
+  private numQuietly(expr: TS.Expression): NumExpr | null { return this.quietly(() => this.num(expr)); }
+  /** What `made` gives, and null, with nothing said, where it would be refused. */
+  private quietly<T>(made: () => T): T | null {
     const { error } = this.c;
     let failed = false;
     (this.c as { error: StructuredContext["error"] }).error = () => { failed = true; };
     try {
-      const out = this.num(expr);
+      const out = made();
       return failed ? null : out;
     } finally {
       (this.c as { error: StructuredContext["error"] }).error = error;
