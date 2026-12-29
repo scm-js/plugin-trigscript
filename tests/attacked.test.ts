@@ -707,3 +707,27 @@ describe("a Goliath, a Siege Tank and their guns", () => {
     expect(lines).toEqual(["4:order 5", "4:guns 6", "5:men 5", "7:5 to 30", "7:guns 6 to 31", "7:sieged"]);
   });
 });
+
+describe("a field read with ?. of a unit that is not there", () => {
+  // (Every field of no unit reads 0, which is Player 1, a Marine and no hit points; the map's one Marine is Player 1's.)
+  const SAID = `const who = (u: Unit | null) => (u?.owner == P1 ? "y" : "n");
+    program(async () => { await sleep(frames(2));
+      const one = first({ type: units.TerranMarine }), none = first({ type: units.TerranGoliath });
+      for (let i = 0; i < 2; i++) {
+        let u = one; if (i === 1) u = none;
+        const owner = u?.owner, hp = u?.hp, burrowed = u?.burrowed;
+        print(\`\${who(u)}\${u?.owner === P1 ? "y" : "n"}\${P1 != u?.owner ? "n" : "y"}\${u?.type == units.TerranMarine ? "y" : "n"}\${u?.burrowed === false ? "y" : "n"}\${u?.hp === undefined ? "n" : "y"}\${owner == P1 ? "y" : "n"}\${owner === undefined ? "n" : "y"}\${hp !== undefined ? "y" : "n"}\${burrowed === false ? "y" : "n"}\`);
+      }
+      print(\`\${first({ type: units.TerranGoliath })?.owner == P1 ? "y" : "n"}\${first({ type: units.TerranMarine })?.owner == P1 ? "y" : "n"}\`);
+      let asked = 0; const mine = () => { asked += 1; return P1 as Player; };
+      print(\`\${none?.owner == mine() ? "y" : "n"}\${one?.owner == mine() ? "y" : "n"} \${asked}\`);
+      const before = one?.owner; one?.remove(); print(\`\${one?.owner == P1 ? "y" : "n"}\${before == P1 ? "y" : "n"}\`);
+    });`;
+  const WANT = ["yyyyyyyyyy", "nnnnnnnnnn", "ny", "ny 2", "ny"];
+  it("is no player, no type and not false, in place and kept in a name", () => {
+    const { lines, compiled } = played(SAID, 6, (g) => { g.make(MARINE, 0, 40); }, () => {});
+    expect(lines.map((l) => l.split(":").slice(1).join(":"))).toEqual(WANT);
+    const sim = new ProgramSimulation(compiled.ir, { strings: compiled.strings, units: [{ type: MARINE, owner: 0, hp: 40 }] }).run(6);
+    expect(sim.events.filter((e) => e.text !== undefined && /^[yn]/.test(e.text)).map((e) => e.text)).toEqual(WANT);
+  });
+});
