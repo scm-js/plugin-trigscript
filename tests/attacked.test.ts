@@ -564,8 +564,8 @@ describe("once() in a handler that names the player", () => {
     expect(boss("const mine = { deep: { at: by === P2 ? 60 : 55 } }; if (once(u.hp < mine.deep.at)) print(`${by}`);")[0]).toEqual(["1", "2"]);
   });
 
-  it("is each player's after a call that may stop the handler with an error for some of them, and the line says which call", () => {
-    const top = `const chk = (n: number) => { if (n < 2) throw new Error("few"); };
+  // What may stop a handler with an error, each its own way.
+  const STOPS = `const chk = (n: number) => { if (n < 2) throw new Error("few"); };
       const deep = (n: number) => { chk(n); }; const each = (n: number, f: (n: number) => void) => { f(n); };
       function late(n: number) { try { chk(n); } finally { zero(); } } const zero = () => {};
       function own(n: number) { try { chk(n); } catch (e) { throw e; } }
@@ -574,24 +574,33 @@ describe("once() in a handler that names the player", () => {
       class Few { constructor(n: number) { if (n < 2) throw new Error("few"); } }
       const last = (n: number) => { if (once(n >= 0)) return true; return false; };
       function* turns(n: number) { yield 1; if (n < 2) throw new Error("few"); yield 2; }\n`;
-    const first = "if (once(total > 0)) print(`${by}`);";
+  const FIRST = "if (once(total > 0)) print(`${by}`);";
+  /** Of a handler that may stop at `body` for some players, the once() after it is each player's; the line says it is for `of`. */
+  const apart = (body: string, of: string) => {
+    const r = kills(`const purse = new Purse(); on.killed((u, by) => { s[by] += 1; total++; ${body} ${FIRST} });`, [0, 0, 1, 1, 2, 2, 0], STOPS);
+    expect([said(r).filter((l) => /^\d$/.test(l)), asked(r)], body).toEqual([["0", "1", "2"], 1]);
+    const hint = r.compiled.hints.find((h) => h.label === "for each player")!.note;
+    if (of) expect(hint, body).toContain(`: ${of} before it may stop the handler with an error`);
+  };
+  it("is each player's after a call that may stop the handler with an error for some of them, and the line says which call", () => {
     for (const [body, of] of [["chk(s[by]);", "chk()"], ["deep(s[by]);", "deep()"], ["each(s[by], chk);", "each()"], ["each(s[by], (n) => { if (n < 2) throw new Error(\"few\"); });", "each()"], ["late(s[by]);", "late()"], ["own(s[by]);", "own()"],
-      ["let k = 0; k = sum(s[by]);", "sum()"], ["if (sum(s[by]) > 99) a = 0;", "sum()"], ["print(`t${sum(s[by])}`);", "sum()"], ["purse.n = s[by]; purse.check();", "Purse.check()"], ["purse.n = s[by]; if (purse.rich) a++;", "Purse.rich"], ["purse.coins = s[by];", "Purse.coins"],
-      ["const few = new Few(s[by]);", "new Few()"], ["[1, 2].forEach((x) => { if (s[by] < x) throw new Error(\"few\"); });", ""], ["for (const x of turns(s[by])) a += x;", ""], ["for (const x of [1, 2] as const) chk(s[by] * x);", "chk()"], ["let i = 0; while (i < 1) { i++; chk(s[by]); }", "chk()"],
-      ["try { chk(s[by]); } finally { a++; }", "chk()"], ["try { a++; } catch { a--; } chk(s[by]);", "chk()"], ["chk(s[by]); chk(s[by] + 1);", "chk()"], ["let f = chk; if (a > 0) f = deep; f(s[by]);", ""]] as const) {
-      const r = kills(`const purse = new Purse(); on.killed((u, by) => { s[by] += 1; total++; ${body} ${first} });`, [0, 0, 1, 1, 2, 2, 0], top);
-      expect([said(r).filter((l) => /^\d$/.test(l)), asked(r)], body).toEqual([["0", "1", "2"], 1]);
-      const hint = r.compiled.hints.find((h) => h.label === "for each player")!.note;
-      if (of) expect(hint, body).toContain(`: ${of} before it may stop the handler with an error`);
-    }
+      ["let k = 0; k = sum(s[by]);", "sum()"], ["if (sum(s[by]) > 99) a = 0;", "sum()"], ["print(`t${sum(s[by])}`);", "sum()"], ["purse.n = s[by]; purse.check();", "Purse.check()"], ["purse.n = s[by]; if (purse.rich) a++;", "Purse.rich"], ["purse.coins = s[by];", "Purse.coins"]] as const) apart(body, of);
+  });
+
+  it("is so of a constructor's, a callback's, a generator's and a loop's error, and of one a finally lets through", () => {
+    for (const [body, of] of [["const few = new Few(s[by]);", "new Few()"], ["[1, 2].forEach((x) => { if (s[by] < x) throw new Error(\"few\"); });", ""], ["for (const x of turns(s[by])) a += x;", ""], ["for (const x of [1, 2] as const) chk(s[by] * x);", "chk()"], ["let i = 0; while (i < 1) { i++; chk(s[by]); }", "chk()"],
+      ["try { chk(s[by]); } finally { a++; }", "chk()"], ["try { a++; } catch { a--; } chk(s[by]);", "chk()"], ["chk(s[by]); chk(s[by] + 1);", "chk()"], ["let f = chk; if (a > 0) f = deep; f(s[by]);", ""]] as const) apart(body, of);
+  });
+
+  it("is so in a loop and in a function that is called, and one for all where the error is caught or comes after", () => {
     // (In a loop also of one that comes after it, and in a function that is called.)
     for (const body of ["for (let i = 0; i < total - total + 2; i++) { if (i > 0 && once(total > 0)) print(`${by}`); chk(s[by]); }", "const go = () => { chk(s[by]); if (once(total > 0)) print(`${by}`); }; go();"]) {
-      const r = kills(`on.killed((u, by) => { s[by] += 1; total++; ${body} });`, [0, 0, 1, 1, 2, 2, 0], top);
+      const r = kills(`on.killed((u, by) => { s[by] += 1; total++; ${body} });`, [0, 0, 1, 1, 2, 2, 0], STOPS);
       expect([said(r).filter((l) => /^\d$/.test(l)), asked(r)], body).toEqual([["0", "1", "2"], 1]);
     }
     // (One for all as before where the error is caught, comes after it, is a task's own, or is of a function that is only written there.)
-    for (const body of [`try { chk(s[by]); } catch { a++; } ${first}`, `${first} chk(s[by]);`, `const soft = () => { try { chk(s[by]); } catch { a++; } }; soft(); ${first}`, `const no = () => { throw new Error("no"); }; if (total > 99) a++; ${first}`, `start(async () => { chk(s[by]); }); ${first}`, `zero(); if (last(total)) print(\`\${by}\`);`]) {
-      const r = kills(`on.killed((u, by) => { s[by] += 1; total++; ${body} });`, [0, 0, 1, 1, 2, 2, 0], top);
+    for (const body of [`try { chk(s[by]); } catch { a++; } ${FIRST}`, `${FIRST} chk(s[by]);`, `const soft = () => { try { chk(s[by]); } catch { a++; } }; soft(); ${FIRST}`, `const no = () => { throw new Error("no"); }; if (total > 99) a++; ${FIRST}`, `start(async () => { chk(s[by]); }); ${FIRST}`, `zero(); if (last(total)) print(\`\${by}\`);`]) {
+      const r = kills(`on.killed((u, by) => { s[by] += 1; total++; ${body} });`, [0, 0, 1, 1, 2, 2, 0], STOPS);
       expect([said(r).filter((l) => /^\d$/.test(l)), asked(r)], body).toEqual([["0"], 0]);
     }
   });
