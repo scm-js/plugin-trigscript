@@ -387,6 +387,8 @@ const NO_UNIT: UnitExpr = { kind: "unitNull" };
 /** What each script may be missing (`missing.ts`), once for all of its programs. */
 const MISSING = new WeakMap<TS.TypeChecker, Missing>();
 const MOVED = new WeakMap<TS.TypeChecker, Moved>();
+/** The properties a script assigns, by the checker that read it. */
+const WRITTEN = new WeakMap<TS.TypeChecker, Set<TS.Symbol>>();
 /** Whether a unit is to be worked out once however often it is read: one a call gives, or that a value of the program picks. */
 const worksOnce = (u: UnitExpr): boolean => isOnce(u) || (u.kind === "pick" && u.by === "random");
 /** The actions that make units. */
@@ -1001,7 +1003,7 @@ export class Structured {
         return place ? this.refRow(place, classes, e)?.fields.get(e.name.text) : undefined;
       }
       const obj = ts.isCallExpression(inner) ? (isField ? this.madeByCall(inner) ?? undefined : undefined) : this.bindingOf(e.expression);
-      return obj?.kind === "record" ? this.fieldOf(obj, e.name.text, e) : undefined;
+      return obj?.kind === "record" ? this.fieldOf(obj, e.name.text, e) ?? this.leftOut(obj, e) : undefined;
     }
     if (ts.isElementAccessExpression(e) && ts.isStringLiteralLike(e.argumentExpression)) {
       const obj = this.bindingOf(e.expression);
@@ -1220,7 +1222,7 @@ export class Structured {
       // A field of a record of the program that is known when the script is built: what on.died({ owner: P8 }, …) says of `u.owner`.
       if (ts.isIdentifier(e.expression)) {
         const r = this.bindingOf(e.expression);
-        if (r?.kind === "record") { const f = r.fields.get(e.name.text); return f?.kind === "value" ? { value: f.value } : undefined; }
+        if (r?.kind === "record") { const f = r.fields.get(e.name.text) ?? this.leftOut(r, e); return f?.kind === "value" ? { value: f.value } : undefined; }
       }
       const obj = sub(e.expression);
       // (`T[3]?.cost` of a table without a third: nothing.)
@@ -3800,6 +3802,13 @@ export class Structured {
     if (b.kind !== "innerUnits") return b;
     const i = this.temp(b.index, node, true);
     return { kind: "units", name: b.name, ptr: this.innerOf(b.ptr, i, node, `${b.name} (ptr)`), epd: this.innerOf(b.epd, i, node, `${b.name} (epd)`), uid: this.innerOf(b.uid, i, node, `${b.name} (uid)`) };
+  }
+
+  /** A field the record handed over never had, by a name whose type may have one (`f(p)` of `{ n: 1 }`, for `{ n: number; w?: number }`): undefined. */
+  private leftOut(of: Extract<Binding, { kind: "record" }>, e: TS.PropertyAccessExpression): Binding | undefined {
+    if (of.cls || of.ref || of.not?.has(e.name.text)) return undefined;
+    const prop = this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(e.expression)).getProperty(e.name.text);
+    return prop && prop.flags & this.ts.SymbolFlags.Optional && !this.propertyWritten(prop) ? { kind: "value", value: undefined } : undefined;
   }
 
   /** A field of a record; of a row of a table, one that a program cannot look up is said to be so. */
@@ -7043,7 +7052,37 @@ export class Structured {
       if (held) fields.set(key, held);
       else ok = false;
     }
+    // An optional field left out (`{ n: 1 }` for `{ n: number; w?: number }`): undefined, and a variable where something gives it a value.
+    if (ok && this.plainRecordType(type)) for (const prop of type.getProperties()) {
+      if (fields.has(prop.name) || !(prop.flags & ts.SymbolFlags.Optional)) continue;
+      const ft = this.c.checker.getTypeOfSymbol(prop), maybe = this.maybeKind(ft), given = maybe && this.propertyWritten(prop) ? this.declareMaybe(`${name}.${prop.name}`, maybe, ft, undefined, at) : undefined;
+      if (given) fields.set(prop.name, given);
+      else if (!this.propertyWritten(prop)) fields.set(prop.name, { kind: "value", value: undefined });
+    }
     return ok ? { kind: "record", fields } : null;
+  }
+
+  /** Whether the script gives a property a value by an assignment anywhere. */
+  private propertyWritten(prop: TS.Symbol): boolean {
+    const { ts, checker } = this.c;
+    let written = WRITTEN.get(checker);
+    if (!written) {
+      const found = written = new Set<TS.Symbol>();
+      const target = (e: TS.Expression): void => {
+        const x = this.unwrap(e);
+        if (ts.isPropertyAccessExpression(x)) { const s = checker.getSymbolAtLocation(x.name); if (s) found.add(s); }
+        else if (ts.isArrayLiteralExpression(x)) x.elements.forEach((y) => target(ts.isSpreadElement(y) ? y.expression : y));
+        else if (ts.isObjectLiteralExpression(x)) x.properties.forEach((y) => { if (ts.isPropertyAssignment(y)) target(y.initializer); });
+      };
+      const look = (n: TS.Node): void => {
+        if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) target(n.left);
+        if (ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) target(n.operand);
+        ts.forEachChild(n, look);
+      };
+      (this.c.files ?? [this.c.body.sf]).forEach(look);
+      WRITTEN.set(checker, found);
+    }
+    return written.has(prop);
   }
 
   /**
@@ -14790,6 +14829,26 @@ export class Structured {
     if (as.before?.length) asCalled("it is called on what another call gives, which runs first and inside it");
     // `function len({ x, y }: Point)`: taken apart when the function starts, inside its body — a called function's too.
     const patterns: (() => void)[] = [];
+    /**
+     * A record made for the call — `f({ n: q })`, `f(new Boss(3))` — in its turn among the arguments, and again at each
+     * turn of a loop whose condition the call is in: its fields are parameters of the call where that is all there is to
+     * it, else it is made as the function starts, or in front of the call with what stands to its left.
+     */
+    const madeHere = <T,>(i: number, make: () => T): T => {
+      const others = given.some((x, k) => k !== i && this.does(x));
+      if (copies || !(others || this.inLoopCondition > 0 || ts.isObjectLiteralExpression(this.unwrap(given[i])))) return make();
+      let made!: T;
+      const all = this.collect(() => { made = make(); }), steps = all.filter((st) => st.kind !== "remark"), label = this.label(given[i]);
+      this.out.push(...all.filter((st) => st.kind === "remark"));
+      if (steps.every((st) => st.kind === "declare")) for (const st of steps) out.params.push({ decl: st.decl, init: st.init, label });
+      else if (!given.some((x, k) => k > i && this.does(x))) patterns.push(() => { this.out.push(...steps); });
+      else {
+        if (this.inLoopCondition > 0) this.c.error(given[i], "What this makes is made once, and a loop's condition is worked out again every turn: make it in the loop's body (or before the loop) under a name, and hand that.");
+        for (const param of out.params) if (param.decl.kind === "number" && (param.init as NumExpr).kind !== "const") { const held = this.temp(param.init as NumExpr, given[i], true); args?.forEach((a, k) => { if ("init" in a && a.init === param.init) args![k] = { ...a, init: held }; }); param.init = held; }
+        this.out.push(...steps);
+      }
+      return made;
+    };
     parameters.forEach((p, i) => {
       if (p.dotDotDotToken) {
         // `function sum(...ns: number[])`: the arguments of this call, in an array made here. How many there are is the call's own, so the function stays a copy a call.
@@ -14948,17 +15007,30 @@ export class Structured {
         return;
       }
       // `hurt(new Boss(3))`: the instance made at the call, under the parameter's name.
-      const fresh = this.unwrap(arg);
+      const fresh = this.unwrap(arg), named = p.name.text;
       if (ts.isNewExpression(fresh) && this.classOf(fresh.expression) && !this.isRefClass(this.classOf(fresh.expression))) {
-        const made = this.instantiate(fresh, p.name.text);
+        const made = madeHere(i, () => this.instantiate(fresh, named));
         const instance = made && copies ? this.handOver(made, p.name.text, fresh, arg, out.params, handing) : made;
         if (!instance) { ok = false; return; }
         scope.bind(p, instance);
         asCalled({ binding: instance });
         return;
       }
+      // `f({ n: q })`: the record written there, made at the call, as `const o = { n: q }` before it is.
+      if (ts.isObjectLiteralExpression(fresh)) {
+        const type = this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(p.name));
+        if (this.plainRecordType(type) && !this.keyedForm(fresh, type)) {
+          if (this.assigns(body, p)) { this.c.error(p, `${p.name.text} is a record; a record parameter can have its fields assigned, not be reassigned itself.`); ok = false; return; }
+          const made = madeHere(i, () => this.declareRecord(named, fresh, type, arg));
+          const given = made?.kind === "record" && copies ? this.handOver(made, p.name.text, fresh, arg, out.params, handing) : made;
+          if (!given) { ok = false; return; }
+          scope.bind(p, given);
+          asCalled({ binding: given });
+          return;
+        }
+      }
       if (ts.isCallExpression(fresh)) {
-        const made = this.instanceCall(fresh, p.name.text);
+        const made = madeHere(i, () => this.instanceCall(fresh, named));
         const given = made && copies ? this.handOver(made, p.name.text, fresh, arg, out.params, handing) : made;
         if (given === null) { ok = false; return; }
         if (given) { scope.bind(p, given); asCalled({ binding: given }); return; }
