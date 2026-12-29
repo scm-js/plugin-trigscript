@@ -3978,7 +3978,8 @@ the ledger is the list it can be written again from at 4.0.
 
 *Open:*
 - Step 2 of the powers round, combat (built 2026-12-28, *Step 2 of the powers round: combat*; the faults of 4.8.0 that stood
-  here are closed there). *Not played in Remastered:* the probe map that section lists. *Not run anywhere:* Bunkers and
+  here are closed there). *Played in Remastered 2026-12-29:* the probe map that section lists. *Not played there:* the healing program above the listener,
+  `on.killed()` or `on.created()` without `on.attacked()`, two computers, the replay, and an ordinary game after the damage table was left changed. *Not run anywhere:* Bunkers and
   transports, attackers owned by Players 9 to 12 (8 is Player 9 and "nobody"), a player leaving, saved games, `defineWeapon()` with a
   mod's data set in a game (compile tests only).
   *`CurrentPlayer` is 13, as on 4.8.0,* but where the program compares it with a player or finds a place by it (*`CurrentPlayer` compared, and as a
@@ -7916,7 +7917,7 @@ Reviewed twice (2026-12-27), each finding run on main, on the branch and on the 
 
 *Status: built, on branch `combat`.* Three slices (the event; weapons, table and `sim.hit()`; the faults of 4.8.0) and their
 join. Everything below ran in the lifted 1.16.1 game. In Remastered only the effects 2, 3, 4, 10 and 11, the radii and one
-cell of the damage table are played (*What the game lets a map do*, above); the probe map is still to be made and played.
+cell of the damage table were played before (*What the game lets a map do*, above); the probe map was played there on 2026-12-29 (*A probe map before release*, below).
 
 *Decided 2026-12-28 (the user):* the event is `on.attacked`; that a shared target credits one player is fine as long as it
 is stated plainly; the faults of 4.8.0 found on the way go into the same version. The rest follows the recommendations: other
@@ -8138,10 +8139,27 @@ program above the listener; Storm, Irradiate, Plague, an ally's splash; a buildi
 weapons on Photon Cannon, Sunken, Spore, Missile Turret and a moving unit; a map with `on.killed()` or `on.created()` and no `on.attacked()`, whose
 watch has a new layout too; every projectile; the whole damage table; a player's newest unit given away, his others counted after. Then
 two computers to the end, the replay, a saved game, and an ordinary game straight after, for the damage table put back.
-*Built (2026-12-28), not played yet:* `probes/combat-play.tsx`, nine stops, with `probes/answers/combat-play.txt`. Its verdicts say
-"works" in the lifted 1.16.1 game, which says nothing about Remastered. Built again on 2026-12-29 on the compiler after the last review, with two lines more at stop 4:
+*Built (2026-12-28):* `probes/combat-play.tsx`, nine stops, with `probes/answers/combat-play.txt`. Its verdicts say
+"works" in the lifted 1.16.1 game too. Built again on 2026-12-29 on the compiler after the last review, with two lines more at stop 4:
 a Vulture taken away while its shot is in the air, and `damage(1)` to a sieged tank and a Goliath. Not in it: the healing program above the listener, a map with
 `on.killed()` or `on.created()` and no `on.attacked()`, the saved game, and two computers.
+
+**Played in Remastered (2026-12-29, one player, a recording of all nine stops, 5 min 19 s):** everything works, and nothing ended the game.
+
+- *30 against 30:* 357 attacks, 2192 points heard and 2192 gone; last hits, `on.killed()`, `on.died()` and the game's count 53 each; kill score 2300 for 23.
+- *Not attacks:* burning 9, regeneration 2, own fire 50, Plague 55, Stim Pack 30: none heard. *Attacks:* Storm 112 in 8, Irradiate 56 in 17, an
+  ally's splash by Player 3.
+- *"60 in 7, not clear"* at the ally's splash is the probe's own: a shot that lands in the frame the counting begins is gone from the hit points it starts
+  from and is still heard. The lifted game says the same ("50 in 6, not clear") with that frame moved by 7, and "works" at the other 23 of 24.
+  Moving the end of the count changes nothing. The count wants to begin a frame after the hit points are taken.
+- *One boss, two players:* 696 and 804, together 1500. *Kills:* a Depot burnt down, `damage` and `kill` with `by`, a Vulture gone before its shot lands:
+  1, the right player, 1 each; tank 149 and Goliath 124; 17 deaths of 17 beside Medics.
+- *Own weapons:* 21, 22, 23, 24; splash 40, 40, 0; 16 with the upgrade and 10 without.
+- *Projectiles:* all 18 fly at their targets with the picture of their name, by the recording's pictures; the sounds were not judged.
+- *Damage table:* all 12 cells before and after as expected.
+- *152 against 152:* 41 ms a frame and 47 the longest, with the fight and without; no picture stood longer than two of the video's 60 a second.
+  7172 points and 7172, 173 kills and 173.
+- *Not seen:* whether the damage table stays changed in the next game of the same session (stop 9 showed 18; the recording ends at the menu), and the replay.
 
 What is left is in the Open list (*The ledger* → *Open*).
 

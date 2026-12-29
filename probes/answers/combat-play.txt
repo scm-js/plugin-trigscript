@@ -144,3 +144,19 @@ StarCraft after it before you play anything else.
 
 Anything else that looked wrong, anywhere:
   ->
+
+PLAYED 2026-12-29 (recording 11.21.31, 5 min 19 s), read from the recording
+---------------------------------------------------------------------------
+No error, every line "works" but one at stop 2.
+1.  2192 and 2192, kills 53 and 53, score 2300.
+2a. 9, 2, 50, 55 lost or gained, 0 heard. 112 in 8, 56 in 17. "60 in 7, by Player 3  not clear": the map's own fault, a shot in the
+    very frame the counting begins. The 1.16.1 game says the same when that frame is moved.
+2b. 30 lost, 0 heard.
+3.  696 / 804, together 1500.
+4.  All as expected; 17 deaths, 17 heard.
+5.  All as expected.
+6.  All 18 look like their names. The sounds were not judged. Page 1 to 5 hits each, page 2 up to 10, page 3 ran on.
+7.  All as expected.
+8.  41 ms and 47 the longest, without the fight and in it. No stutter in the recording. 7172 and 7172, 173 and 173.
+9.  18 at the stop. The ordinary game after it is not in the recording.
+10. Not tried.
