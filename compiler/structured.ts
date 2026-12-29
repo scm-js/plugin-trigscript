@@ -1481,10 +1481,12 @@ export class Structured {
     // A number or nothing (B9), and what a Map has for a key: there is one, and it is him.
     const method = ts.isCallExpression(u) && ts.isPropertyAccessExpression(u.expression) ? u.expression : undefined;
     const got = !!method && (method.name.text === "get" ? ["hash", "keyed"].includes(this.bindingOf(method.expression)?.kind ?? "") : ["find", "findLast"].includes(method.name.text) && !this.evaluate(x) && !!this.overOf(method.expression));
-    if (got || this.maybeOf(x)) {
+    // (A function of the script's says so itself, at each of its returns.)
+    const told = ts.isCallExpression(u) && !this.evaluate(x) && !!this.missing.gives(u) && (!!this.maybeKind(this.c.checker.getTypeAtLocation(u)) || this.missing.mayGive(this.missing.gives(u)!));
+    if (got || told || this.maybeOf(x)) {
       const m = this.maybeValue(x, "number");
       if (!m) return null;
-      return got || isOnce([m.value, m.there]) ? this.eachOnce([[m.value, "number"], [m.there, "boolean"]], e, ([v, there]) => ({ kind: "and", items: [there as BoolExpr, either(v as NumExpr, true)] })) : { kind: "and", items: [m.there, either(m.value as NumExpr, true)] };
+      return got || told || isOnce([m.value, m.there]) ? this.eachOnce([[m.value, "number"], [m.there, "boolean"]], e, ([v, there]) => ({ kind: "and", items: [there as BoolExpr, either(v as NumExpr, true)] })) : { kind: "and", items: [m.there, either(m.value as NumExpr, true)] };
     }
     const v = this.playerOrNone(x);
     return v && (isOnce(v) && this.maybe13(v) ? this.eachOnce([[v, "number"]], e, ([held]) => either(held as NumExpr)) : either(v));
@@ -2162,7 +2164,7 @@ export class Structured {
       return;
     }
     let given: { value: NumExpr | BoolExpr | TextExpr; there: BoolExpr } | null = null;
-    try { given = text ? this.textOrNone(x) : this.maybeValue(x, fn.kind as "number" | "boolean"); } catch (err) {
+    try { given = text ? this.textOrNone(x) : this.maybeValue(x, fn.kind as "number" | "boolean", true); } catch (err) {
       if (!(err instanceof LowerError)) throw err;
       if (err instanceof ValueError) this.c.error(err.node, err.message, "script"); else this.c.error(x, err.message);
     }
@@ -13272,6 +13274,21 @@ export class Structured {
    * a field it goes to; only there, for he is worked out in a statement ahead of the one the expression stands in.
    */
   private maybeValue(expr: TS.Expression, kind: "number" | "boolean", apart = false): { value: NumExpr | BoolExpr; there: BoolExpr; who?: VarDecl } | null {
+    const given = this.valueAndThere(expr, kind, apart);
+    return given && apart && kind === "number" && !given.who && given.there.kind !== "const" && this.knowsNobody() && this.isPlayerTyped(expr) ? this.withWho(given, expr) : given;
+  }
+
+  /** A player and whether there is one, whichever way he came, with who he is kept apart from nobody: worked out here, the value first. */
+  private withWho(given: Exclude<Given, null>, e: TS.Node): Exclude<Given, null> {
+    const at = this.at(e), label = this.label(e), init = given.value as NumExpr;
+    const value = this.newVar("(value)", "number", at, { temp: true }), there = this.newVar("(there)", "boolean", at, { temp: true }), who = this.newVar("(who)", "number", at, { temp: true });
+    this.emit({ kind: "declare", decl: value, init, at, label }, e);
+    this.emit({ kind: "declare", decl: there, init: given.there, at, label }, e);
+    this.emit({ kind: "declare", decl: who, init: { kind: "ternary", cond: boolRef(there), whenTrue: note(like(varRef(value), init), "set"), whenFalse: num(NOBODY), at, label }, at, label }, e);
+    return { value: note(varRef(value), "in"), there: boolRef(there), who };
+  }
+
+  private valueAndThere(expr: TS.Expression, kind: "number" | "boolean", apart: boolean): { value: NumExpr | BoolExpr; there: BoolExpr; who?: VarDecl } | null {
     const { ts } = this;
     const e = this.unwrap(expr);
     const at = this.at(e), label = this.label(e);
@@ -13284,6 +13301,8 @@ export class Structured {
     if (row) return this.atRow(row, (is) => {
       let given: Given = null;
       const before = this.collect(() => { given = this.maybeValue(e, kind); });
+      // (Read only where there is a row: a 0 there is Player 1.)
+      if (given && kind === "number") note((given as Exclude<Given, null>).value, "in");
       return given && this.eitherOf(is, [[given, before], [none, []]], kind, e);
     });
     // `names[i]?.length`: of the text, where there is one.
@@ -13484,6 +13503,8 @@ export class Structured {
       if (unit !== found.unit) this.pinnedUnits.set(this.unwrap(e.expression), unit);
       try {
         const value = kind === "number" ? this.unitField(e, { ...found, unit }) : this.boolValue(e);
+        // (The owner of no unit reads 0, and the `there` beside it is false.)
+        if (value && kind === "number" && this.isPlayerTyped(e)) note(value as NumExpr, "none");
         return value && { value, there: { kind: "unitAlive", unit, at, label } };
       } finally { this.pinnedUnits.delete(this.unwrap(e.expression)); }
     }
@@ -13523,6 +13544,8 @@ export class Structured {
     const there = this.newVar("(there)", "boolean", at, { temp: true });
     this.emit({ kind: "declare", decl: there, init: FALSE, at, label }, e);
     const value = this.saying(e, there, () => (kind === "number" ? this.num(e) : this.boolValue(e)));
+    // (Whether there is one is asked beside it: not what `num` said of a call that stands alone.)
+    if (value && kind === "number") note(value as NumExpr, "in");
     return value && { value, there: boolRef(there) };
   }
 
@@ -13612,7 +13635,7 @@ export class Structured {
       const before = this.collect(() => { other = of(e.right); });
       if (!other) return null;
       this.emit({ kind: "if", cond: { kind: "not", expr: boolRef(there) }, then: [...before, { kind: "return", value: other, at, label }], at, label }, e);
-      return kind === "number" ? varRef(value) : boolRef(value);
+      return kind === "number" ? note(varRef(value), "set") : boolRef(value);
     };
     return kind === "number" ? this.ownCall("(or)", "number", e, made as () => NumExpr | null, width) : this.ownCall("(or)", "boolean", e, made as () => BoolExpr | null);
   }
