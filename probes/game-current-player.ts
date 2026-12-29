@@ -90,3 +90,28 @@ test("nobody is not Player 1, and a line is told who it runs for", { players: [P
   expect(both(sim, units.TerranDropship)).toBe("440 430");
   expect(both(sim, units.TerranWraith)).toBe("5 7");
 });
+
+const tax = (p: Player) => { setDeaths(p, units.TerranBattlecruiser, "add", 1); if (p !== CurrentPlayer) setDeaths(CurrentPlayer, units.TerranValkyrie, "add", 1); };
+program(async () => {
+  let was = -1;
+  while (true) {
+    const f = first({ type: units.TerranVulture }), owner = f ? f.owner : null, now = owner === null ? 0 : owner === CurrentPlayer ? 1 : 2;
+    if (now != was) { setDeaths(CurrentPlayer, units.TerranScienceVessel, "add", 10 + now); if (f) tax(f.owner); }
+    was = now;
+    await nextFrame();
+  }
+}, { owner: [P1, P2], name: "owner" });
+
+test("the owner of a unit there may be, in a name and handed to a function", { players: [P1, P2] }, (sim) => {
+  sim.frames(5);
+  expect(both(sim, units.TerranScienceVessel)).toBe("10 10");
+  const [v] = sim.place(P1, units.TerranVulture, locations.Anywhere);
+  sim.frames(4);
+  // (P1's: himself 11, the other 12; each pays into the owner's, and P2 has one for a unit that is not his.)
+  expect([units.TerranScienceVessel, units.TerranBattlecruiser, units.TerranValkyrie].map((u) => both(sim, u)).join(", ")).toBe("21 22, 2 0, 0 1");
+  sim.kill(v, P2);
+  sim.frames(20);
+  sim.place(P2, units.TerranVulture, locations.Anywhere);
+  sim.frames(4);
+  expect([units.TerranScienceVessel, units.TerranBattlecruiser, units.TerranValkyrie].map((u) => both(sim, u)).join(", ")).toBe("43 43, 2 2, 1 1");
+});

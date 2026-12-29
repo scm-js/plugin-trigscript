@@ -339,6 +339,21 @@ describe("an async handler", () => {
   });
 });
 
+describe("once() in a handler that names the player", () => {
+  it("is once whoever he is, and once for each where it asks about him; two calls of a function, and two turns, are two places", () => {
+    const top = "const phase = (u: Unit, hp: number) => once(u.hp < hp);\n";
+    const body = `hits[by] += 1; if (once(u.hp < 60)) print("half"); if (phase(u, 50)) print("50"); if (phase(u, 40)) print("40"); for (const h of [35, 25] as const) if (once(u.hp < h)) print(\`\${h}\`); if (rose(u.hp < 30)) print("rose");
+      const mine = by; if (once(hits[mine] >= 2)) print(\`two of \${by}\`); if (by === P2 && once(u.hp < 60)) print("P2");`;
+    const { lines } = played(`${top}program(async () => { let hits = [0, 0, 0, 0, 0, 0, 0, 0]; on.attacked({ owner: P8 }, (u, amount, by) => { ${body} }); });`, 16, (g) => { g.make(MARINE, 7, 100); }, (f, g) => { if (f > 2 && f < 12) g.hit(0, f % 3, 10 * 256); });
+    // (P1 is first at 90 and 60, P2 at 80 and 50, P3 at 70 and 40: the points left after each hit.)
+    expect(lines).toEqual(["6:two of 0", "7:half", "7:two of 1", "7:P2", "8:50", "8:two of 2", "9:40", "9:35", "10:25", "10:rose"]);
+  });
+  it("is so of on.killed() too", () => {
+    const { lines } = played(`program(async () => { on.killed({ owner: P8 }, (u, by) => { if (once(u.type == units.ZergZergling)) print("first blood"); print(\`\${by}\`); }); });`, 8, (g) => { for (let i = 0; i < 3; i++) g.make(ZERGLING, 7, 5); }, (f, g) => { if (f > 2 && f < 6) g.hit(f - 3, f - 3, 9 * 256); });
+    expect(lines).toEqual(["3:first blood", "3:0", "4:1", "5:2"]);
+  });
+});
+
 describe("a loop that waits in an async handler", () => {
   const poison = (body: string) => `program(async () => { on.attacked({ owner: P2 }, async (u, amount, by) => { ${body} print("done"); }, { max: 3 }); });`;
   it("is one loop in the map where its variable only counts, each task's its own, and its turns written out where it is read", () => {

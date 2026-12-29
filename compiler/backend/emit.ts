@@ -5085,12 +5085,12 @@ const isTemp = (id: string) => id.startsWith("@t");
 /** Whether a value is a test (true or false) and nothing a number could be. */
 const isTest = (e: NumExpr | BoolExpr): boolean => e.kind === "compare" || e.kind === "and" || e.kind === "or" || e.kind === "not" || e.kind === "test";
 
-/** Whether a value calls a function anywhere in it. */
+/** Whether a value does something as it is asked: it calls a function, or takes the latch of a `once()` or `rose()`. */
 function holdsCall(x: unknown): boolean {
   if (!x || typeof x !== "object") return false;
   if (Array.isArray(x)) return x.some(holdsCall);
   const o = x as Record<string, unknown>;
-  return o.kind === "call" || Object.values(o).some(holdsCall);
+  return o.kind === "call" || o.kind === "edge" || Object.values(o).some(holdsCall);
 }
 
 /**
@@ -5597,7 +5597,7 @@ class Rewriter {
   players: MapPlayers = ANY_PLAYERS;
 
   /** Each `rose()` and `once()`'s latch: a variable of the emitter's own, by the place in the script. */
-  latches = new Map<BoolExpr, string>();
+  latches = new Map<BoolExpr | number, string>();
 
   /**
    * A player's race or slot (a byte of the player table: its bits of the dword, moved down) or supply (the race's
@@ -5869,7 +5869,7 @@ class Rewriter {
           // range of its index knows from them does not hold there.)
           return { ...c, items: c.items.map((x, i) => (i === 0 ? this.cond(x, pre, where) : this.ahead(() => this.cond(x, pre, where)))) };
         }
-        // A later part calls: it runs only when the parts before it leave the answer open. The answer so far is kept
+        // A later part calls, or has a latch to take: it runs only when the parts before it leave the answer open. The answer so far is kept
         // in a variable of the emitter's own, each later part worked out under an `if` on it.
         const t = this.temp(), so: BoolExpr = { kind: "var", id: t };
         const first = this.cond(c.items[0], pre, where);
@@ -5886,8 +5886,8 @@ class Rewriter {
       // place in the script, 0 when the map starts, kept from one time to the next: so when it was so, it says no; so
       // now, the latch set; not so, a rise's latch cleared.)
       case "edge": {
-        let latch = this.latches.get(c);
-        if (!latch) this.latches.set(c, (latch = this.temp()));
+        let latch = this.latches.get(c.latch ?? c);
+        if (!latch) this.latches.set(c.latch ?? c, (latch = this.temp()));
         const held = this.temp(), t = this.temp();
         const v = (id: string): BoolExpr => ({ kind: "var", id });
         pre.push({ kind: "assignBool", target: held, value: this.cond(c.cond, pre, where), ...where });

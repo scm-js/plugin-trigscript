@@ -130,6 +130,24 @@ describe("a player of the program against CurrentPlayer", () => {
       ["false 1", "false 2", "true 3", "false 4"], ["false 1", "true 2", "false 3", "false 4"], "", true);
   });
 
+  it("is the player a function is given by a look-up, each call its own: a list's, a queue's, one of two", () => {
+    const top = "const S: Player[] = [P3, P2], f = (p: Player) => (p === P3 ? 1 : 0) + (p === CurrentPlayer ? 2 : 0);\nfunction pay(gold: number[], p: Player, n: number) { gold[p] += n; if (p === CurrentPlayer) print(\"you\"); }";
+    each("let n = 0; print(`${f(S[n])}`); n++; print(`${f(S[n])}`);", ["1", "0"], ["1", "2"], top);
+    each("let gold = [0, 0, 0], n = 1; const q: Player[] = [P3]; q.push(P2); q.push(P1); pay(gold, q.shift()!, n + 1); pay(gold, q.shift()!, n + 2); pay(gold, n > 0 ? q[0] : q[1], 7); print(gold.join(\" \"));", ["you", "7 3 2"], ["you", "7 3 2"], top);
+  });
+
+  it("is asked in the place of a compound assignment, and inside another such question", () => {
+    each("let z: Zone[] = [{ worth: 1 }, { owner: P1, worth: 2 }]; z.push({ owner: P2, worth: 4 }); let mine = [0, 0], again = 0, i = 0; while (i < 3) { mine[z[i].owner === CurrentPlayer ? 0 : 1] += z[i].worth; if (z[i].owner === CurrentPlayer) again += z[i].worth; i++; } print(`${mine[0]} ${mine[1]} ${again}`);",
+      ["2 5 2"], ["4 3 4"], "type Zone = { owner?: Player; worth: number };");
+    each("const st = { holder: P2 as Player, n: 0 }; let score = [0, 0], i = 0; while (i < 2) { st.holder = i == 0 ? P2 : P1; score[st.holder === CurrentPlayer ? 0 : 1]++; st.n += st.holder === CurrentPlayer ? 5 : 1; i++; } print(`${score[0]} ${score[1]} ${st.n}`);", ["1 1 6"], ["1 1 6"]);
+    each("let p: Player = P3, n = 0, own: Player[] = [P3, P1, P2], q: Player[] = [P2]; if ((q[0] === CurrentPlayer ? p : p) !== CurrentPlayer) q.push(own[Math.abs(n) % 3]); print(`${q.length} ${(p == CurrentPlayer ? own[1] : own[2]) === CurrentPlayer}`);", ["2 false"], ["2 true"]);
+  });
+
+  it("is so of one of two that may be nobody, and takes from a queue only when that is the one", () => {
+    each("const q: Player[] = [P3]; q.push(P1); q.push(P2); let t = 0, s = \"\"; let last: Player | undefined = undefined; while (t < 6) { const next = t % 2 == 1 ? q.shift()! : null; s += next === null ? \"-\" : next === CurrentPlayer ? \"me\" : \"no\"; s += `${q.length}`; last = t == 3 ? q[0] : undefined; if (last === CurrentPlayer) s += \"!\"; t++; } print(s);",
+      ["-3no2-2me1-1no0"], ["-3no2-2no1!-1me0"]);
+  });
+
   it("is so of a value written as a player, and of one awaited; a player written as a number is one", () => {
     each("for (let i = 0; i < 2; i++) { const p = i as Player; print(`${i as Player === CurrentPlayer} ${<Player>i === CurrentPlayer} ${p === CurrentPlayer} ${(p as number) === CurrentPlayer}`); }",
       ["true true true false", "false false false false"], ["false false false false", "true true true false"]);

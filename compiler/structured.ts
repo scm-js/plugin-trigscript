@@ -485,6 +485,17 @@ function mentions(root: unknown, kind: string): boolean {
   return Object.values(o).some((v) => !!v && typeof v === "object" && mentions(v, kind));
 }
 
+/** What an expression of a number or nothing gives: its value, whether there is one, and the variable that says who a player is where he may be nobody. */
+type Given = { value: NumExpr | BoolExpr; there: BoolExpr; who?: VarDecl } | null;
+
+/** Whether a value reads the variable `id`, of whichever kind it is. */
+function mentionsVar(x: unknown, id: string): boolean {
+  if (Array.isArray(x)) return x.some((y) => mentionsVar(y, id));
+  if (!x || typeof x !== "object") return false;
+  const o = x as Record<string, unknown>;
+  return (typeof o.kind === "string" && o.id === id) || Object.values(o).some((v) => !!v && typeof v === "object" && mentionsVar(v, id));
+}
+
 /** What `run()` hands back: the IR, and the way back from any of its nodes to the source, for diagnostics a backend raises. */
 export interface Emitted {
   program: Program;
@@ -1549,7 +1560,13 @@ export class Structured {
     // (No player is as much as 255, and -1 is more than that from 0 up.)
     if (params) params.push({ decl: who, init: v, label });
     else this.emit({ kind: "declare", decl: who, init: v, at, label }, e);
-    return { who, value: this.mark<NumExpr>({ kind: "ternary", cond: { kind: "compare", op: "<", left: varRef(who), right: num(NOBODY), unsigned: true, at, label }, whenTrue: varRef(who), whenFalse: num(0), at, label }, e) };
+    return { who, value: this.orZero(who, e) };
+  }
+
+  /** The number the script reads of a `who`: 0 for nobody. */
+  private orZero(who: VarDecl, e: TS.Node): NumExpr {
+    const at = this.at(e), label = this.label(e);
+    return this.mark<NumExpr>({ kind: "ternary", cond: { kind: "compare", op: "<", left: varRef(who), right: num(NOBODY), unsigned: true, at, label }, whenTrue: varRef(who), whenFalse: num(0), at, label }, e);
   }
 
   /**
@@ -6185,9 +6202,8 @@ export class Structured {
    * `store` itself, which settles its own index first; `several`: more than one store goes there, so it is copied.
    */
   private placeIndex(index: NumExpr, at: TS.Node, right?: TS.Node, several = false): NumExpr {
-    const calls = (x: unknown): boolean => !!x && typeof x === "object" && (Array.isArray(x) ? x.some(calls) : (x as { kind?: string }).kind === "call" || (x as { kind?: string }).kind === "pop" || Object.values(x).some(calls));
     const own = index.kind === "const" || (index.kind === "var" && this.isTemp(index.id));
-    return !own && (calls(index) || (right && this.does(right))) ? this.temp(index, at, several) : index;
+    return !own && (isOnce(index) || (right && this.does(right))) ? this.temp(index, at, several) : index;
   }
 
   /** `placeIndex`, of what a name is bound to: a field of a row, which may be several cells. */
@@ -10652,8 +10668,44 @@ export class Structured {
   /** An event's handler written out for each of the eight players it can be handed, by the name it gives that player. */
   private forEachPlayer(name: string, decl: TS.Node | undefined, copy: (player: number) => void) {
     const was = this.eachPlayer;
-    try { for (let p = 0; p < 8; p++) { this.eachPlayer = { name, player: p, decl }; copy(p); } } finally { this.eachPlayer = was; }
+    const latches = new Map<string, number>(), chain = this.handlerCalls;
+    try {
+      for (let p = 0; p < 8; p++) {
+        this.eachPlayer = { name, player: p, decl };
+        this.handlerCalls = [];
+        const copied = this.collect(() => copy(p));
+        this.shareLatches(copied, latches);
+        for (const s of copied) this.out.push(s);
+      }
+    } finally { this.eachPlayer = was; this.handlerCalls = chain; }
   }
+
+  /** The calls the walk is inside of, in a handler written out for each player. */
+  private handlerCalls?: TS.Node[];
+  /** Where a `once()` or `rose()` of such a handler is written, by way of which calls, when nothing in it goes by the player. */
+  private readonly edgePlaces = new WeakMap<object, string>();
+  /**
+   * `once(u.hp < 600)` is once for the handler, not for each player it is written out for: the same place in each copy has one latch. One that
+   * asks about the player (`once(score[by] >= 10)`) is another question for each, and keeps a latch for each.
+   */
+  private shareLatches(copy: readonly Stmt[], latches: Map<string, number>) {
+    const seen = new Set<object>(), times = new Map<string, number>();
+    const walk = (x: unknown): void => {
+      if (!x || typeof x !== "object" || seen.has(x)) return;
+      seen.add(x);
+      const place = this.edgePlaces.get(x);
+      if (place !== undefined) {
+        // (A place met again in one copy is another turn of a loop written out, each with a latch of its own.)
+        const n = times.get(place) ?? 0, key = `${place}#${n}`;
+        times.set(place, n + 1);
+        if (!latches.has(key)) latches.set(key, ++this.latchCount);
+        (x as Extract<BoolExpr, { kind: "edge" }>).latch = latches.get(key)!;
+      }
+      for (const v of Object.values(x)) walk(v);
+    };
+    walk(copy);
+  }
+  private latchCount = 0;
 
   /**
    * An on.attacked() handler that changes its `amount` and reads it no more after: the hit is done, and nothing comes of
@@ -12384,7 +12436,7 @@ export class Structured {
     const where = this.sourceOf(at);
     const value = this.newVar(name, kind, where, kind === "number" ? this.widthOf(this.c.checker.getNonNullableType(type)) : {});
     const there = this.newVar(`${name} (there)`, "boolean", where);
-    const given = init ? this.maybeValue(init, kind) : { value: kind === "number" ? note(num(0), "none") : FALSE, there: FALSE };
+    const given = init ? this.maybeValue(init, kind, true) : { value: kind === "number" ? note(num(0), "none") : FALSE, there: FALSE };
     if (!given) return null;
     const player = kind === "number" && this.knowsNobody() && isPlayerType(this.ts, this.c.checker, type), own = "who" in given ? given.who : undefined;
     if (own && this.setOnce(at)) this.who.set(value.id, own);
@@ -12442,9 +12494,10 @@ export class Structured {
   /**
    * What an expression of `number | undefined` is, as a value and whether there is one: nothing (`undefined`), a number,
    * another such variable, `xs.find(…)`, `m.get(k)`, `c ? a : b`. Null, with a diagnostic, for anything else. The value is
-   * to be worked out first: what the two share (a place, a key) is worked out there.
+   * to be worked out first: what the two share (a place, a key) is worked out there. `apart`: with `who` where it may be nobody, for a name or
+   * a field it goes to; only there, for he is worked out in a statement ahead of the one the expression stands in.
    */
-  private maybeValue(expr: TS.Expression, kind: "number" | "boolean"): { value: NumExpr | BoolExpr; there: BoolExpr; who?: VarDecl } | null {
+  private maybeValue(expr: TS.Expression, kind: "number" | "boolean", apart = false): { value: NumExpr | BoolExpr; there: BoolExpr; who?: VarDecl } | null {
     const { ts } = this;
     const e = this.unwrap(expr);
     const at = this.at(e), label = this.label(e);
@@ -12455,11 +12508,14 @@ export class Structured {
     if (b?.kind === "maybe") { const both = this.bothOf(b, e, true), who = this.whoOf(e); return { value: note(this.valueOf(both.value, kind, e) as NumExpr | BoolExpr, "in"), there: this.thereIn(e, both, e), ...(who ? { who } : {}) }; }
     if (ts.isConditionalExpression(e)) {
       const known = this.knownCondition(e.condition);
-      if (known !== undefined) return this.maybeValue(known ? e.whenTrue : e.whenFalse, kind);
+      if (known !== undefined) return this.maybeValue(known ? e.whenTrue : e.whenFalse, kind, apart);
       const cond = this.bool(e.condition);
-      const a = this.maybeValue(e.whenTrue, kind), c = this.maybeValue(e.whenFalse, kind);
+      const one = (x: TS.Expression): [Given, Stmt[]] => { let given: Given = null; const before = this.collect(() => { given = this.maybeValue(x, kind, apart); }); return [given, before]; };
+      const [a, whenTrue] = one(e.whenTrue), [c, whenFalse] = one(e.whenFalse);
       if (!a || !c) return null;
       const t = this.newVar("(condition)", "boolean", at, { temp: true });
+      if (a.who || c.who) return this.oneOfTwo(cond, t, [[a, whenTrue], [c, whenFalse]], e);
+      this.out.push(...whenTrue, ...whenFalse);
       this.emit({ kind: "declare", decl: t, init: cond, at, label }, e);
       return { value: { kind: "ternary", cond: boolRef(t), whenTrue: a.value, whenFalse: c.value, at, label } as NumExpr, there: { kind: "ternary", cond: boolRef(t), whenTrue: a.there, whenFalse: c.there, at, label } };
     }
@@ -12495,10 +12551,27 @@ export class Structured {
         }
       }
     }
-    const held = kind === "number" ? this.mayBeNobody(expr) : undefined;
+    const held = apart && kind === "number" ? this.mayBeNobody(expr) : undefined;
     const value = held !== undefined ? held && held.value : kind === "number" ? this.num(e) : this.boolValue(e);
     const truth = this.foundBase(e);
     return value ? { value, there: truth ? boolRef(truth) : TRUE, ...(held?.who ? { who: held.who } : {}) } : null;
+  }
+
+  /** `c ? unit.owner : null`, where one of the two may be nobody: each worked out only when it is the one (`c ? queue.shift()! : null`), and who it is kept in one variable. */
+  private oneOfTwo(cond: BoolExpr, there: VarDecl, sides: [Exclude<Given, null>, Stmt[]][], e: TS.ConditionalExpression): Exclude<Given, null> {
+    const at = this.at(e), label = this.label(e), set = this.newVar("(who)", "number", at, { temp: true }), who = this.newVar("(who)", "number", at, { temp: true });
+    const [then, otherwise] = sides.map(([side, before]) => [
+      ...before,
+      ...(side.there.kind === "const" && !side.there.value ? [] : [
+        this.mark<Stmt>({ kind: "assignBool", target: there.id, value: side.there, at, label }, e),
+        this.mark<Stmt>({ kind: "assign", target: set.id, value: side.who ? varRef(side.who) : side.there.kind === "const" ? side.value as NumExpr : { kind: "ternary", cond: boolRef(there), whenTrue: note(side.value as NumExpr, "set"), whenFalse: num(NOBODY), at, label }, at, label }, e),
+      ]),
+    ]);
+    this.emit({ kind: "declare", decl: there, init: FALSE, at, label }, e);
+    this.emit({ kind: "declare", decl: set, init: num(NOBODY), at, label }, e);
+    this.emit({ kind: "if", cond, then, ...(otherwise.length ? { else: otherwise } : {}), at, label }, e);
+    this.emit({ kind: "declare", decl: who, init: varRef(set), at, label }, e);
+    return { who, there: boolRef(there), value: this.orZero(who, e) };
   }
 
   /** `best = x`, `best = undefined`, `best += 1` of a number or nothing (B9): both cells, worked out before either is written. */
@@ -12524,7 +12597,7 @@ export class Structured {
       this.whoNow(b.value, undefined, e);
       return;
     }
-    const given = this.maybeValue(e.right, kind);
+    const given = this.maybeValue(e.right, kind, true);
     if (!given) return;
     let { value } = given;
     if (isOnce(value)) {
@@ -13525,6 +13598,7 @@ export class Structured {
     if (walked) walked.walking = (walked.walking ?? 0) + 1;
     this.walkingBodies.set(decl, (this.walkingBodies.get(decl) ?? 0) + 1);
     for (const p of out.params) if (p.decl.kind === "number" && this.allKnown(p.init as NumExpr)) this.knownAtCall.add(p.decl.id);
+    this.handlerCalls?.push(call);
     try {
       out.body = this.walkFunction(body, kind, target, scope, () => { patterns.forEach((take) => take()); as.first?.(scope); }, as.instance);
       const idle = this.neverAwaits(decl);
@@ -13536,7 +13610,12 @@ export class Structured {
         out.body = [...as.before, ...out.params.map((p): Stmt => ({ kind: "declare", decl: p.decl, init: p.init, at: out.at, label: p.label })), ...out.body];
         out.params = [];
       }
+      // A parameter that a later one is worked out from (a player out of a list, and first whether there is one): from there on each is a variable
+      // of the body, declared in turn. The arguments of a call are all worked out before any of them is set.
+      const asked = copies ? -1 : out.params.findIndex((p, i) => out.params.slice(i + 1).some((q) => mentionsVar(q.init, p.decl.id)));
+      if (asked >= 0) out.body = [...out.params.splice(asked).map((p): Stmt => ({ kind: "declare", decl: p.decl, init: p.init, at: out.at, label: p.label })), ...out.body];
     } finally {
+      this.handlerCalls?.pop();
       if (walked) walked.walking = (walked.walking ?? 1) - 1;
       this.walkingBodies.set(decl, (this.walkingBodies.get(decl) ?? 1) - 1);
     }
@@ -14239,6 +14318,13 @@ export class Structured {
       }
       const taken = this.takenOr(left, () => this.num(e.right), e);
       if (taken !== undefined) return taken;
+      // `BOUNTY[u.type] ?? 1` of a record or a list of the script's: the other value for what it has no entry for.
+      const looked = ts.isElementAccessExpression(left) && !this.bindingOf(left) ? this.elementOf(left) : undefined;
+      if (looked === null) return null;
+      if (looked?.a.values && looked.a.kind === "number") {
+        const other = this.num(e.right), value = other && this.orNobody({ kind: "element", array: looked.a.id, index: looked.index, at: this.at(left) }, e);
+        return value?.kind === "ternary" ? Object.assign(value, { whenFalse: other }) : value;
+      }
       const getter = ts.isCallExpression(left) && ts.isPropertyAccessExpression(left.expression) && left.expression.name.text === "get" ? left.expression.expression : undefined;
       const bound = getter ? this.bindingOf(getter) : undefined;
       // `seen.get(k) ?? 100` of a Map over any number: the other value for a key it has not got.
@@ -14898,7 +14984,7 @@ export class Structured {
       value = op("/", op("+", op("*", held, 256), 50), 100);
       scaled = true;
     }
-    // (A size there is none of reads past the damage table's row.)
+    // (A size there is none of reads past the damage table's row, and a sight past 11 tiles past the game's table of what a unit sees.)
     if (v.field.most !== undefined && !scaled && value.kind !== "const" && value.kind !== "text") {
       const at = this.at(e), label = this.label(e), held = (name: "min" | "max", x: NumExpr, n: number) => this.mark<NumExpr>({ kind: "intrinsic", name, args: [x, num(n)], at, label }, e);
       value = held("min", held("max", value as NumExpr, 0), v.field.most);
@@ -14972,7 +15058,7 @@ export class Structured {
       const raw = Math.round(known * (field.percent ? 2.56 : field.scale ?? 1));
       const max = field.most ?? cellMax(field.width);
       if (field.percent && known > 0 && known < 5) this.emit({ kind: "remark", short: "in percent", text: `${v.ident} is in percent, so ${known} is next to nothing: write ${Math.round(known * 100)} for ${known === 1 ? "all of the damage" : `${known} times the damage`}.`, at: this.at(e) }, e);
-      if (known < 0 || raw > max) { this.c.error(e.right, `${v.ident} holds 0 … ${max / (field.scale ?? 1)}, not ${known}.`); return; }
+      if (known < 0 || raw > max) { this.c.error(e.right, `${v.ident} holds 0 … ${max / (field.scale ?? 1)}${field.name === "sight" ? " tiles" : ""}, not ${known}.`); return; }
       if (!field.scale && !field.percent && !Number.isInteger(known)) { this.c.error(e.right, `${v.ident} is a whole number (got ${known}).`); return; }
       this.tableWrite(e, v, num(raw), true);
       return;
@@ -15005,7 +15091,10 @@ export class Structured {
   /** `rose(c)`: true on the cycle `c` becomes true; `once(c)`: true the first time it holds. */
   private edge(call: TS.CallExpression, kind: "rose" | "once"): BoolExpr {
     if (call.arguments.length !== 1) { this.c.error(call, `${kind}() takes one condition.`); return FALSE; }
-    return this.mark<BoolExpr>({ kind: "edge", edge: kind, cond: this.bool(call.arguments[0]), at: this.at(call), label: this.label(call) }, call);
+    const edge = this.mark<BoolExpr>({ kind: "edge", edge: kind, cond: this.bool(call.arguments[0]), at: this.at(call), label: this.label(call) }, call);
+    const calls = this.handlerCalls;
+    if (calls && ![...calls, call].some((c) => this.fromEachPlayer(c))) this.edgePlaces.set(edge, [...calls, call].map((c) => `${c.getSourceFile().fileName}:${c.pos}`).join(">"));
+    return edge;
   }
 
   /** A hoisted value as a condition. */

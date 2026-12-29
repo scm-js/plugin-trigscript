@@ -388,3 +388,26 @@ program(() => { setup(3); [1, 2].forEach(add); print(\`\${kept.length}\`); for (
   while (left > 0) { start(guard()); } print("all out"); });`)).toContain("condition never changes inside it");
   });
 });
+
+describe("once() and rose() where they may not be asked at all", () => {
+  // (JavaScript's own answers, a latch each.)
+  const wait = "t++; await nextFrame(); } print(s);";
+  it("take their latch only when they are asked: the later part of && and ||, one of two, a helper", () => {
+    expect(lines(`program(async () => { let t = 0, s = ""; while (t < 24) { const w = Math.trunc(t / 6);
+ if (w == 1 && once(t > 3)) s += \`a\${t} \`; if (w == 1 && rose(t % 3 == 0)) s += \`b\${t} \`; if (w == 2 || once(t > 1)) s += \`c\${t} \`; const k = w >= 1 && once(t > 1) && w < 9; if (k) s += \`d\${t} \`; if (f(w == 3, t > 2)) s += \`e\${t} \`;
+ if ((w == 2 ? once(t > 4) : false)) s += \`g\${t} \`; ${wait} });
+const f = (a: boolean, c: boolean) => a && once(c);`)).toEqual(["c2 a6 b6 d6 b9 c12 g12 c13 c14 c15 c16 c17 e18 "]);
+  });
+  it("and random() in the place of a compound assignment are asked once for it", () => {
+    expect(lines(`program(async () => { let xs = [100, 0], ys = [0, 0, 0], t = 0, s = ""; while (t < 30) { xs[once(t > 3) ? 0 : 1] += 1; ys[random(3)]++; ${wait.replace("print(s)", "print(`${xs[0]} ${xs[1]} ${ys[0] + ys[1] + ys[2]}`)")} });`)).toEqual(["101 29 30"]);
+  });
+});
+
+describe("what a record or a list of the script's has no entry for", () => {
+  it("is what stands after ??, asked only then", () => {
+    expect(lines(`const PRICE: Record<number, number> = { 0: 0, 1: 25, 4: 5 }, L = [10, 20], HALF: Record<number, number> = { 2: 1.5 };
+const worth = (t: number) => PRICE[t] ?? 1;
+program(() => { let i = -1, calls = 0, s = ""; const other = () => { calls++; return 9; }; while (i < 6) { s += \`\${worth(i)} \${L[i] ?? (PRICE[i] ?? -1)} \${PRICE[i] ?? other()} \${(HALF[i] ?? 0.5) > 1}, \`; i++; } print(\`\${s}\${calls}\`); });`))
+      .toEqual(["1 -1 9 false, 0 10 0 false, 25 20 25 false, 1 -1 9 true, 1 -1 9 false, 5 5 5 false, 1 -1 9 false, 4"]);
+  });
+});

@@ -401,7 +401,11 @@ ${kw}interface Task extends Promise<void> {
 ${kw}function start(task: Promise<unknown> | (() => Promise<unknown>), options?: { max?: number }): Task;
 /** True on the frame its condition becomes true, false until it becomes false and true again. Inside program(), in an if: \`if (rose(bring(…)))\`. */
 ${kw}function rose(condition: Condition | boolean): boolean;
-/** True the first time its condition holds, never again. Inside program(), in an if. */
+/**
+ * True the first time its condition holds, never again. Inside program(), in an if. In an event's handler: once whoever
+ * \`by\` is, or once for each player where the condition asks about \`by\`: \`once(score[by] >= 10)\`. Each run of an async
+ * function has its own; keep a variable outside it instead.
+ */
 ${kw}function once(condition: Condition | boolean): boolean;
 /**
  * A variable that is shared, holding a number, true or false, or a list of them. At the top of a file it is every program's:
@@ -916,7 +920,7 @@ ${kw}const on: {
    * The hit is done: changing \`amount\` changes nothing, and a unit it killed is at 0 hit points and cannot be saved. That
    * last hit is handed on too, before on.killed() and on.died() in the same program. Storm and Irradiate are hits at each
    * tick. Shields always take the full damage. When several players hit it in the same frame, the last gets the whole
-   * amount and the others nothing.
+   * amount and the others nothing. Units hit in the same frame come in no particular order.
    *
    * It does not run for: healing, Stim, burning, Plague's ticks, EMP, the owner's own fire, what a script does to a unit
    * (damage(), \`u.hp = …\`), a hit in the frame the unit comes onto the map, and one whose attacker is gone: a Scourge,

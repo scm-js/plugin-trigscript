@@ -156,7 +156,7 @@ interface TaskSlot {
   units: Map<string, SimUnit | null>;
   texts: Map<string, HeldText>;
   arrays: Map<string, Held>;
-  latches: Map<object, boolean>;
+  latches: Map<object | number, boolean>;
 }
 /** A `start` statement's tasks: its slots, and the ids of the variables and arrays a slot has a copy of. */
 interface TaskPool { start: Extract<Stmt, { kind: "start" }>; vars: string[]; arrays: ArrayDecl[]; slots: TaskSlot[]; said: boolean }
@@ -243,7 +243,7 @@ class ProgramRun {
   /** The `u32` variables. */
   readonly unsigned = new Set<string>();
   /** Every latch's state; a task has its own, swapped in while it runs. */
-  latches = new Map<object, boolean>();
+  latches = new Map<object | number, boolean>();
   /** The units of on.died() turns: read as they died, though they are gone. */
   readonly asDied = new Set<string>();
   /** The program's arrays: their cells, as a variable's value is kept. */
@@ -929,13 +929,13 @@ class ProgramRun {
       case "unitFlag": { const u = yield* this.living(e.unit); return u?.alive ? u[e.flag] : false; }
       case "edge": {
         const held = yield* this.bool(e.cond);
-        const was = this.latches.get(e) ?? false;
+        const latch = e.latch ?? e, was = this.latches.get(latch) ?? false;
         if (held) {
           if (was) return false;
-          this.latches.set(e, true);
+          this.latches.set(latch, true);
           return true;
         }
-        if (e.edge === "rose") this.latches.set(e, false);
+        if (e.edge === "rose") this.latches.set(latch, false);
         return false;
       }
       case "ternary": return (yield* this.bool(e.cond)) ? yield* this.bool(e.whenTrue) : yield* this.bool(e.whenFalse);

@@ -64,7 +64,8 @@ function namesOf(program: Program, n: number): Names {
 /** Settles every comparison, and gives where one had to stay 4.8.0's: false for Player 1 himself. */
 export function settleNobody(programs: readonly Followed[]): At[] {
   const stayed: At[] = [];
-  const asked: { compare: Node; names: Names }[] = [];
+  // (Each once: the statements of `cells[who === CurrentPlayer ? 0 : 1] += n` hold it twice, where the cell is read and where it is written.)
+  const asked = new Map<Node, Names>();
   /** What is stored in each place, and why a place may hold nobody. One nothing is seen to store into may hold anything. */
   const stored = new Map<string, { value: Node; names: Names; list: boolean }[]>(), bits = new Map<string, number>();
   const known = (where: string) => { let to = stored.get(where); if (!to) stored.set(where, to = []); return to; };
@@ -81,7 +82,7 @@ export function settleNobody(programs: readonly Followed[]): At[] {
     const walk = (x: unknown, result?: string): void => {
       if (Array.isArray(x)) { for (const y of x) walk(y, result); return; }
       if (!isNode(x)) return;
-      if (x.mine) asked.push({ compare: x, names });
+      if (x.mine) asked.set(x, names);
       if (x.kind === "declare") put(names.of((x.decl as Node).id as string), x.init);
       else if (x.kind === "assign") put(names.of(x.target as string), x.value);
       else if (x.kind === "store" || x.kind === "push") put(names.list(x.array as string), x.value, true);
@@ -105,7 +106,7 @@ export function settleNobody(programs: readonly Followed[]): At[] {
     for (const f of program.functions ?? []) walk(f.body, f.result?.decl.id);
     walk(program.body);
   }
-  try { if (asked.length) settle(); } finally { for (const { program } of programs) forget([program.body, program.functions]); }
+  try { if (asked.size) settle(); } finally { for (const { program } of programs) forget([program.body, program.functions]); }
   return stayed;
 
   function settle() {
@@ -136,7 +137,7 @@ export function settleNobody(programs: readonly Followed[]): At[] {
         if (now !== was) { bits.set(where, now); more = true; }
       }
     }
-    for (const { compare: c, names } of asked) {
+    for (const [c, names] of asked) {
       const found = why(c.left as Node, names) & (c.mine === "beside" ? KEPT | PAST : BESIDE | KEPT | PAST), self = c.right as Node;
       delete c.mine;
       if (!found) continue;
