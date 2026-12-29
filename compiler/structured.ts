@@ -7816,6 +7816,22 @@ export class Structured {
       const r = this.textOf(e.right);
       return l && r ? [...l, ...r] : null;
     }
+    // `${cost === undefined ? "none" : cost}`: sides of different kinds.
+    if (ts.isConditionalExpression(e) && this.sidesDiffer(e)) {
+      const known = this.knownCondition(e.condition);
+      if (known !== undefined) return this.textOf(known ? e.whenTrue : e.whenFalse);
+      const at = this.at(e), label = this.label(e);
+      const text = this.ownCall("(either)", "text", e, () => {
+        const cond = this.bool(e.condition);
+        let first: TextExpr | null = null;
+        const then = this.collect(() => { const parts = this.textOf(e.whenTrue); first = parts && this.textFrom(parts, e); });
+        if (!first) return null;
+        this.emit({ kind: "if", cond, then: [...then, { kind: "return", value: first, at, label }], at, label }, e);
+        const parts = this.textOf(e.whenFalse);
+        return parts && this.textFrom(parts, e);
+      });
+      return text && [{ kind: "value", text }];
+    }
     // `${cost ?? "none"}`: the number, or the text where there is none.
     if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken && this.isTextTyped(e.right)) {
       const kind = this.kindOf(this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(e.left)));
@@ -7843,6 +7859,17 @@ export class Structured {
     }
     const value = this.num(e);
     return value ? [{ kind: "number", expr: value }] : null;
+  }
+
+  /** Whether the sides of a ?: are not all texts, all numbers or all booleans. */
+  private sidesDiffer(e: TS.ConditionalExpression): boolean {
+    const kinds = new Set<string | null>(), look = (x: TS.Expression): void => {
+      const u = this.unwrap(x);
+      if (this.ts.isConditionalExpression(u)) { look(u.whenTrue); look(u.whenFalse); return; }
+      kinds.add(this.isTextTyped(u) ? "text" : this.kindOf(this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(u))) ?? null);
+    };
+    look(e);
+    return kinds.size > 1 && !kinds.has(null);
   }
 
   /** `${cost ?? "none"}` in a text. */
@@ -13346,7 +13373,7 @@ export class Structured {
     }
     const b = this.bindingOf(e);
     if (!b || b.kind === "maybe") return true;
-    const field = ts.isPropertyAccessExpression(e) ? e.name.text : d && ts.isBindingElement(d) ? (d.propertyName ?? d.name).getText() : undefined;
+    const field = ts.isPropertyAccessExpression(e) ? e.name.text : d && ts.isBindingElement(d) && ts.isObjectBindingPattern(d.parent) ? (d.propertyName ?? d.name).getText() : undefined;
     this.c.error(e, `${name} is a ${kind} by its type, and is ${zero} when what it was given was missing. Say in its type that it may be: ${field ? `${field}?: ${kind}` : `${kind} | undefined`}.`);
     return false;
   }

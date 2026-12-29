@@ -283,6 +283,30 @@ program(() => {
   for (const i of [0, 1, 2]) { const x = PRICE[i]; print(\`\${x ?? "none"}\`); }
   const xs = [0, 1, 2].map((i) => PRICE[i]); for (const x of xs) print(\`\${x ?? "none"}\`);
 });`);
+    await same(`const PRICE: Record<number, number> = { 0: 0, 2: 60, 7: 5 };
+// each kind of loop, closures over a kept look-up, and arrays of functions
+program(async () => { const fs: (() => string)[] = []; for (let i = 0; i < 4; i++) { let x = PRICE[i]; fs.push(() => { const s = \`\${x ?? "-"}\`; x = PRICE[i + 1]; return s; }); } for (const f of fs) print(\`\${f()} \${f()}\`); let k = 0, x = PRICE[k]; const set = (i: number) => { x = PRICE[i]; }; while (k < 4) { set(k); await nextFrame(); print(\`\${x === undefined ? "u" : x}\`); k++; } });`);
+  });
+  it("is asked about in every way at once", async () => {
+    await same(`const PRICE: Record<number, number> = { 0: 0, 2: 60, 7: 5 };
+program(() => { let i = 0; outer: while (i < 5) { i++; let x = PRICE[i - 1]; try { if (x === undefined) continue outer; x += 1; } finally { print(\`f\${x ?? "u"}\`); } for (let x = 0; x < 2; x++) { if (x === 1) continue outer; print(\`\${x}\`); } } });`);
+    await same(`const PRICE: Record<number, number> = { 0: 0, 2: 60, 7: 5 };
+program(() => { let i = 0; while (i < 4) { const a = PRICE[i], b = PRICE[i + 1]; const c = a ?? b ?? 3; const d = (i > 1 ? a : b) ?? 4; const e = a !== undefined && b === undefined ? 1 : a === undefined ? 2 : 3; let f = a; f ??= b; f ??= 6; print(\`\${c} \${d} \${e} \${f} \${a === b} \${a == null || a < 1}\`); i++; } });`);
+    await same(`const PRICE: Record<number, number> = { 0: 0, 2: 60, 7: 5 };
+const TABLE: Partial<Record<string, number>> = { a: 0, c: 3 }; const M = new Map<number, string>([[1, ""], [3, "three"]]); const F: Record<number, boolean> = { 1: false, 2: true };
+program(() => { let i = 0; const ks = ["a", "b", "c"]; while (i < 4) { const m = M.get(i), f = F[i]; print(\`\${m ?? "none"} \${f ?? "none"} \${f === undefined ? 1 : f ? 2 : 3} \${m === undefined} \${m === ""}\`); i++; } });`);
+    await same(`const PRICE: Record<number, number> = { 0: 0, 2: 60, 7: 5 };
+class Shop { last = 0; best?: number; constructor(public n: number) {} look(i: number) { const p = PRICE[i]; if (p !== undefined) this.last = p; this.best = p; return p; } }
+program(() => { const a = new Shop(0), b = new Shop(1); let i = 0; while (i < 4) { const p = a.look(i), q = b.look(i + 1); print(\`\${p ?? "-"} \${q ?? "-"} \${a.last} \${b.last} \${a.best ?? "x"} \${b.best ?? "x"}\`); i++; } });`);
+    await same(`const PRICE: Record<number, number> = { 0: 0, 2: 60, 7: 5 };
+program(() => { let i = 0; let total = 0; for (const k of [0, 1, 2, 3]) { const p = PRICE[k + i]; if (p == null) { total += 1000; continue; } total += p; } print(\`\${total}\`); const g = (k: number) => { const p = PRICE[k]; if (p === undefined) return "no"; return \`\${p}\`; }; while (i < 3) { print(g(i)); i++; } });`);
+  });
+  it("is printed as a text or a number, whichever it comes to", async () => {
+    await same(`const PRICE: Record<number, number> = { 0: 0, 2: 60, 7: 5 };
+program(() => { let i = 0; const q = [1, 2]; q.push(3); while (i < 4) { const x = PRICE[i]; print(\`\${x === undefined ? "u" : x} \${x !== undefined ? x + 1 : "none"} \${i > 1 ? q.shift()! : "keep"} \${q.length} \${i < 1 ? "a" : i < 2 ? i : i === 3}\`); i++; } });`);
+    await same(`const PRICE: Record<number, number> = { 0: 0, 2: 60, 7: 5 }; const N: Record<number, string> = { 1: "one" };
+program(async () => { let i = 0; const name = (k: number) => N[k]; while (i < 4) { const x = PRICE[i], n = N[i]; const s = \`\${n === undefined ? i : n}|\${n ? n : x ? x : false}\`; await nextFrame(); print(s); print(\`\${name(i) === undefined ? i * 2 : name(i)} \${(i % 2 ? "odd" : i)}\`); i++; } });`);
+    await same(`program(() => { let i = 0; while (i < 2) { print(\`\${i ? i : false}\`); print(\`\${i ? true : 7}\`); i++; } });`);
   });
   it("is nothing where every row, and each ?? in turn, has none", async () => {
     await same(`const PRICE: Record<number, number> = { 0: 0, 2: 60, 7: 5 }, ALT: Record<number, number> = { 1: 11, 2: 12 };
@@ -482,7 +506,7 @@ describe("what cannot be told is said", () => {
     expect(refused(`${PRICE}const cost = (i: number) => PRICE[i];\nprogram(() => { let f = cost, i = 1; f = (n) => n; print(\`\${f(i) ?? 7}\`); });`)).toEqual(["3: Whether this gives anything is not told of a function kept in a variable: have it return a number that means none, such as -1, and compare with that."]);
     expect(refused("const T: Record<number, { hp: number }> = { 1: { hp: 5 }, 7: { hp: 6 } };\nprogram(() => { let i = 1; i++; print(`${T[i].hp}`); });")).toEqual(["2: T holds a record for each number, which a program looks up by a variable only in an array: write [ … ], with a record for every number from 0 up, or choose with a switch."]);
     expect(refused("program(() => { let xs = [1, 2]; xs = [3, 4]; print(`${xs[0]}`); });")).toEqual(["1: An array is assigned cell by cell: xs[i] = 3. To start it over, empty it and fill it again: xs.length = 0; xs.push(3, 4);"]);
-    expect(refused("const ORDER = [P1, P2];\nprogram(() => { let t = 0; t++; if (ORDER[t] === CurrentPlayer) print(\"me\"); });")[0]).toContain("say that they are players — const ORDER: Player[] = [P1, P2].");
+    expect(refused("const ORDER = [P1, P2];\nprogram(() => { let t = 0; t++; if (ORDER[t] === CurrentPlayer) print(\"me\"); });")[0]).toContain("say that it is a list of players — const ORDER: Player[] = [P1, P2].");
   });
 });
 

@@ -291,7 +291,7 @@ function renamedUnit(message: string): string {
   if (/^Property '\w+' does not exist on type 'OneAction'/.test(message)) return `${message.replace("'OneAction'", "'Action'")}\ncreateUnit() gives the unit it made when it makes one: write a count of 1 there, and a loop for more.`;
   message = plainTypes(message);
   // `const ORDER = [P1, P2]; … ORDER[turn] === CurrentPlayer`.
-  if (/types '(?:Player<\d+>(?: \| )?)+' and '(?:Player<\d+>(?: \| )?)+' have no overlap/.test(message) && message.includes("'Player<13>'")) return `${message}\nWritten so, these are known to be the players they are and no other, and CurrentPlayer is none of them by its type: say that they are players — const ORDER: Player[] = [P1, P2].`;
+  if (/'Player<\d+> \| /.test(message) && message.includes("'Player<13>'") && message.endsWith("have no overlap.")) return `${message}\nOf a list written so, each is known to be one of its players, and CurrentPlayer is none of them by its type: say that it is a list of players — const ORDER: Player[] = [P1, P2].`;
   return /type 'Unit' is not assignable to (parameter of )?type 'UnitType/.test(message) || /type 'UnitType<\d+>' is not assignable to (parameter of )?type 'Unit'/.test(message)
     ? `${message}\nA unit type (units.*) is a UnitType; Unit is a unit on the map, inside program().`
     : message;
