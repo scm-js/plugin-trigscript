@@ -949,7 +949,7 @@ on.key("F2", (p) => print("Help", { to: p }), { from: P1 });
   listeners cost about 1,240 a frame. `on.chat` and `on.key` for all eight players idle at about 1,290, where the
   same polled with `chatted()` / `keyPressed()` in a loop costs about 1,730.
 - **Simulator.** The same pass over its world's units: a unit is seen at the first pass it is alive at, its death
-  found by the first pass after, each list latest first.
+  found by the first pass after, each list latest first; units made in one frame come in the order they were made.
 - **Found on the way:** the build-time evaluator had no object literals, so `print(t, { to: p })` with `p` known
   failed; and a record's known field (`u.owner` above) was not a value. Both are fixed. The lifted game's
   `sim.printed()` folds a text shown twice in one frame (its text-line reader); the probe counts the actions.
@@ -3986,8 +3986,12 @@ the ledger is the list it can be written again from at 4.0.
   given a player known then, as `by` is in a handler that is not async, or `BOSS === CurrentPlayer` with `const BOSS = P2`) is false, while `isMe(p)` of a `let` is right;
   `case CurrentPlayer`, `includes(CurrentPlayer)`, `indexOf()` and a Map's or a Set's key; a list the program never changes
   (`const START = [10, 20]`), which has nothing at 13; a list that grows, where 13 is past the end; `let p = CurrentPlayer` as a place, `lives[p]`,
-  and compared with another variable, `p === q`; and
-  `const o = u?.owner` kept in a name, which is Player 1 when there is no unit (`u?.owner === CurrentPlayer` itself is not).
+  and compared with another variable, `p === q`; a `let` that a function beside it, or a pattern, sets to nobody (`set = () => { who = queue[0]; }`), or a name that a function kept in a list holds,
+  which is Player 1 when the queue is empty (`queue[0]` itself, a `const` and a `let` set where it is declared are nobody); and `who !== undefined` or
+  `who ?? P2` of such a name, which 4.8.0 answered wrong too.
+  *Two functions that call each other:* whether a parameter of the first is asked about `CurrentPlayer` is known when its body has been walked, and the call
+  back to it stands in the second. With `even(n, p) { return n === 0 ? p === P1 : odd(n - 1, p); }` and `odd()` its mirror, `odd(1, CurrentPlayer)` in Player 1's
+  program is false when only other players were given before it. To be sure, the bodies would be walked twice: half a day.
   Each could be asked where it is lowered, one at a time; none by going over the source (*Two fixes tried and left out*).
   *`on.attacked()`:* a `trigger()` that gives units their points back every frame hides every hit, since triggers run before the
   pass (said in the hover; `modifyHitPoints()` in a program hides none). To hear them the pass would have to be the first trigger of
@@ -5214,10 +5218,11 @@ Step 11, part 3 (`compiler/backend/units.ts`: the events pass's handler and the 
   the trigger's second condition, and the game reads no further (48 ns a place against 60 for one alive). Every unit
   dies through the order Die, its sprite still there, and the game hands a place's first unit a uniqueness byte above
   0, so the sprite is not watched.
-- **The places are walked newest first**, as the simulator hands units on: from the place the game will hand out next
-  (the boundary) up to place 1 699, then place 0. The game hands places out in that order and never-used ones last, so
-  the boundary only moves down: when the handler sees it handed out, the walk starts at the next one from then on, and
-  goes on from there in the same frame.
+- **The places are walked newest first**, as the simulator hands on the units it had seen before: from the place the
+  game will hand out next (the boundary) up to place 1 699, then place 0. The game hands places out in that order and
+  never-used ones last, so the boundary only moves down: when the handler sees it handed out, the walk starts at the
+  next one from then on, and goes on from there in the same frame. So units made in one frame come in the order they
+  were made where nothing was in their places before (the simulator always), and by their places where something was.
 - **A listener** is a task that loops over what the pass found, as the front end writes it; a handler that waits starts
   a task for each unit it is handed. What was on the map before the first pass is not handed on: a listener sleeps a
   frame before it first looks (eudplib's build is the same).
@@ -5634,7 +5639,8 @@ is a thing a script can say.
   test (`tests/emitter.test.ts`, "a sum of bit-slices of one read") has eight shapes of it.
 - **`return` at the top of a program** ends it: the front end emits a `return` with no function around it, the emitter
   goes to the run's END (`Emitter.ret` with no frame), the Python side jumps to a label after the body (its top
-  coroutine's `end`), and the simulator already ended the run. A value is refused: a program gives nothing back.
+  coroutine's `end`), and the simulator already ended the run. A value is refused: a program gives nothing back. (Before the
+  program's first wait END was not enough: the run began again each frame. Since 2026-12-28 `ret` ends the run itself.)
 - **The deaths table's cells 12 to 26.** `memory()` and `setMemory()` of a dword 12 to 26 dwords into the table name it
   as the deaths of player e mod 12 of unit e div 12 — the same cell — in the front end (`runtime.ts`, `deathsAt`), so
   both builds and the simulator have it; the game would have read the player group of that number.
@@ -7825,7 +7831,8 @@ Reviewed twice (2026-12-27), each finding run on main, on the branch and on the 
 - `ready = false; await sleep(…); if (ready === true)` is TypeScript's own error (it has `ready` false there): `if (ready)`.
 - A function that uses a shared variable is not called through a namespace import (`state.up()`): it is refused, by name.
 - *For the release notes:* `shared(n)` with a value of the program, and `push()` to a shared list, are refused; a shared
-  variable is no longer put back by each player's run or each turn of a loop.
+  variable is no longer put back by each player's run or each turn of a loop. A `return` at the top of a program ends it in the game as it does in
+  the simulator: before its first wait it ran the program again every frame. `on.created()` hands on the units of one frame in the simulator in the order they were made, as the game does.
 
 ### `CurrentPlayer` compared, and as a place (2026-12-28)
 
@@ -7833,9 +7840,15 @@ Reviewed twice (2026-12-27), each finding run on main, on the branch and on the 
 (`structured.ts`, *CurrentPlayer in a program*). `tests/current-player.test.ts` holds them, `probes/game-current-player.ts` plays them.
 
 - *Compared:* `==`, `===`, `!=` or `!==` between a player of the program and a constant 13 that is a player by its type asks whether he is 13 or the player
-  the program runs for (`isCurrentPlayer`). It was false for that player himself. A count compared with 13 is a count. A player known when the script is
-  built is asked too where the program does the asking, as `by` is in a handler written out for each player (`knownOfPlayer`). Nobody is not Player 1: the owner of no unit
-  reads 0, so the question reads it with 255 for none (`unitField.none`), and `pop()`, `at()` and a Map's `get()` give -1 where there is nothing.
+  the program runs for (`isCurrentPlayer`). It was false for that player himself. The type is that of the expression as it is written, so `i as Player` is a
+  player and `p as number` a count, and a count compared with 13 is a count. A player known when the script is
+  built is asked too where the program does the asking, as `by` is in a handler written out for each player (`knownOfPlayer`).
+- *In a program for several, a known player's answer is not known as the script is built.* Where the line needs it (`p === CurrentPlayer ? "add" : "set"` as a modifier,
+  `setAllianceStatus()`, `print()`'s `to`, a list of one of two lengths) the line, or the rest of the block when it declares something, is written once for each
+  answer in an `if` (`eachWay`), at most `MAX_WAYS` times a script. A function kept as a value that needs it is refused.
+- *Nobody is not Player 1:* the owner of no unit reads 0, so the question reads it with 255 for none (`unitField.none`). `pop()`, `at()`, a Map's `get()`, a place past
+  a list's end and a key that a constant Map, a constant record or a record of the program's has not got give -1 (`orNobody`; `gaps` holds which cells of a table were
+  set). A name given one of these has a variable beside it that says so (`who`), which goes with it into a function that asks. All of it only where Player 1 may be the one who asks.
 - *A place:* a list, a record over players, a row of a grid, of records, of lists or of texts, `shared()` too, met at that same constant with no cell 13
   is met at the player's own cell (`ownPlace`). It was refused (a list of texts read past its end). One that has a cell 13 keeps it. One with no cell for a player the
   program is for is refused in a sentence, and one for a group wants 8.
@@ -7843,7 +7856,8 @@ Reviewed twice (2026-12-27), each finding run on main, on the branch and on the 
   run's own number into (`asPlayer`).
 - *A function given `CurrentPlayer`* for a parameter it compares or finds a place by is one of its own beside the one the other calls share
   (`askedOf`, `CURRENT_ARGUMENT`): in the shared one the parameter is a variable, and 13 in it a number like any other. No other function is
-  run, called or copied differently.
+  run, called or copied differently. A function that asks before it reads (`p < 3 && lives[p]`), met with `CurrentPlayer` over a list with no cell for him, is the
+  one the other calls share, as in 4.8.0.
 - *A hint*, "CurrentPlayer is 13", stands beside a line of a program that counts with it or puts it in a text (`currentPlayerHints`), with what to write instead. None in
   `examples/`, `probes/`, `ledger/` and `stdlib/` gets one.
 - *Checked* on the 3,499 written and random scripts of the reviews, each for P1, for P2 and for both, in the simulator, on the walked map, against
@@ -7852,9 +7866,10 @@ Reviewed twice (2026-12-27), each finding run on main, on the branch and on the 
   a place past a list's end through a variable that holds 13 (the Open list). 200 random scripts written for the two rules,
   all as JavaScript has them. No file of `examples/`, `probes/` and `ledger/` builds another map than 4.8.0's for `CurrentPlayer` (which do, and why: *Checked* below). In the
   lifted 1.16.1 game (not Remastered) the probe, and a script of every kind of place and comparison for P1, for P2 and for both, agree with the simulator.
+- *Checked again after the last review* (nobody, a known player's answer, a helper over a short list): 2,891 of those scripts on both trees, each for P1, for P2 and for
+  both. None that compiled on 4.8.0 is refused, and every other run prints the same. The probe has a third test for them, played in the lifted 1.16.1 game (not Remastered).
 - *Different from 4.8.0 beyond the rule's words,* each a read or write past a list's end there: a list of texts at `CurrentPlayer`, which 4.8.0 took and read as no
-  text, and a function called with other players first and `CurrentPlayer` after (`b.take(P3); b.take(CurrentPlayer)`), which 4.8.0 took and gave 0. And `case by === CurrentPlayer:`
-  in a program for several players is refused: a case has to be known when the script is built, and it no longer is.
+  text, and a function called with other players first and `CurrentPlayer` after (`b.take(P3); b.take(CurrentPlayer)`), which 4.8.0 took and gave 0.
 
 ## Step 2 of the powers round: combat (2026-12-28)
 

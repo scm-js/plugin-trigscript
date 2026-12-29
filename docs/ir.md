@@ -258,7 +258,8 @@ record has left the list, the walk goes to the end. At most 512 of each a frame;
 
 A `created` turn is a unit still on the map (one gone since the pass is passed over); a `died` turn is the
 dying record, whose fields read as the unit was when it died — its slot is not given to another unit before
-the next frame's dying pass — and the front end only reads its fields. The visible list is the latest first;
+the next frame's dying pass — and the front end only reads its fields. Units made in one
+frame come in the order they were made (in the game, those in places nothing was in before);
 the order of a frame's deaths is the dying list's, which is not the same in the two games.
 
 The other three sources (version 19):

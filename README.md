@@ -199,6 +199,8 @@ affect one, by the version that made them.
   changes the weapon the unit fires. It used to do nothing.
 - `on.killed()` now hears kills of units that a Medic was healing, so a script that counts
   kills may count more.
+- A `return` that a program reaches before its first `await` now ends the program in the game, as
+  it always did in Simulate. The program used to start again on the next frame.
 - `u.damage()` in a loop over a player's units no longer destroys Goliaths and Siege Tanks.
   Their turret counts as a unit with almost no hit points, and damage now passes it by.
 

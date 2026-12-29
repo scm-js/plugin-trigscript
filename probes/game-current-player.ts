@@ -33,6 +33,25 @@ program(async () => {
   }
 }, { owner: [P1, P2], name: "each" });
 
+// Whom a table or a queue has nobody for, asked at once and by a name kept; and a line that needs to know the answer as the script is built.
+const HERO = new Map<UnitType, Player>([[units.TerranMarine, P1], [units.TerranFirebat, P2]]);
+const SEATS: Player[] = [P1, P2];
+const mine = (p: Player) => p === CurrentPlayer;
+program(async () => {
+  let queue: Player[] = [P2], types: UnitType[] = [units.TerranMarine, units.TerranFirebat, units.TerranGhost], sum = 0, place = 1;
+  queue.push(P1);
+  for (const t of types) {
+    const hero = HERO.get(t)!, next = queue[place - 1];
+    sum = sum * 10 + flag(HERO.get(t)! === CurrentPlayer, 1) + flag(hero === CurrentPlayer, 2) + flag(next === CurrentPlayer, 4) + flag(mine(queue[place]), 1);
+    place += 1;
+  }
+  setDeaths(CurrentPlayer, units.TerranDropship, "set", sum);
+  await nextFrame();
+  for (const p of SEATS) setDeaths(p, units.TerranWraith, p === CurrentPlayer ? "add" : "subtract", p === CurrentPlayer ? 7 : 2);
+  if (sum > 0) return;
+  setDeaths(CurrentPlayer, units.TerranDropship, "set", 9999);
+}, { owner: [P1, P2], name: "ask" });
+
 const both = (sim: { deaths(p: Player, u: UnitType): number }, u: UnitType) => [P1, P2].map((p) => sim.deaths(p, u)).join(" ");
 
 test("each player's run knows its own kills, losses and units", { players: [P1, P2] }, (sim) => {
@@ -64,4 +83,10 @@ test("no unit is nobody's, not Player 1's; a hit is its attacker's", { players: 
   sim.place(P2, units.TerranGoliath, locations.Anywhere);
   sim.frames(4);
   expect(both(sim, units.TerranMedic)).toBe("10 21");
+});
+
+test("nobody is not Player 1, and a line is told who it runs for", { players: [P1, P2] }, (sim) => {
+  sim.frames(6);
+  expect(both(sim, units.TerranDropship)).toBe("440 430");
+  expect(both(sim, units.TerranWraith)).toBe("5 7");
 });
