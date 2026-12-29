@@ -157,3 +157,14 @@ describe("a made text at the centre of the screen", () => {
     expect(p.line()).toBe(p.sim[0]);
   });
 });
+
+describe("a record with a text in it", () => {
+  it("is copied and chosen whole, its text known when built", () => {
+    const p = played(`let k = 3; k++; let q = { a: 0, s: "q" }; let r = { a: 1, s: "b" };
+      for (let i = 0; i < 3; i++) { const t = q; q = { ...r }; r = { ...t }; print(\`\${q.a} \${q.s} \${r.s} \${q.s == "b"} \${q.s.length}\`); }
+      q = k > 5 ? r : { a: 9, s: "nine" }; r.s = "z"; print(\`\${q.a} \${q.s}\`); setMissionObjectives(q.s);`);
+    expect(p.printed).toEqual(["1 b q true 1", "0 q b false 1", "1 b q true 1", "9 nine"]);
+    expect(p.sim).toEqual([...p.printed, "nine"]);
+    expect(p.actions).toEqual(["nine"]);
+  });
+});

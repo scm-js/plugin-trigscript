@@ -281,8 +281,12 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
       for (const t of possible(w.value) ?? []) if (!s.has(t)) { s.add(t); grew = true; }
     }
   }
-  // (A variable given a text it cannot know is the emitter's to refuse: its texts stay unknown.)
-  for (const w of writes) if (!possible(w.value)) idVars.delete(w.target);
+  // (A variable given a text it cannot know, a copy the front end made of one on the way, holds a made one from then
+  // on: so does each given it.)
+  for (let gone = true; gone;) {
+    gone = false;
+    for (const w of writes) if (idVars.has(w.target) && !possible(w.value)) { idVars.delete(w.target); gone = true; }
+  }
 
   /** A text's choice, its numbers and conditions rewritten; null when it is not one of texts known when built. */
   const choice = (t: TextExpr): Choice | null => {
@@ -501,7 +505,7 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
   // result, a text read from — is made before the text it is in is begun, so that one text is made at a time.
   interface Made { e: string; n: string; c: string; block: string }
   const madeVars = new Map<string, Made>();
-  for (const d of decls.values()) if (d.kind === "text" && d.text === "made") madeVars.set(d.id, { e: `${d.id}@e`, n: `${d.id}@n`, c: `${d.id}@c`, block: `${d.id}@block` });
+  for (const d of decls.values()) if (d.kind === "text" && (d.text === "made" || (d.text === "id" && !idVars.has(d.id)))) madeVars.set(d.id, { e: `${d.id}@e`, n: `${d.id}@n`, c: `${d.id}@c`, block: `${d.id}@block` });
   // (A task's texts are each slot's own, as its variables are: their blocks and lengths marked as the task's, for
   // `planTasks`. A temporary is read in the frame it is made, and one block does for every slot — unless something in
   // the expression it is for waits, `${await name(1)} ${await name(2)}`: those are found once the program is lowered.)
@@ -1794,7 +1798,7 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
         if (!c) {
           // Made while the game runs: numbers alone in it, the action's own template; anything else, a block of its own.
           if (!blockMade(text)) break;
-          const type = s.record.type, block = fieldBlock(type === MISSION_OBJECTIVES ? "objectives" : type === TRANSMISSION ? `said${fieldBlocks.size}` : "label");
+          const type = s.record.type, block = fieldBlock(type === MISSION_OBJECTIVES ? "objectives" : type === TRANSMISSION ? `said${fieldBlocks.size}` : LABELS.has(type) ? "label" : `action${type}`);
           const made = intoField(text, block);
           if (!made) break;
           return [...made, { ...(walk(rest) as Extract<Stmt, { kind: "action" }>), shows: block }];
@@ -2031,6 +2035,8 @@ const COLOUR_CODES = [
 /** The most a made text holds, in bytes (`compiler/ir.ts` has the same). */
 const TEXT_BYTES = 1023;
 const DISPLAY_TEXT = 9, MISSION_OBJECTIVES = 12, TRANSMISSION = 7;
+/** The actions that put up a leaderboard: each takes the place of the last one. */
+const LABELS = new Set([17, 18, 19, 20, 21, 33, 34, 35, 36, 37, 40]);
 // (`call` and `pop` are numbers too: a list of numbers that starts with one is walked as statements, which does to
 // each what walking it as a number would.)
 const STMT_KINDS = new Set(["action", "assign", "assignBool", "assignText", "assignUnit", "block", "break", "buildText", "call", "cancel", "centerLocation", "continue", "copyCells", "declare", "declareArray", "do", "for", "if", "parallel", "pop", "print", "push", "releaseText", "remark", "return", "select", "setLength", "sleep", "start", "store", "storeText", "switch", "syncSend", "tableWrite", "textLoop", "throw", "try", "uncaught", "unitDo", "unitLoop", "unitWrite", "unrolled", "watch", "while"]);
