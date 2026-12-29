@@ -4896,6 +4896,7 @@ function planTasks(root: Stmt, key: string, known: Map<string, VarDecl>, arrays:
   const ownNames = (s: StartStmt, k: number, rename: Map<string, string>): Map<string, string> => {
     const own = new Map(rename);
     if (!k) return own;
+    own.set(LATCHES, `~${s.task}.${k}`);
     for (const d of declsIn(s.call)) if (d.task === s.task) own.set(d.id, `${d.id}~${k}`);
     for (const o of outside.get(s.task) ?? []) {
       own.set(o.decl.id, `${o.decl.id}~${k}`);
@@ -4949,6 +4950,8 @@ function planTasks(root: Stmt, key: string, known: Map<string, VarDecl>, arrays:
     }
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(o)) out[k] = remake(v, handle, rename);
+    // (What a once() has seen is each slot's own, also where two of its copies share it.)
+    if (o.kind === "edge" && o.latch !== undefined && rename.has(LATCHES)) out.latch = `${o.latch as number}${rename.get(LATCHES)}`;
     return out;
   };
   for (const [task, own] of outside) for (let k = 1; k < plans.get(task)!.n; k++) {
@@ -4962,6 +4965,9 @@ function planTasks(root: Stmt, key: string, known: Map<string, VarDecl>, arrays:
   const made = remake(root, { kind: "const", value: 0 }, new Map()) as Stmt;
   return { root: declares.length ? { kind: "block", body: [...declares, made], at: made.at } : made, slots, once };
 }
+
+/** In a slot's own names: what it adds to the latches its `once()`s share. */
+const LATCHES = "(latches)";
 
 /** Every declaration in a piece of the IR: a `declare`'s, a loop's, a call's parameters and result. */
 function declsIn(x: unknown, out: VarDecl[] = []): VarDecl[] {
@@ -5598,7 +5604,7 @@ class Rewriter {
   players: MapPlayers = ANY_PLAYERS;
 
   /** Each `rose()` and `once()`'s latch: a variable of the emitter's own, by the place in the script. */
-  latches = new Map<BoolExpr | number, string>();
+  latches = new Map<BoolExpr | number | string, string>();
 
   /**
    * A player's race or slot (a byte of the player table: its bits of the dword, moved down) or supply (the race's

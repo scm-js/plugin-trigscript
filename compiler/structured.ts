@@ -167,6 +167,9 @@ interface Ctx {
   inFinally?: boolean;
 }
 
+/** A `try` statement the walk is inside of. `left`: made where its finally may throw on a way out of it, and true from there on. */
+interface OpenTry { finally?: TS.Block; left?: VarDecl }
+
 /** The built-in classes of error a program throws: their names. */
 type BuiltinError = keyof typeof ERROR_CODES;
 
@@ -491,6 +494,8 @@ type Given = { value: NumExpr | BoolExpr; there: BoolExpr; who?: VarDecl } | nul
 /** Whether a value reads the variable `id`, of whichever kind it is. */
 /** Whether what a `once()` in a handler written out for each player asks is the same for all of them (`Structured.goesBy`), is the player's, or cannot be told. */
 type GoesBy = "same" | "unsure" | "player";
+/** A `rose()` or a `once()`. */
+type Edge = Extract<BoolExpr, { kind: "edge" }>;
 /** The library's functions that ask nothing of the game but its clock: what one gives is the same for all where what it is given is. */
 const ASKS_NOTHING: ReadonlySet<string> = new Set(["clamp", "u32", "i32", "fixed", "seconds", "minutes", "frames", "cycles", "shared", "not", "always", "never", "elapsed", "elapsedTime"]);
 /** What a unit is, and what wears it down: one answer whoever asks, though the handler itself may have written it (a boss's phase comes once). */
@@ -2452,7 +2457,21 @@ export class Structured {
    * the whole, which puts the error aside, runs the finally, and throws it on.
    */
   private tryStatement(s: TS.TryStatement, ctx: Ctx) {
-    const at = this.at(s), label = this.label(s);
+    const edges = this.finallyEdges, open = this.openTries, before = this.out.length;
+    const own: OpenTry = { finally: s.finallyBlock };
+    if (s.finallyBlock) this.finallyEdges = new Map(edges).set(s.finallyBlock, {});
+    try { this.tryWays(s, ctx, own); } finally { this.finallyEdges = edges; this.openTries = open; }
+    if (own.left) this.out.splice(before, 0, { kind: "declare", decl: own.left, init: FALSE, at: this.at(s), label: this.label(s) });
+  }
+
+  /** The `try` statements the walk is in the body or the `catch` of, the innermost last. */
+  private openTries: readonly OpenTry[] = [];
+
+  private tryWays(s: TS.TryStatement, ctx: Ctx, own: OpenTry) {
+    const at = this.at(s), label = this.label(s), outside = this.openTries;
+    this.openTries = [...outside, own];
+    // What a finally throws on a way out of this try is not this one's to catch, nor to run its finally for again.
+    const goesOn = (list: Stmt[]): Stmt[] => (own.left ? [{ kind: "if", cond: boolRef(own.left), then: [{ kind: "throw", rethrow: true, at, label }], at, label }, ...list] : list);
     this.flightOf(s);
     // A finally is walked once for every way out; what it may not do is said once, and it is then left out.
     const leaving = s.finallyBlock && this.leavesFinally(s.finallyBlock);
@@ -2466,17 +2485,20 @@ export class Structured {
     this.tries++;
     let body: Stmt[];
     try { body = this.collect(() => this.block(s.tryBlock.statements, inner)); } finally { this.tries--; }
-    const guarded: Stmt = s.catchClause ? { kind: "try", body, catch: this.catchBody(s.catchClause, inner), at, label } : { kind: "block", body, at };
+    const caught = s.catchClause && this.catchBody(s.catchClause, inner);
+    const guarded: Stmt = caught ? { kind: "try", body, catch: goesOn(caught), at, label } : { kind: "block", body, at };
     this.programFinallies = through;
+    this.openTries = outside;
     if (!fin) { this.emit(guarded, s); return; }
     const { save, restore } = this.keepFlight(at, label);
+    const on: Stmt = { kind: "throw", rethrow: true, at, label };
     const onError = this.collect(() => {
       this.out.push(save);
       this.finallyBody(fin, ctx.fn);
       this.out.push(restore);
-      this.emit({ kind: "throw", rethrow: true, at, label }, s);
+      this.emit(on, s);
     });
-    this.emit({ kind: "try", body: [guarded], catch: onError, at, label }, s);
+    this.passedOn.set(this.emit({ kind: "try", body: [guarded], catch: goesOn(onError), at, label }, s), on);
     this.finallyBody(fin, ctx.fn);
   }
 
@@ -2596,7 +2618,71 @@ export class Structured {
   /** A finally block, where the walk is: nothing in it leaves it. */
   private finallyBody(f: TS.Block, fn: Ctx["fn"]) {
     const body = this.collect(() => this.block(f.statements, { ...(fn ? { fn: { ...fn, finallies: [], inFinally: true } } : {}), inFinally: true }));
-    this.emit({ kind: "block", body, at: this.at(f) }, f);
+    this.sameLatches(f, body);
+    // (Before a way out of its try, inside it: an error of its own is for the tries further out alone.)
+    const from = this.openTries.findIndex((t) => t.finally === f), at = this.at(f);
+    if (from >= 0 && this.throwsOut(body) !== "no") for (const t of this.openTries.slice(from)) {
+      t.left ??= this.newVar("(left the try)", "boolean", at);
+      this.emit({ kind: "assignBool", target: t.left.id, value: TRUE, at, label: this.label(f) }, f);
+    }
+    this.emit({ kind: "block", body, at }, f);
+  }
+
+  /** The `try` a finally makes of its statement, with the `throw` that sends the error on once it has run. */
+  private readonly passedOn = new WeakMap<object, Stmt>();
+  /** Whether statements may end in an error that nothing in them catches; "unknown" of a call whose function is not walked yet. */
+  private throwsOut(x: unknown, seen = new Set<string>(), on?: Stmt): "no" | "unknown" | "yes" {
+    if (!x || typeof x !== "object" || x === on) return "no";
+    const o = x as { kind?: string; fn?: unknown; params?: unknown; call?: { params?: unknown } };
+    if (o.kind === "throw") return "yes";
+    // (A task's error is its own.)
+    if (o.kind === "start") return this.throwsOut(o.call?.params, seen);
+    const s = x as Stmt, passes = this.passedOn.get(x);
+    let parts: unknown[] = Object.values(x);
+    if (s.kind === "try") {
+      if (!passes) parts = [s.catch];
+      on = passes;
+    } else if (typeof o.fn === "string" && Array.isArray(o.params) && !seen.has(o.fn)) {
+      seen.add(o.fn);
+      const fn = this.functions.find((f) => f.id === o.fn);
+      // (What a call through a function's number may run is known at the end: `fillDispatchers`.)
+      if (!fn || [...this.dispatchers.values()].some((d) => d.fd === fn)) return "unknown";
+      parts = [o.params, fn.body];
+    }
+    let all: "no" | "unknown" | "yes" = "no";
+    for (const v of parts) {
+      const one = this.throwsOut(v, seen, on);
+      if (one === "yes") return one;
+      if (one === "unknown") all = one;
+    }
+    return all;
+  }
+
+  /** The `rose()`s and `once()`s of the first copy of each finally block the walk is inside the `try` of, by where each is written. */
+  private finallyEdges = new Map<TS.Block, { first?: Map<string, Edge[]> }>();
+  /**
+   * A finally block is one, however many ways out it is copied before: what a `once()` in it has seen on one of them it has seen on all, so
+   * the same place in each copy has one latch. A place met more than once in a copy is a turn each of a loop written out, or a call each of
+   * a function, in the same order in every copy.
+   */
+  private sameLatches(f: TS.Block, body: Stmt[]) {
+    const of = this.finallyEdges.get(f);
+    if (!of) return;
+    const met = new Map<string, Edge[]>(), seen = new Set<object>();
+    const walk = (x: unknown): void => {
+      // (A task keeps what it has seen itself.)
+      if (!x || typeof x !== "object" || seen.has(x) || (x as { kind?: unknown }).kind === "start") return;
+      seen.add(x);
+      const e = x as Edge;
+      if (e.kind === "edge") { const place = `${e.edge} ${e.at.file}:${e.at.line}:${e.at.column}`; met.set(place, [...(met.get(place) ?? []), e]); }
+      for (const v of Object.values(x)) walk(v);
+    };
+    walk(body);
+    if (!of.first) { of.first = met; return; }
+    for (const [place, mine] of met) {
+      const first = of.first.get(place);
+      if (first?.length === mine.length) mine.forEach((e, i) => { e.latch = first[i].latch ??= ++this.latchCount; });
+    }
   }
 
   /** `return …` out through a try's finally: the value worked out first, as JavaScript does, then each finally, the innermost first, then the return. */
@@ -10709,7 +10795,6 @@ export class Structured {
    * about him (`once(score[by] >= 10)`) is another question for each, and where it cannot be told, the line says so.
    */
   private shareLatches(copies: readonly Stmt[][], who: string) {
-    type Edge = Extract<BoolExpr, { kind: "edge" }>;
     const places = new Map<string, { goes: GoesBy; call: TS.CallExpression; met: Edge[][]; with: Set<TS.Node> }>();
     copies.forEach((copy, p) => {
       const seen = new Set<object>();

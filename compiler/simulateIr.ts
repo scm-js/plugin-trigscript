@@ -156,7 +156,7 @@ interface TaskSlot {
   units: Map<string, SimUnit | null>;
   texts: Map<string, HeldText>;
   arrays: Map<string, Held>;
-  latches: Map<object | number, boolean>;
+  latches: Map<object | number | string, boolean>;
 }
 /** A `start` statement's tasks: its slots, and the ids of the variables and arrays a slot has a copy of. */
 interface TaskPool { start: Extract<Stmt, { kind: "start" }>; vars: string[]; arrays: ArrayDecl[]; slots: TaskSlot[]; said: boolean }
@@ -243,7 +243,7 @@ class ProgramRun {
   /** The `u32` variables. */
   readonly unsigned = new Set<string>();
   /** Every latch's state; a task has its own, swapped in while it runs. */
-  latches = new Map<object | number, boolean>();
+  latches = new Map<object | number | string, boolean>();
   /** The units of on.died() turns: read as they died, though they are gone. */
   readonly asDied = new Set<string>();
   /** The program's arrays: their cells, as a variable's value is kept. */

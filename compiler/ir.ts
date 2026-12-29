@@ -524,8 +524,8 @@ export type BoolExpr =
   | { kind: "unitSame"; left: UnitExpr; right: UnitExpr; at: At; label: string }
   /** A true / false of a unit; false when the unit is none or gone. */
   | { kind: "unitFlag"; unit: UnitExpr; flag: UnitFlag; at: At; label: string }
-  /** `rose(c)` / `once(c)`: an edge on a condition, with a latch of its own, or the one all with the same number share (the copies of a handler, one a player). */
-  | { kind: "edge"; edge: "rose" | "once"; cond: BoolExpr; latch?: number; at: At; label: string }
+  /** `rose(c)` / `once(c)`: an edge on a condition, with a latch of its own, or the one all with the same `latch` share: the copies of a handler, one a player, and those of a `finally`, one a way out. (A map of our own gives each slot of a task its own.) */
+  | { kind: "edge"; edge: "rose" | "once"; cond: BoolExpr; latch?: number | string; at: At; label: string }
   | { kind: "ternary"; cond: BoolExpr; whenTrue: BoolExpr; whenFalse: BoolExpr; at: At; label: string }
   /** Two texts compared: the same characters, or the order of their characters' numbers (which is JavaScript's for every character the game draws). */
   | { kind: "textCompare"; op: CompareOp; left: TextExpr; right: TextExpr; at: At; label: string }

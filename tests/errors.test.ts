@@ -8,7 +8,10 @@ import { describe, expect, it } from "vitest";
 import { compileScript, type CompileResult } from "../compiler/compiler";
 import { defaultScriptNames } from "../compiler/names";
 import { ProgramSimulation, simulatePrograms } from "../compiler/simulateIr";
+import { buildOwnMap, isRefused } from "../compiler/backend/build";
 import { defaultLib } from "../bundle/lib.mjs";
+import { scenario } from "./ownScenario";
+import { walkBuiltMap } from "./ownWalk";
 
 const LIB = defaultLib();
 const NAMES = defaultScriptNames();
@@ -116,6 +119,35 @@ describe("finally", () => {
   });
   it("an error caught inside the finally leaves the one in flight to go on", () => {
     same("try { try { throw new RangeError('kept'); } finally { try { throw new Error('inside'); } catch { print('inner caught'); } } } catch (e) { if (e instanceof RangeError) print(e.message); }");
+  });
+});
+
+describe("what a finally does once, on every way out", () => {
+  const chk = scenario();
+  /** In JavaScript — each once() and rose() with what it has seen, by its place in the script — and in the simulator and the built map. */
+  const all = (body: string): string[] => {
+    const seen = new Map<number, boolean>(), asked = (once: boolean) => (at: number, c: boolean) => { const was = seen.get(at) ?? false; seen.set(at, c || (once && was)); return c && !was; };
+    const out: string[] = [], r = compile(body), built = buildOwnMap({ chk, compiled: r });
+    new Function("print", "once", "rose", ts.transpile(body, { target: ts.ScriptTarget.ES2023 }).replace(/\b(once|rose)\(/g, (_, name: string, at: number) => `${name}(${at}, `))((t: string) => out.push(t), asked(true), asked(false));
+    if (isRefused(built)) throw new Error(built.refused);
+    expect([shown(simulatePrograms(r.ir, 1, { strings: r.strings })), walkBuiltMap(built.chk, built.stats.players, built.stats.entries, 3).printed.map((p) => p.text)], body).toEqual([out, out]);
+    return out;
+  };
+  it("once() and rose() in it are one place, whichever way the try is left", () => {
+    expect(all("let phase = 0; const step = (n: number) => { try { if (n === 1) return; phase = n; } finally { if (once(phase >= 0)) print(`once ${n}`); } }; let i = 0; while (i < 4) { i++; step(i); }")).toEqual(["once 1"]);
+    all("let i = 0; while (i < 9) { i++; try { if (i === 2) continue; if (i % 4 === 1) throw new Error('x'); if (i === 8) break; } catch { print(`c${i}`); if (i === 5) continue; } finally { if (once(i > 1)) print(`o${i}`); if (rose(i % 3 === 0)) print(`r${i}`); } }");
+    all("let i = 0; const f = (n: number): number => { try { try { if (n === 2) return 5; if (n === 4) return 6; } finally { if (once(n >= 2)) print(`in ${n}`); } if (n === 3) return 7; } finally { if (once(n >= 2)) print(`out ${n}`); if (rose(n % 2 === 0)) print(`even ${n}`); } return 0; }; while (i < 5) { i++; print(`${f(i)}`); }");
+    all("let i = 0; const low = (n: number) => { try { if (n === 1) return; print('b'); } finally { try { if (n === 2) throw new Error('x'); } catch { print('c'); } finally { if (once(n > 0)) print(`deep ${n}`); } } }; while (i < 3) { i++; low(i); }");
+  });
+  it("two calls of the function it is in are two places, and so are two calls in it, and the turns of a loop written out", () => {
+    const top = "const two = (n: number) => once(n > 0); let i = 0; ";
+    const both = (body: string) => { const r = compile(top + body); return shown(simulatePrograms(r.ir, 1, { strings: r.strings })); };
+    expect(both("const f = (n: number) => { try { if (n === 1) return; print('b'); } finally { if (once(n > 0)) print(`o${n}`); } }; while (i < 3) { i++; f(i); f(i + 10); }")).toEqual(["o1", "b", "o11", "b", "b", "b", "b"]);
+    expect(both("while (i < 3) { i++; try { if (i === 1) continue; } finally { if (two(i)) print(`a${i}`); if (two(i)) print(`b${i}`); for (const k of [1, 2] as const) if (once(i + k > 2)) print(`k${k} ${i}`); } }")).toEqual(["a1", "b1", "k2 1", "k1 2"]);
+  });
+  it("an error it throws on a way out goes past the try it is of, which neither catches it nor runs it again", () => {
+    expect(all("let n = 0; const f = (m: number) => { try { if (m === 1) return; n = m; } catch { print('own'); } finally { print(`fin ${m}`); if (m < 3) throw new Error('late'); } }; let i = 0; while (i < 4) { i++; try { f(i); } catch { print(`out ${i}`); } }")).toEqual(["fin 1", "out 1", "fin 2", "out 2", "fin 3", "fin 4"]);
+    all("const bad = (n: number) => { if (n % 2 === 0) throw new RangeError(`${n}`); }; let i = 0; while (i < 6) { i++; try { try { try { if (i < 3) continue; if (i === 5) throw new Error('five'); } catch { print('inner'); } finally { print(`a${i}`); } } catch { print('mid'); } finally { print(`b${i}`); bad(i); } } catch (e) { if (e instanceof Error) print(`${e.name} ${e.message}`); } }");
   });
 });
 

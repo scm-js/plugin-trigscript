@@ -32,7 +32,7 @@ Everything TypeScript-specific is gone by the time a program reaches the IR:
   are unrolled into an `unrolled` node: the body once per value.
 - `if (false)` and `while (false)` are pruned; `if (true)` keeps only its then side.
 - `once()` / `rose()` are `edge` expressions, a latch each; the copies of a handler for each player share one by its
-  number (`latch`) where what it asks is surely the same whoever he is (nothing the handler reads of the game but a unit's own hit points, shields, type and owner), and a task has its own; `random()` is a `random` expression;
+  number (`latch`) where what it asks is surely the same whoever he is (nothing the handler reads of the game but a unit's own hit points, shields, type and owner), the copies of a `finally` always do, and a task has its own; `random()` is a `random` expression;
   `clamp(a, lo, hi)` is `min(max(a, lo), hi)`.
 - What a read reads is known: `minerals(P1)` and `deaths(P1, unit)` arrive as `read`
   nodes with the player, the unit and the location as numbers. `isHuman(p)` is a
@@ -376,7 +376,7 @@ Booleans (`BoolExpr`):
 | `running` | `task` (a number) — `t.running`: the task that number stands for has not ended or been cancelled |
 | `unitSame` | `left`, `right` — both name one unit of the game (none is never the same as anything) |
 | `unitFlag` | `unit`, `flag: hallucinated | cloaked | burrowed | invincible | underAttack | speedUpgrade | hasTarget | inTransport | opticalFlare`; false when the unit is none or gone |
-| `edge` | `edge: rose | once`, `cond`, `latch?` (a number: every `edge` with it has the one latch). One in the later part of an `and`/`or`, or on a side of a `ternary`, is asked only when that part is |
+| `edge` | `edge: rose | once`, `cond`, `latch?` (every `edge` with the same one has the one latch). One in the later part of an `and`/`or`, or on a side of a `ternary`, is asked only when that part is |
 | `ternary` | `cond`, `whenTrue`, `whenFalse` |
 | `call` | `call` (its boolean result) |
 
