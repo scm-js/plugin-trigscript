@@ -287,10 +287,38 @@ describe("a place by CurrentPlayer", () => {
   });
 });
 
+describe("a player known when the script is built against CurrentPlayer", () => {
+  const top = "const HOST: Player = P1, ME = CurrentPlayer, CFG = { host: P2, all: [P1, P3] };\n";
+  it("is asked of the player the program runs for, by whatever name either has", () => {
+    each("print(`${CurrentPlayer === HOST} ${HOST !== CurrentPlayer} ${ME == CFG.host} ${players.CurrentPlayer === HOST} ${CFG.all[1] === ME} ${CurrentPlayer === AllPlayers} ${CurrentPlayer === ME}`); if (CurrentPlayer === HOST) print(\"host\"); const me = CurrentPlayer, is = me === HOST, n = is ? 5 : 7; print(`${n}`); const seat = { host: CurrentPlayer === HOST }; if (!seat.host) print(\"guest\"); for (const p of [P1, P2]) if (p === CurrentPlayer) print(p === P1 ? \"one\" : \"two\");",
+      ["true false false true false false true", "host", "5", "one"], ["false true true false false false true", "7", "guest", "two"], top);
+  });
+
+  it("is so in a function of the script's, in a method and in what a list is asked with", () => {
+    each("const inner = (p: Player) => p === CurrentPlayer; const t = new Seat(P2); print(`${isMe(HOST)} ${mine(P2)} ${isHost()} ${inner(P2)} ${t.mine()} ${Seat.host()} ${[P1, P2].some((p) => p === CurrentPlayer)} ${[P1, P2].findIndex((p) => p === CurrentPlayer)} ${[P1, P2, P3].filter((p) => p !== CurrentPlayer).length}`);",
+      ["true false true false false true true 0 2"], ["false true false true true false true 1 2"],
+      `${top}const isMe = (p: Player) => p === CurrentPlayer, isHost = () => CurrentPlayer === HOST; function mine(p: Player) { return CurrentPlayer === p; } class Seat { constructor(public p: Player) {} mine() { return this.p === CurrentPlayer; } static host() { return HOST === CurrentPlayer; } }`);
+  });
+
+  it("is so of a parameter's default, in a function that is one expression too", () => {
+    each("print(`${host()} ${host(P1)} ${self()} ${add(k)}`);", ["false true true 6"], ["true false true 6"], "const host = (p: Player = P2) => p === CurrentPlayer, self = (p = CurrentPlayer) => p === CurrentPlayer, COST = 4, add = (n: number, more = COST) => n + more; let k = shared(2);");
+  });
+
+  it("is so of a place in a constant list of players, written with or without their type", () => {
+    for (const type of ["", ": Player[]", ": readonly Player[]"])
+      each("let turn = 0; for (let k = 0; k < 3; k++) { if (ORDER[turn] === CurrentPlayer) print(`turn ${k}`); if (ROWS[turn].who !== CurrentPlayer) print(`not ${k}`); turn = (turn + 1) % 3; }", ["turn 1", "not 1", "not 2"], ["not 0", "turn 2", "not 2"],
+        `const ORDER${type} = [P3, P1, P2], ROWS = [{ who: P1, n: 1 }, { who: P2, n: 2 }, { who: P3, n: 3 }];`);
+  });
+
+  it("is what the script says it is where the script runs, and in a trigger's lists", () => {
+    expect(compile("const same = (p: Player) => p === CurrentPlayer; trigger(P1, [always()], [setDeaths(P1, units.TerranMarine, \"set\", same(P1) ? 1 : same(CurrentPlayer) ? 2 : 3)]);").triggers[0].actions[0]).toMatchObject({ target: 2 });
+  });
+});
+
 describe("CurrentPlayer as a number", () => {
   it("is 13, in sums, texts and what the script's own functions work out, and in what the game is given", () => {
-    each("const n = CurrentPlayer + 1; print(`${CurrentPlayer} ${n} ${Math.max(CurrentPlayer, 1)} ${CurrentPlayer < P2} ${f(CurrentPlayer)} ${T[CurrentPlayer]} ${isMe(P1)}`);", ["13 14 13 false 1301 7 false"], ["13 14 13 false 1301 7 false"],
-      "const f = (n: number) => n * 100 + 1, T: Record<number, number> = { [CurrentPlayer]: 7, 1: 5 }, isMe = (p: Player) => p === CurrentPlayer;");
+    each("const n = CurrentPlayer + 1; print(`${CurrentPlayer} ${n} ${Math.max(CurrentPlayer, 1)} ${CurrentPlayer < P2} ${f(CurrentPlayer)} ${T[CurrentPlayer]}`);", ["13 14 13 false 1301 7"], ["13 14 13 false 1301 7"],
+      "const f = (n: number) => n * 100 + 1, T: Record<number, number> = { [CurrentPlayer]: 7, 1: 5 };");
     const text = JSON.stringify(compile("program(() => { let n = 1; setDeaths(CurrentPlayer, units.TerranMarine, \"add\", n); }, { owner: [P1, P2] });").ir);
     expect(text).not.toContain("\"self\"");
     expect(text).toContain("\"player\":13");

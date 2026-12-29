@@ -333,6 +333,116 @@ export function planFunction(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Func
   return planProgram(ts, checker, fn as unknown as TS.FunctionExpression, { parameters: true });
 }
 
+/** Whether an expression is CurrentPlayer: by his name, as `players.CurrentPlayer`, or a const that is him. */
+function isCurrent(ts: typeof TS, checker: TS.TypeChecker, x: TS.Expression, depth = 0): boolean {
+  while (ts.isParenthesizedExpression(x) || ts.isAsExpression(x) || ts.isNonNullExpression(x) || ts.isSatisfiesExpression(x)) x = x.expression;
+  if (ts.isPropertyAccessExpression(x)) {
+    if (x.name.text === "CurrentPlayer" && ts.isIdentifier(x.expression) && libraryName(ts, checker, x.expression) === "players") return true;
+    // (`who.ME`, of a file brought in whole.)
+    if (!ts.isIdentifier(x.expression) || !ts.isIdentifier(x.name) || !checker.getSymbolAtLocation(x.expression)?.declarations?.some(ts.isNamespaceImport)) return false;
+    x = x.name;
+  }
+  if (!ts.isIdentifier(x)) return false;
+  if (libraryName(ts, checker, x) === "CurrentPlayer") return true;
+  const decl = depth < 8 ? declarationOf(ts, checker, x) : undefined;
+  return !!decl && ts.isVariableDeclaration(decl) && !!decl.initializer && ts.isVariableDeclarationList(decl.parent) && (decl.parent.flags & ts.NodeFlags.Const) !== 0 && isCurrent(ts, checker, decl.initializer, depth + 1);
+}
+
+/** `CurrentPlayer === HOST`: whether a player is the one the program runs for, which only its run knows, though both have a number when the script is built. */
+function asksCurrent(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node): boolean {
+  if (!ts.isBinaryExpression(n)) return false;
+  const k = n.operatorToken.kind;
+  return (k === ts.SyntaxKind.EqualsEqualsEqualsToken || k === ts.SyntaxKind.EqualsEqualsToken || k === ts.SyntaxKind.ExclamationEqualsEqualsToken || k === ts.SyntaxKind.ExclamationEqualsToken)
+    && isCurrent(ts, checker, n.left) !== isCurrent(ts, checker, n.right) && [n.left, n.right].every((x) => isPlayerType(ts, checker, checker.getTypeAtLocation(x)));
+}
+
+/** Whether a value is a condition of the game (`bring(P1, units.AnyUnit, locations.Shop, ">=", 1)`), or a list of them. */
+export function isConditionType(ts: typeof TS, checker: TS.TypeChecker, type: TS.Type): boolean {
+  if ((type.isUnion() ? type.types : [type]).some((t) => !!t.getProperty("__condition"))) return true;
+  const item = checker.isArrayLikeType(type) ? checker.getIndexTypeOfType(type, ts.IndexKind.Number) : undefined;
+  return !!item && isConditionType(ts, checker, item);
+}
+
+const givesConditionMemo = new WeakMap<TS.Node, boolean>();
+/** Whether an expression gives a condition of the game, or a list of them. (Asked of the same places again and again.) */
+function givesCondition(ts: typeof TS, checker: TS.TypeChecker, e: TS.Expression): boolean {
+  let gives = givesConditionMemo.get(e);
+  if (gives === undefined) givesConditionMemo.set(e, gives = isConditionType(ts, checker, checker.getTypeAtLocation(e)));
+  return gives;
+}
+
+/** What a list or JavaScript itself is asked with, which goes by whether each is true. */
+const ASKS_EACH: ReadonlySet<string> = new Set(["every", "some", "filter", "find", "findIndex", "findLast", "findLastIndex"]);
+const ASKS_ONE: ReadonlySet<string> = new Set(["String", "Number", "Boolean"]);
+
+/**
+ * Whether an expression goes by what a condition of the game says: in a text, compared, given to String(), or a list of them asked
+ * (`open.every((c) => c)`). When the script is built a condition is a record, true to JavaScript whatever the game says.
+ */
+function asksCondition(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node): boolean {
+  const is = (x: TS.Expression) => givesCondition(ts, checker, x);
+  if (ts.isTemplateSpan(n)) return is(n.expression);
+  if (ts.isBinaryExpression(n)) {
+    const k = n.operatorToken.kind;
+    // (`c ?? always()`, `c !== undefined`: whether there is one, which JavaScript knows.)
+    if (k === ts.SyntaxKind.QuestionQuestionToken || (k >= ts.SyntaxKind.FirstAssignment && k <= ts.SyntaxKind.LastAssignment) || k === ts.SyntaxKind.CommaToken) return false;
+    if (!is(n.left) && !is(n.right)) return false;
+    const nothing = [n.left, n.right].some((x) => { const { flags } = checker.getTypeAtLocation(x); return (flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)) !== 0; });
+    return !nothing;
+  }
+  if (!ts.isCallExpression(n)) return false;
+  if (ts.isIdentifier(n.expression)) return ASKS_ONE.has(n.expression.text) && n.arguments.some(is);
+  return ts.isPropertyAccessExpression(n.expression) && ASKS_EACH.has(n.expression.name.text) && is(n.expression.expression);
+}
+
+/** Whether a condition of the game stands where a boolean goes (`const open: boolean = switchIs(…)`, a field or an item typed boolean): what it says there and then is the value. */
+export function isConditionAsBoolean(ts: typeof TS, checker: TS.TypeChecker, e: TS.Expression): boolean {
+  // (Nor what is called, or whose field is read.)
+  const at = e.parent;
+  if (((ts.isPropertyAccessExpression(at) || ts.isCallExpression(at)) && at.expression === e) || (ts.isPropertyAccessExpression(at) && at.name === e) || !givesCondition(ts, checker, e)) return false;
+  const wanted = checker.getContextualType(e);
+  return !!wanted && !isConditionType(ts, checker, wanted) && (wanted.isUnion() ? wanted.types : [wanted]).some((t) => (t.flags & ts.TypeFlags.BooleanLike) !== 0);
+}
+
+const asksInGameMemo = new WeakMap<TS.Node, boolean>();
+
+/** Whether a condition of the game is tested here: in an if, a loop, a `!`, `&&`, `||` or `?:`, or as `asksCondition` and `isConditionAsBoolean` have it. */
+function testsCondition(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node): boolean {
+  const is = (x: TS.Expression | undefined) => !!x && givesCondition(ts, checker, x);
+  if (ts.isIfStatement(n) || ts.isWhileStatement(n) || ts.isDoStatement(n)) return is(n.expression);
+  if (ts.isForStatement(n) || ts.isConditionalExpression(n)) return is(n.condition);
+  if (ts.isPrefixUnaryExpression(n)) return n.operator === ts.SyntaxKind.ExclamationToken && is(n.operand);
+  if (asksCondition(ts, checker, n)) return true;
+  return (ts.isCallExpression(n) || ts.isIdentifier(n) || ts.isPropertyAccessExpression(n)) && isConditionAsBoolean(ts, checker, n);
+}
+
+/**
+ * Whether a function of the script's own asks what only the game can answer though all it names is known when the script is
+ * built, itself or through another of them: whether a player is CurrentPlayer, or whether a condition holds. Called in a program, it is asked there.
+ */
+export function asksInGame(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, seen = new Set<TS.Node>()): boolean {
+  const hit = asksInGameMemo.get(fn);
+  if (hit !== undefined) return hit;
+  if (seen.has(fn)) return false;
+  seen.add(fn);
+  const look = (n: TS.Node): boolean => {
+    if (asksCurrent(ts, checker, n) || testsCondition(ts, checker, n)) return true;
+    if (ts.isCallExpression(n)) {
+      const to = checker.getResolvedSignature(n)?.declaration;
+      if (to && ts.isFunctionLike(to) && !to.getSourceFile().isDeclarationFile && asksInGame(ts, checker, to, seen)) return true;
+    }
+    // (`ps.some(isMe)`: handed on by its name.)
+    if (ts.isIdentifier(n)) {
+      const decl = declarationOf(ts, checker, n), of = decl && (isScriptFunction(ts, decl) ? decl : scriptArrow(ts, decl));
+      return !!of && of !== fn && asksInGame(ts, checker, of, seen);
+    }
+    return !!ts.forEachChild(n, (c) => look(c) || undefined);
+  };
+  const { body, parameters } = fn as TS.FunctionLikeDeclaration, found = !!body && (look(body) || (parameters ?? []).some((p) => !!p.initializer && look(p.initializer)));
+  if (seen.values().next().value === fn || found) asksInGameMemo.set(fn, found);
+  return found;
+}
+
 const usesGameMemo = new WeakMap<TS.Node, boolean>();
 
 /**
@@ -1215,7 +1325,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       // A function of the script's own that does what only the game can (`range(2, 4)` draws the game's random numbers):
       // run in the game, whatever its arguments.
       const own = decl && (isScriptFunction(ts, decl) ? decl : scriptArrow(ts, decl));
-      if (own && (usesGame(ts, checker, own) || keepsState(ts, checker, own))) { ok = false; return; }
+      if (own && (usesGame(ts, checker, own) || asksInGame(ts, checker, own) || keepsState(ts, checker, own))) { ok = false; return; }
       // One that reaches program() or trigger() (`reachesForbidden`): never run when the script is built from inside a program.
       if (own && reachesForbidden(ts, checker, own)) { ok = false; return; }
       // A function of the script's own kept in an array or a record (`const fs = [a, b]`): the program's functions as
@@ -1234,9 +1344,9 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       // `waves.forEach((w) => createUnit(P2, w.unit, w.count, at))`: nothing of the program is named, but forEach is there for
       // what its function does, and what this one does is the game's. Run when the script is built it would make actions
       // nobody receives, and the line would silently do nothing; it is the program's loop, unrolled.
-      if (isCallbackArgument(ts, n) && doesSomething(n)) { ok = false; return; }
+      if (isCallbackArgument(ts, n) && (doesSomething(n) || asksInGame(ts, checker, n))) { ok = false; return; }
       if ((ts.isArrowFunction(n) || ts.isFunctionExpression(n)) && n.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) { ok = false; return; }
-      if (isFunctionValue(n)) { if (makesUnits(n)) ok = false; else scan(n); return; }
+      if (isFunctionValue(n)) { if (makesUnits(n) || asksInGame(ts, checker, n)) ok = false; else scan(n); return; }
       if (ts.isIdentifier(n)) {
         // A property name (`obj.name`, `{ name: v }`) is not a value reference.
         identifier(n, n.parent);
@@ -1245,6 +1355,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       if (n.kind === ts.SyntaxKind.ThisKeyword || n.kind === ts.SyntaxKind.SuperKeyword || ts.isAwaitExpression(n) || ts.isYieldExpression(n)) { ok = false; return; }
       if (clockCall(ts, checker, n)) { ok = false; return; }
       if (readsMark(n)) { ok = false; return; }
+      if (asksCondition(ts, checker, n) || (n !== e && ts.isExpression(n) && (ts.isCallExpression(n) || ts.isIdentifier(n) || ts.isPropertyAccessExpression(n)) && isConditionAsBoolean(ts, checker, n))) { ok = false; return; }
       // A call of a game() function runs in the game, whatever its arguments are.
       if (ts.isCallExpression(n) && isGame(n)) { ok = false; return; }
       // So does one of a function that changes what outlives the call, a closure's variable or a field (`keepsState`), one
@@ -1256,11 +1367,13 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
         const callee = checker.getResolvedSignature(n)?.declaration;
         // One that goes on with a unit it makes, wherever it is kept (`Spawner.one(P1)`, an arrow of the program's), runs in the game.
         if (callee && ts.isFunctionLike(callee) && !callee.getSourceFile().isDeclarationFile && makesUnits(callee)) { ok = false; return; }
-        if (callee && ts.isFunctionLike(callee) && (callee as TS.FunctionLikeDeclaration).body && !callee.getSourceFile().isDeclarationFile && (keepsState(ts, checker, callee) || reachesForbidden(ts, checker, callee) || actsInGame(ts, checker, callee))) { ok = false; return; }
+        if (callee && ts.isFunctionLike(callee) && (callee as TS.FunctionLikeDeclaration).body && !callee.getSourceFile().isDeclarationFile && (asksInGame(ts, checker, callee) || keepsState(ts, checker, callee) || reachesForbidden(ts, checker, callee) || actsInGame(ts, checker, callee))) { ok = false; return; }
       }
       if (ts.isCallExpression(n) && isReadCall(libraryCallName(ts, checker, n), n.arguments.length)) { ok = false; return; }
       if (ts.isBinaryExpression(n)) {
         const k = n.operatorToken.kind;
+        // (`CurrentPlayer === HOST`: whether he is the one the program runs for, which only its run knows.)
+        if (asksCurrent(ts, checker, n)) { ok = false; return; }
         if (k === ts.SyntaxKind.AmpersandAmpersandToken || k === ts.SyntaxKind.BarBarToken || k === ts.SyntaxKind.CommaToken || (k >= ts.SyntaxKind.FirstAssignment && k <= ts.SyntaxKind.LastAssignment)) { ok = false; return; }
       }
       if (ts.isPrefixUnaryExpression(n) && (n.operator === ts.SyntaxKind.ExclamationToken || n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) { ok = false; return; }
@@ -1486,7 +1599,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
           continue;
         }
         if (holdsFunction(init)) { plan.game.add(d); memo.clear(); descend(d.initializer, items); continue; }
-        if (hoistable(d.initializer) && !isGameCell(init)) { plan.consts.set(d, plan.constList.length); plan.constList.push(d); items.push({ kind: "const", decl: d }); continue; }
+        if (hoistable(d.initializer) && !isGameCell(init) && !isConditionAsBoolean(ts, checker, d.initializer)) { plan.consts.set(d, plan.constList.length); plan.constList.push(d); items.push({ kind: "const", decl: d }); continue; }
         // A const computed from the program's variables lives in the game like a let; the checker keeps it from being reassigned.
         plan.game.add(d);
         memo.clear();
@@ -1503,15 +1616,13 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     items.push(...deferred);
     return items;
   };
-  if (plan.expression) { const items: PlanItem[] = []; value(plan.expression, items); plan.tree = items; return plan; }
+  // A parameter's default, worked out where a call leaves it out: what it names of the file is the script's.
+  const defaults: PlanItem[] = [];
+  if (options.parameters) for (const p of arrow?.parameters ?? []) if (p.initializer) value(p.initializer, defaults);
+  if (plan.expression) { const items: PlanItem[] = []; value(plan.expression, items); plan.tree = [...defaults, ...items]; return plan; }
   if (ts.isClassDeclaration(plan.root)) { plan.tree = classItems(plan.root); return plan; }
   plan.tree = block(plan.body.statements);
-  // A parameter's default, worked out where a call leaves it out: what it names of the file is the script's.
-  if (options.parameters) {
-    const defaults: PlanItem[] = [];
-    for (const p of arrow?.parameters ?? []) if (p.initializer) value(p.initializer, defaults);
-    if (defaults.length) plan.tree = [...defaults, ...plan.tree];
-  }
+  if (defaults.length) plan.tree = [...defaults, ...plan.tree];
   return plan;
 }
 

@@ -577,7 +577,6 @@ describe("structured: diagnostics", () => {
     expect(msgs).toEqual([
       "3:c is a condition — a value the game tests, not a boolean. Put it in a trigger's conditions list (several conditions there must all hold), or test it in an if inside program().",
       "4:c is a condition — a value the game tests, not a boolean. Put it in a trigger's conditions list (several conditions there must all hold), or test it in an if inside program().",
-      "4:deaths(…) is a condition — a value the game tests, not a boolean. Put it in a trigger's conditions list (several conditions there must all hold), or test it in an if inside program().",
       "4:displayText(…) is an action, not a boolean: nothing happens until a trigger runs it. Put it in a trigger's actions list, or write it as a statement inside program().",
     ]);
   });

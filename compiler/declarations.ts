@@ -97,7 +97,7 @@ ${kw}type fixed = number & Brand<"fixed">;
 ${kw}type GameFunction<F extends (...args: never[]) => unknown> = F & { readonly __game: true };
 
 /** A condition, as returned by bring(...), deaths(...), …: give it to trigger(), or test it in an if inside program(). */
-${kw}interface Condition { readonly __condition: true; }
+${kw}type Condition = boolean & { readonly __condition: true };
 /** An action, as returned by displayText(...), setDeaths(...), …: give it to trigger(), or call it as a statement inside program(). null is no action. */
 ${kw}type Action = OneAction | null;
 ${kw}interface OneAction { readonly __action: true; }
