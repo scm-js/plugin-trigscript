@@ -997,6 +997,8 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
   // A `const` list the body stores into — `const hp = [0, 0, 0]; hp[i] = 5`, which TypeScript allows — is an array of the
   // program like a `let` one; a list that is only read stays a value of the script, which a program may still look up in.
   const ARRAY_WRITERS = new Set(["push", "pop", "fill", "shift", "unshift", "splice"]);
+  // And the methods that give a list's own records.
+  const ROW_GIVERS = new Set(["find", "findLast", "at", "filter"]);
   const written = (node: TS.Node) => {
     if (isFunctionValue(node)) return;
     let target: TS.Expression | undefined;
@@ -1019,6 +1021,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     if (ts.isCallExpression(node)) node.arguments.forEach((arg, i) => {
       const how = ts.isIdentifier(arg) ? parameterWrite(node, i) : undefined;
       if (how) writeTo(arg as TS.Identifier, true, how === "grows" ? "push" : undefined, false);
+      if (how) writeBehind(arg as TS.Identifier, true, how === "grows" ? "push" : undefined, false);
     });
     ts.forEachChild(node, written);
   };
@@ -1068,7 +1071,31 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       const atLength = ts.isElementAccessExpression(target) && ts.isPropertyAccessExpression(target.argumentExpression) && target.argumentExpression.name.text === "length"
         && ts.isIdentifier(target.argumentExpression.expression) && target.argumentExpression.expression.text === root.text;
       writeTo(root, direct, member, atLength);
+      writeBehind(root, direct, member, atLength);
     }
+  };
+  /**
+   * `for (const d of doors) d.open = true`, `const d = doors.find(…)`, `const d = doors[0]`, `const t = shop`: what is
+   * written through such a name is written into the list, or the record, it is of. A name for the whole of one is written
+   * as that one is; of a part, a store into the list.
+   */
+  const writeBehind = (name: TS.Identifier, direct: boolean, member: string | undefined, atLength: boolean, seen = new Set<TS.Node>()) => {
+    const decl = declarationOf(ts, checker, name);
+    if (!decl || seen.has(decl) || !ts.isVariableDeclaration(decl) || !inside(decl)) return;
+    seen.add(decl);
+    const loop = ts.isVariableDeclarationList(decl.parent) && ts.isForOfStatement(decl.parent.parent) ? decl.parent.parent.expression : undefined;
+    const behind = (e: TS.Expression | undefined, whole: boolean): void => {
+      if (!e) return;
+      if (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e)) { behind(e.expression, whole); return; }
+      if (ts.isConditionalExpression(e)) { behind(e.whenTrue, whole); behind(e.whenFalse, whole); return; }
+      if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) { behind(e.left, whole); behind(e.right, whole); return; }
+      if (ts.isElementAccessExpression(e) || ts.isPropertyAccessExpression(e)) { behind(e.expression, false); return; }
+      if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && ROW_GIVERS.has(e.expression.name.text)) { behind(e.expression.expression, false); return; }
+      if (!ts.isIdentifier(e)) return;
+      if (whole) writeTo(e, direct, member, atLength); else writeTo(e, false, undefined, false);
+      writeBehind(e, whole && direct, whole ? member : undefined, whole && atLength, seen);
+    };
+    behind(loop ?? decl.initializer, !loop);
   };
   /** The array a store reaches, if it is one of the body's: the program's from now on, and one that grows when the store is a push, a pop, a shift, … */
   const writeTo = (root: TS.Identifier, direct: boolean, member: string | undefined, atLength: boolean) => {
