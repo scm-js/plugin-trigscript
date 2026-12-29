@@ -54,6 +54,18 @@ const at = (text: string, needle: string, skip = 0) => {
 };
 
 describe("the language service", () => {
+  it("has a name of the script's own for the library's while the script has it, and an interface that adds to the library's", () => {
+    const l = new ScriptLanguage(ts, { lib: LIB });
+    l.setFile("main.test.ts", `import { test } from "trigscript";\ntest("t", (sim) => { sim.frames(1); });`);
+    l.setFile("main.ts", "type Row = { a: number };\nconst damageTable: Row = { a: 5 };\nprogram(() => { print(`${damageTable.a}`); });");
+    expect(l.check().diagnostics).toEqual([]);
+    expect(JSON.stringify(l.hover("main.ts", { line: 2, column: 10 }))).toContain("const damageTable: Row");
+    l.setFile("main.ts", "type Row = { a: number };\nprogram(() => { damageTable.normal.small = 50; });");
+    expect(JSON.stringify(l.hover("main.ts", { line: 2, column: 20 }))).toContain("How much of each damage type");
+    l.setFile("main.ts", "interface Array<T> { sum(): number }\nArray.prototype.sum = function (this: number[]) { return this.reduce((a, b) => a + b, 0); };\nconst total = [3, 4, 5].sum();\nprogram(() => { print(`${total}`); });");
+    expect(l.check().diagnostics).toEqual([]);
+  });
+
   it("checks the script as a build does, the libraries and the standard library resolved", () => {
     const l = language();
     expect(l.text(stdlibPath("fog"))).toContain("export const reveal");

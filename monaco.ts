@@ -21,7 +21,7 @@ import { MODULE_NAME } from "./compiler/api";
 import { STDLIB, STDLIB_EXT } from "./compiler/stdlib";
 import type { ScriptLibraries } from "./compiler/libraries";
 import type { LineHint, ScriptDiagnostic, ScriptFiles, SourceRange, VariableInfo } from "./compiler/compiler";
-import { filesAreModules, normalizePath, variableNote } from "./compiler/compiler";
+import { declarationsFor, filesAreModules, normalizePath, variableNote } from "./compiler/compiler";
 import { isMediaFile } from "./compiler/media";
 import { findReferences } from "./refs";
 import { english, type Translate } from "./i18n";
@@ -164,6 +164,26 @@ export function loadMonaco(base: string = DEFAULT_DIST): Promise<MonacoApi> {
  * way: "stamps/patrol" is `node_modules/stamps/patrol.ts`.
  */
 export function setDeclarations(monaco: MonacoApi, content: string, libraries: ScriptLibraries = {}) {
+  declared = { all: content, content: declarationsFor(content, scriptTexts()), libraries };
+  giveDeclarations(monaco);
+}
+
+/** What `setDeclarations` was given, and the declarations as the language service has them: without the names the script has of its own (`declarationsFor`). */
+let declared: { all: string; content: string; libraries: ScriptLibraries } | null = null;
+/** The texts of the script that is open. */
+let scriptTexts: () => string[] = () => [];
+/** After a change to the script: the declarations again when it has a name of its own now that it did not, or the other way round. */
+function redeclare(monaco: MonacoApi) {
+  if (!declared) return;
+  const content = declarationsFor(declared.all, scriptTexts());
+  if (content === declared.content) return;
+  declared.content = content;
+  giveDeclarations(monaco);
+}
+
+function giveDeclarations(monaco: MonacoApi) {
+  if (!declared) return;
+  const { content, libraries } = declared;
   tsLanguage(monaco).typescriptDefaults.setExtraLibs([
     { content, filePath: `file:///${DECLARATIONS_FILE}` },
     ...Object.entries(STDLIB).map(([name, source]) => ({ content: source, filePath: `file:///node_modules/${MODULE_NAME}/${name}${STDLIB_EXT[name] ?? ".ts"}` })),
@@ -454,10 +474,12 @@ export function createScriptEditor(monaco: MonacoApi, host: HTMLElement, files: 
     detect();
     return model;
   };
-  /** Whether each file is a module of its own, as the compiler has it (`filesAreModules`; `ModuleDetectionKind.Force` is 3, `Auto` 2). */
+  /** Whether each file is a module of its own, as the compiler has it (`filesAreModules`; `ModuleDetectionKind.Force` is 3, `Auto` 2), and the declarations beside it. */
+  scriptTexts = () => [...models.values()].map((m) => m.getValue());
   const detect = () => {
+    redeclare(monaco);
     const defaults = tsLanguage(monaco).typescriptDefaults, options = defaults.getCompilerOptions();
-    const want = filesAreModules([...models.values()].map((m) => m.getValue())) ? 3 : 2;
+    const want = filesAreModules(scriptTexts()) ? 3 : 2;
     if ((options.moduleDetection ?? 2) !== want) defaults.setCompilerOptions({ ...options, moduleDetection: want });
   };
   // A video (`compiler/media.ts`) is a file of the script but no text to edit: kept beside the models, never one —

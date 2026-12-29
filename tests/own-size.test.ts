@@ -72,4 +72,13 @@ describe("the size of a map of our own", () => {
     expect(lines).toEqual(["HP 6 MP 3"]);
     expect(bytes).toBeLessThan(70_000);
   });
+
+  it("the watch of the units, its triggers at an even distance: a listener for one event, and for every one", () => {
+    const bytes = (listeners: string) => { const out = buildOwnMap({ chk: scenario(), compiled: compiled(`program(async () => { ${listeners} });`) }); if (isRefused(out)) throw new Error(out.refused); return out.stats.payloadBytes; };
+    const killed = "on.killed((u, by) => print(`${u.type} by ${by}`));", order = "on.order((u, o) => print(`${o}`));", attacked = "on.attacked((u, n) => print(`${n}`));";
+    expect(bytes(killed)).toBeLessThan(1_200_000);
+    expect(bytes(order)).toBeLessThan(1_000_000);
+    // (A map that hears less is no larger: on.killed() alone was half a megabyte more than with on.attacked() beside it.)
+    expect(bytes(killed)).toBeLessThan(1.01 * bytes(killed + attacked));
+  });
 });

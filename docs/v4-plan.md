@@ -4008,7 +4008,8 @@ the ledger is the list it can be written again from at 4.0.
   *`on.attacked()`, small:* a hit in the very frame a unit comes onto the map is not heard; half-point hits on a unit that regenerates are partly
   missed (6 of 9 on an Overlord with armor 40, before any loss counted as a hit; since then 1 of 659 in a bombardment of Protoss units); a hallucination attacking a burning building gives events of 1 point though it
   does no damage; a hit on a burning building can come out up to a point high; an attack that finishes a building with 20/256 of a point or less left is taken
-  for burning (the kill is still credited); a handler that is not async and takes `by` is eight copies, as `on.killed()`'s is.
+  for burning (the kill is still credited); a handler that is not async and takes `by` is eight copies, as `on.killed()`'s is. A hit by player 9 himself leaves the mark
+  that says nobody: with `on.attacked()` in the map a unit he kills is the kill of whoever hit it before, without it nobody's, as in the simulator.
   *The simulator:* `stats()` of what the host does not give (cooldown, minimum range, factor, upgrade, sight, size, supply) reads 0, and says so.
   *`u?.owner == P1`* is true when there is no unit. `for (const t of [A, B] as const)` over constants of the script is refused ("A is not a
   variable of the program"); without `as const` it works. `entries()` over a list of the program's own is refused.
@@ -7876,8 +7877,11 @@ players' attacks only, no attacking unit, the six effect names, and `lives[Curre
   promised. The unit is at 0 and stays there.
 - *A program's own writes* move what the pass keeps: `hp`, `shields`, `damage()` and `heal()` that of the unit, `modifyHitPoints()` and
   `modifyShields()` that of every unit of their type, read again right after the action (`reread`).
-- *A unit killed or removed by the script* is hit no more as it dies. One that dies of a hit without a mark is given back its last
-  attacker, for `on.killed()`.
+- *A unit killed or removed by a program* is hit no more as it dies: `die` leaves the pass nothing it could lose, and after a
+  `killUnit()` or `removeUnit()` of a program (`EV_SLEW`) none is heard of a unit that dies with a point or more. One a `trigger()`
+  takes away in the frame it was hit was hit all the same: triggers run ahead of the pass.
+- *One that dies of a hit without a mark* is given back its last attacker, for `on.killed()`; the game's kill counts have nobody. The
+  simulator keeps him too (`SimUnit.lastBy`).
 - *Not raised by* regeneration, Stim, burning, Plague's ticks, EMP, the owner's own fire, a morph (the new type's numbers are
   taken), or the script's own `damage()`, `heal()`, `hp =`, `shields =`. Storm and Irradiate raise it at each tick.
 - *No attacking unit:* no field holds it, and the best guess was right 37 to 91% of the time. `on.attack` and a parameter
@@ -7889,7 +7893,8 @@ players' attacks only, no attacking unit, the six effect names, and `lives[Curre
 whole shields (only types with the flag at `0x6647B0`) and `+0x90`, more conditions than a trigger of 220 bytes has room for.
 Its triggers are 420 bytes apart (`Graph.even`, `EVEN_BYTES`), wherever they are laid out, so a program's own write finds
 the kept number of a place by its distance from the first one's, whichever program comes first. The stubs hold only the place's
-number, and the handler works out the rest once. The pass is laid out by the first program of the script, ahead of every program's writes, and a
+number, and the handler works out the rest once. Since 2026-12-28 the watch of the other events is laid out the same way
+(`Emitter.walk`), its gate as it was. The pass is laid out by the first program of the script, ahead of every program's writes, and a
 write of `hp` or `shields` moves the kept number. A list of 512 a frame; a unit past it is left unread and comes in the next frame.
 A burning building keeps its last attacker, so the kill and the score stay his. A hit is told from burning by its size: burning
 takes 20/256 of a point a frame, an attack 128 at least.
@@ -7929,17 +7934,19 @@ attack by another player is marked in both, so `on.attacked()` hears the same am
 the test with the line to write.
 
 *Refused:* a copy of Mind Control (105) or Feedback (106) without an `effect` of its own: their effects 19 and 20, landed by a unit's
-weapon, end the game. With a data set the copy is looked at as the map starts and made `"normal"`. And a `from` whose
+weapon, end the game (Feedback's hits nothing there). Given to a type as they are, `stats(units.X).groundWeapon = weapons.MindControl`, they get a
+warning. With a data set the copy is looked at as the map starts and made `"normal"`. And a `from` whose
 kind the types do not say (`defineWeapon` handed on as a value, `as any`), which was taken for a weapon's number.
 
-*Said about what the game does without a word:* a weapon for a type that never attacks (a Supply Depot, a Civilian) or a ground weapon
-for a Spore Colony or a Scourge, `range` past the type's `sight`, `damage` or `bonus` beside an effect that takes their place, `splash` radii without the effect and the other way round, a `factor` other than 1 or
+*Said about what the game does without a word:* a weapon for a type seen never to fire one (79 types: a Supply Depot, a Civilian), a ground weapon
+for a Spore Colony or a Scourge, an air weapon for a High Templar, a Defiler or an Unclean One (they do fire a ground weapon; 29 more types without an
+attack could not be placed to be tried, and nothing is said of them), `range` past the type's `sight`, `damage` or `bonus` beside an effect that takes their place, `splash` radii without the effect and the other way round, a `factor` other than 1 or
 2, `bonus` without an `upgrade`, `range` past the type's `acquisitionRange`, a fraction in `damageTable`, `airWeapon` alone on a type
 that fires its ground weapon at air, a weapon a fixed tower cannot aim, one weapon on a tower and on a unit that turns, and an effect on a
 melee weapon. Each armed type given a copy of its own weapon gets no warning (`tests/weapons.test.ts`).
 
 *Seen in the lifted game:* a Missile Turret, a Valkyrie, a Corsair and a Devourer fire a `groundWeapon` at ground units; a Spore Colony and a Scourge
-never do. A Marine with sight 7 shoots 260 pixels far and not 290.
+never do. A Glave Wurm's shot (`projectile`) bounces to two more units with a third and a ninth of the damage, whichever weapon has it. A Marine with sight 7 shoots 260 pixels far and not 290.
 
 *The editor's simulator* starts `stats()` from the map's settings over the installed data (`startTables.ts`). What the host does
 not give it reads 0, and a line says so: a weapon's cooldown, minimum range, factor and upgrade, a unit type's sight, size and supply.
@@ -7979,7 +7986,17 @@ which now asks whether what dies is a turret).
 above, and what they left is in the Open list. `probes/game-attacked.ts` holds what a program's own writes, a tank's guns and a unit
 killed by the script do, in the game and the simulator alike.
 
+*The repair of what the reviews' recheck found (2026-12-28).* `interface Array<T>`, `Unit` or `Map` in a script of one file adds to the library's again, as on 4.8.0:
+files are modules only where they were. A script's own `damageTable` or `defineWeapon` beside a second file takes the place of the library's, whose
+declaration is left out for it (`declarationsFor`). `once()` and `rose()` in a waiting `for` of an async handler are one a turn again. A list with a cell for
+some players only gets one sentence, through a constant or a sum too. 200 random event scripts, 1,200 drives, hear the same in the lifted
+1.16.1 game and the simulator (13 of the first 30 scripts did not).
+
 **Costs (Remastered's weights, not timed there):**
+
+- *The other events' maps* are a third smaller since the watch is laid out as `on.attacked()`'s: with `on.killed()` alone 1.62 to 1.11 MB in memory and 118 to
+  82 KB of map more, packed; `on.order()` alone 1.41 to 0.90 MB and 98 to 62 KB. A place that changed costs more: in 72 random scripts 0.048 to 0.049 ms a frame on average and
+  0.55 to 0.61 at the most, 0.96 to 1.2 ms for a frame in which 44 units come onto the map. The same events in the same order in all 432 drives.
 
 - *A listener:* a small script's map goes from 65 to 183 KB (the trial's 367), 1.0 MB in memory (2.5). Idle, 11 µs a frame for 104
   units and 69 µs for 704, about 100 ns a unit; 60 units fighting 45 to 62 µs a frame, 128 to 140 at worst; all 60 hurt in one frame 0.77 to

@@ -16,7 +16,7 @@ import { scenario } from "./ownScenario";
 import { walkBuiltMap, type GameAction, type GameDwords } from "./ownWalk";
 
 const LIB = defaultLib(), NAMES = defaultScriptNames(), CHK = scenario();
-const IMPORT = `import { program, on, sleep, frames, nextFrame, print, units, unitsOf, first, killUnit, P1, P2, P3, P8, P9, AllPlayers, CurrentPlayer, weapons, defineWeapon, modifyHitPoints, modifyShields, locations, shared, type Unit, type Player } from "trigscript";\n`;
+const IMPORT = `import { program, on, sleep, frames, nextFrame, print, units, unitsOf, first, killUnit, once, rose, minerals, P1, P2, P3, P8, P9, AllPlayers, CurrentPlayer, weapons, defineWeapon, modifyHitPoints, modifyShields, locations, shared, type Unit, type Player } from "trigscript";\n`;
 const raw = (source: string): CompileResult => compileScript(ts, { "main.ts": IMPORT + source }, NAMES, { lib: LIB });
 const compile = (source: string): CompileResult => {
   const r = raw(source);
@@ -211,6 +211,18 @@ describe("on.attacked() in the built map", () => {
     }
   });
 
+  it("a unit hit and then killed or removed by a trigger() in the same frame was hit; one an action of the program's killed is hit no more", () => {
+    // (Kill Unit as the game does it: the order Die, the hit points it had.)
+    const act = (a: GameAction, g: Units) => { if (a.type === ActionType.KillUnit && g.field(0, 0x4d, 8)) g.die(0); };
+    const { lines } = played(`program(async () => { on.attacked((u, amount, by) => print(\`hit \${amount} by \${by} left \${u.hp}\`)); on.killed(() => print("killed")); on.died(() => print("died")); });`, 6, (g) => { g.make(MARINE, 1, 40); },
+      // (The map's own triggers run ahead of the pass: what one did is there when it looks.)
+      (f, g) => { if (f === 3) { g.hit(0, 0, 6 * 256); g.die(0); } });
+    expect(lines).toEqual(["3:hit 6 by 0 left 34", "3:died"]);
+    const late = played(`program(async () => { on.attacked((u, amount) => print(\`hit \${amount}\`)); on.died(() => print("died")); let n = 0; while (true) { n++; if (n == 5) killUnit(P2, units.TerranMarine); await nextFrame(); } });`, 10, (g) => { g.make(MARINE, 1, 40); },
+      (f, g) => { if (f === 6) { expect(g.field(0, 0x4d, 8)).toBe(0); g.field(0, 0x90, 8, 0); g.field(0, 0x08, 32, 37 * 256); } }, act).lines;
+    expect(late).toEqual(["6:died"]);
+  });
+
   it("on.created, on.order and on.morphed beside it hear what they hear without it", () => {
     const script = (attacked: string) => `program(async () => { on.created((u) => print(\`made \${u.type}\`)); on.order((u, o, was) => print(\`order \${o} was \${was}\`)); on.morphed((u, was) => print(\`now \${u.type} was \${was}\`)); on.died((u) => print(\`died \${u.type}\`)); ${attacked} });`;
     const lines = (attacked: string) => played(script(attacked), 12, (g) => { g.make(MARINE, 0, 40); }, (f, g) => {
@@ -317,6 +329,9 @@ describe("a loop that waits in an async handler", () => {
     const a = heard(once), b = heard(once.replaceAll("i++)", "i++, i += 0)"));
     expect([JSON.stringify(a.compiled.ir).includes('"unrolled"'), a.units.field(0, 0x08, 32) >> 8, a.units.field(1, 0x08, 32) >> 8]).toEqual([false, 31, 18]);
     expect(a.lines).toEqual(b.lines);
+    // (Each turn of one written out has a once() and a rose() of its own, also in a function it calls.)
+    const early = `function say() { if (early()) print("o"); }\nconst early = () => once(minerals(P1) >= 0);\nclass A { n = 0; go() { say(); } }\n`;
+    for (const body of ["if (once(u.hp > 0)) print(\"o\");", "if (rose(u.hp > 0)) print(\"o\");", "say();", "new A().go();"]) expect(JSON.stringify(compile(early + poison(`for (let i = 0; i < 4; i++) { await sleep(frames(2)); ${body} }`)).ir), body).toContain('"unrolled"');
     expect(JSON.stringify(compile(poison("for (let i = 0; i < 4; i++) { await sleep(frames(2)); print(`${i}`); }")).ir)).toContain('"unrolled"');
     expect(JSON.stringify(compile(`program(async () => { for (let i = 0; i < 4; i++) { await sleep(frames(2)); print("x"); } });`).ir)).toContain('"unrolled"');
   });
@@ -339,6 +354,16 @@ describe("on.attacked() in the simulator", () => {
     expect(printed(s)).toEqual(["2:65 160 by 2 left 0", "2:37 35 by 0 left 0", "2:P3 160", "2:killed 65 by 2", "2:killed 37 by 0", "2:died 65", "2:died 37"]);
     s.game.slain(marine, 0); s.run(2);
     expect(printed(s).slice(7)).toEqual(["3:died 0"]);
+  });
+  it("a hit without an attacker, or its own player's, that kills it is the kill of whoever hit it last, as in the game; no count has it", () => {
+    for (const by of [undefined, 7]) {
+      const s = sim(`program(async () => { on.killed((u, by) => print(\`killed \${u.type} by \${by}\`)); on.died(() => print("died")); });`); s.run(2);
+      const [marine, zergling, zealot] = s.game.units;
+      s.game.hit(zergling, 6, 0); s.game.hit(zealot, 6, 0); s.run(2);
+      s.game.hit(zergling, 500, by); s.game.hit(marine, 500); s.game.gone(zealot, true, undefined, false); s.run(1);
+      expect(printed(s).map((l) => l.slice(l.indexOf(":") + 1))).toEqual(["killed 37 by 0", "died", "died", "died"]);
+      expect((s.game as unknown as { killed: Map<number, number> }).killed.size).toBe(0);
+    }
   });
   it("a hit that leaves some: every listener hears it, and damage() by a player is his kill", () => {
     const s = sim(`program(async () => { on.killed((u, by) => print(\`by \${by}\`)); on.attacked((u, n, by) => { u.heal(1); u.damage(99, { by }); }); on.attacked((u, n) => print(\`\${n}\`)); });`); s.run(2);
@@ -364,6 +389,10 @@ describe("what is said", () => {
     const by3 = (rest: string) => messages(`program(async () => { let d = [0, 0, 0]; ${rest} });`);
     expect(by3("on.attacked({ owner: P8 }, (u, n, by) => { d[by] += n; });")).toEqual(["by can be any player from P1 to P8, and d has 3 cells: give it 8."]);
     expect(by3("on.killed({ owner: P8 }, (u, by) => { d[by]++; });")).toEqual(["by can be any player from P1 to P8, and d has 3 cells: give it 8."]);
+    // (Through a constant and a sum too; and a place he does not come into is the place's own fault.)
+    expect(by3("on.killed((u, by) => { const k = by; d[k] += 1; });")).toEqual(["by can be any player from P1 to P8, and d has 3 cells: give it 8."]);
+    expect(by3("on.killed((u, by) => { d[by + 1] += 1; });")).toEqual(["by can be any player from P1 to P8, and d has 3 cells, 0 … 2: for P3 this is d[3]. Give it a cell for each of them."]);
+    expect(by3("on.killed((u, by) => { d[4] += 1; });")).toEqual(["d has 3 cells, 0 … 2; there is no d[4]."]);
     expect(by3("on.attacked({ owner: P8, by: P2 }, (u, n, by) => { d[by] += n; });")).toEqual([]);
   });
   it("of a value the handler gives back", () => {

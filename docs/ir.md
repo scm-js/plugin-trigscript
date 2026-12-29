@@ -288,6 +288,10 @@ type that has them — and the player times `ATTACK_BY` (0x2000000) above it. `e
 - Every listener is handed every unit of the list, also one the hit or a listener before killed; such a unit's
   fields read as it died, and what is written to it does nothing. In a program the tasks that listen for attacks have
   their turn before the others, so a unit's last hit is heard before its death.
+- A unit a trigger of the script kills or removes in the frame it was hit is on the list. One a program killed or removed is
+  hit no more as it dies.
+- A unit that dies of a hit without an attacker is `killed` by the last player who hit it, as the game's byte says; the
+  game's counts of kills have nobody. The simulator does the same.
 - What burning takes in a frame is no hit. A building with less than a point left is given its last attacker back, for
   the game reads the byte again when it burns down and makes the kill that player's.
 - With 512 on the list the units left are left as they are, their attackers with them, for the next frame.

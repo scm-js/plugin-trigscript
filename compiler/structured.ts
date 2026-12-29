@@ -909,7 +909,7 @@ export class Structured {
         if (own !== undefined) return own ? { kind: "inner", lists: obj, index: own } : undefined;
         const i = h ? this.asInteger(h, e.argumentExpression) : null;
         if (h && i === null) return undefined;
-        if (i !== null && (i < 0 || (!obj.ptr.dynamic && i >= obj.ptr.length))) { this.c.error(e.argumentExpression, `${obj.name} has ${obj.ptr.length} row${obj.ptr.length === 1 ? "" : "s"}, 0 … ${obj.ptr.length - 1}; there is no ${obj.name}[${i}].`); return undefined; }
+        if (i !== null && (i < 0 || (!obj.ptr.dynamic && i >= obj.ptr.length))) { this.noPlace(e.argumentExpression, obj.name, obj.ptr.length, i, "row"); return undefined; }
         const index = i !== null ? num(i) : this.num(e.argumentExpression);
         return index ? { kind: "inner", lists: obj, index } : undefined;
       }
@@ -3417,7 +3417,7 @@ export class Structured {
     const i = this.asInteger(h, e);
     if (i === null) return null;
     const first = [...of.fields.values()][0];
-    if (!first.dynamic && (i < 0 || i >= first.length)) { this.c.error(e, `${of.name} has ${first.length} record${first.length === 1 ? "" : "s"}, 0 … ${first.length - 1}; there is no ${of.name}[${i}].`); return null; }
+    if (!first.dynamic && (i < 0 || i >= first.length)) { this.noPlace(e, of.name, first.length, i, "record"); return null; }
     return num(i);
   }
 
@@ -4143,7 +4143,7 @@ export class Structured {
     else if (h) {
       const i = this.asInteger(h, e);
       if (i === null) return undefined;
-      if (i < 0 || (grid.dims[0] > 0 && i >= grid.dims[0])) { this.c.error(e, `${grid.name} has ${grid.dims[0]} row${grid.dims[0] === 1 ? "" : "s"}, 0 … ${grid.dims[0] - 1}; there is no ${grid.name}[${i}].`); return undefined; }
+      if (i < 0 || (grid.dims[0] > 0 && i >= grid.dims[0])) { this.noPlace(e, grid.name, grid.dims[0], i, "row"); return undefined; }
       index = num(i);
     } else index = this.num(e);
     return index ? this.partAt(grid, index, node) : undefined;
@@ -4168,7 +4168,7 @@ export class Structured {
     if (h) {
       const x = this.asInteger(h, e);
       if (x === null) return null;
-      if (x < 0 || x >= row.length) { this.c.error(e, `${row.name} has ${row.length} cell${row.length === 1 ? "" : "s"}, 0 … ${row.length - 1}; there is no ${row.name}[${x}].`); return null; }
+      if (x < 0 || x >= row.length) { this.noPlace(e, row.name, row.length, x, "cell"); return null; }
       return { a: row.a, index: this.scaled(num(x), 1, row.offset, node) };
     }
     const given = this.num(e);
@@ -6108,13 +6108,7 @@ export class Structured {
     if (h) {
       const i = this.asInteger(h, e.argumentExpression);
       if (i === null) return null;
-      if (!a.dynamic && i >= a.length && i < 8 && this.eachPlayer && this.unwrap(e.argumentExpression).getText() === this.eachPlayer) {
-        // (A copy of the handler for each player: said once, for all of them.)
-        if (this.attempts || !this.shortLists.has(e)) this.c.error(e.argumentExpression, `${this.eachPlayer} can be any player from P1 to P8, and ${a.name} has ${a.length} cell${a.length === 1 ? "" : "s"}: give it 8.`);
-        if (!this.attempts) this.shortLists.add(e);
-        return null;
-      }
-      if (!a.dynamic && (i < 0 || i >= a.length)) { this.c.error(e.argumentExpression, `${a.name} has ${a.length} cell${a.length === 1 ? "" : "s"}, 0 … ${a.length - 1}; there is no ${a.name}[${i}].`); return null; }
+      if (!a.dynamic && (i < 0 || i >= a.length)) { this.noPlace(e.argumentExpression, a.name, a.length, i, "cell"); return null; }
       return { a, index: num(i) };
     }
     const index = this.num(e.argumentExpression);
@@ -8939,6 +8933,7 @@ export class Structured {
   /**
    * Whether a loop waits and its variable only counts its turns: nothing in the body reads it. In an async handler such a one is a
    * loop in the game — `for (let i = 0; i < 10; i++) { await sleep(…); … }` with a `max` of 100 would be its body a thousand times.
+   * Not one with a once() or a rose() in it, which each turn written out has its own of.
    */
   private onlyCounts(body: TS.Statement, decl: TS.VariableDeclaration): boolean {
     const { ts } = this;
@@ -8949,7 +8944,25 @@ export class Structured {
       ts.forEachChild(n, (c) => look(c, own && !ts.isFunctionLike(c)));
     };
     look(body, true);
-    return waits && !read;
+    return waits && !read && !this.hasEdge(body);
+  }
+
+  /** Whether a once() or a rose() is in a piece of the script, or in a function it names; a function it is handed may have one. */
+  private hasEdge(of: TS.Node): boolean {
+    const { ts } = this, seen = new Set<TS.Node>();
+    const look = (n: TS.Node): boolean => {
+      if (ts.isCallExpression(n) && (this.isLibraryCall(n, "once") || this.isLibraryCall(n, "rose"))) return true;
+      if (ts.isIdentifier(n)) {
+        const d = declarationOf(ts, this.c.checker, n);
+        if (d && !seen.has(d) && !d.getSourceFile().isDeclarationFile) {
+          seen.add(d);
+          if (ts.isParameter(d) && ts.isCallExpression(n.parent) && n.parent.expression === n) return true;
+          if ((ts.isFunctionLike(d) || ts.isClassLike(d) || ts.isVariableDeclaration(d) || ts.isPropertyDeclaration(d) || ts.isPropertyAssignment(d)) && look(d)) return true;
+        }
+      }
+      return !!ts.forEachChild(n, (c) => look(c) || undefined);
+    };
+    return look(of);
   }
 
   private forStatement(s: TS.ForStatement, ctx: Ctx) {
@@ -10181,7 +10194,7 @@ export class Structured {
             else if (source === "killed" && was) {
               // The killer is one of eight players: a copy of the handler for each, so that it is known when the script
               // is built there and an action can be for them (on.chat's player is the same).
-              this.forEachPlayer(name(1, ""), (p) => {
+              this.forEachPlayer(name(1, ""), fn.parameters[1], (p) => {
                 const then = this.collect(() => run([...bound, { kind: "value", value: p }]));
                 this.emit({ kind: "if", cond: { kind: "compare", op: "==", left: varRef(was), right: num(p), at, label }, then, at, label }, call);
               });
@@ -10204,7 +10217,7 @@ export class Structured {
                   const whole = waits ? this.attempt(() => run([...bound, part(2, "(by)", ">>>", Math.log2(ATTACK_BY))])) : null;
                   if (whole) { for (const s of whole) this.out.push(s); return; }
                   const who = part(2, "(by)", ">>>", Math.log2(ATTACK_BY));
-                  this.forEachPlayer(name(2, ""), (p) => {
+                  this.forEachPlayer(name(2, ""), fn.parameters[2], (p) => {
                     const then = this.collect(() => run([...bound, { kind: "value", value: p }]));
                     this.emit({ kind: "if", cond: { kind: "compare", op: "==", left: varRef((who as Extract<Binding, { kind: "var" }>).v), right: num(p), at, label }, then, at, label }, call);
                   });
@@ -10276,14 +10289,36 @@ export class Structured {
     }
   }
 
-  /** The name a handler gives the player it is handed, while it is written out for each of the eight. */
-  private eachPlayer?: string;
+  /** The name a handler gives the player it is handed, while it is written out for each of the eight, and which one it is now. */
+  private eachPlayer?: { name: string; player: number; decl?: TS.Node };
+  /** Whether a value goes by that player: it names him, or a constant that does. */
+  private fromEachPlayer(e: TS.Node, depth = 0): boolean {
+    const { ts } = this;
+    if (ts.isIdentifier(e)) {
+      const d = declarationOf(ts, this.c.checker, e);
+      if (d && d === this.eachPlayer?.decl) return true;
+      return depth < 8 && !!d && ts.isVariableDeclaration(d) && !!d.initializer && this.fromEachPlayer(d.initializer, depth + 1);
+    }
+    return !!ts.forEachChild(e, (c) => this.fromEachPlayer(c, depth) || undefined);
+  }
   private readonly shortLists = new Set<TS.Node>();
+  /**
+   * A place a list does not have, by a number known when the script is built. In a handler written out for each player it is said
+   * once for all of them, at the first who has none: what the list is short of is a place for every player.
+   */
+  private noPlace(at: TS.Expression, name: string, count: number, i: number, what: "cell" | "record" | "row"): void {
+    const has = `${name} has ${count} ${what}${count === 1 ? "" : "s"}`, plain = `${has}, 0 … ${count - 1}; there is no ${name}[${i}].`;
+    if (!this.eachPlayer) { this.c.error(at, plain); return; }
+    if (this.attempts || !this.shortLists.has(at)) {
+      const { name: who, player } = this.eachPlayer, any = `${who} can be any player from P1 to P8, and ${has}`;
+      this.c.error(at, i < 0 || !this.fromEachPlayer(at) ? plain : i === player ? `${any}: give it 8.` : `${any}, 0 … ${count - 1}: for P${player + 1} this is ${name}[${i}]. Give it a ${what} for each of them.`);
+    }
+    if (!this.attempts) this.shortLists.add(at);
+  }
   /** An event's handler written out for each of the eight players it can be handed, by the name it gives that player. */
-  private forEachPlayer(name: string, copy: (player: number) => void) {
+  private forEachPlayer(name: string, decl: TS.Node | undefined, copy: (player: number) => void) {
     const was = this.eachPlayer;
-    this.eachPlayer = name;
-    try { for (let p = 0; p < 8; p++) copy(p); } finally { this.eachPlayer = was; }
+    try { for (let p = 0; p < 8; p++) { this.eachPlayer = { name, player: p, decl }; copy(p); } } finally { this.eachPlayer = was; }
   }
 
   /**

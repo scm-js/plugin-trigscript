@@ -784,7 +784,7 @@ export type Stmt =
    * trigger saw there last, its own numbers. A place as it was goes on to the next; one that changed runs `handler`,
    * with `@ev.e` the record's EPD and the current player at the trigger's first condition's number (`emit.ts`).
    */
-  | { kind: "watch"; fields: { dword: number; mask?: number; compare: "atLeast" | "exactly" }[]; handler: Stmt[]; gate?: boolean; /** Laid out at an even distance (`Emitter.evenWatch`): a map with on.attacked(). */ even?: boolean; at: At; label: string };
+  | { kind: "watch"; fields: { dword: number; mask?: number; compare: "atLeast" | "exactly" }[]; handler: Stmt[]; gate?: boolean; /** In a map with on.attacked(): the programs' own writes find what a place's trigger keeps. */ even?: boolean; at: At; label: string };
 
 export interface SharedVar { decl: VarDecl; start: number | boolean }
 

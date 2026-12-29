@@ -9,7 +9,7 @@ import { compileScript, type CompileResult } from "../compiler/compiler";
 import { defaultScriptNames } from "../compiler/names";
 import { buildOwnMap, isRefused } from "../compiler/backend/build";
 import { ProgramSimulation, simulatePrograms } from "../compiler/simulateIr";
-import { SPARE_WEAPONS } from "../compiler/tables";
+import { SPARE_WEAPONS, TABLE_FIELDS } from "../compiler/tables";
 import { tableStart, type TestWorld } from "../compiler/testing";
 import { TURRET, weaponOfType } from "../compiler/weapons";
 import { startStats, startTables } from "../startTables";
@@ -97,12 +97,30 @@ program(() => { stats(units.ProtossPhotonCannon).groundWeapon = tower; });`, [[A
   });
 
   it("leaves a script's own names alone: each new one, as a type, as a value and beside a type", () => {
-    const names = ["AttackFilter", "DamageStats", "WeaponStats", "EventOptions", "KillFilter"];
+    const names = ["AttackFilter", "DamageStats"];
     for (const name of names) {
       expect(errors(`type ${name} = { min: number };\nconst a: ${name} = { min: 2 };\nprogram(() => { print(\`\${a.min}\`); });`), name).toEqual([]);
       expect(errors(`interface ${name} { min: number }\nconst a: ${name} = { min: 2 };\nprogram(() => { print(\`\${a.min}\`); });`), name).toEqual([]);
     }
+    // (A file of its own with an interface of the library's name adds to it, as it always did.)
+    expect(errors("interface WeaponStats { mine?: number }\nprogram(() => { stats(weapons.GaussRifle).damage = 2; });")).toEqual([]);
     expect(errors("interface Mine { n: number }\nconst damageTable: Mine = { n: 3 };\nfunction defineWeapon(m: Mine) { return m.n; }\nprogram(() => { print(`${damageTable.n} ${defineWeapon(damageTable)}`); });")).toEqual([]);
+  });
+
+  it("of a data table or a function of the script's own, also beside a second file, and where a file that imports the library's still has it", () => {
+    const files = (f: Record<string, string>) => compileScript(ts, f, NAMES, { lib: LIB, own: OWN }).diagnostics.map((d) => `${d.file}:${d.line} ${d.message}`);
+    const test = `import { test } from "trigscript";\ntest("t", (sim) => { sim.frames(2); });`;
+    expect(files({ "main.ts": "type Row = { a: number };\nconst damageTable: Row = { a: 5 };\nprogram(() => { print(`${damageTable.a}`); });", "main.test.ts": test })).toEqual([]);
+    expect(files({ "main.ts": "type Row = { a: number };\nfunction defineWeapon(n: Row) { return n.a + 1; }\nprogram(() => { print(`${defineWeapon({ a: 2 })}`); });", "main.test.ts": test })).toEqual([]);
+    expect(files({ "main.ts": "type Row = { a: number };\nconst n = 1, damageTable: Row[] = [{ a: 5 }];\nprogram(() => { print(`${damageTable[0].a + n}`); });", "main.test.ts": test })).toEqual([]);
+    expect(files({ "main.ts": "type Row = { a: number };\nconst damageTable: Row = { a: 5 };\nprogram(() => { print(`${damageTable.a}`); });\nprogram(() => { stats(defineWeapon2).damage = 3; });\nconst defineWeapon2 = weapons.GaussRifle;", "b.ts": `import { damageTable, defineWeapon, program, weapons } from "trigscript";\nconst w = defineWeapon({ from: weapons.GaussRifle });\nprogram(() => { damageTable.normal.small = 50; });` })).toEqual([]);
+    // (One that only uses the library's has it.)
+    expect(files({ "main.ts": "type Row = { a: number };\nconst gun = defineWeapon({ from: weapons.GaussRifle });\nconst r: Row = { a: 5 };\nprogram(() => { damageTable.normal.small = r.a; stats(units.TerranMarine).groundWeapon = gun; });", "main.test.ts": test })).toEqual([]);
+  });
+
+  it("a borrowed shot: what the hover says of a Mutalisk's", () => {
+    const doc = TABLE_FIELDS.weapon.find((f) => f.name === "projectile")!.doc;
+    expect(doc).toContain("weapons.GlaveWurm's bounces to two more units.");
   });
 
   it("is called by where it was defined", () => {
@@ -239,6 +257,13 @@ program(() => {
     const one = (source: string) => { const w = warnings(source); expect(w, source).toHaveLength(1); return w[0]; };
     const gun = `const gun = defineWeapon({ from: weapons.GaussRifle, damage: 9 });\n`;
     expect(one(gun + program("stats(units.TerranSupplyDepot).groundWeapon = gun;"))).toContain("units.TerranSupplyDepot has no attack of its own, so it never fires");
+    // (The three with no attack of their own that fire a groundWeapon all the same, seen in the 1.16.1 game; and one nobody could try.)
+    for (const type of ["ProtossHighTemplar", "ZergDefiler", "UncleanOneDefiler"]) expect(warnings(gun + program(`stats(units.${type}).groundWeapon = gun;`)), type).toEqual([]);
+    expect(one(gun + program("stats(units.ProtossHighTemplar).airWeapon = gun;"))).toContain("attacks ground units only");
+    expect(warnings(gun + program("stats(units.ZergEgg).groundWeapon = gun;"))).toEqual([]);
+    expect(one(program("stats(units.TerranMarine).groundWeapon = weapons.MindControl;"))).toMatch(/^\d+: weapons\.MindControl is a spell, and a unit that attacks with it ends the game at its first hit: give it a weapon of your own, defineWeapon\(\{ from: weapons\.MindControl, effect: "normal", damage: 10 \}\)\.$/);
+    expect(one(program("stats(units.TerranMarine).airWeapon = weapons.Feedback; stats(units.TerranMarine).groundWeapon = weapons.GaussRifle;"))).toContain("weapons.Feedback is a spell, and units.TerranMarine never hits with it");
+    expect(warnings(program(`stats(weapons.MindControl).effect = "normal"; stats(units.TerranMarine).groundWeapon = weapons.MindControl; stats(units.TerranMarine).acquisitionRange = 8;`)).filter((w) => w.includes("spell"))).toEqual([]);
     expect(one(gun + program("stats(units.ZergSporeColony).groundWeapon = gun;"))).toContain("units.ZergSporeColony attacks air units only");
     expect(one(`const far = defineWeapon({ from: weapons.GaussRifle, range: 320 });\n${program("stats(units.TerranMarine).groundWeapon = far; stats(units.TerranMarine).acquisitionRange = 10;")}`)).toContain("sees only 7 tiles, and this weapon reaches 10: write stats(units.TerranMarine).sight = 10 too");
     expect(warnings(`const far = defineWeapon({ from: weapons.GaussRifle, range: 320 });\n${program("stats(units.TerranMarine).groundWeapon = far; stats(units.TerranMarine).acquisitionRange = 10; stats(units.TerranMarine).sight = 10;")}`)).toEqual([]);
