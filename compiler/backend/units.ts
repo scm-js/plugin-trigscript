@@ -604,6 +604,8 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
       turns.delete(s.decl.id);
     }
     if (s.was) inner = [{ kind: "declare", decl: s.was, init: source === "killed" ? k(0) : element(was!, V(I)), ...at() }, ...(source === "killed" ? readInto(s.was.id, e, LAST_ATTACKER) : []), ...inner];
+    // (A Goliath's and a Siege Tank's guns are a unit of their own in the game's table: the tank was made once.)
+    if (source === "created" && (type === undefined || !exactType(type))) { const ty = fresh("ty"); inner = [dec(ty, k(0), 0xffff), ...readInto(ty, e, TYPE), ...when(all(GUNS.map((t) => cmp("!=", V(ty), k(t)))), inner)]; }
     if (type !== undefined && GROUP_BITS[type] !== undefined) {
       // (A trigger's class: the type's group byte, read where units.dat keeps it.)
       const ty = fresh("ty"), qt = fresh("tq"), bit = GROUP_BITS[type], tyv = ranged(V(ty), 0, 0xffff);

@@ -28,6 +28,11 @@ const SIGHT: Readonly<Record<number, number>> = {
   37: 5, 38: 6, 39: 7, 40: 5, 41: 7, 43: 7, 44: 11, 47: 5, 48: 7, 50: 5, 51: 9, 53: 8, 54: 5, 55: 7, 56: 11, 58: 8, 60: 9, 61: 7, 62: 10, 64: 8, 65: 7, 66: 8, 68: 8, 70: 8, 71: 9, 73: 6, 74: 7, 75: 7,
   76: 8, 77: 7, 78: 8, 79: 7, 80: 10, 85: 5, 86: 9, 87: 7, 88: 10, 98: 9, 99: 10, 100: 11, 102: 11, 103: 8, 104: 11, 124: 11, 144: 10, 146: 10, 162: 11, 182: 9, 184: 9, 203: 6, 209: 6, 210: 6, 211: 3, 212: 6, 213: 3,
 };
+/**
+ * The two heroes the game counts a range upgrade for from the start: how many tiles further than their number they look, and how many further
+ * any weapon of theirs reaches a ground unit. (Of 57 other armed types with a long gun none looked further than its number, in the lifted 1.16.1 game.)
+ */
+const HERO_RANGE: Readonly<Record<number, readonly [looks: number, reaches: number]>> = { 17: [3, 0], 18: [3, 0], 78: [2, 2] };
 /** The most the game's sight goes to. */
 const SIGHT_MOST = 11;
 /** Each weapon's range in pixels. */
@@ -302,21 +307,22 @@ export function weaponWarnings(ir: readonly Program[], defined: readonly Defined
     // A range past what an idle unit looks.
     const looks = (type: number): number | undefined => {
       const said = writes.filter((w) => w.cell.name === "unit.acquisitionRange" && (w.cell.index === type || TURRET[w.cell.index] === type || TURRET[type] === w.cell.index));
-      return said.some((w) => w.value === undefined) ? undefined : Math.max(ARMS[type]?.[2] ?? Infinity, ...said.map((w) => w.value!));
+      return said.some((w) => w.value === undefined) ? undefined : Math.max(ARMS[type]?.[2] ?? Infinity, ...said.map((w) => w.value!)) + (HERO_RANGE[type]?.[0] ?? 0);
     };
     /** How far it sees, as the script leaves it: not less than a range of its own that is longer, which another unit sees for it (a sieged tank). */
     const sees = (type: number): number | undefined => {
       const said = writes.filter((w) => w.cell.name === "unit.sight" && w.cell.index === hullOf(type));
       return said.some((w) => w.value === undefined) ? undefined : Math.max(SIGHT[type] ?? SIGHT_MOST, ...said.map((w) => w.value!), ...ARMS[type].slice(0, 2).map((w) => Math.ceil((RANGES[w] ?? 0) / 32)));
     };
-    const short = (at: At, range: number, types: readonly number[]) => {
+    const short = (at: At, pixels: number, types: readonly number[]) => {
       for (const t of types) {
         if (!ARMS[t]) continue;
+        const [more, reaches] = HERO_RANGE[t] ?? [0, 0], range = pixels + 32 * reaches;
         const tiles = looks(t), sight = sees(t), unit = nameOf("units", hullOf(t)), far = Math.ceil(range / 32), ofTiles = (n: number) => `${n} tile${n === 1 ? "" : "s"}`;
         // (What it sees reaches most of a tile past its sight: a Marine's 7 shoot 260 pixels far and not 290.)
         const idle = tiles !== undefined && range > 32 * tiles, blind = sight !== undefined && sight < SIGHT_MOST && range > 32 * (sight + 1);
         if (!idle && !blind) continue;
-        const write = [...(idle ? [`stats(${unit}).acquisitionRange = ${far}`] : []), ...(blind ? [`stats(${unit}).sight = ${Math.min(far, SIGHT_MOST)}`] : [])].join(" and ");
+        const write = [...(idle ? [`stats(${unit}).acquisitionRange = ${far - more}`] : []), ...(blind ? [`stats(${unit}).sight = ${Math.min(far, SIGHT_MOST)}`] : [])].join(" and ");
         warn(at, `An idle ${unit} ${idle ? `looks only ${ofTiles(tiles!)} for something to attack` : ""}${idle && blind ? " and " : ""}${blind ? `sees only ${ofTiles(sight!)}` : ""}, and this weapon reaches ${far}: write ${write} too.`);
         return;
       }

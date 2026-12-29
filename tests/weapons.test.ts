@@ -173,6 +173,8 @@ describe("the fields", () => {
 
   it("say what they take", () => {
     expect(errors(`program(() => { stats(units.TerranMarine).size = 4; });`)).toEqual(["stats(units.TerranMarine).size holds 0 … 3, not 4."]);
+    // (One tile more ends the game as such a unit comes onto the map; a sight meant in pixels does too.)
+    expect(errors(`program(() => { stats(units.TerranMarine).sight = 11; stats(units.TerranMarine).sight = 12; });`)).toEqual(["stats(units.TerranMarine).sight holds 0 … 11 tiles, not 12."]);
     expect(errors(`program(() => { const e = stats(weapons.GaussRifle).effect; if (e == "splash") print("a"); });`)[0]).toContain("stats(weapons.GaussRifle).effect can be set but not read");
     expect(errors(`program(() => { stats(weapons.GaussRifle).splash = [30, 20, 10]; });`)[0]).toContain("inner ≤ middle ≤ outer");
     expect(errors(`program(() => { stats(weapons.GaussRifle).splash = [1, 2, minerals(P1)]; });`)[0]).toContain("three whole numbers of pixels known when the script is built");
@@ -227,6 +229,11 @@ describe("warnings", () => {
     says(program(`stats(weapons.LongboltMissile).bonus = 5;`), "stats(weapons.LongboltMissile).upgrade = upgrades.");
     says(program(`stats(weapons.GaussRifle).range = 300;`), "stats(units.TerranMarine).acquisitionRange = 10");
     says(program(`stats(weapons.PsiBlades).effect = "ensnare";`), "on.attacked()");
+    // (The game counts a range upgrade for these two: Schezar looks 8 tiles, Fenix 6, and any gun of his reaches 2 further.)
+    says(`const w = defineWeapon({ from: weapons.TwinAutocannons, damage: 40 });\n${program("stats(units.AlanSchezarGoliath).groundWeapon = w;")}`);
+    says(`const w = defineWeapon({ from: weapons.TwinAutocannons, range: 320 });\n${program("stats(units.AlanSchezarGoliath).groundWeapon = w;")}`, "looks only 8 tiles for something to attack and sees only 8 tiles, and this weapon reaches 10: write stats(units.AlanSchezarGoliath).acquisitionRange = 7 and stats(units.AlanSchezarGoliath).sight = 10");
+    says(`const w = defineWeapon({ from: weapons.PhaseDisruptor, range: 192 });\n${program("stats(units.FenixDragoon).groundWeapon = w;")}`, "looks only 6 tiles for something to attack, and this weapon reaches 8: write stats(units.FenixDragoon).acquisitionRange = 6");
+    says(`const w = defineWeapon({ from: weapons.PhaseDisruptor, range: 192 });\n${program("stats(units.FenixDragoon).groundWeapon = w; stats(units.FenixDragoon).acquisitionRange = 6;")}`);
     says(program(`stats(units.TerranMarine).airWeapon = weapons.C10CanisterRifle; stats(units.TerranMarine).acquisitionRange = 9;`), "stats(units.TerranMarine).groundWeapon");
     says(program(`stats(units.ProtossPhotonCannon).groundWeapon = weapons.LongboltMissile;`), "defineWeapon({ from: weapons.LongboltMissile })");
     says(`const w = defineWeapon({ from: weapons.GaussRifle, damage: 9 });\n${program(`stats(units.ProtossPhotonCannon).groundWeapon = w; stats(units.TerranMarine).groundWeapon = w;`)}`, "define the weapon a second time");
