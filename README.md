@@ -193,14 +193,15 @@ change.
 - `by === CurrentPlayer` and `u.owner === CurrentPlayer` are now true for the player the
   program is running for. They were never true before, so what stood behind such an `if`
   now happens, and what stood behind `!==` no longer does for that player.
-- Where there may be nobody (an empty queue, a key a table does not have), Player 1 can
-  still get false for himself. The editor marks such a line "false for Player 1" and says
+- Where there may be nobody (an empty queue, a key a table does not have, a place past the end
+  of a list), Player 1 can still get false for himself. The editor marks such a line "false for Player 1" and says
   what to write.
 - `lives[CurrentPlayer]`, in a list the program changes, is now that player's own cell. It was
   refused. A list of texts used to give no text there; now it needs a cell for every player the
   program runs for.
 - As a number, `CurrentPlayer` is still 13: `CurrentPlayer + 1` is 14, and the editor says so
-  beside the line.
+  beside the line. A variable compared with it must be a `Player` to TypeScript, and
+  `let turn = shared(P1)` is a number. Write `let turn: Player = shared(P1)`.
 
 `once()` and `rose()`:
 

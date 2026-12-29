@@ -408,14 +408,15 @@ ${kw}function rose(condition: Condition | boolean): boolean;
  */
 ${kw}function once(condition: Condition | boolean): boolean;
 /**
- * A variable that is shared, holding a number, true or false, or a list of them. At the top of a file it is every program's:
- * \`let score = shared(0)\`, and any program reads and writes it. In a program that runs for several players it is
- * one for all of them instead of one each.
+ * A shared variable: a number, true or false, or a list of them. At the top of a file it is every program's:
+ * \`let score = shared(0)\`, and any program reads and writes it. In a program for several players it is
+ * one for all of them, not one each.
  *
- * It starts once, as the game starts, at a value known when the script is built; a loop around the declaration does not
+ * It starts as the game starts, at a value known when the script is built; a loop around the declaration does not
  * put it back. Programs run in the order they are written, each one's players in slot order: a write is seen at once by
  * what runs later in the frame, and by what ran before it on the next frame. A shared list has a fixed number of places:
- * \`shared([0, 0, 0])\`, not one to push() to. For a number with a fraction say so: \`let speed: fixed = shared(1.5)\`.
+ * \`shared([0, 0, 0])\`, and no push(). For a fraction or a player say so:
+ * \`let speed: fixed = shared(1.5)\`, \`let turn: Player = shared(P1)\`.
  * In a test: \`sim.program("waves").score\`, of any program that uses it.
  */
 ${kw}function shared(initial: number): number;

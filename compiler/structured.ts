@@ -10915,7 +10915,9 @@ export class Structured {
   private standsBy(node: TS.Node, calls: readonly TS.Node[], called = true): GoesBy {
     const { ts } = this, handler = this.eachPlayer?.decl?.parent;
     let goes: GoesBy = "same", loops = false, fn: TS.Node | undefined;
-    const by = (e: TS.Node | undefined) => { if (e) goes = worseOf(goes, this.askedOnce(e, () => this.goesBy(e, calls), this.goesAround)); };
+    const by = (e: TS.Node | undefined, find = () => this.goesBy(e!, calls)) => { if (e) goes = worseOf(goes, this.askedOnce(e, find, this.goesAround)); };
+    // (Each switch and each way out once a question: a handler of many stages has one of them for each, and every place a name is given a number asks for all.)
+    const once = (n: TS.Node, go: () => void) => by(n, () => { const was = goes; goes = "same"; go(); const its = goes; goes = was; return its; });
     const around = (from: TS.Node) => {
       for (let n = from, up = n.parent; up; n = up, up = n.parent) {
         if (ts.isFunctionLike(up)) { fn = up; return; }
@@ -10926,7 +10928,7 @@ export class Structured {
         else if (ts.isBinaryExpression(up)) { if (n === up.right && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(up.operatorToken.kind)) by(up.left); }
         else if (ts.isForStatement(up)) { if (n !== up.initializer) by(up.condition); }
         else if (ts.isForOfStatement(up)) { if (n === up.statement) by(up.expression); }
-        else if (ts.isSwitchStatement(up)) { by(up.expression); for (const c of up.caseBlock.clauses) if (ts.isCaseClause(c)) by(c.expression); }
+        else if (ts.isSwitchStatement(up)) once(up, () => { by(up.expression); for (const c of up.caseBlock.clauses) if (ts.isCaseClause(c)) by(c.expression); });
         else if (ts.isCallExpression(up) ? !!up.questionDotToken : ts.isForInStatement(up) || ts.isTryStatement(up) || ts.isLabeledStatement(up)) goes = worseOf(goes, "unsure");
         loops ||= ts.isIterationStatement(up, false);
       }
@@ -10935,7 +10937,7 @@ export class Structured {
     const home = fn as TS.Node | undefined;
     if (!home) return goes;
     if (called && home !== handler && !calls.some((c) => ts.isCallExpression(c) && this.c.checker.getResolvedSignature(c)?.declaration === home)) return "unsure";
-    for (const n of this.waysOut(home)) if (loops || n.pos < node.pos) around(n);
+    for (const n of this.waysOut(home)) if (loops || n.pos < node.pos) once(n, () => around(n));
     return goes;
   }
 
@@ -14549,8 +14551,8 @@ export class Structured {
       if (b?.kind === "cell") {
         if (b.a.kind !== "number") { this.c.error(e, "This field is a boolean."); return null; }
         const cell = this.mark<NumExpr>({ kind: "element", array: b.a.id, index: b.index, at: this.at(e) }, e);
-        // (A field of a row: with no such row there is no field to read, and JavaScript stops.)
-        return ts.isElementAccessExpression(e) ? cell : note(cell, "in");
+        // (A field of a row: with no such row there is no field to read, and JavaScript stops. Not behind a `?.`, which says that the row may not be there.)
+        return ts.isElementAccessExpression(e) || e.flags & ts.NodeFlags.OptionalChain ? cell : note(cell, "in");
       }
       if (b?.kind === "var") {
         if (b.v.kind === "unit") { this.c.error(e, `${b.v.name} is a unit; use one of its fields: ${b.v.name}.hp.`); return null; }

@@ -466,6 +466,18 @@ describe("once() in a handler that names the player", () => {
     expect(time("once") / time("")).toBeLessThan(3);
   }, 60000);
 
+  it("takes no longer to compile for a handler of many stages, each with its way out", () => {
+    const time = (once: string) => {
+      const stages = Array.from({ length: 60 }, (_, i) => `case ${i}: if (${once}(total >= ${i * 3})) { print("Stage ${i}"); stage = ${i + 1}; } break;`).join("\n");
+      const from = performance.now(), r = raw(`program(async () => { let stage = 0, total = 0; on.killed((u, by) => { total++; switch (stage) {\n${stages}\n} }); });`);
+      expect(r.hints.filter((h) => h.label === "for each player")).toEqual([]);
+      return performance.now() - from;
+    };
+    time("");
+    // (It was fifteen times as long as without once(), and steeper with every stage.)
+    expect(time("once") / time("")).toBeLessThan(5);
+  }, 60000);
+
   it("is one for all of them also in a function that is handed the player, and of what anybody's kills count up", () => {
     const boss = "function onBossHit(u: Unit, amount: number, by: Player) { if (once(u.hp < 60)) print(\"Phase 2!\"); if (u.hp == 0) print(`Victory ${by}`); }\nconst PHASE = { three: 30 };\n";
     const { lines, compiled } = played(`${boss}program(async () => { on.attacked({ owner: P8 }, (u, amount, by) => onBossHit(u, amount, by)); on.attacked({ owner: P8 }, (u, amount, by) => { if (once(u.hp < PHASE.three)) print("Phase 3!"); }); });`, 16, (g) => { g.make(MARINE, 7, 100); }, (f, g) => { if (f > 2 && f < 13) g.hit(0, f % 3, 10 * 256); });
