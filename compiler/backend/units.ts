@@ -82,6 +82,8 @@ const word = (byte: number, bytes: 1 | 2 | 4): Bits => {
 const SPRITE = 0x0c >> 2, POSITION = 0x28 >> 2, UID = word(0xa5, 1);
 /** The owner and the order share a dword: the owner its low byte, the order the next. */
 const OWNER = word(0x4c, 1), ORDER = word(0x4d, 1), TYPE = word(0x64, 2);
+/** The most the EPD of a unit's record comes to. */
+const UNIT_MOST = UNIT_TABLE + STRIDE * PLACES;
 /** The order's state, beside the order in its dword: what `gather()` and `cast()` put back to the start. */
 const ORDER_STATE = word(0x4e, 1);
 const X = word(0x28, 2), Y = word(0x2a, 2);
@@ -197,6 +199,27 @@ const EVENT_CAP = 512;
 const KILLS_SEEN = "@ev.kills";
 /** The game's counts of kills, a dword a player, twelve a type. It counts none of players 9 to 12, a hallucination, or a player's own unit. */
 const KILL_COUNTS = epd(0x5878a4), COUNTED_TYPES = 228;
+/**
+ * The types whose counts of kills the map writes itself, with a setMemory() of a program's or a trigger's (kills pooled on one player, paid
+ * out, set back to 0): those counts say nothing of who killed a unit, and on.killed() goes by its last attacker alone. All of them
+ * where a trigger moves the current player's pointer, and what it writes through it is anybody's guess.
+ */
+export function killCountsWritten(...parts: unknown[]): Set<number> {
+  const out = new Set<number>();
+  const look = (x: unknown): void => {
+    if (Array.isArray(x)) { x.forEach(look); return; }
+    if (!x || typeof x !== "object") return;
+    const a = x as Partial<ActionRecord>;
+    if (a.type === SET_DEATHS && a.player !== undefined && a.modifier !== undefined) {
+      const to = (a.player + 12 * (a.unitId ?? 0)) >>> 0, cell = (to - KILL_COUNTS) >>> 0;
+      if (cell < 12 * COUNTED_TYPES) out.add(Math.floor(cell / 12));
+      else if (to === CURRENT) for (let t = 0; t < COUNTED_TYPES; t++) out.add(t);
+    }
+    for (const v of Object.values(x)) if (v && typeof v === "object") look(v);
+  };
+  look(parts);
+  return out;
+}
 /** The sources a piece of the IR loops over the events pass's units of. */
 export function eventSources(x: unknown, out = new Set<EventSource>()): Set<EventSource> {
   if (Array.isArray(x)) { x.forEach((y) => eventSources(y, out)); return out; }
@@ -294,13 +317,13 @@ function isStmtList(x: unknown): x is Stmt[] {
  */
 /**
  * `events`: the sources the map's programs' events loop over, and whether this program lays out the map's one events
- * pass (`Program.pass`) — the first program that has any, or the first of all in a map with on.attacked().
+ * pass (`Program.pass`) — the first program that has any, or the first of all in a map with on.attacked(). `written`: `killCountsWritten`.
  */
 /**
  * `carrier`: the type of the input's carrier units (`input.ts`), which a walk of the table passes over — a hidden
  * unit of Player 12's with a human's owner byte, which no script means.
  */
-export function unitValues(program: Program, events?: { sources: Set<EventSource>; pass: boolean }, carrier?: number): Program {
+export function unitValues(program: Program, events?: { sources: Set<EventSource>; pass: boolean; written?: ReadonlySet<number> }, carrier?: number): Program {
   if (events?.sources.has("attacked")) program = rereading(program);
   if (!hasUnits(program) && !events?.pass) return program;
   let here: At = program.at;
@@ -371,14 +394,33 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     const guns = fresh("guns");
     return [dec(guns, k(0), 1), ...through(of(u, SUBUNIT), (h) => when(cmp(">=", h(), k(1)), [moved(TYPE.dword - SUBUNIT), ...GUNS.flatMap((t) => when(cmp("==", h(TYPE.mask), k(t)), [set(guns, k(1))]))])), ...when(cmp("==", V(guns), k(0)), inner)];
   };
+  /** Functions of this pass's own, by name: what is much code is laid out once in a program, and called from every place. */
+  const routines = new Map<string, FuncDecl>();
+  /** A call of one, made at the first: its parameters each with the most it holds, and a variable for what it gives back, if any. */
+  const routine = (name: string, given: [NumExpr, number][], body: (params: NumExpr[]) => Stmt[], into?: string): Stmt[] => {
+    const id = `@u.fn.${name}`;
+    let f = routines.get(id);
+    if (!f) {
+      const params = given.map(([, top], i) => num(`${id}.${i}`, top, "routed"));
+      routines.set(id, (f = { id, name: id, params, at: here, body: body(params.map((p, i) => ranged(V(p.id), 0, given[i][1]))), ...(into ? { result: { decl: num(`${id}.r`), kind: "number" } } : {}) }));
+    }
+    return [{ kind: "call", call: { fn: id, name: id, params: given.map(([init], i) => ({ decl: f.params[i], init, label: "" })), ...(into ? { result: { decl: num(into), kind: "number" } } : {}), body: [], ...at() }, ...at() } as Stmt];
+  };
   /** `then` with the EPD of a hull's guns, for a unit that has them. */
   const withGuns = (u: Unit, then: (guns: NumExpr) => Stmt[]): Stmt[] => {
     if (u.type !== undefined && !HULLS.includes(u.type)) return [];
-    const p = fresh("guns"), ty = fresh("ty"), g = ranged(V(p), 0, UNIT_TABLE + STRIDE * PLACES);
-    // (The guns point at their hull: only what is of the guns' types is the guns.)
+    const g = fresh("guns");
     return when(cmp(">=", peek(of(u.e, SUBUNIT)), k(IN_TABLE * 4)), [
-      dec(p, k(0), 0x3fffffff), dec(ty, k(0), 0xffff), ...through(of(u.e, SUBUNIT), (h) => [set(p, h(POINTER, 2))]), set(p, bin("-", V(p), k(DEATHS / 4))), ...readInto(ty, g, TYPE),
-      ...when(any(GUNS.map((t) => cmp("==", ranged(V(ty), 0, 0xffff), k(t)))), then(g)),
+      ...routine("guns", [[u.e, UNIT_MOST]], ([e]) => {
+        const p = fresh("gp"), ty = fresh("ty");
+        // (The guns point at their hull: only what is of the guns' types is the guns.)
+        return [
+          dec(p, k(0), 0x3fffffff), dec(ty, k(0), 0xffff), ...through(of(e, SUBUNIT), (h) => [set(p, h(POINTER, 2))]), set(p, bin("-", V(p), k(DEATHS / 4))), ...readInto(ty, ranged(V(p), 0, UNIT_MOST), TYPE),
+          ...when(all(GUNS.map((t) => cmp("!=", ranged(V(ty), 0, 0xffff), k(t)))), [set(p, k(0))]),
+          { kind: "return", value: V(p), ...at() } as Stmt,
+        ];
+      }, g),
+      ...when(cmp(">=", V(g), k(1)), then(ranged(V(g), 0, UNIT_MOST))),
     ]);
   };
   /** The value stopped at a top, read from 0 up, as the simulator's `amount` and the Python side's `saturate` have it. */
@@ -733,8 +775,14 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
    * game counted them: first those whose attacker has one to show, then the others, marked in the record until then (`OWED`). (Of
    * two such units it may be the wrong way round which is whose.) What is left after that is no unit's of this frame, a
    * transport's passengers for one, and is let go.
+   *
+   * A unit of a type whose counts the map writes itself (`killCountsWritten`) is passed over: its last attacker stays.
    */
   const credited = (): Stmt[] => {
+    const written = [...(events?.written ?? [])].sort((a, b) => a - b);
+    if (written.length === COUNTED_TYPES) return [];
+    // (Types one after another asked as one.)
+    const runs = written.flatMap((t, i) => (written[i - 1] === t - 1 ? [] : [[t, written.find((u, j) => j >= i && written[j + 1] !== u + 1)!]]));
     const OWED = 16, left = fresh("owed"), seen = fresh("seen");
     const mark = (e: NumExpr, value: NumExpr): Stmt => poke(of(e, LAST_ATTACKER.dword), value, LAST_ATTACKER.mask);
     const over = (body: (e: NumExpr, last: NumExpr) => Stmt[]): Stmt[] => {
@@ -746,7 +794,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     /** The unit's type, when it is one the game counts. */
     const counted = (e: NumExpr, then: (type: NumExpr) => Stmt[]): Stmt[] => {
       const ty = fresh("ty"), type = ranged(V(ty), 0, COUNTED_TYPES - 1);
-      return [dec(ty, k(0), 0xffff), ...readInto(ty, e, TYPE), ...when(cmp("<", ranged(V(ty), 0, 0xffff), k(COUNTED_TYPES)), then(type))];
+      return [dec(ty, k(0), 0xffff), ...readInto(ty, e, TYPE), ...when(all([cmp("<", ranged(V(ty), 0, 0xffff), k(COUNTED_TYPES)), ...runs.map(([a, b]) => (a === b ? cmp("!=", type, k(a)) : any([cmp("<", type, k(a)), cmp(">", type, k(b))])))]), then(type))];
     };
     /**
      * A player's count of kills of the type, its low 16 bits (it is seen every frame somebody dies), and then with the current player pointed at
@@ -986,6 +1034,8 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
         const p = fresh("aim");
         pre.push(dec(p, k(0), 0x3fffffff), ...when(alive(holder), [
           ...through(of(holder.e, e.kind === "unitOrderTarget" ? ORDER_TARGET : MOVE_TARGET), (h) => [set(p, h(POINTER, 2))]),
+          // (A tank or a Goliath on its way somewhere fires as it goes: what it aims at then its guns alone know.)
+          ...(e.kind === "unitOrderTarget" ? withGuns(holder, (g) => when(cmp("==", V(p), k(0)), through(of(g, ORDER_TARGET), (h) => [set(p, h(POINTER, 2))]))) : []),
           ...when(cmp(">=", V(p), k(IN_TABLE)), [set(p, bin("-", V(p), k(DEATHS / 4)))], [set(p, k(0))]),
         ]));
         return { e: ranged(V(p), 0, UNIT_TABLE + STRIDE * PLACES), k: null, none: true, killed: true };
@@ -1060,7 +1110,14 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     if (isNone(u)) return { kind: "const", value: false };
     u = held(u, pre);
     if (f === "underAttack") return all([alive(u), cmp(">=", bits(u.e, ATTACKED), k(1))]);
-    if (f === "hasTarget") return all([alive(u), cmp(">=", peek(of(u.e, ORDER_TARGET)), k(1))]);
+    if (f === "hasTarget") {
+      const aims = (e: NumExpr) => cmp(">=", peek(of(e, ORDER_TARGET)), k(1));
+      if (u.type !== undefined && !HULLS.includes(u.type)) return all([alive(u), aims(u.e)]);
+      // (Its guns' too, as `orderTarget` has it.)
+      const t = fresh("b");
+      pre.push(dec(t, k(0), 1), ...when(alive(u), when(aims(u.e), [set(t, k(1))], withGuns(u, (g) => when(aims(g), [set(t, k(1))])))));
+      return cmp(">=", ranged(V(t), 0, 1), k(1));
+    }
     if (f === "opticalFlare") return all([alive(u), cmp(">=", bits(u.e, FLARED), k(1))]);
     const mask = FLAG_BITS[f];
     if (mask === undefined) throw new Leave();
@@ -1265,31 +1322,32 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
       case "give": {
         // eudplib's `CUnit.cgive`: the owner's byte, and the unit taken out of its owner's list and put in the new
         // owner's after its first unit — or as its first, when it has none. (The Python side's `unit_do`.)
-        // A hull's guns go with it: left to the old owner they never fire again.
-        const to = playerOf(v.to, body);
+        // A hull's guns go with it, after it: left to the old owner they never fire again.
+        const who = playerOf(v.to, body);
         const D = DEATHS / 4;
         const ptrOf = (e_: NumExpr): NumExpr => bin("+", bin("*", e_, k(4)), k(DEATHS));
-        const given = (e: NumExpr): Stmt[] => {
-          const was = fresh("ow"), pp = fresh("pp"), np = fresh("np"), hp = fresh("hp"), nn = fresh("nn");
+        const given = (e: NumExpr, to: NumExpr): Stmt[] => {
+          const was = fresh("ow"), pp = fresh("pp"), np = fresh("np"), hp = fresh("hp"), nn = fresh("nn"), ptr = fresh("ptr"), here_ = k(CURRENT_PLAYER);
           const P = (id: string) => ranged(V(id), 0, 0x3fffffff);
           const isUnit = (id: string) => cmp(">=", P(id), k(IN_TABLE));
           const at_ = (id: string, off: number) => bin("+", P(id), k(off - D));
           return [
-            dec(was, k(0), 15), dec(pp, k(0), 0x3fffffff), dec(np, k(0), 0x3fffffff), dec(nn, k(0), 0x3fffffff),
-            ...through(of(e, OWNER.dword), (h) => [set(was, h(0xf))]), poke(of(e, OWNER.dword), to, OWNER.mask),
-            ...through(of(e, PREV_UNIT), (h) => [set(pp, h(POINTER, 2))]), ...through(of(e, NEXT_UNIT), (h) => [set(np, h(POINTER, 2))]),
+            dec(was, k(0), 15), dec(pp, k(0), 0x3fffffff), dec(np, k(0), 0x3fffffff), dec(nn, k(0), 0x3fffffff), dec(ptr, ptrOf(e)),
+            ...through(of(e, OWNER.dword), (h) => [set(was, h(0xf)), poke(here_, to, OWNER.mask), moved(PREV_UNIT - OWNER.dword), set(pp, h(POINTER, 2)), moved(NEXT_UNIT - PREV_UNIT), set(np, h(POINTER, 2))]),
             ...when(isUnit(pp), [poke(at_(pp, NEXT_UNIT), bin("*", P(np), k(4)))], [poke(bin("+", k(FIRST_UNIT), ranged(V(was), 0, 15)), bin("*", P(np), k(4)))]),
             ...when(isUnit(np), [poke(at_(np, PREV_UNIT), bin("*", P(pp), k(4)))]),
             dec(hp, peek(bin("+", k(FIRST_UNIT), to), POINTER, 2), 0x3fffffff),
             ...when(isUnit(hp), [
-              ...through(at_(hp, NEXT_UNIT), (h) => [set(nn, h(POINTER, 2))]),
-              poke(at_(hp, NEXT_UNIT), ptrOf(e)), poke(of(e, NEXT_UNIT), bin("*", P(nn), k(4))), poke(of(e, PREV_UNIT), bin("*", P(hp), k(4))),
-              ...when(isUnit(nn), [poke(at_(nn, PREV_UNIT), ptrOf(e))]),
-            ], [poke(bin("+", k(FIRST_UNIT), to), ptrOf(e)), poke(of(e, NEXT_UNIT), k(0)), poke(of(e, PREV_UNIT), k(0))]),
+              ...through(at_(hp, NEXT_UNIT), (h) => [set(nn, h(POINTER, 2)), poke(here_, V(ptr))]),
+              ...when(isUnit(nn), [poke(at_(nn, PREV_UNIT), V(ptr))]),
+            ], [set(hp, k(0)), poke(bin("+", k(FIRST_UNIT), to), V(ptr))]),
+            ...through(of(e, PREV_UNIT), () => [poke(here_, bin("*", P(hp), k(4))), moved(NEXT_UNIT - PREV_UNIT), poke(here_, bin("*", P(nn), k(4)))]),
           ];
         };
+        // (One for each player it gives to, where he is known: the player is then written into it.)
+        const once = (one: NumExpr) => (who.kind === "const" ? routine(`give${who.value}`, [[one, UNIT_MOST]], ([e]) => given(e, who)) : routine("give", [[one, UNIT_MOST], [who, 255]], ([e, to]) => given(e, to)));
         body.push(
-          ...given(e), ...withGuns(u, given),
+          ...once(e), ...withGuns(u, once),
           { kind: "action", record: FORGET_COUNTS, ...at() } as Stmt,
         );
         break;
@@ -1733,5 +1791,5 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
   const lists = sources.size ? [MADE, ...(sources.has("attacked") ? [HIT, HIT_WAS] : []), ...(sources.has("died") || sources.has("killed") ? [GONE] : []), ...(sources.has("ordered") ? [TURNED, TURNED_WAS] : []), ...(sources.has("morphed") ? [CHANGED, CHANGED_WAS] : [])] : [];
   const arrays = [...(program.arrays ?? []), ...lists.map((id): ArrayDecl => ({ id, name: "(events)", kind: "number", length: EVENT_CAP, shared: true, at: AT0 }))];
   if (usesMe) body.unshift(dec(ME_ID, peek(k(CURRENT))));
-  return { ...program, body, ...(program.functions ? { functions: rewritten } : {}), ...passed, ...(lists.length ? { arrays } : {}) };
+  return { ...program, body, ...(program.functions || routines.size ? { functions: [...rewritten, ...routines.values()] } : {}), ...passed, ...(lists.length ? { arrays } : {}) };
 }
