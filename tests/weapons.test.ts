@@ -271,6 +271,18 @@ program(() => {
     expect(one(program("damageTable.explosive.small = 2;"))).toContain("write 200 for 2 times the damage");
   });
 
+  it("say what splash does beside an effect of its own, and that a range is in pixels", () => {
+    expect(warnings(program(`stats(weapons.GaussRifle).effect = "plague"; stats(weapons.GaussRifle).splash = [10, 20, 30];`))).toEqual([expect.stringContaining(`The effect "plague" has a reach of its own, and splash does nothing beside it: leave splash out.`)]);
+    expect(warnings(`const w = defineWeapon({ from: weapons.GaussRifle, damage: 0, effect: "lockdown", splash: [10, 20, 30] });\n${program("stats(units.TerranGhost).groundWeapon = w;")}`)).toEqual([expect.stringContaining(`The effect "lockdown" stops the one unit it hits`)]);
+    expect(warnings(program("stats(weapons.GaussRifle).range = 6;"))).toEqual([expect.stringContaining("write stats(weapons.GaussRifle).range = 192 for 6 tiles.")]);
+    expect(warnings(`const w = defineWeapon({ from: weapons.C10CanisterRifle, range: 5 });\n${program("stats(units.TerranGhost).groundWeapon = w;")}`)).toEqual([expect.stringContaining("write range: 160 for 5 tiles.")]);
+    expect(warnings(program("stats(weapons.Claws).range = 10; stats(weapons.GaussRifle).range = 0;"))).toEqual([]);
+  });
+
+  it("are not said of a type given its own air weapon back", () => {
+    expect(warnings(program("stats(units.TerranMarine).airWeapon = weapons.None; if (minerals(P1) > 5) stats(units.TerranMarine).airWeapon = weapons.GaussRifle; stats(units.ProtossDragoon).airWeapon = weapons.PhaseDisruptor;"))).toEqual([]);
+  });
+
   it("know nothing of a data set's types", () => {
     const names = { ...NAMES, dataSet: { name: "Test Mod", spareWeapons: [120] } };
     expect(warnings(program(`stats(weapons.GaussRifle).range = 300; stats(units.TerranMarine).airWeapon = weapons.C10CanisterRifle; stats(weapons.LongboltMissile).bonus = 5;`), names)).toEqual([]);

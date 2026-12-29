@@ -237,6 +237,8 @@ export function weaponWarnings(ir: readonly Program[], defined: readonly Defined
   if (stock) for (const w of writes) if (givesWeapon(w)) {
     const type = w.cell.index, unit = nameOf("units", hullOf(type)), air = w.cell.name === "unit.airWeapon";
     const also = (name: string) => writes.some((x) => x.cell.name === name && x.cell.index === type && (x.value === undefined || x.value === w.value));
+    // (A type given its own air weapon back, which a map's upgrade took from it, fires the ground weapon it has all along.)
+    const holds = (name: string, own: number) => ARMS[type]?.[own] === w.value && !writes.some((x) => x.cell.name === name && x.cell.index === type);
     if (w.value === undefined || w.value >= NONE) continue;
     // (A type that never attacks has no attack to do with a weapon; nor has a groundWeapon to do with one that never looks at the ground.)
     // (One seen not to fire: what became of the others with no attack of their own is not known.)
@@ -248,8 +250,8 @@ export function weaponWarnings(ir: readonly Program[], defined: readonly Defined
       warn(w.at, `${spell} is a spell, and ${w.value === MIND_CONTROL ? "a unit that attacks with it ends the game at its first hit" : `${unit} never hits with it`}: give it a weapon of your own, defineWeapon({ from: ${spell}, effect: "normal", damage: 10 }).`);
       continue;
     }
-    if (air && FIRES_GROUND.has(type) && !also("unit.groundWeapon")) warn(w.at, `${unit} fires its groundWeapon at air units too, and airWeapon only says that it may: write stats(${unit}).groundWeapon as well.`);
-    if (!air && FIRES_AIR.has(type) && !also("unit.airWeapon")) warn(w.at, `${unit} fires its airWeapon at ground units too, and groundWeapon only says that it may: write stats(${unit}).airWeapon as well.`);
+    if (air && FIRES_GROUND.has(type) && !also("unit.groundWeapon") && !holds("unit.groundWeapon", 0)) warn(w.at, `${unit} fires its groundWeapon at air units too, and airWeapon only says that it may: write stats(${unit}).groundWeapon as well.`);
+    if (!air && FIRES_AIR.has(type) && !also("unit.airWeapon") && !holds("unit.airWeapon", 1)) warn(w.at, `${unit} fires its airWeapon at ground units too, and groundWeapon only says that it may: write stats(${unit}).airWeapon as well.`);
     if (FIXED.has(type) && !weapons.has(w.value) && !UNAIMED.has(w.value)) warn(w.at, `${unit} cannot turn and ${nameOf("weapons", w.value)} has to be aimed, so it would never fire: give it a weapon of your own, defineWeapon({ from: ${nameOf("weapons", w.value)} }).`);
     const turning = [...users.get(w.value)!].find((t) => ARMS[t] && !FIXED.has(t) && ANGLE[t] !== 128);
     if (FIXED.has(type) && weapons.has(w.value) && turning !== undefined) warn(w.at, `${unit} cannot turn, and with its weapon ${nameOf("units", hullOf(turning))} may fire facing away from its target: define the weapon a second time and give each its own.`);
@@ -265,8 +267,11 @@ export function weaponWarnings(ir: readonly Program[], defined: readonly Defined
     const splashAt = effects.find((w) => w.value === 2 || w.value === 3)?.at ?? (isSplash(effect?.value) ? effect!.at : undefined);
     if (splashAt && !radii.length && !splash && stock && !RADII.has(root)) warn(splashAt, `A splash with no radii hurts only its target: say how far it reaches, ${line(id, "splash", "[20, 40, 60]")}.`);
     const everSplash = (effect ? isSplash(effect.value) : !stock || SPLASH.has(root)) || effects.some((w) => w.value === undefined || w.value === 2 || w.value === 3);
+    // (One the script writes, with a reach of its own, or, Lockdown, one target.)
+    const instead = Object.keys(INSTEAD).find((e) => effect?.value === e || (effects.length > 0 && effects.every((w) => w.value === INSTEAD[e].value)));
     const radiiAt = radii[0]?.at ?? splash?.at;
-    if (radiiAt && !everSplash) warn(radiiAt, `The radii do nothing without a splash: write ${line(id, "effect", "\"splash\"")} too.`);
+    if (radiiAt && !everSplash && instead) warn(radiiAt, `The effect "${instead}" ${instead === "lockdown" ? "stops the one unit it hits" : "has a reach of its own"}, and splash does nothing beside it: leave splash out.`);
+    else if (radiiAt && !everSplash) warn(radiiAt, `The radii do nothing without a splash: write ${line(id, "effect", "\"splash\"")} too.`);
 
     // Hits an attack other than one or two.
     const factor = said(id, "factor");
@@ -274,7 +279,6 @@ export function weaponWarnings(ir: readonly Program[], defined: readonly Defined
     if (!stock) continue;
 
     // A damage that never happens.
-    const instead = Object.keys(INSTEAD).find((e) => effect?.value === e || (effects.length > 0 && effects.every((w) => w.value === INSTEAD[e].value)));
     const mine = weapons.get(id)?.fields.find(([n, v]) => (n === "damage" || n === "bonus") && v !== 0);
     const hurts = written("damage").find((w) => w.value !== 0) ?? written("bonus").find((w) => w.value !== 0) ?? (mine && { at: whereOf(weapons.get(id)!) });
     if (instead && hurts) warn(hurts.at, `The effect "${instead}" takes the place of the damage, so a hit of this weapon costs nothing: for one that does both, leave the effect out and write ${INSTEAD[instead].example} in on.attacked().`);
@@ -318,6 +322,9 @@ export function weaponWarnings(ir: readonly Program[], defined: readonly Defined
     const holders = [...given, ...Object.entries(ARMS).filter(([t, [g, a]]) => TURRET[+t] === undefined && ((g === id && !replaced(+t, "unit.groundWeapon")) || (a === id && !replaced(+t, "unit.airWeapon")))).map(([t]) => +t)];
     for (const w of written("range")) if (w.value !== undefined) short(w.at, w.value, holders);
     const range = said(id, "range");
+    // A range in tiles, which it is not: the unit walks up to its target.
+    for (const f of [...written("range"), ...(typeof range?.value === "number" ? [{ at: range.at, value: range.value }] : [])])
+      if (f.value !== undefined && f.value >= 1 && f.value <= 12 && RANGES[root] >= 64) warn(f.at, `A weapon's range is in pixels, 32 a tile, so this one reaches ${f.value} pixel${f.value === 1 ? "" : "s"}: write ${line(id, "range", String(32 * f.value))} for ${f.value} tile${f.value === 1 ? "" : "s"}.`);
     // (Of a spell there is another weapon to write first.)
     if (!written("range").length && !isSpell(id)) for (const w of writes) if (givesWeapon(w) && w.value === id) short(w.at, typeof range?.value === "number" ? range.value : RANGES[root], [w.cell.index]);
   }
