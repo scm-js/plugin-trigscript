@@ -199,7 +199,23 @@ export class Missing {
   /** Whether the script asks, anywhere, if what this name holds is there. */
   asks(d: TS.Node): boolean {
     if (this.bare && this.typedSo((d as { name?: TS.Node }).name ?? d)) return false;
-    return this.find(this.asked, d, () => this.uses(d).some((id) => this.askedAt(this.whole(id))) || this.taken(d).some((el) => !!el.initializer || this.asks(el)));
+    return this.find(this.asked, d, () => this.uses(d).some((id) => this.askedAt(this.whole(id))) || this.taken(d).some((el) => !!el.initializer || this.asks(el))
+      || (this.fromAsked(d) && this.uses(d).some((id) => this.equalled(this.whole(id)))));
+  }
+
+  /** Whether a name was given what another says of itself (`a ??= 0; const b = a`) or a `??` whose both sides may be missing: `b === 0` of one that is missing is false. */
+  private fromAsked(d: TS.Node): boolean {
+    const { ts } = this;
+    if (this.bare || !ts.isVariableDeclaration(d) || !d.initializer) return false;
+    const e = this.unwrap(d.initializer), of = ts.isIdentifier(e) ? declarationOf(ts, this.checker, e) : undefined;
+    return (of ? of !== d && this.asks(of) : ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) && this.may(e);
+  }
+
+  /** `x === 0`, `switch (x)`. */
+  private equalled(e: TS.Node): boolean {
+    const { ts } = this, k = ts.SyntaxKind, p = e.parent;
+    if (ts.isParenthesizedExpression(p)) return this.equalled(p);
+    return (ts.isSwitchStatement(p) && p.expression === e) || (ts.isBinaryExpression(p) && [k.EqualsEqualsToken, k.EqualsEqualsEqualsToken, k.ExclamationEqualsToken, k.ExclamationEqualsEqualsToken].includes(p.operatorToken.kind));
   }
 
   /** The names a field is taken out under: `{ cost }`, `{ cost: c = 5 }`. */

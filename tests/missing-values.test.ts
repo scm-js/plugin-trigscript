@@ -659,6 +659,14 @@ describe("a look-up the script never asks about", () => {
   });
 });
 
+describe("a name given what another says of itself", () => {
+  it("is not 0 or false where that is missing", async () => {
+    await same("const T: Record<number, number> = { 0: 0, 2: 60, 4: 0 };\nprogram(() => { for (let k = 0; k < 5; k++) { let a = T[k]; if (k !== 3) a ??= 0; const b = a; print(`${b === 0} ${0 !== b}`); const c = b; switch (c) { case 0: print(\"none\"); break; default: print(\"some\"); } } });");
+    await same("const T: Record<number, boolean> = { 0: false, 2: true, 4: false };\nprogram(() => { for (let k = 0; k < 5; k++) { let a = T[k]; if (k !== 3) a ??= true; const b = a; print(`${b === false}`); } });");
+    await same("program(() => { const xs = [7, 0]; xs.push(7); const m = new Map<number, number>([[1, 0], [3, 7]]); for (let k = 0; k < 5; k++) { const a = xs[k] ?? m.get(k); switch (a) { case 0: print(\"none\"); break; default: print(\"some\"); } } });");
+  });
+});
+
 describe("two values that may both be missing", () => {
   it("are the same when neither is there, whichever of them has a name", async () => {
     const maps = "const m = new Map<number, number>([[1, 0], [2, 5]]), xs = [0, 0], rows = [{ n: 0 }, { n: 0 }]; xs.push(5); rows.push({ n: 5 });";
