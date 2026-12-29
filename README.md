@@ -16,7 +16,7 @@ is applied, so loops, helpers, arrays and classes can write many triggers at onc
 
 Code inside `program(() => { … })` runs in the game. It has variables, arrays, text,
 functions, classes, loops, `sleep` and `await`. TrigScript builds programs into the map
-when you save. The build takes under a second and needs nothing else installed.
+when you save. That takes a second or two for most scripts and needs nothing else installed.
 
 The code is checked as you type against the open map. `locations.`, `units.`, `switches.`
 and `players.` complete to what the map has, and a location passed where a unit type
@@ -184,6 +184,21 @@ Simulate](https://docs.scmjs.dev/trigscript/testing-and-simulate/) guide has mor
 
 A script from an older version builds into the same map. These are the changes that can
 affect one, by the version that made them.
+
+**4.9.** `CurrentPlayer` in a program is now the player the program is running for.
+
+- `by === CurrentPlayer`, `lives[CurrentPlayer]` and `CurrentPlayer + 1` use that player's own number, and P1 is 0.
+  Before, they used 13, so the comparison was never true. If a script corrected for that
+  (`lives[13]`, `CurrentPlayer - 13`), take the correction out.
+- The type `Player<13>` no longer takes `CurrentPlayer`. Write `Player`.
+- `u.shields` and `u.maxShields` are 0 for a unit type without shields. They used to read
+  100.
+- `stats(units.TerranGoliath).groundWeapon`, and the same for `airWeapon` and Siege Tanks, now
+  changes the weapon the unit fires. It used to do nothing.
+- `on.killed()` now hears kills of units that a Medic was healing, so a script that counts
+  kills may count more.
+- `u.damage()` in a loop over a player's units no longer destroys Goliaths and Siege Tanks.
+  Their turret counts as a unit with almost no hit points, and damage now passes it by.
 
 **4.0.** Programs no longer need eudplib. TrigScript builds them itself when you save. The
 eudplib plugin is no longer required, and a map that used it keeps working.
