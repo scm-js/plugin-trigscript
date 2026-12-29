@@ -12,8 +12,9 @@
 import type { CompileResult } from "../compiler";
 import type { ArrayDecl, FuncDecl, Program, VarDecl } from "../ir";
 import type { ScriptString } from "../runtime";
+import { outlined } from "./outline";
 import { ActionType, PlayerGroup, TriggerFlag, type TriggerRecord } from "../../vendor/triggers";
-import { ANY_PLAYERS, emitBody, groupSlots, type MapPlayers } from "./emit";
+import { ANY_PLAYERS, TRIGGERS_MOST, emitBody, groupSlots, type MapPlayers } from "./emit";
 import { NOW, type Act, type Cond, type Dword, type Graph, type Num, type Trigger, type Value } from "./graph";
 import { TextPool, knownTexts } from "./texts";
 import { HEAP_GLOBALS, growingArrays, heldVariables, isHeapGlobal, loopScoped } from "./heap";
@@ -182,9 +183,9 @@ export function emitOwn(r: Pick<CompileResult, "ir" | "triggers" | "strings"> & 
     const firstRun = runs.length;
     for (const player of program.perPlayer ? [...slots].sort((a, b) => a - b) : slots.slice(0, 1)) {
       const n = runs.length;
-      const own = program.perPlayer ? asPlayer(program, player) : program;
+      const own = outlined(program.perPlayer ? asPlayer(program, player) : program);
       // (The first run keeps the emitter's names; each other one's are its own, but for what its program shares.)
-      const graph = emitBody(own.body, decls, n ? `own${n}` : "own", own === program ? functions : new Map((own.functions ?? []).map((f) => [f.id, f])), arrays, options.stackDepth, player, players, program.errors, runs.length === firstRun ? program.pass : undefined, runs.length === firstRun ? program.after : undefined);
+      const graph = emitBody(own.body, decls, n ? `own${n}` : "own", own === program ? functions : new Map((own.functions ?? []).map((f) => [f.id, f])), arrays, options.stackDepth, player, players, program.errors, runs.length === firstRun ? program.pass : undefined, runs.length === firstRun ? program.after : undefined, TRIGGERS_MOST - runs.reduce((n, x) => n + x.graph.triggers.length, 0));
       if (typeof graph === "string") return graph;
       const name = (id: string) => (!n || isHeapGlobal(id) || id === NOW || isEventGlobal(id) || isInputGlobal(id) || UNIT_GLOBALS.some((d) => d.id === id) || across.has(id) ? id : shared.has(id) ? (k ? `${id}#p${k}` : id) : `${id}#${n}`);
       const g = n ? renamed(graph, `#${n}`, name) : graph;

@@ -927,27 +927,31 @@ export function loopScoped(program: Program): Program {
     if (o.kind === "declare" && o.decl && o.decl.kind === "number" && !o.decl.shared && !o.decl.held && o.decl.task === undefined) out.add(o.decl.id);
     for (const v of Object.values(o)) if (v && typeof v === "object") declaredIn(v, out);
   };
-  /** Every variable read or written in `x`, but inside `skip`. */
-  const named = (x: unknown, skip: unknown, out: Set<string>): void => {
-    if (x === skip || !x || typeof x !== "object") return;
-    if (Array.isArray(x)) { x.forEach((y) => named(y, skip, out)); return; }
-    const o = x as { kind?: string; id?: string; target?: string };
-    if (o.kind === "var" && typeof o.id === "string") out.add(o.id);
-    if (typeof o.target === "string") out.add(o.target);
-    for (const v of Object.values(o)) if (v && typeof v === "object") named(v, skip, out);
+  const isLoop = (kind: unknown) => kind === "while" || kind === "for" || kind === "do";
+  /** How often each variable is read or written in `x`, and how often each loop stands in it. */
+  const named = (x: unknown, out: Map<unknown, number>): void => {
+    if (!x || typeof x !== "object") return;
+    if (Array.isArray(x)) { x.forEach((y) => named(y, out)); return; }
+    const o = x as { kind?: string; id?: string; target?: string }, add = (what: unknown) => out.set(what, (out.get(what) ?? 0) + 1);
+    if (o.kind === "var" && typeof o.id === "string") add(o.id);
+    if (typeof o.target === "string") add(o.target);
+    if (isLoop(o.kind)) add(o);
+    for (const v of Object.values(o)) if (v && typeof v === "object") named(v, out);
   };
-  const whole = [program.body, program.functions ?? []];
+  // (Counted once for all the loops: a walk of the program for each took most of the time of one with 200 listeners.)
+  const whole = [program.body, program.functions ?? []], all = new Map<unknown, number>();
+  named(whole, all);
   const loops = (x: unknown): void => {
     if (Array.isArray(x)) { x.forEach(loops); return; }
     if (!x || typeof x !== "object") return;
     const o = x as Record<string, unknown>;
-    if (o.kind === "while" || o.kind === "for" || o.kind === "do") {
+    if (isLoop(o.kind)) {
       const inside = new Set<string>();
       declaredIn(o.body, inside);
       if (inside.size) {
-        const outside = new Set<string>();
-        named(whole, o, outside);
-        for (const id of inside) if (!outside.has(id)) scoped.add(id);
+        const here = new Map<unknown, number>();
+        named(o, here);
+        for (const id of inside) if ((all.get(id) ?? 0) === (here.get(id) ?? 0) * all.get(o)!) scoped.add(id);
       }
     }
     for (const v of Object.values(o)) if (v && typeof v === "object") loops(v);
