@@ -250,8 +250,9 @@ export class World {
     if (by < 8) unit.hurtBy = by;
   }
   /**
-   * A unit that died of a hit, `by`'s when someone is named. Without an attacker — one that is gone by then, or its own player —
-   * the game's record still has the last one there was, and on.killed() goes by that; its counts of kills have nobody.
+   * A unit that died of a hit, `by`'s when someone is named. Without him, or with the unit's own player, the game's record still
+   * has the last attacker there was, and on.killed() goes by that, while no count of kills goes up. So it is in the game for a
+   * sim.hit() without `by`; a shot that lands after its unit is gone still counts there as a kill of the shot's owner.
    */
   private struck(unit: SimUnit, by: number | undefined): void {
     this.gone(unit, true, by);
