@@ -4369,9 +4369,10 @@ class Emitter {
         }
       }
       if (p.conds.length && (pieces.slice(1).some((x) => !(p.guarded && "copy" in x)) || !("acts" in pieces[0]) || pieces[0].acts.length > MOST_ACTS)) {
-        // (An `if` in one trigger whose writes turned out to have more places than a trigger holds: once more, as a branch.)
-        if (p.guardOf) this.misfits.add(p.guardOf);
-        return this.crowded.size || this.misfits.size ? "crowded" : "a branch with too many actions";
+        // (An `if` in one trigger whose writes turned out to have more places than a trigger holds: once more, as a branch —
+        // with every other such `if` of this build: a handler that waits is laid out for each of its hundred tasks.)
+        if (p.guardOf) { this.misfits.add(p.guardOf); continue; }
+        return this.crowded.size || this.misfits.size ? "crowded" : `a branch with too many actions${refusedAt(p.at)}`;
       }
       // Routed variables: an action that reads one has its number refreshed from the cell just before its trigger
       // (again after a write of the variable earlier in the same run of actions); conditions likewise.
@@ -4466,6 +4467,7 @@ class Emitter {
       });
       triggers.push(...made);
     }
+    if (this.misfits.size) return "crowded";
     // Where each write's action writes, now that every place has its dword.
     const dwordOf = (p: Place): Dword => p.dword ?? at.get(p.act!)!;
     for (const { t, k, w } of later) t.acts[k].dword = dwordOf(w.into);

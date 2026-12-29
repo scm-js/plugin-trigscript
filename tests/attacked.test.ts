@@ -290,6 +290,18 @@ describe("on.killed() beside Medics", () => {
   });
 });
 
+describe("a handler that waits", () => {
+  it("may put a unit's variable back to null under a condition, in each of its hundred tasks", () => {
+    // (The `if` is one trigger where it fits; where the variable's places are too many, a branch. The build found them one at a time,
+    // sixteen at the most, and refused the script: "a branch with too many actions".)
+    const { units } = played(`program(async () => { let total = 0; let last = null as Unit | null;
+      on.killed(async (u, by) => { total += 1; if (total > 1) last = null; if (last) last.damage(4); });
+      while (true) { await nextFrame(); if (total == 0) last = first({ owner: P3 }); } });`, 14,
+      (g) => { g.make(MARINE, 1, 40); g.make(ZERGLING, 2, 35); g.make(ZERGLING, 1, 35); }, (f, g) => { if (f === 4) g.hit(0, 0, 99 * 256); if (f === 8) g.hit(2, 0, 99 * 256); });
+    expect(units.field(1, 0x08, 32)).toBe(31 * 256);
+  });
+});
+
 describe("damage() and kill() with { by }", () => {
   it("the kill is that player's, a player known or in a variable: on.killed() and the game's tables", () => {
     const { lines, units } = played(`program(async () => {
