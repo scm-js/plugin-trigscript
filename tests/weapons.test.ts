@@ -9,7 +9,7 @@ import { compileScript, type CompileResult } from "../compiler/compiler";
 import { defaultScriptNames } from "../compiler/names";
 import { buildOwnMap, isRefused } from "../compiler/backend/build";
 import { ProgramSimulation, simulatePrograms } from "../compiler/simulateIr";
-import { SPARE_WEAPONS } from "../compiler/tables";
+import { SPARE_WEAPONS, TABLE_FIELDS } from "../compiler/tables";
 import { tableStart, type TestWorld } from "../compiler/testing";
 import { TURRET, weaponOfType } from "../compiler/weapons";
 import { startStats, startTables } from "../startTables";
