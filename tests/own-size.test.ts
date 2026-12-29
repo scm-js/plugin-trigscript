@@ -158,6 +158,15 @@ describe("the size of a map of our own", () => {
     expect(tasks.bytes).toBeLessThan(1_300_000);
   });
 
+  it("a number handed to a start() in a loop: written into every slot's own at a cost of its own", () => {
+    const { lines, work } = built(`program(async () => { let n = 0; while (n < 3) n++; let total = 0; const rows: { a: number; b: number }[] = []; rows.push({ a: n, b: 1 });
+      const add = async (id: number, k: number) => { let acc = id; rows[((acc + k) & 255) % rows.length].a += n; print(\`\${id} \${acc} \${k}\`); };
+      for (let i = 0; i < n + 2; i++) start(add(i, i * 2)); await nextFrame(); await nextFrame(); print(\`\${total} \${rows[0].a}\`); });`, 30);
+    expect(lines).toEqual([0, 1, 2, 3, 4].map((i) => `${i} ${i} ${i * 2}`).concat(["0 18"]));
+    // (12,000 with what the argument is written from left out of what the writes cost: every start() then wrote it into all its places.)
+    expect(work.reduce((a, b) => a + b, 0)).toBeLessThan(10_000);
+  });
+
   it("loops in loops that are written out into too many statements are refused where they stand", () => {
     const ten = "[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]";
     const r = compileScript(ts, { "main.ts": `program(async () => {\n  let n = 0;\n  ${"abcde".split("").map((v) => `for (const ${v} of ${ten}) `).join("")}\n    n += a * e;\n  print(\`\${n}\`);\n});` }, NAMES, { lib: LIB, own: OWN });

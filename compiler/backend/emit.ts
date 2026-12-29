@@ -4225,7 +4225,10 @@ class Emitter {
         // (Only when every read is outside the deepest loop it is written in, as a sum's is: one written and read in the
         // same loop pays a refresh at each turn for each write it saves.)
         const deepestWrite = (this.writes.get(v) ?? []).reduce((most, w) => Math.max(most, writesAt.get(w) ?? 1), 0);
-        if (deepestRead < deepestWrite && read < (weight.get(v) ?? 0) * (n - 1)) copied.add(v);
+        // (A write that reads another variable takes an action a place there too: each is a place of that one. A task's argument, written
+        // for each of its slots at one start(), cost every place in all of them.)
+        const wrote = (this.writes.get(v) ?? []).reduce((sum, w) => sum + (writesAt.get(w) ?? 0) * (1 + w.value.terms.filter((t) => t.id !== v).length), 0);
+        if (deepestRead < deepestWrite && read < wrote * (n - 1)) copied.add(v);
       }
     }
     return { copied, order: out };
