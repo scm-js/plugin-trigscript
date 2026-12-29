@@ -3189,6 +3189,7 @@ export class Structured {
       return row;
     }
     if (over.table) { this.c.error(e, `${over.name} was computed when the script was built and is only read in a program.`); return null; }
+    if (this.takenTwice(e, over)) return null;
     const list = over.shape && [...over.shape].find(([, f]) => f.kind === "list" || f.kind === "squad")?.[0];
     if (list) { const all = (e.expression as TS.PropertyAccessExpression).expression.getText(); this.c.error(e, `A record of ${all} has an array in it (${list}), which goes with the row when ${method}() takes it out. Read the row first — const ${name} = ${all}[${method === "pop" ? `${all}.length - 1` : "0"}] — and take it out after, with ${all}.${method}() on its own line.`.replace("(row)", "row")); return null; }
     const taken = this.zeroRecord(name, this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(e)), d, over.cls);
@@ -3197,6 +3198,24 @@ export class Structured {
     this.recordsCall(e, over, method);
     taken.truth = truth;
     return taken;
+  }
+
+  /** `const r = q[1]; const t = q.pop()!;`: the row under the first name and what is taken out may be one record, and here each has its fields. Said where a field is changed from then on. */
+  private takenTwice(e: TS.CallExpression, over: Records): boolean {
+    const { ts } = this, all = (e.expression as TS.PropertyAccessExpression).expression, inside = (n: TS.Node) => n.pos >= e.pos && n.end <= e.end;
+    for (const k of this.keptRows.values()) {
+      if (k.of !== over) continue;
+      const again = this.moved.uses(k.node as TS.VariableDeclaration, all).find((u) => inside(u.move.node));
+      if (!again) continue;
+      const home = this.functionAround(e), loops: TS.Node[] = [];
+      for (let n = e.parent; n && n !== home; n = n.parent) if (ts.isIterationStatement(n, false)) loops.push(n);
+      const change = this.moved.changes(this.body.plan.root, all).find((x) => x.pos >= e.end || this.functionAround(x) !== home || loops.some((l) => x.pos >= l.pos && x.end <= l.end));
+      if (!change) continue;
+      const name = again.use.getText();
+      this.c.error(e, `${name} (line ${this.at(again.use).line}) may be the record ${e.getText()} takes out, and here each would have its own fields: ${change.getText()} (line ${this.at(change).line}) changes one of them. Use one name for it: read ${name} before this, or take the record out first and use its new name.`);
+      return true;
+    }
+    return false;
   }
 
   /** `let quest: Quest | null = null`: a record and whether there is one. False when it is no such variable. */
@@ -4459,6 +4478,7 @@ export class Structured {
   private assignNamed(e: TS.BinaryExpression, left: TS.Identifier, b: Binding): boolean {
     const { ts } = this, at = this.at(e), label = this.label(e), name = left.text, given = this.unwrap(e.right);
     const decl = declarationOf(ts, this.c.checker, left);
+    if (b.kind === "texts") { this.c.error(e, `${name} is a list of texts, which is changed in place here, not given whole: ${name}.length = 0 empties it, ${name}.push(…) puts one in, ${name}.splice(i, 1) takes one out.`); return true; }
     const arrays = b.kind === "array" ? [b.a] : b.kind === "units" ? [b.ptr, b.epd, b.uid] : b.kind === "records" ? [...b.fields.values()] : [];
     if (!arrays.length || arrays.some((a) => a.shared || a.through || a.values || a.slice)) return false;
     const refuse = (why: string): true => { this.c.error(e, why); return true; };
@@ -6813,6 +6833,8 @@ export class Structured {
     if (use && this.moved.still(use, list)) return true;
     if (over.cls && this.rowByReference(over.cls)) return false;
     if (!filter) { this.c.error(e, `${e.getText()} holds the records of ${list.getText()} themselves in TypeScript, and here copies of them: ${changed[0].getText()} (line ${this.at(changed[0]).line}) changes one, and the other keeps what it had. Keep which ones they are instead — their places, ${list.getText()}.map((_, i) => i), sorted or filtered by what ${list.getText()}[i] has.`); return false; }
+    // (Records that change places or are taken out under a name: which of the two lists has which is not followed.)
+    if (this.moved.goElsewhere(block, list)) { this.c.error(e, `filter() gives the records of ${list.getText()} themselves in TypeScript, and here copies of them, for ${list.getText()} has records that change places or are taken out while they are used: ${changed[0].getText()} (line ${this.at(changed[0]).line}) changes one, and the other keeps what it had. Go over ${list.getText()} itself, with an if for what filter() asks.`); return false; }
     const through = changed.find((x) => this.isOfFilter(x, e)), name = ts.isIdentifier(this.unwrap(list)) ? declarationOf(ts, this.c.checker, this.unwrap(list) as TS.Identifier) : undefined;
     if (through && name && this.askedAfter(name, e)) this.c.error(through, `filter() gives copies of ${list.getText()}'s records here, for ${list.getText()} has rows put in or taken out while they are used: this changes the copy alone. Go over ${list.getText()} itself, with an if for what filter() asks.`);
     return false;
@@ -9987,7 +10009,7 @@ export class Structured {
           if (value) this.storeUnitAt(field, value, e);
           return;
         }
-        if (op === ts.SyntaxKind.EqualsToken && ts.isIdentifier(left) && field && (field.kind === "array" || field.kind === "records" || field.kind === "units") && this.assignNamed(e, left, field)) return;
+        if (op === ts.SyntaxKind.EqualsToken && ts.isIdentifier(left) && field && (field.kind === "array" || field.kind === "records" || field.kind === "units" || field.kind === "texts") && this.assignNamed(e, left, field)) return;
         if (field && (field.kind === "inner" || field.kind === "innerUnits" || ((field.kind === "array" || field.kind === "units") && ts.isPropertyAccessExpression(left)))) { this.assignList(e, field, op); return; }
         if (field?.kind === "cell") { this.storeElement(e, { a: field.a, index: field.index }, op); return; }
         if (field?.kind === "records" || (ts.isElementAccessExpression(left) && this.bindingOf(left.expression)?.kind === "records")) { this.storeRow(e, op); return; }

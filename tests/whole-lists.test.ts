@@ -20,6 +20,7 @@ describe("a list given whole", () => {
     expect(said("let xs = [1, 2]; xs.push(3); for (const x of xs) { xs = xs.filter((y) => y !== x); print(`${xs.length} ${x}`); }")).toMatch(/xs is given another list here, while the one it had goes on: for \(const x of xs\)/);
     expect(said("let xs = [1, 2]; xs.push(3); const o = { xs }; xs = []; print(`${o.xs.length}`);")).toMatch(/xs is given another list here/);
     expect(said("let xs = [1, 2]; let ys = [3]; xs = ys; ys.push(4); print(`${xs.length}`);")).toMatch(/xs and ys would be one list under two names/);
+    expect(said("let q = [\"a\"]; q = [\"b\"]; print(q[0]);")).toMatch(/q is a list of texts, which is changed in place here, not given whole/);
     expect(said("let xs = [1, 2]; const f = (a: number[]) => { a = []; a.push(9); return a.length; }; print(`${f(xs)} ${xs.length}`);")).toMatch(/a is another name for a list here/);
   });
 });
@@ -36,6 +37,13 @@ describe("records of a list", () => {
     await agree(TWO + "const t = { ...r[0] }; r[0] = r[1]; r[1] = t; print(`${r[0].v} ${r[1].v}`); const u = r[0]; r[0] = r[1]; r[1] = u; u.v = 9; print(`${r[0].v} ${r[1].v}`); [r[0], r[1]] = [r[1], r[0]]; print(`${r[0].v} ${r[1].v} ${u.v}`);", ["2 6", "6 9", "9 6 9"]);
     await agree("const r = [{ a: 1 }]; for (let k = 2; k < 7; k++) r.push({ a: k }); for (let i = r.length - 1; i > 0; i--) { const j = (i * 7) % (i + 1); const t = r[i]; r[i] = r[j]; r[j] = t; } print(r.map((x) => x.a).join(\",\"));", ["1,5,3,2,4,6"]);
     expect(said(TWO + "r[0] = r[1]; print(`${r[0].v}`);")).toMatch(/For a copy of a record: r\[i\] = \{ \.\.\.t \}\. To exchange two: \[r\[i\], r\[j\]\] = \[r\[j\], r\[i\]\]/);
+  });
+  it("change places while one has a name, in a loop, a function, a task", async () => {
+    const Q = "const q = [{ a: 1 }]; q.push({ a: 2 }); ", all = "print(q.map((x) => x.a).join(\",\"));";
+    await agree(`${Q}const r = q[0]; [q[0], q[1]] = [q[1], q[0]]; r.a = 9; ${all}`, ["2,9"]);
+    await agree(`${Q}for (const r of q) { [q[0], q[1]] = [q[1], q[0]]; r.a += 5; } ${all}`, ["11,2"]);
+    await agree(`${Q}q.push({ a: 3 }); const sw = (i: number, j: number) => { [q[i], q[j]] = [q[j], q[i]]; }; const r = q[0]; sw(0, 2); sw(1, 2); r.a = 9; ${all}`, ["3,9,2"]);
+    await agree(`${Q}const r = q[0]; start(async () => { await nextFrame(); [q[0], q[1]] = [q[1], q[0]]; }); await nextFrame(); await nextFrame(); r.a = 9; ${all}`, ["2,9"]);
   });
   it("go in from a name that is not used again", async () => {
     await agree("const q: { a: number; s: string }[] = []; for (let i = 0; i < 3; i++) { const t = { a: i, s: `n${i}` }; t.a += 10; if (t.a > 10) q.push(t); } print(q.map((r) => r.a).join(\",\") + q[1].s); q.push(q.shift()!); print(`${q[0].a} ${q[1].a}`); const w = q.pop()!; w.a++; q.unshift(w); print(`${q[0].a} ${q.length}`); q[0] = q.pop()!; print(q.map((r) => r.a).join(\",\"));", ["11,12n2", "12 11", "12 2", "12"]);

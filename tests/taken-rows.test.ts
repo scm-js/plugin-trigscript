@@ -43,3 +43,19 @@ describe("a record that may not be there", () => {
     await agree("const us: U[] = []; us.push(new U(1)); us.push(new U(2)); const u = us.pop()!; u.hit(); print(`${u.hp} ${us.length} ${us.at(-1)!.n}`); us.push(u); u.hit(); print(`${us[1].hp}`); print(`${us.pop()!.hp}`); const v = us.find((x) => x.n === 1); print(`${v?.hp ?? 0}`);", ["4 1 1", "3", "3", "5"], "class U { hp = 5; constructor(public n: number) {} hit() { this.hp--; return this.hp; } }");
   });
 });
+
+describe("a row that has a name already, taken out under another", () => {
+  const TWO = "const q = [{ a: 1 }]; q.push({ a: 2 }); ", said = (body: string) => messages(`program(() => { ${TWO}${body} });`).join("\n");
+  it("is one record: refused where a field of it is changed from then on", async () => {
+    const twice = /may be the record q\.(pop|shift)\(\) takes out, and here each would have its own fields/;
+    expect(said("const r = q[1]; const t = q.pop()!; t.a = 9; print(`${r.a}`);")).toMatch(twice);
+    expect(said("const r = q[1]; q.unshift(q.pop()!); q[0].a = 9; print(`${r.a}`);")).toMatch(twice);
+    expect(said("const r = q[0]; const take = () => { const t = q.shift()!; t.a = 9; }; take(); print(`${r.a}`);")).toMatch(twice);
+    expect(said("const f = q.filter((x) => x.a > 1); const t = q.pop()!; t.a = 9; print(`${f[0].a}`);")).toMatch(/filter\(\) gives the records of q themselves in TypeScript/);
+    expect(said("const f = q.filter((x) => x.a > 1); [q[0], q[1]] = [q[1], q[0]]; f[0].a = 9; print(`${q[0].a}`);")).toMatch(/filter\(\) gives the records of q themselves in TypeScript/);
+  });
+  it("is fine where nothing is, or where the first name is done with", async () => {
+    await agree(TWO + "const r = q[1]; r.a = 4; const t = q.pop()!; print(`${r.a} ${t.a}`);", ["4 4"]);
+    await agree(TWO + "while (q.length > 0) { const n = q[0]; n.a++; print(`${n.a}`); const t = q.shift()!; t.a++; print(`${t.a}`); }", ["2", "3", "3", "4"]);
+  });
+});

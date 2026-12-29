@@ -128,6 +128,8 @@ export class Moved {
     const { ts } = this, x = this.unwrap(left);
     if (ts.isPropertyAccessExpression(x) && x.name.text === "length" && this.element(x.expression)) return { list: x.expression, how: "length" };
     if (ts.isElementAccessExpression(x) && this.element(x.expression)) return { list: x.expression, how: "row" };
+    // (`[rows[i], rows[j]] = [rows[j], rows[i]]`)
+    if (ts.isArrayLiteralExpression(x)) { for (const y of x.elements) { const to = ts.isElementAccessExpression(this.unwrap(y)) ? this.assigned(y) : undefined; if (to) return to; } return undefined; }
     return (ts.isIdentifier(x) || ts.isPropertyAccessExpression(x)) && this.element(x) ? { list: x, how: "whole" } : undefined;
   }
 
@@ -437,6 +439,15 @@ export class Moved {
     for (const fn of this.calls(region)) look(fn.body!);
     if (this.waits(region)) for (const fn of this.beside()) look(fn.body!);
     return out;
+  }
+
+  /** Whether records of such a list change places, or are taken out under a name, in `region` and the functions it calls. */
+  goElsewhere(region: TS.Node, list: TS.Expression): boolean {
+    const { ts } = this, mine = this.listOf(list), type = this.element(list);
+    const same = (other: TS.Expression): boolean => { const theirs = this.listOf(other), el = this.element(other); return mine && theirs ? mine === theirs : !!el && !!type && this.like(el, type); };
+    const all = [...this.movesIn({ body: region } as unknown as Fn, same), ...(this.waits(region) ? this.beside().flatMap((fn) => this.movesIn(fn, same)) : [])];
+    return all.some(({ node }) => (ts.isCallExpression(node) ? !ts.isExpressionStatement(node.parent) && /^(pop|shift)$/.test((node.expression as TS.PropertyAccessExpression).name.text)
+      : ts.isBinaryExpression(node) && (ts.isArrayLiteralExpression(this.unwrap(node.left)) || (ts.isElementAccessExpression(this.unwrap(node.left)) && !ts.isObjectLiteralExpression(this.unwrap(node.right)) && !ts.isNewExpression(this.unwrap(node.right))))));
   }
 
   /** Whether what a variable starts as is a list of its own: written out, or made by a method that makes one. */
