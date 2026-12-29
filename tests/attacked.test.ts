@@ -16,7 +16,7 @@ import { scenario } from "./ownScenario";
 import { walkBuiltMap, type GameAction, type GameDwords } from "./ownWalk";
 
 const LIB = defaultLib(), NAMES = defaultScriptNames(), CHK = scenario();
-const IMPORT = `import { program, on, sleep, frames, nextFrame, print, units, unitsOf, first, killUnit, P1, P2, P3, P8, P9, AllPlayers, CurrentPlayer, weapons, defineWeapon, modifyHitPoints, modifyShields, locations, shared, type Unit, type Player } from "trigscript";\n`;
+const IMPORT = `import { program, on, sleep, frames, nextFrame, print, units, unitsOf, first, killUnit, once, rose, minerals, P1, P2, P3, P8, P9, AllPlayers, CurrentPlayer, weapons, defineWeapon, modifyHitPoints, modifyShields, locations, shared, type Unit, type Player } from "trigscript";\n`;
 const raw = (source: string): CompileResult => compileScript(ts, { "main.ts": IMPORT + source }, NAMES, { lib: LIB });
 const compile = (source: string): CompileResult => {
   const r = raw(source);
@@ -329,6 +329,9 @@ describe("a loop that waits in an async handler", () => {
     const a = heard(once), b = heard(once.replaceAll("i++)", "i++, i += 0)"));
     expect([JSON.stringify(a.compiled.ir).includes('"unrolled"'), a.units.field(0, 0x08, 32) >> 8, a.units.field(1, 0x08, 32) >> 8]).toEqual([false, 31, 18]);
     expect(a.lines).toEqual(b.lines);
+    // (Each turn of one written out has a once() and a rose() of its own, also in a function it calls.)
+    const early = `function say() { if (early()) print("o"); }\nconst early = () => once(minerals(P1) >= 0);\nclass A { n = 0; go() { say(); } }\n`;
+    for (const body of ["if (once(u.hp > 0)) print(\"o\");", "if (rose(u.hp > 0)) print(\"o\");", "say();", "new A().go();"]) expect(JSON.stringify(compile(early + poison(`for (let i = 0; i < 4; i++) { await sleep(frames(2)); ${body} }`)).ir), body).toContain('"unrolled"');
     expect(JSON.stringify(compile(poison("for (let i = 0; i < 4; i++) { await sleep(frames(2)); print(`${i}`); }")).ir)).toContain('"unrolled"');
     expect(JSON.stringify(compile(`program(async () => { for (let i = 0; i < 4; i++) { await sleep(frames(2)); print("x"); } });`).ir)).toContain('"unrolled"');
   });

@@ -9066,7 +9066,25 @@ export class Structured {
       ts.forEachChild(n, (c) => look(c, own && !ts.isFunctionLike(c)));
     };
     look(body, true);
-    return waits && !read;
+    return waits && !read && !this.hasEdge(body);
+  }
+
+  /** Whether a once() or a rose() is in a piece of the script, or in a function it names; a function it is handed may have one. */
+  private hasEdge(of: TS.Node): boolean {
+    const { ts } = this, seen = new Set<TS.Node>();
+    const look = (n: TS.Node): boolean => {
+      if (ts.isCallExpression(n) && (this.isLibraryCall(n, "once") || this.isLibraryCall(n, "rose"))) return true;
+      if (ts.isIdentifier(n)) {
+        const d = declarationOf(ts, this.c.checker, n);
+        if (d && !seen.has(d) && !d.getSourceFile().isDeclarationFile) {
+          seen.add(d);
+          if (ts.isParameter(d) && ts.isCallExpression(n.parent) && n.parent.expression === n) return true;
+          if ((ts.isFunctionLike(d) || ts.isClassLike(d) || ts.isVariableDeclaration(d) || ts.isPropertyDeclaration(d) || ts.isPropertyAssignment(d)) && look(d)) return true;
+        }
+      }
+      return !!ts.forEachChild(n, (c) => look(c) || undefined);
+    };
+    return look(of);
   }
 
   private forStatement(s: TS.ForStatement, ctx: Ctx) {
