@@ -10,7 +10,7 @@
  * a run whose player is not in the game is passed over.
  */
 import type { CompileResult } from "../compiler";
-import type { ArrayDecl, FuncDecl, Program, VarDecl } from "../ir";
+import { asksForText, type ArrayDecl, type FuncDecl, type Program, type VarDecl } from "../ir";
 import type { ScriptString } from "../runtime";
 import { outlined } from "./outline";
 import { ActionType, PlayerGroup, TriggerFlag, type TriggerRecord } from "../../vendor/triggers";
@@ -134,7 +134,7 @@ export function emitOwn(r: Pick<CompileResult, "ir" | "triggers" | "strings"> & 
   const values = new Map<string, number[]>();
   // Every program's texts known when built first: the pool is numbered once they are all in, before any is lowered.
   // (What an error needs texts for — an uncaught one said, a stack that ran out — written out before: `errors.ts`.)
-  const pool = new TextPool();
+  const pool = new TextPool(asksForText(r.ir));
   const known: Program[] = [];
   for (const p of r.ir) {
     const k = knownTexts(ownErrors(p), pool, textBase);

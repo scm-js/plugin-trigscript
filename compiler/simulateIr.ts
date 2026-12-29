@@ -42,7 +42,7 @@ import { fixedAtan2, fixedDiv, fixedMul, fixedSin, fixedSqrt, fixedText, fixedVa
 import { ActionType, Comparison, ConditionType, SWITCH_COUNT, SwitchAction, SwitchState, type ActionRecord, type ConditionRecord } from "../vendor/triggers";
 import { emptyAction } from "../vendor/triggers";
 import { CAST_ORDERS, GATHER_ORDERS, GATHER_WORKERS, ORDER_OF_VERB, STOP_ORDER } from "./orders";
-import { ATTACK_BY, BUILD_BYTES, ERROR_CODES, FIELD_AMONG, innerDeclarations, isAmong, HEAP_CELLS, HEAP_SMALLEST, MORPH_ORDERS, NO_UNIT_TYPE, STACK_DEPTH, STACK_OVERFLOW_MESSAGE, TEXT_BYTES, TEXT_FIELD_BYTES, CENTRE_TEXT_BYTES, UNIT_FLAGS, eachStart, heapCells, isNumExpr, isUnitExpr, isTextExpr, programDeclarations, stackDepth, variableNamesOf } from "./ir";
+import { ATTACK_BY, BUILD_BYTES, ERROR_CODES, FIELD_AMONG, innerDeclarations, isAmong, HEAP_CELLS, HEAP_SMALLEST, MORPH_ORDERS, NO_UNIT_TYPE, STACK_DEPTH, STACK_OVERFLOW_MESSAGE, NO_TEXT, asksForText, wholeText, TEXT_BYTES, TEXT_FIELD_BYTES, CENTRE_TEXT_BYTES, UNIT_FLAGS, eachStart, heapCells, isNumExpr, isUnitExpr, isTextExpr, programDeclarations, stackDepth, variableNamesOf } from "./ir";
 import type { ActionVariable, TextExpr, ArrayDecl, At, BoolExpr, Call, EventSource, KnownFilter, NumExpr, Program, ReadSource, Stmt, TableCell, TextPart, UnitAsk, UnitExpr, UnitFilter, UnitNumField, UnitVerb, VarDecl } from "./ir";
 import { cellMax, UNIT_DIMENSIONS } from "./tables";
 import { inputsOf, keyName, matchChat, parseChatPattern, type ChatPattern, type InputSource, type MouseButton } from "./input";
@@ -199,6 +199,7 @@ function cutTo(s: string, bytes: number): string {
 }
 /** Two texts by the numbers of their characters, as the game compares their bytes (UTF-8 keeps that order): below zero, zero, above. */
 function compareTexts(a: string, b: string): number {
+  if (a === NO_TEXT || b === NO_TEXT) return Number(a !== NO_TEXT) - Number(b !== NO_TEXT);
   const x = [...a], y = [...b];
   for (let i = 0; i < x.length && i < y.length; i++) { const d = x[i].codePointAt(0)! - y[i].codePointAt(0)!; if (d) return d; }
   return x.length - y.length;
@@ -743,16 +744,16 @@ class ProgramRun {
         return (e.name === "min" ? Math.min(...seen) : Math.max(...seen)) | 0;
       }
       case "call": return Number(yield* this.call(e.call)) | 0;
-      case "textLength": { const t = yield* this.text(e.of); this.used(t); return [...t.s].length; }
+      case "textLength": { const t = yield* this.whole(e.of); this.used(t); return [...t.s].length; }
       case "textIndexOf": {
-        const t = yield* this.text(e.of);
-        const find = yield* this.text(e.find);
+        const t = yield* this.whole(e.of);
+        const find = yield* this.whole(e.find);
         const from = e.from ? Math.max(0, yield* this.num(e.from)) : 0;
         this.used(t, find);
         const at = t.s.indexOf(find.s, [...t.s].slice(0, from).join("").length);
         return at < 0 ? -1 : [...t.s.slice(0, at)].length;
       }
-      case "textCode": { const t = yield* this.text(e.of); const i = yield* this.num(e.index); this.used(t); return [...t.s][i]?.codePointAt(0) ?? -1; }
+      case "textCode": { const t = yield* this.whole(e.of); const i = yield* this.num(e.index); this.used(t); return [...t.s][i]?.codePointAt(0) ?? -1; }
     }
   }
 
@@ -793,28 +794,36 @@ class ProgramRun {
       if (p.kind === "number") out += p.fixed ? fixedText(yield* this.num(p.expr)) : String(p.unsigned ? yield* this.amount(p.expr) : yield* this.num(p.expr));
       // A colour code is a character of the text, as in the game: it counts in the length, and the log shows it.
       else if (p.kind === "char") { const code = (yield* this.num(p.expr)) & 0xff; if (code) out += String.fromCharCode(code); }
-      else if (p.kind === "value") { const v = yield* this.text(p.text); used.push(v); out += v.s; }
+      else if (p.kind === "value") { const v = yield* this.whole(p.text); used.push(v); out += v.s; }
       else out += this.sim.partText(p);
     }
     return out;
   }
 
+  /** A text that is shown, measured or put in another: none reads as the empty one. */
+  private *whole(e: TextExpr): Gen<TextValue> {
+    const v = yield* this.text(e);
+    return v.s === NO_TEXT ? { ...v, s: "" } : v;
+  }
+
   private *text(e: TextExpr): Gen<TextValue> {
+    // (Where no program asks whether there is one, no text is the empty text: `asksForText`.)
+    const none = this.sim.asksForText ? NO_TEXT : "";
     switch (e.kind) {
-      case "text": return { s: e.text, room: 0, taken: true };
+      case "text": return { s: e.text === NO_TEXT ? none : e.text, room: 0, taken: true };
       case "textVar": { const v = this.textVars.get(e.id); if (!v) throw new Error(`The variable ${e.id} was read before it was declared.`); return { ...v, taken: false }; }
       case "textAt": {
         // The cells hold the number the text is kept under here (where it is, in the game); 0 is a cell never given one.
-        const c = yield* this.cell(e.addr, e.index, e.at, "it reads as no text");
+        const c = yield* this.cell(e.addr, e.index, e.at, e.asked ? "" : "it reads as no text");
         const held = c ? this.cellTexts.get(c.cells[c.i] as number) : undefined;
-        return { s: held?.s ?? "", room: held?.room ?? 0, taken: false };
+        return { s: held?.s ?? none, room: held?.room ?? 0, taken: false };
       }
       case "textOf": {
         const a = this.arrays.get(e.array);
         const i = yield* this.num(e.index);
         const found = a?.decl.texts?.[i];
-        if (found === undefined) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at: e.at, message: `${a?.decl.name ?? e.array}[${i}] is past the end of the list (its length is ${a?.decl.texts?.length ?? 0}): it reads an empty text.` });
-        return { s: found ?? "", room: 0, taken: true };
+        if (found === undefined && !e.asked) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at: e.at, message: `${a?.decl.name ?? e.array}[${i}] is past the end of the list (its length is ${a?.decl.texts?.length ?? 0}): it reads an empty text.` });
+        return { s: found === undefined || found === NO_TEXT ? none : found, room: 0, taken: true };
       }
       case "template": {
         const used: TextValue[] = [];
@@ -828,18 +837,19 @@ class ProgramRun {
         return { ...this.owned(v, e.at), taken: true };
       }
       case "textSlice": {
-        const of = yield* this.text(e.of);
+        const of = yield* this.whole(e.of);
         const chars = [...of.s];
         const start = e.start ? Math.min(chars.length, Math.max(0, yield* this.num(e.start))) : 0;
         const end = e.end ? Math.min(chars.length, Math.max(0, yield* this.num(e.end))) : chars.length;
+        if (e.one && start >= end) { this.used(of); return { s: none, room: 0, taken: true }; }
         const out = this.made(chars.slice(start, Math.max(start, end)).join(""), e.at);
         this.used(of);
         return out;
       }
       case "textPad": {
-        const of = yield* this.text(e.of);
+        const of = yield* this.whole(e.of);
         const width = yield* this.num(e.width);
-        const fill = yield* this.text(e.with);
+        const fill = yield* this.whole(e.with);
         const chars = [...of.s], pad = [...fill.s];
         let padding = "";
         if (pad.length) for (let i = 0; chars.length + i < width; i++) padding += pad[i % pad.length];
@@ -848,7 +858,7 @@ class ProgramRun {
         return out;
       }
       case "textRepeat": {
-        const of = yield* this.text(e.of);
+        const of = yield* this.whole(e.of);
         const n = yield* this.num(e.count);
         // Past what a text holds there is nothing more to see of it, and JavaScript would run out long before.
         const out = this.made(n >= 1 ? of.s.repeat(Math.min(n, Math.ceil((TEXT_BYTES + 1) / Math.max(1, bytesOf(of.s))))) : "", e.at, Math.max(0, n) * bytesOf(of.s));
@@ -952,8 +962,8 @@ class ProgramRun {
         return e.op === "==" ? d === 0 : e.op === "!=" ? d !== 0 : e.op === "<" ? d < 0 : e.op === "<=" ? d <= 0 : e.op === ">" ? d > 0 : d >= 0;
       }
       case "textTest": {
-        const of = yield* this.text(e.of);
-        const find = yield* this.text(e.find);
+        const of = yield* this.whole(e.of);
+        const find = yield* this.whole(e.find);
         this.used(of, find);
         return e.test === "startsWith" ? of.s.startsWith(find.s) : e.test === "endsWith" ? of.s.endsWith(find.s) : of.s.includes(find.s);
       }
@@ -1103,7 +1113,7 @@ class ProgramRun {
         this.cellTexts.set(key, v);
         addr.cells[i] = key;
         block.cells[i] = v.room ? key : 0;
-        chars.cells[i] = [...v.s].length;
+        chars.cells[i] = [...wholeText(v.s)].length;
         return "next";
       }
       case "releaseText": {
@@ -1173,7 +1183,7 @@ class ProgramRun {
       }
       case "unitDo": yield* this.unitDo(s.unit, s.verb, s.at); return "next";
       case "tableWrite": {
-        if (isTextExpr(s.value)) { const v = yield* this.text(s.value); this.sim.tableWrite(s.cell, 0, false, this.shown(v, s.at, "a unit type's name")); this.used(v); return "next"; }
+        if (isTextExpr(s.value)) { const v = yield* this.whole(s.value); this.sim.tableWrite(s.cell, 0, false, this.shown(v, s.at, "a unit type's name")); this.used(v); return "next"; }
         const value = s.boolean ? ((yield* this.bool(s.value as BoolExpr)) ? 1 : 0) : yield* this.amount(s.value as NumExpr);
         this.sim.tableWrite(s.cell, value, s.scaled === true);
         return "next";
@@ -1341,7 +1351,7 @@ class ProgramRun {
         if (wrong) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at: s.at, message: noSuch(wrong.of.among === FIELD_AMONG.location ? "location" : "player", wrong.value, "the action is not done") });
         if (nobody && !wrong) return "next";
         if (s.text) {
-          const v = yield* this.text(s.text);
+          const v = yield* this.whole(s.text);
           // (A text of written pieces and numbers alone is a string of the map as long as it needs, and shows whole.)
           const whole = s.text.kind === "template" && s.text.parts.every((p) => p.kind === "text" || p.kind === "number" || p.kind === "char");
           if (!wrong) this.sim.act(this, record, s.at, whole ? v.s : this.shown(v, s.at, "this action"));
@@ -1496,7 +1506,8 @@ class ProgramRun {
 
   /** A text variable's characters by its source name (the last declared with that name). */
   textValue(name: string): string | undefined {
-    return this.called([...this.textVars, ...this.common.textVars], name)?.s;
+    const held = this.called([...this.textVars, ...this.common.textVars], name);
+    return held && wholeText(held.s);
   }
 
   /**
@@ -1519,7 +1530,7 @@ class ProgramRun {
     const field = (id: string) => (id.startsWith(`${name}.`) ? id.slice(name.length + 1).split("#")[0] : null);
     const record: Record<string, unknown> = {};
     for (const [id, v] of this.everyVar()) { const f = field(id); if (f && !f.includes(" (")) record[f] = plain(id, v); }
-    for (const [id, v] of [...this.textVars, ...this.common.textVars]) { const f = field(id); if (f) record[f] = v.s; }
+    for (const [id, v] of [...this.textVars, ...this.common.textVars]) { const f = field(id); if (f) record[f] = wholeText(v.s); }
     if (Object.keys(record).length) return record;
     const rows: Record<string, unknown>[] = [];
     for (const [id, a] of this.arrays) { const f = field(id); if (f) a.cells.forEach((cell, i) => { (rows[i] ??= {})[f] = plain(id, cell); }); }
@@ -1615,6 +1626,8 @@ export class ProgramSimulation {
   cycle = 0;
   /** The world is the caller's, run on the game's schedule: the programs run in its passes, and its frame is the game's. */
   private readonly shared: boolean;
+  /** Whether any of the programs asks if there is a text. */
+  readonly asksForText: boolean;
   /**
    * The game's frame the programs stand in. A world of the caller's says (a map with a program has a pass every frame
    * from frame 2, and the programs run in it); one of their own has the programs run every frame from frame 1.
@@ -1628,6 +1641,7 @@ export class ProgramSimulation {
     });
     this.game = this.world.game;
     this.shared = options.world !== undefined;
+    this.asksForText = asksForText(programs);
     // A world of the caller's gets the units and locations handed here, as it would have had them handed to itself.
     if (options.world) {
       for (const [n, b] of Object.entries(options.locations ?? {})) this.game.locations.set(Number(n), { ...b });

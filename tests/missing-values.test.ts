@@ -500,6 +500,114 @@ program(async () => {
   });
 });
 
+/** The same, and the simulator has no place past the end to tell of, since the script asks. */
+async function sameAsked(source: string): Promise<void> {
+  await same(source);
+  expect(simulatePrograms(compile(source).ir, 40, {}).faults.map((f) => f.message), source).toEqual([]);
+}
+
+describe("a text that may be missing", () => {
+  it("is asked of a field, whether or not its type says that it may be", async () => {
+    await sameAsked(`program(() => { const xs = ["a"]; xs.push("b"); for (let i = 0; i < 3; i++) { const p: { cur?: string } = { cur: xs[i] }; print(p.cur === undefined ? "end" : "some"); } });`);
+    await sameAsked(`program(() => { const xs = ["a"]; xs.push("b"); for (let i = 0; i < 4; i++) { const p = { cur: xs[i] }; print(p.cur === undefined ? "end" : p.cur); } });`);
+    await sameAsked(`program(() => { const rs: { n?: string; k: number }[] = []; rs.push({ k: 1 }); rs.push({ k: 2, n: "" }); rs.push({ k: 3, n: "c" }); for (const r of rs) print(r.n === undefined ? "u" : \`[\${r.n}]\`); for (const r of rs) print(r.n ?? "dd"); rs[2].n = undefined; print(rs[2].n === undefined ? "u" : "s"); });`);
+  });
+  it("is told from the empty text", async () => {
+    await sameAsked(`program(() => { const xs = ["a", ""]; xs.push("b"); for (let i = 0; i < 4; i++) { const s = xs[i]; print(s === undefined ? "end" : \`[\${s}]\`); } });`);
+    await sameAsked(`program(() => { let s: string | undefined; const xs = ["", "b"]; for (let i = 0; i < 4; i++) { print(s === undefined ? "none" : \`[\${s}]\`); s = i < 2 ? xs[i] : i === 2 ? undefined : "z"; } });`);
+    await sameAsked(`program(() => { let s: string | null = null; for (let i = 0; i < 4; i++) { print(s === null ? "none" : \`[\${s}]\`); if (s) print("t"); else print("f"); s = i === 1 ? null : i === 0 ? "" : \`n\${i}\`; } });`);
+    await sameAsked(`program(() => { const xs = ["", "a"]; xs.push("z"); let a: string | undefined, b: string | undefined; for (let i = 0; i < 4; i++) { b = xs[i]; print(a === b ? "same" : "diff"); print(a === xs[i + 1] ? "same" : "diff"); a = xs[i + 1]; } });`);
+    await sameAsked(`program(() => { const xs = ["", "a"]; xs.push("z"); for (let i = 0; i < 4; i++) { const s: string | undefined = xs[i]; print(s ? "t" : "f"); print(!s ? "t" : "f"); print(s === "" ? "t" : "f"); print(s !== "" ? "t" : "f"); print(s === "z" ? "t" : "f"); } });`);
+    await sameAsked(`program(() => { const xs = ["", "a"]; xs.push("z"); for (let i = 0; i < 4; i++) { switch (xs[i] as string | undefined) { case "": print("empty"); break; case undefined: print("undef"); break; case "a": print("A"); break; default: print("dd"); } } });`);
+  });
+  it("is a parameter like any other where nothing is missing", async () => {
+    await sameAsked(`function log(msg: string | undefined) { print(\`> \${msg}\`); }
+program(() => { const xs = ["a"]; xs.push("b"); for (let i = 0; i < 2; i++) log(xs[i]); });`);
+    await sameAsked(`class Hero { name: string | undefined; constructor(name?: string) { this.name = name; } }
+program(() => { const xs = ["a"]; xs.push("b"); for (let i = 0; i < 2; i++) { const h = new Hero(xs[i]); print(\`\${h.name}\`); } });`);
+    await sameAsked(`function log(m: string | undefined) { let u = m; const o = { m }; const { m: q } = o; const g = () => m; print(\`\${u}\`); print(\`\${o.m}\`); print(\`\${q}\`); print(\`\${g()}\`); switch (m) { case "a": print("is a"); break; default: print("not"); } }
+program(() => { const xs = ["a"]; xs.push("b"); for (let i = 0; i < 2; i++) log(xs[i]); });`);
+  });
+  it("goes through functions, lists and generators", async () => {
+    await same(`function f(s = "dflt", t?: string) { print(s); print(t ?? "no t"); }
+program(() => { const xs = ["a", ""]; for (let i = 0; i < 3; i++) { f(xs[i], xs[i]); f(undefined); f(); f("q", "r"); } });`);
+    await same(`function id(s: string | undefined): string | undefined { return s; }
+function up(s?: string): string | undefined { return s?.toUpperCase(); }
+program(() => { const xs = ["", "a"]; xs.push("z"); for (let i = 0; i < 4; i++) { const s = id(id(xs[i])); print(s === undefined ? "none" : \`[\${s}]\`); print(up(xs[i]) ?? "none"); print(up(up(xs[i])) === undefined ? "none" : "some"); } });`);
+    await same(`program(() => { const xs = ["a"]; xs.push("b"); const ys: string[] = []; for (let i = 0; i < 4; i++) ys.push(xs[i]); for (const y of ys) print(y === undefined ? "none" : y); });`);
+    await same(`program(() => { const xs = ["a"]; xs.push("b"); const ys: string[] = []; for (let i = 0; i < 4; i++) ys.push(xs[i]); for (let i = 0; i < 4; i++) print(ys[i] === undefined ? "none" : ys[i]); });`);
+    await same(`function* g(xs: string[]) { for (let i = 0; i < 3; i++) yield xs[i]; }
+program(() => { const xs = ["a"]; xs.push("b"); for (const t of g(xs)) print(t === undefined ? "none" : t); });`);
+    await same(`program(() => { const xs = ["a"]; xs.push("b"); const fs: ((i: number) => string)[] = [(i) => xs[i], (i) => xs[0]]; for (let i = 0; i < 4; i++) { const t = fs[i % 2](i); print(t === undefined ? "none" : t); } });`);
+    await same(`program(() => { const xs = ["a"]; xs.push("b"); const fs = [(i: number) => xs[i], (i: number) => xs[0]]; for (let i = 0; i < 4; i++) { const t = fs[i % 2](i); print(t === undefined ? "none" : t); print(fs[i % 2](i) ?? "dd"); } });`);
+    await same(`program(() => { const xs = ["a"]; xs.push("b"); for (let i = 0; i < 3; i++) { const s: string | undefined = xs[i]; const t = \`\${s ?? ""}\`; print(t === "" ? "e" : "n"); if (s === "") print("empty"); } });`);
+  });
+  it("is asked of what a method gives of it, and of a character", async () => {
+    await sameAsked(`program(() => { const xs = ["a"]; xs.push(""); for (let i = 0; i < 3; i++) { const s: string | undefined = xs[i]; const u = s?.toUpperCase(); print(u === undefined ? "none" : \`[\${u}]\`); print(\`\${s?.length ?? -1}\`); print(s?.slice(0, 1) ?? "nn"); } });`);
+    await sameAsked(`program(() => { let s = "ab"; s += "c"; for (let i = 0; i < 5; i++) { const c = s[i]; print(c === undefined ? "end" : c); print(s.at(i - 4) ?? "neg"); print(s.charAt(i) === "" ? "E" : "C"); } });`);
+    await sameAsked(`program(() => { const xs = ["  ", "a "]; for (let i = 0; i < 3; i++) { print(xs[i]?.trim() === undefined ? "u" : "s"); print(xs[i]?.trim() === "" ? "u" : "s"); print(xs[i]?.trim() || "or"); } });`);
+  });
+  it("is asked at no more than the comparison costs", () => {
+    const steps = (asked: string) => {
+      const r = compile(`program(async () => { const xs = ["hello there"]; xs.push("second line"); let n = 0; for (let t = 0; t < 9; t++) { for (let i = 0; i < 4; i++) { const s = xs[i % 2]; if (${asked}) n += s.length; } await nextFrame(); } print(\`\${n}\`); });`);
+      const out = buildOwnMap({ chk: CHK, compiled: r });
+      if (isRefused(out)) throw new Error(out.refused);
+      return out.chk.length;
+    };
+    expect(steps("s !== undefined")).toBeLessThan(steps('s !== ""') * 1.03);
+  });
+});
+
+describe("whether there is one, kept beside a number or a boolean", () => {
+  it("is told by a getter", async () => {
+    await sameAsked(`class U { hp = 0; get left(): number | undefined { return this.hp > 0 ? this.hp : undefined; } get up(): boolean | undefined { return this.hp > 3 ? this.hp > 4 : undefined; } }
+program(() => { const u = new U(); for (let k = 0; k < 3; k++) { print(\`\${u.left ?? -1}\`); if (u.left === undefined) print("dead"); else print("alive"); print(\`\${u.up ?? true} \${u.up === undefined}\`); u.hp = k ? 5 : 4; } });`);
+    await sameAsked(`const PRICE: Record<number, number> = { 0: 50, 2: 60 };
+class U { k = 0; get cost() { return PRICE[this.k]; } }
+program(() => { const u = new U(); for (let k = 0; k < 3; k++) { u.k = k; print(\`\${u.cost ?? -1} \${u.cost === undefined}\`); const c = u.cost; print(\`\${c ?? 7}\`); } });`);
+  });
+  it("goes with an optional boolean, through rows, a pattern and a generator", async () => {
+    await sameAsked(`program(() => { const xs = [true, false]; xs.push(true); const l: { cost?: boolean }[] = []; for (let k = 0; k < 4; k++) { l.push({ cost: xs.shift() }); print(\`\${l[k].cost ?? true} \${l[k].cost === undefined}\`); } });`);
+    await sameAsked(`program(() => { const l: { cost?: boolean; k: number }[] = []; l.push({ k: 1 }); l.push({ k: 2, cost: false }); l.push({ k: 3, cost: true }); for (const r of l) { print(\`\${r.cost ?? true} \${r.cost === undefined}\`); if (r.cost) print("t"); if (!r.cost) print("f"); } for (const { cost, k } of l) print(\`\${cost ?? "n"} \${k}\`); for (const { cost = true } of l) print(\`\${cost}\`); });`);
+    await sameAsked(`const B: Record<number, boolean> = { 1: false };
+program(() => { for (let k = 0; k < 3; k++) { let v = B[k]; if (k > 1) v ??= true; const o: { val?: boolean } = { val: v }; const { val } = o; print(\`\${val ?? true} \${val === undefined}\`); } });`);
+    await sameAsked(`const B: Record<number, boolean> = { 1: false, 2: true };
+function* one(x: boolean | undefined) { yield x; }
+program(() => { for (let k = 0; k < 4; k++) for (const v of one(B[k])) print(\`\${v ?? true} \${v === undefined}\`); });`);
+  });
+  it("gives a pattern its default", async () => {
+    await sameAsked(`const B: Record<number, boolean> = { 1: false };
+program(() => { for (let k = 0; k < 3; k++) { const o: { id: number; hp?: boolean } = { id: k, hp: B[k] }; const { hp = true } = o; print(\`\${hp}\`); } });`);
+    await sameAsked(`const B: Record<number, number> = { 1: 0 };
+program(() => { for (let k = 0; k < 3; k++) { const o: { id: number; hp?: number } = { id: k, hp: B[k] }; const { hp = 8 } = o; print(\`\${hp}\`); const { hp: q, id: z = 4 } = o; print(\`\${q ?? 3} \${z}\`); } });`);
+    await sameAsked(`program(() => { const xs = ["a"]; xs.push(""); for (let k = 0; k < 4; k++) { const o: { id: number; hp?: string } = { id: k, hp: xs[k] }; const { hp = "z" } = o; print(\`[\${hp}]\`); } });`);
+    await sameAsked(`program(() => { const xs = ["a"]; xs.push(""); for (let k = 0; k < 4; k++) { const o = { id: k, hp: xs[k] }; const { hp = "z" } = o; print(\`[\${hp}]\`); } });`);
+    await sameAsked(`const B: Record<number, boolean> = { 1: false };
+program(() => { for (let k = 0; k < 3; k++) { const o = { id: k, hp: B[k] }; const { hp = true } = o; print(\`\${hp}\`); } });`);
+    await sameAsked(`function f({ v = true, n = 5, s = "none" }: { v?: boolean; n?: number; s?: string }) { print(\`\${v} \${n} \${s}\`); }
+program(() => { const xs = ["a"], ns = [1], bs = [false]; xs.push(""); ns.push(0); bs.push(true); for (let k = 0; k < 3; k++) f({ v: bs[k], n: ns[k], s: xs[k] }); f({}); });`);
+  });
+  it("leaves a parameter that is not asked about as it was", async () => {
+    await sameAsked(`function f(x: number | undefined) { print(\`\${x! + 1}\`); print(\`\${x}!\`); }
+program(() => { const xs = [1]; xs.push(0); for (let i = 0; i < 2; i++) f(xs[i]); });`);
+    await sameAsked(`function f(x: number | undefined) { x!++; print(\`\${x}\`); }
+program(() => { const xs = [1]; xs.push(0); for (let i = 0; i < 2; i++) f(xs[i]); });`);
+    await sameAsked(`function f(x: number | undefined) { if (x === undefined) { print("u"); return; } print(\`\${x! + 1}\`); x!++; print(\`\${x}!\`); }
+program(() => { const xs = [1]; xs.push(0); for (let i = 0; i < 3; i++) f(xs[i]); });`);
+  });
+  it("is not asked of a field for what another type's field of the name was given", async () => {
+    await same(`const N: Record<number, number> = { 1: 3 };
+type A = { cost: number }; type B = { cost: number };
+program(() => { for (let k = 1; k < 2; k++) { const a: A = { cost: N[k] }, b: B = { cost: k * 2 }; if (b.cost === undefined) print("none"); print(\`\${b.cost ?? 9}\`); print(\`\${a.cost}\`); } });`);
+    await same(`const N: Record<number, number> = { 1: 3 };
+type A = { cost: number }; type B = { cost: number };
+program(() => { const as: A[] = [], bs: B[] = []; for (let k = 1; k < 2; k++) { as.push({ cost: N[k] }); bs.push({ cost: k * 2 }); } for (const b of bs) { if (b.cost === undefined) print("none"); print(\`\${b.cost ?? 9}\`); } print(\`\${as[0].cost}\`); });`);
+  });
+  it("asks `?.` of a row handed to a function", async () => {
+    await sameAsked(`program(() => { const rows: { hp?: number }[] = [{ hp: 4 }, {}]; rows.push({ hp: 5 }); const f = (x?: number) => x ?? 9; for (let k = 0; k < 5; k++) print(\`\${k} \${f(rows[k]?.hp)}\`); });`);
+  });
+});
+
 describe("what cannot be told is said", () => {
   it("at its line, with what to write", () => {
     const PRICE = "const PRICE: Record<number, number> = { 0: 0, 2: 60 };\n";
@@ -533,8 +641,13 @@ describe("a name that only holds 0 for what was missing", () => {
     const rows = "let i = 0; const ys: R[] = []; while (i < 4) { ys.push({ c: PRICE[i] }); i++; }";
     expect(refused(`${ROWS}program(() => { ${rows} for (const y of ys) { const z = y.c; print(\`\${z ?? 9}\`); } });`)).toEqual([`3: ${TYPE("y.c", "c?: number")}`]);
     expect(refused(`${ROWS}const of = (r: R) => r.c;\nprogram(() => { ${rows} for (const y of ys) print(\`\${of(y) ?? 9}\`); });`)).toEqual([`3: ${TYPE("r.c", "c?: number")}`]);
-    expect(refused(`${ROWS}const of = ({ c }: R) => c ?? 9;\nprogram(() => { let i = 1; const r: R = { c: PRICE[i] }; i++; print(\`\${of(r)}\`); });`)).toEqual([`3: ${TYPE("c", "c?: number")}`]);
-    expect(refused(`${PRICE}class Item { constructor(public id: number) {} get price() { return PRICE[this.id]; } }\nprogram(() => { let i = 1; i++; print(\`\${new Item(i).price ?? 9}\`); const it = new Item(i); print(\`\${it.price ?? 9}\`); });`)).toContain("3: Whether a getter gives anything is not told: write price as a method, it.price().");
+  });
+});
+
+describe("a name that says itself whether there is one", () => {
+  it("is right: a field taken out by a pattern, a getter", async () => {
+    await same("const PRICE: Record<number, number> = { 0: 0, 2: 60 };\ntype R = { c: number };\nconst of = ({ c }: R) => c ?? 9;\nprogram(() => { for (let i = 0; i < 3; i++) { const r: R = { c: PRICE[i] }; print(`${of(r)}`); } });");
+    await same("const PRICE: Record<number, number> = { 0: 0, 2: 60 };\nclass Item { constructor(public id: number) {} get price() { return PRICE[this.id]; } }\nprogram(() => { for (let i = 0; i < 3; i++) { print(`${new Item(i).price ?? 9}`); const it = new Item(i); print(`${it.price ?? 9}`); } });");
   });
 });
 

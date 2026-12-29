@@ -67,7 +67,7 @@ export type Binding =
   /** A function known when the script is built (TrigScript 4, B3): a call of it is a call of its body, inlined or called as any function is. */
   | { kind: "fn"; fn: FnValue }
   /** `number | undefined`, `boolean | undefined` (B9): the value, a variable or a cell, and beside it whether there is one. */
-  | { kind: "maybe"; value: Binding; there: Binding };
+  | { kind: "maybe"; value: Binding; there: Binding; /** Of a parameter nothing asks about: its value may be read as it is. */ plain?: true };
 
 /**
  * A function as a value: where it is written, and the scope it closes over — what the names in its body are bound to
