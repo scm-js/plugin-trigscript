@@ -83,6 +83,8 @@ export interface ProgramEvent {
   text?: string;
 }
 
+/** The actions that take units away. */
+const KILLS: ReadonlySet<number> = new Set([ActionType.KillUnit, ActionType.KillUnitAt, ActionType.RemoveUnit, ActionType.RemoveUnitAt]);
 /** The most a field of a unit holds: a byte for the timers, the cooldown and the kills, 255 points of energy, a word of resources. */
 const UNIT_FIELD_MAX: Partial<Record<UnitNumField, number>> = { hp: 0xff_ffff, shields: 0xff_ffff, energy: 255, kills: 255, cooldown: 255, resources: 0xffff, stim: 255, ensnare: 255, plague: 255, lockdown: 255, maelstrom: 255, irradiate: 255, stasis: 255, buildTime: 0xffff, rank: 255, matrix: 255 };
 export interface ProgramSimulationOptions extends Pick<SimulationOptions, "player" | "condition" | "random" | "strings" | "players" | "forces" | "properties"> {
@@ -1327,6 +1329,7 @@ class ProgramRun {
         if (s.text) { const v = yield* this.text(s.text); if (!wrong) this.sim.act(this, record, s.at, this.shown(v, s.at, "this action")); this.used(v); return "next"; }
         const made = wrong ? [] : this.sim.act(this, record, s.at);
         if (!wrong && (record.type === ActionType.ModifyHitPoints || record.type === ActionType.ModifyShields)) this.sim.rewrote();
+        if (!wrong && KILLS.has(record.type)) this.sim.slew = true;
         if (s.made !== undefined) this.unitVars.set(s.made, made[0] ?? null);
         return "next";
       }
@@ -2024,6 +2027,8 @@ export class ProgramSimulation {
   wrote(u: SimUnit): void { const last = this.seen.get(u); if (last) last.life = this.game.life(u); }
   /** The same after a modifyHitPoints() or a modifyShields() of a program's. */
   rewrote(): void { for (const [u, last] of this.seen) if (u.alive) last.life = this.game.life(u); }
+  /** A program killed or removed units by an action since the last pass: of one that is gone with a point or more no hit is heard. */
+  slew = false;
   private eventsPass(): void {
     const out: Record<EventSource, { u: SimUnit; was: number }[]> = { created: [], died: [], killed: [], ordered: [], morphed: [], attacked: [] };
     const attacks = (this.hearsAttacks ??= this.runs.some((r) => hears(r.program, "attacked")));
@@ -2036,7 +2041,7 @@ export class ProgramSimulation {
         if (u.hurtBy !== undefined && out.attacked.length >= EVENT_CAP) continue;
         // (Another type has another type's numbers: no loss.)
         const life = this.game.life(u), lost = u.type === last.type ? last.life - life : 0;
-        if (u.hurtBy !== undefined && lost > 0) {
+        if (u.hurtBy !== undefined && lost > 0 && (u.alive || u.hp < 1 || !this.slew)) {
           out.attacked.push({ u, was: Math.ceil(lost / 256) + u.hurtBy * ATTACK_BY });
           if (!u.alive) this.fallen.add(u);
         }
@@ -2054,7 +2059,8 @@ export class ProgramSimulation {
     }
     const all = this.game.units;
     for (; this.eventsFrom < all.length; this.eventsFrom++) { const u = all[this.eventsFrom]; if (u.alive) { out.created.push({ u, was: 0 }); u.hurtBy = undefined; this.seen.set(u, { order: u.orderId, type: u.type, life: this.game.life(u) }); } }
-    out.created.reverse();
+    // (Those that came on in one frame in the order they did, as the game goes over places nothing was in before.)
+    this.slew = false;
     this.events_ = out;
   }
 

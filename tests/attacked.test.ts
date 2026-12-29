@@ -365,6 +365,16 @@ describe("on.attacked() in the simulator", () => {
       expect((s.game as unknown as { killed: Map<number, number> }).killed.size).toBe(0);
     }
   });
+  it("a hit on a unit gone the same frame is heard of one that died of it, or that a trigger() took away, but not once an action of a program's has killed", () => {
+    for (const [body, want] of [["", ["2:hit 6", "2:died"]], ["killUnit(P3, units.TerranGhost);", ["2:died"]]] as const) {
+      const s = sim(`program(async () => { on.attacked((u, amount) => print(\`hit \${amount}\`)); on.died(() => print("died")); while (true) { ${body} await nextFrame(); } });`); s.run(2);
+      const u = s.game.units[1];
+      s.game.hit(u, 6, 0); s.game.gone(u, false, undefined, false); s.run(2);
+      expect(printed(s)).toEqual(want);
+      s.game.hit(s.game.units[0], 40, 7); s.run(1);
+      expect(printed(s).slice(want.length)).toEqual(["4:hit 40", "4:died"]);
+    }
+  });
   it("a hit that leaves some: every listener hears it, and damage() by a player is his kill", () => {
     const s = sim(`program(async () => { on.killed((u, by) => print(\`by \${by}\`)); on.attacked((u, n, by) => { u.heal(1); u.damage(99, { by }); }); on.attacked((u, n) => print(\`\${n}\`)); });`); s.run(2);
     const u = s.game.units[1]; u.hp = 30; s.game.attacked(u, 0); s.run(2);
@@ -380,6 +390,12 @@ describe("what is said", () => {
     expect(messages(`on.attacked({ type: units.Rhynadon }, (u, n, by) => { u.damge(n); });`)).toEqual([expect.stringMatching(/^Property 'Rhynadon' does not exist/), expect.stringMatching(/^Property 'damge' does not exist/)]);
     expect(messages(`on.attacked({ type: units.Rhynadon }, (u, n, by, attacker) => { attacker.damage(n); });`)).toEqual([expect.stringMatching(/^Property 'Rhynadon' does not exist/), expect.stringMatching(/^on.attacked\(\) hands on/)]);
     expect(messages(`on.attacked({ at: locations.Bse }, (u) => { u.heal(1); });`)).toEqual([expect.stringMatching(/^Property 'Bse' does not exist/)]);
+  });
+  it("of a wait in a handler that is not async: how one that waits is written", () => {
+    const says = (source: string) => messages(`program(async () => { ${source} });`);
+    expect(says(`on.attacked({ by: P1 }, (u, amount) => { sleep(frames(2)); });`)).toEqual(["A handler that waits is async and awaits: on.attacked(…, async (u, amount) => { await sleep(…); … })."]);
+    expect(says(`on.died(() => { nextFrame(); });`)).toEqual(["A handler that waits is async and awaits: on.died(…, async () => { await nextFrame(); … })."]);
+    expect(says(`on.died(() => { [1, 2].forEach((n) => { nextFrame(); }); });`)).toEqual([expect.stringMatching(/^sleep\(\) inside a function given to an array method/)]);
   });
   it("of a handler that asks for more than there is: one sentence", () => {
     expect(messages(`on.attacked((u, amount, by, attacker) => { attacker.kill(); });`)).toEqual(["on.attacked() hands on the unit, the amount and the player who hit it. The game does not keep which unit it was."]);
