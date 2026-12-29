@@ -71,9 +71,9 @@ describe("a Map or a Set in a started function", () => {
   const refused = (source: string) => { const r = compile(source); expect(r.diagnostics).toEqual([]); const b = buildOwnMap({ chk: scenario(), compiled: r }); return isRefused(b) ? b.refused : "built"; };
   it("is named by what stops the build", () => {
     const task = (body: string) => refused(`program(async () => { async function t() {\n${body}\nawait nextFrame(); print("x"); }\nstart(t()); start(t()); });`);
-    expect(task("const seen = new Map<number, number>(); seen.set(500, 1);")).toBe("the Map seen, made in an async function that is started, line 2");
-    expect(task("const seen = new Set<number>(); seen.add(500);")).toBe("the Set seen, made in an async function that is started, line 2");
-    expect(task("const seen: number[] = []; seen.push(5);")).toBe("an array that grows (seen), made in an async function that is started, line 2");
+    expect(task("const seen = new Map<number, number>(); seen.set(500, 1);")).toBe("the Map seen, made in an event's handler or in an async function that is started, line 2");
+    expect(task("const seen = new Set<number>(); seen.add(500);")).toBe("the Set seen, made in an event's handler or in an async function that is started, line 2");
+    expect(task("const seen: number[] = []; seen.push(5);")).toBe("an array that grows (seen), made in an event's handler or in an async function that is started, line 2");
   });
 });
 

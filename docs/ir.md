@@ -32,7 +32,7 @@ Everything TypeScript-specific is gone by the time a program reaches the IR:
   are unrolled into an `unrolled` node: the body once per value.
 - `if (false)` and `while (false)` are pruned; `if (true)` keeps only its then side.
 - `once()` / `rose()` are `edge` expressions, a latch each; the copies of a handler for each player share one by its
-  number (`latch`), unless what it asks goes by the player; `random()` is a `random` expression;
+  number (`latch`) where what it asks is surely the same whoever he is, and a task has its own; `random()` is a `random` expression;
   `clamp(a, lo, hi)` is `min(max(a, lo), hi)`.
 - What a read reads is known: `minerals(P1)` and `deaths(P1, unit)` arrive as `read`
   nodes with the player, the unit and the location as numbers. `isHuman(p)` is a
@@ -293,8 +293,9 @@ type that has them — and the player times `ATTACK_BY` (0x2000000) above it. `e
   their turn before the others, so a unit's last hit is heard before its death.
 - A unit a trigger of the script kills or removes in the frame it was hit is on the list. One a program killed or removed is
   hit no more as it dies.
-- A unit that dies of a hit without an attacker is `killed` by the last player who hit it, as the game's byte says; the
-  game's counts of kills have nobody. The simulator does the same.
+- A unit that dies of a hit without an attacker (a shot whose unit is gone when it lands) is `killed` by the last player who
+  hit it before, as the game's byte says, and by nobody when none had; the simulator does the same. The game's own counts of kills
+  have the owner of such a shot all the same. They have nobody only for a test's `sim.hit()` without `by`.
 - What burning takes in a frame is no hit. A building with less than a point left is given its last attacker back, for
   the game reads the byte again when it burns down and makes the kill that player's.
 - With 512 on the list the units left are left as they are, their attackers with them, for the next frame.

@@ -144,6 +144,16 @@ describe("on.attacked() in the built map", () => {
     }
   });
 
+  it("a unit the script itself finishes with less than a point left is nobody's kill, with on.attacked() in the map as without", () => {
+    for (const end of ["u.kill()", "u.remove()", "u.hp = 0", "u.damage({ percent: 50 })", "u.damage(1)"]) for (const [by, killer] of [["", []], [end.startsWith("u.damage") ? ", { by: P3 }" : "{ by: P3 }", ["5:killed by 2"]]] as const) {
+      if (by && !/damage|kill/.test(end)) continue;
+      const { lines } = played(`program(async () => { on.attacked((u, amount) => print(\`hit \${amount}\`)); on.killed((u, by) => print(\`killed by \${by}\`)); let t = 0; while (t < 9) { t++; if (t == 5) for (const u of unitsOf(P2)) ${end.replace(")", `${by})`)}; await nextFrame(); } });`, 9,
+        (g) => { g.memory.set(0x662350 + 4 * MARINE, 40 * 256); g.make(MARINE, 1, 40); }, (f, g) => { if (f === 3) g.hit(0, 0, 40 * 256 - 128); });
+      expect(lines.filter((l) => l.includes("killed")).map((l) => l.slice(l.indexOf(":"))), end + by).toEqual(killer.map((l) => l.slice(l.indexOf(":"))));
+      expect(lines.filter((l) => l.includes("hit")).length).toBe(1);
+    }
+  });
+
   it("more hits than a frame's list holds are heard in the next frame, none lost", () => {
     const { lines } = played(`program(async () => { let n = 0, lost = 0; on.attacked((u, amount) => { n += 1; lost += amount; }); while (true) { await nextFrame(); if (n > 0) print(\`\${n} \${lost}\`); n = 0; lost = 0; } });`, 6,
       (g) => { for (let i = 0; i < 600; i++) g.make(MARINE, i % 8, 40); }, (f, g) => { if (f === 3) for (let i = 0; i < 600; i++) g.hit(i, (i + 1) % 8, 3 * 256); });
@@ -351,6 +361,93 @@ describe("once() in a handler that names the player", () => {
   it("is so of on.killed() too", () => {
     const { lines } = played(`program(async () => { on.killed({ owner: P8 }, (u, by) => { if (once(u.type == units.ZergZergling)) print("first blood"); print(\`\${by}\`); }); });`, 8, (g) => { for (let i = 0; i < 3; i++) g.make(ZERGLING, 7, 5); }, (f, g) => { if (f > 2 && f < 6) g.hit(f - 3, f - 3, 9 * 256); });
     expect(lines).toEqual(["3:first blood", "3:0", "4:1", "5:2"]);
+  });
+
+  // A unit of Player 8 dies in every frame from the third on, each the kill of one of these.
+  const kills = (body: string, by: number[], top = "", apart = 1) => played(`${top}program(async () => { let s = [0, 0, 0, 0, 0, 0, 0, 0], total = 0, g = 0, a = 0; ${body} while (true) { await nextFrame(); g++; } });`, 4 + by.length * apart + 14,
+    (g) => { for (let i = 0; i < by.length; i++) g.make([MARINE, ZERGLING][i % 2], 7, 5); }, (f, g) => { if (f > 2 && (f - 3) % apart === 0 && (f - 3) / apart < by.length) g.hit((f - 3) / apart, by[(f - 3) / apart], 9 * 256); });
+  const said = (r: { lines: string[] }) => r.lines.map((l) => l.slice(l.indexOf(":") + 1));
+  const asked = (r: { compiled: CompileResult }) => r.compiled.hints.filter((h) => h.label === "for each player").length;
+
+  it("is each task's own where the handler waits, or starts one that does", () => {
+    const watch = "let t = 0; while (t < 9) { t++; await nextFrame(); if (rose(t % 4 === 3)) print(`${id}:${t}`); if (once(t > 4)) print(`${id} late`); }";
+    for (const [body, players] of [[`on.killed(async (u, by) => { const id = u.type; ${watch} });`, [0, 2, 0]], [`on.killed((u, by) => { const id = u.type; start(async () => { ${watch} }); });`, [0, 2, 0]], [`on.killed(async (u) => { const id = u.type; ${watch} });`, [0, 2, 0]],
+      [`on.attacked({ owner: P8 }, async (u, n, by) => { const id = u.type; ${watch} if (n > 99) print("much", { to: by }); });`, [0, 2, 0]], [`on.attacked({ owner: P8 }, (u, n, by) => { const id = u.type; if (n > 99) print("much", { to: by }); start(async () => { ${watch} }); });`, [0, 2, 0]]] as const) {
+      const r = kills(body, [...players], "", 2), lines = said(r);
+      expect([lines.filter((l) => l === "0:3").length, lines.filter((l) => l === "0:7").length, lines.filter((l) => l === "37:3").length, lines.filter((l) => l === "37:7").length, lines.filter((l) => l === "0 late").length, lines.filter((l) => l === "37 late").length], body).toEqual([2, 2, 1, 1, 2, 1]);
+      expect(asked(r)).toBe(0);
+    }
+  });
+
+  it("is each player's where what it asks may be another question for each of them, and the line says so when it cannot be told", () => {
+    const by = [0, 0, 2, 0, 7, 2, 7];
+    // (Two each, of P1, P3 and P8.)
+    for (const [body, hints, top] of [["const { n } = rec[by]; if (once(n >= 2))", 1, ""], ["let mine = 0; mine = s[by]; if (once(mine >= 2))", 1, ""], ["const r = rec[by]; if (once(r.n >= 2))", 0, ""], ["if (once(two(by)))", 0, ""], ["if (s[by] >= 2 && once(g >= 0))", 1, ""], ["if (s[by] < 2) return; if (once(g >= 0))", 1, ""], ["if (reached(s[by]))", 0, "const reached = (n: number) => once(n >= 2);\n"]] as const) {
+      const r = kills(`const rec = [0, 1, 2, 3, 4, 5, 6, 7].map(() => ({ n: 0 })); const two = (p: Player) => s[p] >= 2; on.killed((u, by) => { s[by] += 1; rec[by].n += 1; ${body} print(\`\${by}\`); });`, by, top);
+      expect([said(r), asked(r)], body).toEqual([["0", "2", "7"], hints]);
+    }
+    // (4.8.0's: whoever else has two, at each player's own kills.)
+    const others = kills("on.killed((u, by) => { s[by] += 1; for (const p of [P1, P2, P3]) if (p !== by && once(s[p] >= 2)) print(`${p}`); });", [0, 0, 2, 1, 1, 0, 0]);
+    expect([said(others), asked(others)]).toEqual([["0", "0", "1"], 1]);
+  });
+
+  it("is each player's where a function that is called for some of them alone sets what it asks about, and the line says so", () => {
+    for (const body of ["const low = () => { hot = 1; }; on.killed((u, by) => { s[by] += 1; hot = 0; if (s[by] >= 2) low(); if (once(hot > 0))", "on.killed((u, by) => { s[by] += 1; hot = 0; when(s[by] >= 2, () => { hot = 1; }); if (once(hot > 0))", "on.killed((u, by) => { s[by] += 1; hot = 0; let men = 0; const add = () => { men++; }; for (let i = 0; i < s[by]; i++) add(); if (once(men >= 2))",
+      "on.killed((u, by) => { s[by] += 1; hot = 0; [0, 1, 2, 3, 4, 5, 6, 7].forEach((p) => { if (p === by) hot = s[p]; }); if (once(hot >= 2))", "const c = new Mark(); on.killed((u, by) => { s[by] += 1; hot = 0; if (s[by] >= 2) c.low(); else c.high(); if (once(low))"]) {
+      const r = kills(`let hot = 0; ${body} print(\`\${by}\`); });`, [0, 0, 2, 0, 7, 2, 7], "let low = shared(false);\nclass Mark { n = 0; low() { low = true; } high() { low = false; } }\nconst when = (c: boolean, f: () => void) => { if (c) f(); };\n");
+      expect([said(r), asked(r)], body).toEqual([["0", "2", "7"], 1]);
+    }
+    const first = kills("let hot = 0; on.killed({ by: P2 }, () => { hot = 1; }); on.killed((u, by) => { if (once(hot > 0)) print(`${by}`); });", [0, 1, 2, 3]);
+    expect([said(first), asked(first)]).toEqual([["1", "2", "3"], 1]);
+    // (The handler itself, or the program, may set it and it is one for all.)
+    const all = kills("let hot = 0; on.killed((u, by) => { hot = u.type; if (once(hot > 0 && g >= 0)) print(`${by}`); });", [0, 1, 2, 3]);
+    expect([said(all), asked(all)]).toEqual([["1"], 0]);
+    const left = kills("let hot = 5; on.created({ owner: P8 }, () => { hot++; }); on.killed((u, by) => { hot--; if (once(hot === 2)) print(`${by}`); if (rose(hot === 1)) print(`!${by}`); });", [0, 1, 2, 3, 4]);
+    expect([said(left), asked(left)]).toEqual([["2", "!3"], 0]);
+  });
+
+  it("is one for all of them also under another that is, and after a way out by one", () => {
+    const phases = (body: string) => { const r = played(`program(async () => { on.attacked({ owner: P8 }, (u, amount, by) => { ${body} }); });`, 16, (g) => { g.make(MARINE, 7, 100); }, (f, g) => { if (f > 2 && f < 12) g.hit(0, f % 3, 10 * 256); }); return [r.lines, asked(r)]; };
+    // (Hit for 10 a frame by Players 1, 2 and 3 in turn.)
+    for (const [body, lines] of [["if (once(u.hp < 80)) print(`two ${by}`); else if (once(u.hp < 60)) print(`three ${by}`); else if (once(u.hp < 40)) print(`four ${by}`);", ["5:two 2", "7:three 1", "9:four 0"]],
+      ["if (once(u.hp < 80)) { print(`two ${by}`); return; } if (once(u.hp < 60)) print(`three ${by}`);", ["5:two 2", "7:three 1"]],
+      ["if (once(u.hp < 80) || once(u.hp < 95)) print(`${by}`);", ["3:0", "5:2"]],
+      ["let phase = 1; if (once(u.hp < 80)) phase = 2; if (once(phase === 2)) print(`${by}`); if (rose(u.hp < 60)) print(`three ${by}`); else if (rose(u.hp < 30)) print(`five ${by}`);", ["5:2", "7:three 1", "10:five 1"]]] as const) expect(phases(body), body).toEqual([lines, 0]);
+    // (Not where the other is each player's own, or goes by a function that is called.)
+    expect(asked(kills("on.killed((u, by) => { s[by] += 1; let mine = 0; mine = s[by]; if (once(mine >= 2)) print(`a${by}`);\nelse if (once(g >= 0)) print(`b${by}`); });", [0, 0, 2]))).toBe(2);
+    expect(said(kills("on.killed((u, by) => { s[by] += 1; if (once(s[by] >= 2)) print(`a${by}`); else if (once(g >= 0)) print(`b${by}`); });", [0, 0, 2, 2]))).toEqual(["b0", "a0", "b2", "a2"]);
+  });
+
+  it("says nothing of a handler that goes on for the program's own player alone, and counts a function in it once", () => {
+    for (const body of ["if (by !== CurrentPlayer) return; total += 1; if (once(total >= 2)) print(`${total}`);", "if (by === CurrentPlayer) { total += 1; if (once(total >= 2)) print(`${total}`); }", "total += 1; if (total > 0 && by === CurrentPlayer && once(total >= 3)) print(`${total}`);", "if (by !== CurrentPlayer || a > 5) { a += 1; return; } if (once(total >= 0)) print(\"own\");"]) {
+      const r = kills(`on.killed((u, by) => { ${body} });`, [0, 1, 0, 2, 0]);
+      expect([said(r).length, asked(r)], body).toEqual([1, 0]);
+    }
+    for (const body of ["if (by === CurrentPlayer) a += 1; if (by !== P2 && once(a > 0)) print(`${by}`);", "if (by !== CurrentPlayer) { a += 1; } if (s[by] >= 0 && once(a >= 0)) print(`${by}`);"]) expect(asked(kills(`on.killed((u, by) => { ${body} });`, [0, 1])), body).toBe(1);
+    const inlined = (calls: string) => kills(`on.killed((u, by) => { ${calls} });`, [0, 1], "const ten = (n: number) => once(n >= 10);\n").compiled.hints.filter((h) => h.label.startsWith("inlined")).map((h) => h.label);
+    expect([inlined("total++; if (ten(total)) print(\"x\");"), inlined("total++; if (ten(total)) print(\"x\"); if (ten(g)) print(\"y\");")]).toEqual([[], ["inlined ×2"]]);
+  });
+
+  it("takes no longer to compile for variables that go by each other", () => {
+    const v = [0, 1, 2, 3], rest = Array.from({ length: 150 }, (_, i) => `if (g % ${i + 2} === 1) a += ${i % 5};`).join("\n");
+    const time = (once: string) => {
+      const source = `program(async () => { let g = 0, a = 0, ${v.map((i) => `v${i} = 0`).join(", ")}; on.killed((u, by) => { ${v.map((i) => `if (v${(i + 1) % 4} > ${i} && v${(i + 2) % 4} < 9) v${i} += 1; else if (v${i} > 5) v${i} = v${(i + 1) % 4} - v${(i + 2) % 4};`).join("\n")} ${v.map((i) => `if (${once}(v${i} > ${i + 1})) print("${i}");`).join("\n")} }); while (true) { await nextFrame(); g++;\n${rest} } });`;
+      const from = performance.now();
+      raw(source);
+      return performance.now() - from;
+    };
+    time("");
+    // (It was six times as long as without once().)
+    expect(time("once") / time("")).toBeLessThan(3);
+  }, 60000);
+
+  it("is one for all of them also in a function that is handed the player, and of what anybody's kills count up", () => {
+    const boss = "function onBossHit(u: Unit, amount: number, by: Player) { if (once(u.hp < 60)) print(\"Phase 2!\"); if (u.hp == 0) print(`Victory ${by}`); }\nconst PHASE = { three: 30 };\n";
+    const { lines, compiled } = played(`${boss}program(async () => { on.attacked({ owner: P8 }, (u, amount, by) => onBossHit(u, amount, by)); on.attacked({ owner: P8 }, (u, amount, by) => { if (once(u.hp < PHASE.three)) print("Phase 3!"); }); });`, 16, (g) => { g.make(MARINE, 7, 100); }, (f, g) => { if (f > 2 && f < 13) g.hit(0, f % 3, 10 * 256); });
+    expect(lines).toEqual(["7:Phase 2!", "10:Phase 3!", "12:Victory 0"]);
+    expect(asked({ compiled })).toBe(0);
+    const three = kills("on.killed((u, by) => { total += 1; a++; const all = total; if (once(all >= 3 && a > 0)) print(\"three\"); if (rose(total % 2 === 0)) print(\"even\"); });", [0, 1, 2, 3, 0]);
+    expect([said(three), asked(three)]).toEqual([["even", "three", "even"], 0]);
   });
 });
 

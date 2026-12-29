@@ -1,7 +1,7 @@
 // on.attacked() beside a program that writes hit points of its own, a loop over units with guns, and a unit a program
 // has killed, in the lifted game and the simulator alike.
 //   npx tsx scripts/test-game.mts probes/game-attacked.ts
-import { test, expect, program, on, once, nextFrame, print, first, unitsOf, modifyHitPoints, modifyShields, reserveLocation, centerLocation, locations, units, P1, P2, P3, P4, P8 } from "trigscript";
+import { test, expect, program, on, once, rose, start, nextFrame, print, first, unitsOf, modifyHitPoints, modifyShields, reserveLocation, centerLocation, locations, units, P1, P2, P3, P4, P8, type Player, type Unit } from "trigscript";
 
 const SPOT = reserveLocation("spot");
 
@@ -64,4 +64,95 @@ test("a boss's phase is one for all who hit him, and a lesser unit hit before do
   // (The guns of a Goliath and a Siege Tank are no units made of their own.)
   expect(log.slice(0, 4).sort((a, b) => a - b).join(" ")).toBe("1003 1005 1037 1048");
   expect(log.slice(4).join(" ")).toBe("700 651 0");
+});
+
+function onBossHit(u: Unit, by: Player, log: number[]) { if (once(u.hp < 600)) log.push(600); if (u.hp == 0) log.push(by); }
+program(async () => {
+  const log: number[] = [];
+  on.attacked({ owner: P8, type: units.TorrasqueUltralisk }, (u, amount, by) => onBossHit(u, by, log));
+  while (true) await nextFrame();
+}, { owner: P1, name: "helper" });
+program(async () => {
+  let waits = 0, starts = 0, late = 0;
+  on.killed({ owner: P2 }, async (u, by) => { let t = 0; while (t < 9) { t++; await nextFrame(); if (rose(t % 4 == 3)) waits += t; if (once(t > 4)) late++; } });
+  on.killed({ owner: P2 }, (u, by) => { start(async () => { let t = 0; while (t < 9) { t++; await nextFrame(); if (rose(t % 4 == 3)) starts += t; } }); });
+  while (true) await nextFrame();
+}, { owner: P1, name: "waits" });
+
+test("a phase in a function that is handed the player is one for all, and a task has a once() and a rose() of its own", (sim) => {
+  sim.frames(3);
+  const [boss] = sim.place(P8, units.TorrasqueUltralisk, SPOT), lings = sim.place(P2, units.ZergZergling, SPOT, 4);
+  sim.frames(3);
+  sim.hit(boss, 230, { by: P2 }).frames(2);
+  for (const by of [P1, P3, P2]) sim.hit(boss, 6, { by }).frames(2);
+  expect((sim.program("helper").log as number[]).join(" ")).toBe("600");
+  [P1, P3, P1, P1].forEach((by, i) => sim.kill(lings[i], by).frames(2));
+  sim.frames(12);
+  const p = sim.program("waits");
+  // (3 and 7 of each of the four.)
+  expect([p.waits, p.starts, p.late].join(" ")).toBe("40 40 4");
+});
+
+program(async () => {
+  let t = 0, xs = [1]; xs.push(2);
+  while (t < 60) {
+    t++;
+    const boss = first({ owner: P3, type: units.TerranMedic });
+    let s = "x", n = 1;
+    if (boss) { s += "!"; n += 2; xs.push(9); }
+    xs.pop();
+    if (boss) { const h = boss ? boss.hp + xs.length : -1; print(s); print(`${n} ${h}`); }
+    xs.push(2);
+    await nextFrame();
+  }
+}, { owner: P1 });
+
+test("a text made longer under if (unit), and a list popped, before a field of the unit is read", (sim) => {
+  sim.frames(3);
+  sim.place(P3, units.TerranMedic, SPOT);
+  sim.frames(6);
+  const lines = sim.printed();
+  expect([lines.filter((l) => l == "x!").length > 3, lines.filter((l) => l == "x!").length == lines.filter((l) => l.startsWith("3 6")).length, lines.length == 2 * lines.filter((l) => l == "x!").length].join(" ")).toBe("true true true");
+});
+
+program(async () => {
+  let rich = false, men = 0;
+  const gold = [0, 0, 0, 0, 0, 0, 0, 0], log: number[] = [], check = () => { rich = true; };
+  on.killed({ owner: P4 }, (u, by) => {
+    gold[by] += 5;
+    rich = false;
+    if (gold[by] >= 10) check();
+    if (once(rich)) log.push(100 + by);
+    men = 0;
+    unitsOf(by).forEach(() => { men += 1; });
+    if (once(men >= 3)) log.push(200 + by);
+  });
+  while (true) await nextFrame();
+}, { owner: P1, name: "rich" });
+
+test("a once() of what a function or a callback sets for the killer is each killer's own", (sim) => {
+  sim.frames(3);
+  for (const p of [P1, P2, P3]) sim.place(p, units.TerranMedic, SPOT, 3);
+  const us = sim.place(P4, units.TerranCivilian, SPOT, 6);
+  sim.frames(3);
+  us.forEach((u, i) => sim.kill(u, [P1, P2, P3][i % 3]).frames(2));
+  expect((sim.program("rich").log as number[]).join(" ")).toBe("200 201 202 100 101 102");
+});
+
+program(async () => {
+  const log: number[] = [];
+  on.attacked({ owner: P8, type: units.TerranScienceVessel }, (u, amount, by) => {
+    if (once(u.hp < 150)) log.push(200 + by);
+    else if (once(u.hp < 100)) log.push(300 + by);
+    if (once(u.hp < 170) || once(u.hp < 190)) log.push(by);
+  });
+  while (true) await nextFrame();
+}, { owner: P1, name: "phases" });
+
+test("the phases of a boss in one else if come once each, whoever hits him", (sim) => {
+  sim.frames(3);
+  const [boss] = sim.place(P8, units.TerranScienceVessel, SPOT);
+  sim.frames(3);
+  for (let i = 0; i < 9; i++) sim.hit(boss, 19, { by: [P1, P2, P3][i % 3] }).frames(2);
+  expect((sim.program("phases").log as number[]).join(" ")).toBe("0 1 202 302");
 });

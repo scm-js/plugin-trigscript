@@ -403,8 +403,8 @@ ${kw}function start(task: Promise<unknown> | (() => Promise<unknown>), options?:
 ${kw}function rose(condition: Condition | boolean): boolean;
 /**
  * True the first time its condition holds, never again. Inside program(), in an if. In an event's handler: once whoever
- * \`by\` is, or once for each player where the condition asks about \`by\`: \`once(score[by] >= 10)\`. Each run of an async
- * function has its own; keep a variable outside it instead.
+ * \`by\` is, or once for each player where the condition asks about \`by\`: \`once(score[by] >= 10)\`. In a task, once for
+ * each that can wait beside another, not each run: use a variable instead.
  */
 ${kw}function once(condition: Condition | boolean): boolean;
 /**
@@ -859,7 +859,7 @@ ${kw}interface DeadUnit {
   readonly x: number;
   readonly y: number;
 }
-/** How many of an event's handlers can be waiting at once, when the handler is async (16 unless said, up to 255). Each has its own copy of the code. */
+/** How many async handlers wait at once (16, up to 255), each a copy of the code; per player if on.killed() has \`by\` or on.attacked() prints to him. */
 ${kw}interface EventOptions { max?: number }
 /** What on.order() looks for: a unit filter and, if you like, the order the unit takes up. */
 ${kw}interface OrderFilter extends UnitFilter { order?: Order }
@@ -1321,7 +1321,7 @@ export interface Sim {
   selectUnits(units: readonly SimUnit[], player?: Player): this;
 
   count(player: Player, type: UnitType, at?: Location): number;
-  /** The units on the map, oldest first, as a loop over them comes to them. */
+  /** The units on the map: the oldest first in the simulator, not in the game. */
   units(filter?: { owner?: Player; type?: UnitType; at?: Location }): SimUnit[];
   resources(player: Player): { ore: number; gas: number };
   deaths(player: Player, type: UnitType): number;
