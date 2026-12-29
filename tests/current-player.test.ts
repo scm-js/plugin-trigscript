@@ -322,6 +322,18 @@ describe("CurrentPlayer looked for", () => {
       "const TEAM = [P3, P2], IN = new Set([P1, P4]), BONUS = new Map([[P1, 5], [P2, 6]]), HAS = TEAM.includes(P2);");
     each("print(`${WHO.includes(CurrentPlayer)} ${M.get(CurrentPlayer) ?? 0}`);", ["true 7"], ["true 7"], "const WHO = [P5, CurrentPlayer], M = new Map([[CurrentPlayer, 7], [P2, 1]]);");
   });
+  it("is known where a text or a modifier has to be, and a function that hides the question is said", () => {
+    each("print(NAMES.get(CurrentPlayer) ?? \"nobody\"); print(`hi ${NAMES.get(CurrentPlayer) ?? \"-\"}`); setDeaths(P1, units.TerranMarine, TEAM.includes(CurrentPlayer) ? \"add\" : \"set\", 1);",
+      ["nobody", "hi -"], ["two", "hi two"], "const NAMES = new Map([[P2, \"two\"], [P3, \"three\"]]), TEAM = [P2, P4];");
+    expect(errors("const how = (p: Player) => p === P1 ? \"add\" : \"set\";\nprogram(() => { setResources(CurrentPlayer, how(CurrentPlayer), 5, \"ore\"); });"))
+      .toEqual([expect.stringMatching(/^setResources's modifier must be known when the script is built\. how\(\) asks which player CurrentPlayer is, .* if \(CurrentPlayer === P1\)/)]);
+  });
+  it("in a switch, as what it goes over and as a case", () => {
+    each("switch (CurrentPlayer) { case P1: print(\"one\"); break; case P2: print(\"two\"); } let p: Player = P1; p = CurrentPlayer; switch (p) { case P2: print(\"2\"); break; default: print(\"-\"); } let k = 0; k++; if (k > 0) p = P1; switch (p) { case P3: print(\"3\"); break; case CurrentPlayer: print(\"me\"); break; default: print(\"other\"); } print(`${nm(CurrentPlayer)} ${nm(P2)}`);",
+      ["one", "-", "me", "first second"], ["two", "2", "other", "second second"], "const nm = (p: Player) => { switch (p) { case P1: return \"first\"; case P2: return \"second\"; default: return \"?\"; } };");
+    each("for (const q of [P1, P2, P3] as Player[]) switch (q) { case P3: print(\"c\"); break; case CurrentPlayer: print(\"m\"); break; default: print(\"o\"); }", ["m", "o", "c"], ["o", "m", "c"]);
+    each("let u = first({ owner: P1 }); switch (u?.owner) { case CurrentPlayer: print(\"me\"); break; case undefined: print(\"none\"); break; default: print(\"?\"); }", ["none"], ["none"]);
+  });
   it("in a list of the program's, and by a function he is given to", () => {
     each("const own: Player[] = [P3]; own.push(P2); print(`${own.includes(CurrentPlayer)} ${own.indexOf(CurrentPlayer)} ${own.lastIndexOf(CurrentPlayer)}`); own.push(CurrentPlayer); print(`${own.includes(CurrentPlayer)}`);",
       ["false -1 -1", "true"], ["true 1 1", "true"]);

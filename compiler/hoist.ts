@@ -361,6 +361,8 @@ export function looksInTable(ts: typeof TS, checker: TS.TypeChecker, n: TS.CallE
 function asksCurrent(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node): boolean {
   // (`TEAM.includes(CurrentPlayer)`, `BONUS.get(CurrentPlayer)`)
   if (ts.isCallExpression(n) && looksInTable(ts, checker, n)) return isCurrent(ts, checker, n.arguments[0]) && isPlayerType(ts, checker, checker.getTypeAtLocation(n.arguments[0]));
+  // (`switch (CurrentPlayer) { case P1: … }`, and `case CurrentPlayer:`)
+  if (ts.isSwitchStatement(n)) return isPlayerType(ts, checker, checker.getTypeAtLocation(n.expression)) && [n.expression, ...n.caseBlock.clauses.flatMap((c) => (ts.isCaseClause(c) ? [c.expression] : []))].some((x) => isCurrent(ts, checker, x));
   if (!ts.isBinaryExpression(n)) return false;
   const k = n.operatorToken.kind;
   return (k === ts.SyntaxKind.EqualsEqualsEqualsToken || k === ts.SyntaxKind.EqualsEqualsToken || k === ts.SyntaxKind.ExclamationEqualsEqualsToken || k === ts.SyntaxKind.ExclamationEqualsToken)
@@ -372,6 +374,7 @@ function asksWhichPlayer(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node): bo
   const player = (x: TS.Expression) => isPlayerType(ts, checker, checker.getTypeAtLocation(x));
   if (ts.isCallExpression(n) && looksInTable(ts, checker, n) && player(n.arguments[0])) return true;
   if (ts.isBinaryExpression(n) && n.operatorToken.getText().match(/^[=!]==?$/) && player(n.left) && player(n.right)) return true;
+  if (ts.isSwitchStatement(n) && player(n.expression)) return true;
   return !!ts.forEachChild(n, (c) => asksWhichPlayer(ts, checker, c) || undefined);
 }
 
