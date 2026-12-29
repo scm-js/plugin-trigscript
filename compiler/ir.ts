@@ -376,7 +376,8 @@ export type NumExpr =
   /** `random(n)`: a whole number from 0 to n − 1, fresh at every evaluation; 0 when n is 0. */
   | { kind: "randomInt"; bound: NumExpr; at: At; label: string }
   /** A number of a unit on the map; 0 when the unit is none or gone. */
-  | { kind: "unitField"; unit: UnitExpr; field: UnitNumField; at: At; label: string }
+  /** `none`: 255 of no unit, or one that is gone, for asking whose it is (a 0 is Player 1). */
+  | { kind: "unitField"; unit: UnitExpr; field: UnitNumField; none?: true; at: At; label: string }
   /** How far apart two units are, in pixels, as the game measures a weapon's or a spell's range: between the edges of their boxes. 0 when either is none or gone. */
   | { kind: "unitDistance"; from: UnitExpr; to: UnitExpr; at: At; label: string }
   /** A cell of the game's tables, unscaled: a flag reads 1 or 0. */

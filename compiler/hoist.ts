@@ -29,7 +29,6 @@
  * same plan.
  */
 import type * as TS from "typescript";
-import { instrumenter, type Instrument } from "./currentPlayer";
 import { DECLARATIONS_FILE } from "./declarations";
 import { MODULE_NAME } from "./api";
 import { INPUT_CALL_NAMES, READ_ARITY, READER_NAMES, UNIT_CALL_NAMES } from "./runtime";
@@ -364,48 +363,6 @@ export function usesGame(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, se
   return found;
 }
 
-/** `P1`'s kind of type: a player, whichever it is (null and undefined aside). */
-export function isPlayerType(checker: TS.TypeChecker, type: TS.Type): boolean {
-  const parts = (type.isUnion() ? type.types : [type]).filter((t) => !(t.flags & NOTHING));
-  return parts.length > 0 && parts.every((t) => {
-    const p = (checker.getBaseConstraintOfType(t) ?? t).getProperty("__kind"), of = p && checker.getTypeOfSymbol(p);
-    return !!of && (of.isUnion() ? of.types : [of]).some((x) => x.isStringLiteral() && x.value === "player");
-  });
-}
-/** TypeScript's flags of undefined and null. */
-const NOTHING = 32768 | 65536;
-
-/** Whether a name is the library's `CurrentPlayer`, or the `Current` of its `players`. */
-function isCurrentPlayer(ts: typeof TS, checker: TS.TypeChecker, id: TS.Identifier): boolean {
-  if (id.text === "Current" && ts.isPropertyAccessExpression(id.parent) && ts.isIdentifier(id.parent.expression)) return libraryName(ts, checker, id.parent.expression) === "players";
-  return libraryName(ts, checker, id) === "CurrentPlayer";
-}
-
-/**
- * Whether an expression is `CurrentPlayer` as far as reading the script goes: the name, `ts.CurrentPlayer`, or a variable or
- * a field that was given it (`const me = CurrentPlayer`, `{ me: CurrentPlayer }`), whatever type is written around it.
- */
-export function namesCurrentPlayer(ts: typeof TS, checker: TS.TypeChecker, e: TS.Node, depth = 0): boolean {
-  while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e) || ts.isTypeAssertionExpression(e)) e = e.expression;
-  const id = ts.isIdentifier(e) ? e : ts.isPropertyAccessExpression(e) && ts.isIdentifier(e.name) ? e.name : undefined;
-  if (!id || depth > 8) return false;
-  if (isCurrentPlayer(ts, checker, id)) return true;
-  const decl = declarationOf(ts, checker, id);
-  return !!decl && !decl.getSourceFile().isDeclarationFile && (ts.isVariableDeclaration(decl) || ts.isPropertyAssignment(decl)) && !!decl.initializer && ts.isIdentifier(decl.name) && namesCurrentPlayer(ts, checker, decl.initializer, depth + 1);
-}
-
-/** Whether a name is one of JavaScript's own (`Math`, `includes`), not the script's. */
-export function declaredByLanguage(checker: TS.TypeChecker, id: TS.Node): boolean {
-  const file = checker.getSymbolAtLocation(id)?.declarations?.[0]?.getSourceFile();
-  return !!file && file.isDeclarationFile && file.fileName !== DECLARATIONS_FILE;
-}
-
-/**
- * What a pass over the script found it cannot work out when the script is built, since it differs from player to player of the
- * program (`currentPlayer.ts`): the program's own from the next pass on.
- */
-export const askedInGame = new WeakMap<TS.TypeChecker, ReadonlySet<TS.Node>>();
-
 const keepsUnitMemo = new WeakMap<TS.Node, boolean>();
 
 /** Whether a function of the script's own goes on with a unit createUnit() makes, itself or in one it calls: worked out when the script is built, there would be none. */
@@ -429,6 +386,16 @@ export function keepsUnit(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, s
   if (body) { look(body); for (const p of parameters ?? []) if (p.initializer) look(p.initializer); }
   keepsUnitMemo.set(fn, found);
   return found;
+}
+
+/** Whether a type is a player's (`P1`, `u.owner`, `Player | null`), and not a plain number's. */
+export function isPlayerType(ts: typeof TS, checker: TS.TypeChecker, type: TS.Type): boolean {
+  const NOTHING = ts.TypeFlags.Undefined | ts.TypeFlags.Null;
+  const parts = (type.isUnion() ? type.types : [type]).filter((t) => !(t.flags & NOTHING));
+  return parts.length > 0 && parts.every((t) => {
+    const p = (checker.getBaseConstraintOfType(t) ?? t).getProperty("__kind"), of = p && checker.getTypeOfSymbol(p);
+    return !!of && (of.isUnion() ? of.types : [of]).some((x) => x.isStringLiteral() && x.value === "player");
+  });
 }
 
 /** Whether a value of a type is an action, or a list of them. */
@@ -1190,7 +1157,6 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     return !!lib && GAME_CELL_ROOTS.has(lib);
   };
   const makesUnits = (fn: TS.Node): boolean => keepsUnit(ts, checker, fn);
-  const inGame = askedInGame.get(checker);
   const hoistable = (e: TS.Node): boolean => {
     const hit = memo.get(e);
     if (hit !== undefined) return hit;
@@ -1204,7 +1170,6 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       // `this` inside an arrow written in a method is the instance the method runs on, which the program has.
       if (n.kind === ts.SyntaxKind.ThisKeyword || n.kind === ts.SyntaxKind.SuperKeyword) { ok = false; return; }
       if (ts.isElementAccessExpression(n) && sharedNamed(ts, checker, n)) { ok = false; return; }
-      if (inGame?.has(n)) { ok = false; return; }
       ts.forEachChild(n, scan);
     };
     const identifier = (n: TS.Identifier, p: TS.Node) => {
@@ -1258,8 +1223,6 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       if (n.kind === ts.SyntaxKind.ThisKeyword || n.kind === ts.SyntaxKind.SuperKeyword || ts.isAwaitExpression(n) || ts.isYieldExpression(n)) { ok = false; return; }
       if (clockCall(ts, checker, n)) { ok = false; return; }
       if (readsMark(n)) { ok = false; return; }
-      // (`p === CurrentPlayer`, `lives[CurrentPlayer]` in a program for several players: which that is, it knows as it runs.)
-      if (inGame?.has(n)) { ok = false; return; }
       // A call of a game() function runs in the game, whatever its arguments are.
       if (ts.isCallExpression(n) && isGame(n)) { ok = false; return; }
       // So does one of a function that changes what outlives the call, a closure's variable or a field (`keepsState`), one
@@ -1577,7 +1540,7 @@ export interface HoistedThunks { h: (() => unknown)[]; c: (() => unknown)[] }
  * together. A constant that throws marks the error with its index, so the compiler can
  * report it at the declaration.
  */
-export function hoistedFunction(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, context: TS.TransformationContext, instrument?: Instrument): TS.ArrowFunction {
+export function hoistedFunction(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, context: TS.TransformationContext): TS.ArrowFunction {
   const f = ts.factory;
   const h = f.createIdentifier("__h");
   const c = f.createIdentifier("__c");
@@ -1597,11 +1560,8 @@ export function hoistedFunction(ts: typeof TS, checker: TS.TypeChecker, plan: Pr
   };
   const SHIFT_OPS: Partial<Record<TS.SyntaxKind, "<<" | ">>" | ">>>">> = { [ts.SyntaxKind.LessThanLessThanToken]: "<<", [ts.SyntaxKind.GreaterThanGreaterThanToken]: ">>", [ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken]: ">>>" };
   const WHOLE_OPS: Partial<Record<TS.SyntaxKind, "+" | "-" | "*" | "/">> = { [ts.SyntaxKind.PlusToken]: "+", [ts.SyntaxKind.MinusToken]: "-", [ts.SyntaxKind.AsteriskToken]: "*", [ts.SyntaxKind.SlashToken]: "/" };
-  let root: TS.Node | undefined;
   const rewrite = (node: TS.Node): TS.Node => {
     if (ts.isTypeNode(node)) return node;
-    const asked = instrument?.(node, (n) => ts.visitNode(n, rewrite) as TS.Node, root);
-    if (asked) return asked;
     // Whole numbers compute in a program as they do in the game: `7 / 2` is 3 and `i + 2147483647` wraps (`7 / fixed(2)`
     // is 3.5, a u32 wraps from 0 up). A sum, difference, product or quotient whose sides are not typed `fixed` goes
     // through a helper that computes it so when both sides are whole, and as JavaScript does otherwise.
@@ -1642,7 +1602,7 @@ export function hoistedFunction(ts: typeof TS, checker: TS.TypeChecker, plan: Pr
     }
     return ts.visitEachChild(node, rewrite, context);
   };
-  const expr = (e: TS.Expression) => { root = e; return f.createParenthesizedExpression(ts.visitNode(e, rewrite) as TS.Expression); };
+  const expr = (e: TS.Expression) => f.createParenthesizedExpression(ts.visitNode(e, rewrite) as TS.Expression);
   const thunk = (e: TS.Expression) => arrow([], expr(e));
   // `const { n, d: delay = 1, ...more } = waves[0]`: the pattern runs as JavaScript runs it, and what it bound comes back by name.
   const names = (pattern: TS.BindingName, into: string[] = []): string[] => {
@@ -1720,8 +1680,6 @@ export interface TransformContext {
   planForListener?: (stmt: TS.ExpressionStatement) => ProgramPlan | undefined;
   /** The plan for a function at the top of a file (`planFunction`), made before the transform. */
   planForFunction?: (fn: TS.FunctionDeclaration | TS.ArrowFunction | TS.FunctionExpression) => ProgramPlan | undefined;
-  /** Filled with the operations that ask which player CurrentPlayer is, by their numbers (`currentPlayer.ts`). */
-  asks?: TS.Node[];
 }
 
 /**
@@ -1739,10 +1697,7 @@ export function transformer(ts: typeof TS, checker: TS.TypeChecker, ctx: Transfo
       while (out.length < upTo) out.push(f.createIdentifier("undefined"));
       return out;
     };
-    const instrument = ctx.asks && instrumenter(ts, checker, ctx.asks);
     const visit = (node: TS.Node): TS.VisitResult<TS.Node> => {
-      const asked = instrument?.(node, (n) => ts.visitNode(n, visit) as TS.Node);
-      if (asked) return asked;
       if (ts.isCallExpression(node)) {
         const lib = libraryCallName(ts, checker, node);
         if (lib === "trigger" && node.arguments.length >= 3 && node.arguments.length <= 4) {
@@ -1757,7 +1712,7 @@ export function transformer(ts: typeof TS, checker: TS.TypeChecker, ctx: Transfo
               f.createPropertyAssignment("__trigscript", f.createStringLiteral("program")),
               f.createPropertyAssignment("at", at(node)),
               f.createPropertyAssignment("pos", f.createNumericLiteral(arrow.getStart(sf))),
-              f.createPropertyAssignment("hoisted", hoistedFunction(ts, checker, plan, context, instrument)),
+              f.createPropertyAssignment("hoisted", hoistedFunction(ts, checker, plan, context)),
             ], true);
             const rest = lib === "program" ? pad(node.arguments.slice(1).map((a) => ts.visitNode(a, visit) as TS.Expression), 1) : [];
             return f.updateCallExpression(node, node.expression, node.typeArguments, [descriptor, ...rest, at(node)]);
@@ -1779,7 +1734,7 @@ export function transformer(ts: typeof TS, checker: TS.TypeChecker, ctx: Transfo
             f.createPropertyAssignment("__trigscript", f.createStringLiteral("program")),
             f.createPropertyAssignment("at", at(node)),
             f.createPropertyAssignment("pos", f.createNumericLiteral(node.getStart(sf))),
-            f.createPropertyAssignment("hoisted", hoistedFunction(ts, checker, plan, context, instrument)),
+            f.createPropertyAssignment("hoisted", hoistedFunction(ts, checker, plan, context)),
           ], true);
           return f.createExpressionStatement(f.createCallExpression(f.createIdentifier("__listen"), undefined, [descriptor, at(node)]));
         }
@@ -1794,7 +1749,7 @@ export function transformer(ts: typeof TS, checker: TS.TypeChecker, ctx: Transfo
           f.createPropertyAssignment("__trigscript", f.createStringLiteral("class")),
           f.createPropertyAssignment("at", at(node)),
           f.createPropertyAssignment("pos", f.createNumericLiteral(node.getStart(sf))),
-          f.createPropertyAssignment("hoisted", hoistedFunction(ts, checker, plan, context, instrument)),
+          f.createPropertyAssignment("hoisted", hoistedFunction(ts, checker, plan, context)),
         ], true);
         return [visited, f.createExpressionStatement(f.createCallExpression(f.createIdentifier("__class"), undefined, [f.createIdentifier(node.name.text), descriptor]))];
       }
@@ -1808,7 +1763,7 @@ export function transformer(ts: typeof TS, checker: TS.TypeChecker, ctx: Transfo
           f.createPropertyAssignment("__trigscript", f.createStringLiteral("function")),
           f.createPropertyAssignment("at", at(node)),
           f.createPropertyAssignment("pos", f.createNumericLiteral(node.getStart(sf))),
-          f.createPropertyAssignment("hoisted", hoistedFunction(ts, checker, plan, context, instrument)),
+          f.createPropertyAssignment("hoisted", hoistedFunction(ts, checker, plan, context)),
         ], true);
         return [visited, f.createExpressionStatement(f.createCallExpression(f.createIdentifier("__fn"), undefined, [f.createIdentifier(node.name!.text), descriptor]))];
       }
@@ -1836,7 +1791,7 @@ export function transformer(ts: typeof TS, checker: TS.TypeChecker, ctx: Transfo
             f.createPropertyAssignment("__trigscript", f.createStringLiteral("function")),
             f.createPropertyAssignment("at", at(a!)),
             f.createPropertyAssignment("pos", f.createNumericLiteral(a!.getStart(sf))),
-            f.createPropertyAssignment("hoisted", hoistedFunction(ts, checker, ctx.planForFunction!(a!)!, context, instrument)),
+            f.createPropertyAssignment("hoisted", hoistedFunction(ts, checker, ctx.planForFunction!(a!)!, context)),
           ], true)])))];
         }
       }

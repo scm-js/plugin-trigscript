@@ -896,8 +896,8 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
   };
 
   /** A unit's number, 0 when it is none or gone. */
-  const field = (u: Unit, f: UnitNumField, pre: Stmt[]): NumExpr => {
-    if (isNone(u)) return k(0);
+  const field = (u: Unit, f: UnitNumField, pre: Stmt[], none = 0): NumExpr => {
+    if (isNone(u)) return k(none);
     u = held(u, pre);
     const t = fresh("f");
     const body: Stmt[] = [];
@@ -940,7 +940,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
         body.push(...readInto(t, e, b));
       }
     }
-    pre.push(dec(t, k(0)), ...when(present(u), body));
+    pre.push(dec(t, k(none)), ...when(present(u), body));
     return V(t);
   };
 
@@ -1407,7 +1407,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
       case "and": case "or": case "ternary": case "textTernary": return choice(o, pre);
       case "unitField": {
         const e = o as unknown as Extract<NumExpr, { kind: "unitField" }>;
-        const v = field(unit(e.unit, pre), e.field, pre);
+        const v = field(unit(e.unit, pre), e.field, pre, e.none ? 255 : 0);
         const r = (e as NumExpr & { range?: readonly [number, number] }).range;
         return r && v.kind === "var" ? ranged(v, r[0], r[1]) : v;
       }

@@ -233,9 +233,9 @@ describe("tables keyed by an id of the game: Record, Map, Set", () => {
     // Any number is a key since 3.9 (tests/hash.test.ts); a text of a union since the second sweep (tests/small-gaps.test.ts), any text not.
     expect(messages("const m = new Map<number, number>();")).toEqual([]);
     expect(messages("const m = new Map<string, number>();")[0]).toMatch(/keys have to be numbers, ids of the game .* or texts of a union/);
-    // (`score[CurrentPlayer]` is the cell of the player the program runs for, tests/current-player.test.ts; one written whole is worked out before that is known.)
+    // (`score[CurrentPlayer]` is the cell of the player the program runs for, tests/current-player.test.ts; one it starts with is worked out before that is known.)
     expect(messages("const score: Record<Player, number> = { [P1]: 0 }; score[CurrentPlayer] += 1;")).toEqual([]);
-    expect(messages("const score: Record<Player, number> = { [CurrentPlayer]: 0 }; score[P1] += 1;")[0]).toMatch(/CurrentPlayer is not a key of score where it is written whole.* score\[CurrentPlayer\] = …/);
+    expect(messages("const score: Record<Player, number> = { [CurrentPlayer]: 0 }; score[P1] += 1;")[0]).toMatch(/^score cannot start with a cell for CurrentPlayer.* score\[CurrentPlayer\] = …/);
     expect(messages("const price = new Map<UnitType, number>(); price.forEach(() => {});")[0]).toMatch(/has get, set, has, delete, clear and size; forEach\(\) is not one of them/);
   });
 });

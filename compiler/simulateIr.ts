@@ -697,7 +697,7 @@ class ProgramRun {
         const u = yield* this.reading(e.unit);
         if (u && e.field === "morphingInto" && !MORPH_ORDERS.includes(u.orderId)) return NO_UNIT_TYPE;
         if (u && e.field === "hp" && !u.alive && u.hadHp !== undefined) return u.hadHp;
-        return u ? u[e.field] | 0 : 0;
+        return u ? u[e.field] | 0 : e.none ? 255 : 0;
       }
       case "unitDistance": {
         const a = yield* this.reading(e.from), b = yield* this.reading(e.to);

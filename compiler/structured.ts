@@ -60,9 +60,7 @@ import type * as TS from "typescript";
 import { ActionFlag, ActionType, ConditionFlag, PlayerGroup } from "../vendor/triggers";
 import type { ActionRecord } from "../vendor/triggers";
 import type { HoistedThunks, ProgramPlan } from "./hoist";
-import { askHelpers, findFor, hasOwnCell, ownPlace, type Asking } from "./asking";
-import { PlayerUse } from "./currentPlayer";
-import { actsInGame, callIn, givesAction, isPlayerType, namesCurrentPlayer, isTopShared, sharedNamed, usesShared, keepsUnit, clockCall, declarationOf, functionActs, givesUnit, madeUnit, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, ON_EVENTS, scriptArrow } from "./hoist";
+import { actsInGame, callIn, givesAction, isPlayerType, isTopShared, sharedNamed, usesShared, keepsUnit, clockCall, declarationOf, functionActs, givesUnit, madeUnit, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, ON_EVENTS, scriptArrow } from "./hoist";
 import { CAST_ORDERS, ORDER_NAMES } from "./orders";
 import { TECH_NAMES } from "../vendor/gameNames";
 import { DEAF_KEYS, KEY_NAMES, keyName, parseChatPattern, type ChatPattern, type InputSource } from "./input";
@@ -87,7 +85,7 @@ const OBJECT_TAG = 1 << 22;
 const PRESENT_KINDS: ReadonlySet<string> = new Set(["array", "records", "record", "grid", "lists", "texts", "hash", "keyed", "row"]);
 
 /** The outcome of a thunk, kept so it runs once whatever asks. */
-type Outcome = { ok: true; value: unknown; asked?: boolean } | { ok: false; error: unknown; asked?: boolean };
+type Outcome = { ok: true; value: unknown } | { ok: false; error: unknown };
 /** What an on.…() of units looks for, known when the script is built: the units, and on.order()'s order or on.killed()'s killer. */
 interface EventFilter { type?: number; owner?: number; at?: number; order?: number; by?: number }
 
@@ -100,11 +98,6 @@ export interface Body {
   constMemo: Map<number, Outcome>;
   /** The function's name, for labels; unset for a program. */
   name?: string;
-  /** Its thunks once more, with nothing worked out: a function called by programs of other players may answer each differently. */
-  again?: () => HoistedThunks;
-  /** The players `memo` was answered for, once something in it asked which player CurrentPlayer is, and the answers for others. */
-  askedFor?: string;
-  others?: Map<string, Pick<Body, "values" | "memo" | "constMemo">>;
 }
 
 /** A label around the statement being walked, the loop it is of, and the jumps to it from a loop or a switch inside. */
@@ -113,8 +106,8 @@ interface LabelFrame { name: string; loop: TS.IterationStatement; jumps: (TS.Bre
 /** The body being walked, the labels around it and what its expressions were bound to so far: what `enterBody` puts aside for `leaveBody`. */
 interface Walked { body: Body; pinned: Map<TS.Node, Binding>; madeHere: Map<TS.Node, Binding | null>; labels: LabelFrame[] }
 
-export function newBody(plan: ProgramPlan, sf: TS.SourceFile, values: HoistedThunks, name?: string, again?: () => HoistedThunks): Body {
-  return { plan, sf, values, memo: new Map(), constMemo: new Map(), ...(name ? { name } : {}), ...(again ? { again } : {}) };
+export function newBody(plan: ProgramPlan, sf: TS.SourceFile, values: HoistedThunks, name?: string): Body {
+  return { plan, sf, values, memo: new Map(), constMemo: new Map(), ...(name ? { name } : {}) };
 }
 
 export interface StructuredContext {
@@ -143,11 +136,6 @@ export interface StructuredContext {
   classes?: readonly TS.ClassDeclaration[];
   /** Every file of the script that is part of the build: where a field of the program's may be written (`fieldWrites`). */
   files?: readonly TS.SourceFile[];
-  /** What the script is worked out for, and the operations in it that ask which player that is, by number (`currentPlayer.ts`). */
-  asking: Asking;
-  asks: readonly TS.Node[];
-  /** What turned out to differ from player to player: the program's own the next time the script is planned. */
-  askedInGame: Set<TS.Node>;
   /** How many unit type ids an event's filter may name below (`ScriptNames.unitTypes`); 65,536 when not said. */
   unitTypes?: number;
 }
@@ -160,9 +148,6 @@ class ValueError extends LowerError {
     this.node = node;
   }
 }
-
-/** Working something out asked which player CurrentPlayer is, and that differs: why it is refused, or nothing when the script is gone through again. */
-class AskedError extends LowerError {}
 
 interface Ctx {
   /** Inside a loop (or, for `break`, a switch): what the jump statements may do here. */
@@ -234,8 +219,7 @@ const MADE_TEXT_ACTIONS: ReadonlySet<number> = new Set([ActionType.SetMissionObj
 const COUNT_ACTIONS: ReadonlySet<number> = new Set([ActionType.CreateUnit, ActionType.CreateUnitWithProperties, ActionType.KillUnitAt, ActionType.RemoveUnitAt, ActionType.GiveUnits]);
 
 /** A value the run computed for a hoisted expression (or a parameter bound to one). */
-/** `self`: the value is `CurrentPlayer`, 13, which stands for the player the program runs for (`Structured#forSelf`). */
-interface Hoisted { value: unknown; self?: boolean }
+interface Hoisted { value: unknown }
 
 function describe(v: unknown): string {
   if (isCondition(v)) return "a condition";
@@ -260,6 +244,8 @@ function describe(v: unknown): string {
 
 /** The player a trigger is running for, as a player number. */
 const CURRENT_PLAYER = 13;
+/** What gives a player's own number and never 13: a field of a unit, a read. */
+const NEVER_13: ReadonlySet<string> = new Set(["unitField", "read", "input"]);
 /** What went through once is empty after (`TOWERS.entries()`), and an expression is worked out once however often its place is walked: the items are kept. */
 const gone = new WeakMap<object, unknown[]>();
 function itemsOf(of: Iterable<unknown>): unknown[] {
@@ -268,8 +254,6 @@ function itemsOf(of: Iterable<unknown>): unknown[] {
   if (!items) gone.set(of, items = Array.from(of));
   return items;
 }
-/** What gives a player's own number, and never the 13 that stands for the current one: a constant (told apart when the script is built), a field of a unit, a read. */
-const NEVER_13: ReadonlySet<string> = new Set(["const", "unitField", "read", "input"]);
 /** A view of ui.lines nothing changed is shown again after this many frames: the game's lines fade in less than six seconds. */
 const REFRESH_FRAMES = 24;
 
@@ -424,6 +408,9 @@ const SEARCHES = new Set(["some", "every", "find", "findLast", "findIndex", "fin
 
 /** What a call passes for a parameter: the value a parameter that is a variable is set to, or the array (the record) the parameter stands for. */
 type CallArgument = { init: NumExpr | BoolExpr | UnitExpr | TextExpr; label: string; /** The instance a method is called on, by reference (B9): the classes it may be, for its `this`. */ self?: readonly TS.ClassDeclaration[] } | { binding: Binding };
+
+/** What a call hands a parameter that is CurrentPlayer, to a function that asks whether it is somebody or looks up its place: the 13 as it is, one copy of the function for it. */
+const CURRENT_ARGUMENT: CallArgument = { binding: { kind: "value", value: CURRENT_PLAYER } };
 
 /** What a call that is not written as one hands `inline`: a method's instance, and — for `new`, a getter, a setter — the arguments, that nothing comes back, and what runs first in the body. */
 interface MethodCall { /** A function kept as a value (B3): the scope it was written in, which its body sees. */ closure?: Scope | null; /** A generator, walked by a for…of: a copy of its body at each loop. */ generator?: boolean; self?: Binding; args?: readonly TS.Expression[]; nothing?: boolean; first?: (scope: Scope) => void; /** The call gives an instance: where the one it returns is kept, and the name one it makes is declared under. */ instance?: { name: string; made?: Binding }; /** What runs before the body, inside the call: the calls before this one in a chain (`v.add(w).scale(2)`), so that they run where the expression does. */ before?: Stmt[] }
@@ -685,8 +672,6 @@ export class Structured {
       },
     });
     this.c = { ...c, checker };
-    this.use = PlayerUse.named(c.checker) ? new PlayerUse(c.ts, c.checker) : undefined;
-    this.questions = askHelpers(c.asking);
     this.ts = c.ts;
     this.body = c.body;
     this.main = c.body;
@@ -811,7 +796,6 @@ export class Structured {
   private newArray(name: string, kind: "number" | "boolean", length: number, at: At, extra: { shared?: boolean; bits?: 8 | 16; unsigned?: boolean; fixed?: boolean; values?: number[]; texts?: string[] } = {}): ArrayDecl {
     const a: ArrayDecl = { id: `${name}#${this.nextId++}`, name, kind, length, shared: extra.shared ?? false, ...(extra.bits ? { bits: extra.bits } : {}), ...(extra.unsigned ? { unsigned: true } : {}), ...(extra.fixed ? { fixed: true } : {}), ...(extra.values ? { values: extra.values } : {}), ...(extra.texts ? { texts: extra.texts } : {}), at };
     this.arrays.push(a);
-    if (a.values?.includes(CURRENT_PLAYER) && !a.texts) this.tablesOfSelf.add(a.id);
     return a;
   }
 
@@ -913,13 +897,16 @@ export class Structured {
       if (!obj) return this.tableAt(e);
       // `grid[y]`: a row of it, which costs nothing until something needs it as an array.
       if (obj?.kind === "texts") {
-        const at = this.evaluatePlace(e.argumentExpression);
-        const index = at ? (() => { const i = this.asInteger(at, e.argumentExpression); return i === null ? null : num(i); })() : this.num(e.argumentExpression);
+        const at = this.evaluate(e.argumentExpression);
+        const own = this.ownPlace(e.argumentExpression, at, obj.rows.name, this.fixedLength(obj.rows), "cell");
+        const index = own !== undefined ? own : at ? (() => { const i = this.asInteger(at, e.argumentExpression); return i === null ? null : num(i); })() : this.num(e.argumentExpression);
         return index ? this.textAtIndex(obj, index) : undefined;
       }
       if (obj?.kind === "grid") return this.partOf(obj, e.argumentExpression, e);
       if (obj?.kind === "lists") {
-        const h = this.evaluatePlace(e.argumentExpression);
+        const h = this.evaluate(e.argumentExpression);
+        const own = this.ownPlace(e.argumentExpression, h, obj.name, obj.ptr.dynamic ? 0 : obj.ptr.length, "row");
+        if (own !== undefined) return own ? { kind: "inner", lists: obj, index: own } : undefined;
         const i = h ? this.asInteger(h, e.argumentExpression) : null;
         if (h && i === null) return undefined;
         if (i !== null && (i < 0 || (!obj.ptr.dynamic && i >= obj.ptr.length))) { this.c.error(e.argumentExpression, `${obj.name} has ${obj.ptr.length} row${obj.ptr.length === 1 ? "" : "s"}, 0 … ${obj.ptr.length - 1}; there is no ${obj.name}[${i}].`); return undefined; }
@@ -1083,138 +1070,7 @@ export class Structured {
    * when a variable of the program is involved, or a game function is called.
    */
   private evaluate(expr: TS.Expression, depth = 0): Hoisted | undefined {
-    const h = this.evaluated(expr, depth);
-    return h && h.value === CURRENT_PLAYER && !h.self && this.isSelf(expr) ? { ...h, self: true } : h;
-  }
-
-  /** Whether an expression whose value is 13 is CurrentPlayer, and not a number of the script's that happens to be 13. */
-  private isSelf(expr: TS.Node): boolean {
     const { ts } = this;
-    while (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isTypeAssertionExpression(expr) || ts.isNonNullExpression(expr) || ts.isSatisfiesExpression(expr)) expr = expr.expression;
-    return isPlayerType(this.c.checker, this.c.checker.getTypeAtLocation(expr)) || namesCurrentPlayer(ts, this.c.checker, expr);
-  }
-
-  /** The players the program may be running for: the one it is for, or its several — any of the eight for a group, which the map settles. */
-  private selves(): readonly number[] {
-    return this.players ??= this.c.owners.every((o) => o < 8) ? [...this.c.owners] : [0, 1, 2, 3, 4, 5, 6, 7];
-  }
-  private players?: readonly number[];
-
-  /** How the script uses CurrentPlayer, when it does. */
-  private readonly use: PlayerUse | undefined;
-  /** The same questions the script's own code asks (`__ask`), for what the walk works out. */
-  private readonly questions: ReturnType<typeof askHelpers>;
-
-  /**
-   * What is worked out with CurrentPlayer in it, for the players of the program: undefined when that differs from one to
-   * another, which is the game's to work out, from `self()`.
-   */
-  private forPlayers<T>(work: (ask: ReturnType<typeof askHelpers>) => T): { value: T } | undefined {
-    const { asking } = this.c, before = asking.players;
-    asking.players = this.selves(); asking.open = undefined;
-    try { return { value: work(this.questions) }; } catch (err) { if (asking.open === undefined) throw err; return undefined; } finally { asking.players = before; asking.open = undefined; }
-  }
-
-  /**
-   * The same for code of the script's own that is run here, `at` being what it works out. Where it asked and the answers differ,
-   * what asked is planned as the program's own and the script gone through again; or that is refused, with why.
-   */
-  private runForPlayers(work: () => unknown, at: TS.Node): { ok: true; value: unknown; asked?: boolean } | { ok: false; error: unknown; asked?: boolean } {
-    const { asking } = this.c, before = asking.players, used = asking.used;
-    asking.players = this.selves(); asking.used = false; asking.open = undefined;
-    let out: { ok: true; value: unknown } | { ok: false; error: unknown };
-    try { out = { ok: true, value: work() }; } catch (error) { out = { ok: false, error }; }
-    const { open, used: asked } = asking;
-    asking.players = before; asking.used = used || asked; asking.open = undefined;
-    if (open !== undefined && this.use) {
-      const i = out.ok ? undefined : (out.error as { __trigscriptConst?: number } | null)?.__trigscriptConst;
-      const from = (i !== undefined ? this.body.plan.constList[i]?.initializer : undefined) ?? at;
-      let found = this.use.settle(this.c.asks[open], from);
-      if (typeof found !== "string" && found.every((n) => this.c.askedInGame.has(n))) found = this.c.askedInGame.has(from) ? this.use.unasked(this.c.asks[open]) : [from];
-      if (typeof found !== "string") for (const n of found) this.c.askedInGame.add(n);
-      out = { ok: false, error: new AskedError(typeof found === "string" ? found : "") };
-    }
-    return asked ? { ...out, asked } : out;
-  }
-
-  /**
-   * What is worked out from values of which some are CurrentPlayer, each the number of the player the program runs for (P1 is
-   * 0): the same for all of them, or undefined — the game's to work out, from `self()`.
-   */
-  private forSelf(values: readonly Hoisted[], work: (...v: unknown[]) => unknown): Hoisted | undefined {
-    if (!values.some((v) => v.self)) return { value: work(...values.map((v) => v.value)) };
-    const [first, ...rest] = this.selves().map((p) => work(...values.map((v) => (v.self ? p : v.value))));
-    return rest.every((v) => Object.is(v, first)) ? { value: first } : undefined;
-  }
-
-  /** The place of a table a key finds: 13's own cell for CurrentPlayer when the script wrote one, and the player's own number when not. */
-  private keyIn(table: unknown, key: Hoisted, written: TS.Expression): Hoisted | undefined {
-    return key.self || this.use?.key(written) ? this.forPlayers((ask) => (ask.key as (i: number, t: unknown, k: unknown, mine: boolean) => unknown)(0, table, key.value, !!key.self || !!this.use?.mine(written))) : key;
-  }
-
-  /**
-   * `TEAM.includes(CurrentPlayer)`, `ORDER.indexOf(CurrentPlayer)`, `CurrentPlayer in BONUS`, `BONUS.has(CurrentPlayer)` of what the
-   * script has, in a program for several players: what it is for each of them, chosen by which of them the program runs for.
-   * Undefined for anything else.
-   */
-  private askedOfList(e: TS.Expression): { when: BoolExpr; value: unknown }[] | undefined {
-    const { ts } = this;
-    const is = ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.InKeyword;
-    if (!is && !(ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && e.arguments.length === 1 && ["includes", "indexOf", "lastIndexOf", "has"].includes(e.expression.name.text))) return undefined;
-    const call = e as TS.CallExpression & { expression: TS.PropertyAccessExpression };
-    if (!this.evaluate(is ? (e as TS.BinaryExpression).left : call.arguments[0])?.self) return undefined;
-    const of = this.evaluate(is ? (e as TS.BinaryExpression).right : call.expression.expression)?.value, method = is ? "in" : call.expression.name.text;
-    const answer = (p: number): unknown => (method === "in" ? p in (of as object) : method === "has" ? (of as Set<unknown>).has(p) : findFor(of as unknown[], CURRENT_PLAYER, method, p));
-    if (typeof of !== "object" || of === null || isGameValue(of) || (method === "has" ? !(of instanceof Map || of instanceof Set) : method !== "in" && !Array.isArray(of))) return undefined;
-    return this.selves().map((p) => ({ when: { kind: "compare", op: "==", left: this.self(e), right: num(p), at: this.at(e), label: this.label(e) }, value: answer(p) }));
-  }
-
-  /**
-   * The place in a table of the script's that a player of the program finds, `e`: its own number, and for the player the program
-   * runs for the cell the script wrote with `[CurrentPlayer]`, when it did. `table`: the list, the record, the Map or the Set.
-   */
-  private placeOf(table: unknown, e: TS.Expression, index = this.num(e)): NumExpr | null {
-    const { use, c: { asking } } = this;
-    if (!index || !use || !hasOwnCell(asking, table) || !use.mine(e)) return index;
-    const all = this.selves(), places = all.map((p) => ownPlace(asking, table, p)), at = this.at(e), label = this.label(e);
-    if (places.includes("unclear")) {
-      const p = all[places.indexOf("unclear")];
-      this.c.error(e, `This table has a place for P${p + 1} and one for CurrentPlayer, and in a program for P${p + 1} they are one player's: write one of them.`);
-      return null;
-    }
-    const mine = all.filter((_, i) => places[i] === CURRENT_PLAYER);
-    if (!mine.length) return index;
-    if (index.kind === "const" && !all.includes(index.value)) return index;
-    const [first, again] = this.twice(index, e);
-    const is = (left: NumExpr, right: NumExpr): BoolExpr => ({ kind: "compare", op: "==", left, right, at, label });
-    const some = mine.length === all.length ? is(first, this.self(e)) : { kind: "and", items: [is(first, this.self(e)), { kind: "or", items: mine.map((p) => is(this.self(e), num(p))) }] } as BoolExpr;
-    return this.mark<NumExpr>({ kind: "ternary", cond: some, whenTrue: num(CURRENT_PLAYER), whenFalse: again, at, label }, e);
-  }
-
-  /** The number of the player the program runs for, as a value of the program. */
-  private self(at: TS.Node): NumExpr {
-    const all = this.selves();
-    return all.length === 1 ? num(all[0]) : this.mark<NumExpr>({ kind: "read", read: { source: "player", fact: "self", player: CURRENT_PLAYER }, at: this.at(at), label: this.label(at) }, at);
-  }
-
-  /** `evaluate` where a number is wanted, a place in a list or one shown: `lives[CurrentPlayer]` is the player's own, which a program for several knows as it runs. */
-  private evaluatePlace(expr: TS.Expression): Hoisted | undefined {
-    const h = this.evaluate(expr);
-    return h?.self ? this.forSelf([h], (p) => p) : h;
-  }
-
-  /** A player the program is for who has no place in a list of `length`, when it says CurrentPlayer's: the players' own numbers go to 7. */
-  private selfPast(expr: TS.Expression, length: number): number | undefined {
-    return this.c.owners.every((o) => o < 8) && this.evaluate(expr)?.self ? this.selves().find((p) => p >= length) : undefined;
-  }
-
-  private evaluated(expr: TS.Expression, depth: number): Hoisted | undefined {
-    const { ts } = this;
-    // (`CurrentPlayer as number`, unwrapped by whoever asks: what is worked out when the script is built is the whole of it.)
-    if (ts.isIdentifier(expr)) for (let p = expr.parent; p && (ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isNonNullExpression(p) || ts.isSatisfiesExpression(p)); p = p.parent) {
-      const k = this.body.plan.index.get(p);
-      if (k !== undefined) return { value: this.hoistedValue(k, p) };
-    }
     let e = expr;
     for (;;) {
       const k = this.body.plan.index.get(e);
@@ -1237,7 +1093,7 @@ export class Structured {
         const decl = this.c.checker.getSymbolAtLocation(e)?.valueDeclaration;
         if (decl && ts.isVariableDeclaration(decl) && this.body.plan.consts.has(decl)) return { value: this.constValue(decl) };
       }
-      return b?.kind === "value" ? { value: b.value, ...(b.self ? { self: true } : {}) } : undefined;
+      return b?.kind === "value" ? { value: b.value } : undefined;
     }
     if (e.kind === ts.SyntaxKind.TrueKeyword) return { value: true };
     if (e.kind === ts.SyntaxKind.FalseKeyword) return { value: false };
@@ -1248,7 +1104,7 @@ export class Structured {
       // A field of a record of the program that is known when the script is built: what on.died({ owner: P8 }, …) says of `u.owner`.
       if (ts.isIdentifier(e.expression)) {
         const r = this.bindingOf(e.expression);
-        if (r?.kind === "record") { const f = r.fields.get(e.name.text); return f?.kind === "value" ? { value: f.value, ...(f.self ? { self: true } : {}) } : undefined; }
+        if (r?.kind === "record") { const f = r.fields.get(e.name.text); return f?.kind === "value" ? { value: f.value } : undefined; }
       }
       const obj = sub(e.expression);
       if (!obj || obj.value === null || obj.value === undefined) return undefined;
@@ -1263,14 +1119,11 @@ export class Structured {
     if (ts.isElementAccessExpression(e)) {
       const obj = sub(e.expression);
       const key = sub(e.argumentExpression);
-      if (this.c.askedInGame.has(e)) return undefined;
       if (!obj || !key || obj.value === null || obj.value === undefined || inGame(key.value)) return undefined;
       if (typeof obj.value === "string" && hasTextMark(obj.value)) return undefined;
-      const place = this.keyIn(obj.value, key, e.argumentExpression);
-      return place && { value: readField(obj.value, String(place.value)) };
+      return { value: readField(obj.value, String(key.value)) };
     }
     if (ts.isCallExpression(e)) {
-      if (this.c.askedInGame.has(e)) return undefined;
       const callee = sub(e.expression);
       if (!callee || typeof callee.value !== "function" || isGameFunction(callee.value)) return undefined;
       // A function that changes what outlives the call (`keepsState`) — a closure made when the script was built, a method
@@ -1282,55 +1135,36 @@ export class Structured {
       // A unit the game makes (`const u = createUnit(…)`): made where the program gets there (`unitExpr`).
       // And one of a function that goes on with a unit it makes, wherever the function is kept.
       if (givesUnit(ts, this.c.checker, e) || this.goesOnWithUnit(e)) return undefined;
-      const on = ts.isPropertyAccessExpression(e.expression) ? sub(e.expression.expression) : undefined, self = on?.value;
-      const args: unknown[] = [], given: Hoisted[] = [];
+      const self = ts.isPropertyAccessExpression(e.expression) ? sub(e.expression.expression)?.value : undefined;
+      const args: unknown[] = [];
       for (const a of e.arguments) {
-        if (ts.isSpreadElement(a)) { const v = sub(a.expression); if (!v || !Array.isArray(v.value)) return undefined; args.push(...(v.value as unknown[])); given.push(...(v.value as unknown[]).map((value) => ({ value }))); continue; }
+        if (ts.isSpreadElement(a)) { const v = sub(a.expression); if (!v || !Array.isArray(v.value)) return undefined; args.push(...(v.value as unknown[])); continue; }
         const v = sub(a);
         // A read among the arguments makes the call the program's: an action with that amount, a function inlined.
         if (!v || inGame(v.value)) return undefined;
         args.push(v.value);
-        given.push(v);
-      }
-      const { value: called } = callee, name = ts.isPropertyAccessExpression(e.expression) ? e.expression.name.text : "";
-      if (this.use && args.length === given.length) {
-        const table = self instanceof Map || self instanceof Set, k = given[0];
-        if (Array.isArray(self) && args.length === 1 && (name === "includes" || name === "indexOf" || name === "lastIndexOf")) return this.forPlayers((ask) => (ask.find as (...a: unknown[]) => unknown)(0, self, k.value, name));
-        if (table && args.length === 1 && (name === "has" || name === "get")) { const place = this.keyIn(self, k, e.arguments[0]); return place && { value: (called as (...a: unknown[]) => unknown).call(self, place.value) }; }
-        if (called === String || called === Number || called === Boolean || self === Math) { if (given.some((v) => v.self)) return this.forSelf(given, (...v) => (called as (...a: unknown[]) => unknown).apply(self, v)); }
-        // (A method of a number, `CurrentPlayer.toString()`, and a number JavaScript's own functions take.)
-        else if (on?.self) return this.forSelf([on], (p) => (called as (...a: unknown[]) => unknown).apply(p, args));
-        else if (given.some((v, i) => v.self && !!this.use!.operand(e.arguments[i]))) {
-          const mine = this.forPlayers((ask) => given.map((v, i) => (v.self && this.use!.operand(e.arguments[i]) ? (ask.me as (i: number, x: unknown, t: boolean) => unknown)(0, v.value, false) : v.value)));
-          if (!mine) return undefined;
-          args.splice(0, args.length, ...mine.value);
-        }
       }
       // A text's method over name() or color() — on one, or given one — is the game's too.
       if (typeof self === "string" && [self, ...args].some((a) => typeof a === "string" && hasTextMark(a))) return undefined;
       // stats(x): a table's index is a plain number when the script runs; its type says which table.
       if (this.isLibraryCall(e, "stats") && e.arguments.length === 1) args.push(this.brandOf(e.arguments[0]));
       try {
-        const before = made.n, ran = this.runForPlayers(() => (callee.value as (...a: unknown[]) => unknown).apply(self, args), e);
-        if (!ran.ok) throw ran.error;
-        const { value } = ran;
+        const before = made.n, value = (callee.value as (...a: unknown[]) => unknown).apply(self, args);
         if (value === undefined && made.n > before && runsUnseen(this.ts, this.c.checker, e)) throw new LowerError(LOST);
         // (Math.abs of a whole number is the game's: 32 bits, so abs(−2 147 483 648) is −2 147 483 648, as `| 0` has it.)
         return { value: callee.value === Math.abs && typeof value === "number" && Number.isInteger(value) && this.brandOf(e.arguments[0]) !== "fixed" ? value | 0 : value };
       } catch (err) {
-        if (err instanceof AskedError) throw err;
         throw new LowerError(err instanceof Error ? err.message : String(err));
       }
     }
     if (ts.isTemplateExpression(e)) {
-      const spans: Hoisted[] = [];
+      let out = e.head.text;
       for (const span of e.templateSpans) {
         const v = sub(span.expression);
         if (!v || inGame(v.value)) return undefined;
-        spans.push(v);
+        out += String(v.value) + span.literal.text;
       }
-      if (spans.some((v) => v.self) && !this.use?.written(e)) return this.forPlayers((ask) => (ask.text as (...a: unknown[]) => string)(0, false, [e.head.text, ...spans.flatMap((v, i) => [v.value, e.templateSpans[i].literal.text])], spans.flatMap((v, i) => (v.self ? [2 * i + 1] : []))));
-      return { value: e.head.text + spans.map((v, i) => String(v.value) + e.templateSpans[i].literal.text).join("") };
+      return { value: out };
     }
     // `{ to: p }` where p is known when the script is built, as a handler's player is (on.chat): an object of values.
     if (ts.isObjectLiteralExpression(e)) {
@@ -1357,7 +1191,6 @@ export class Structured {
       const v = sub(e.operand);
       // A read has no value yet: arithmetic over it is the program's, not the script's.
       if (!v || inGame(v.value)) return undefined;
-      if (v.self && e.operator !== ts.SyntaxKind.ExclamationToken) return this.forSelf([v], (p) => (e.operator === ts.SyntaxKind.MinusToken ? -(p as number) | 0 : e.operator === ts.SyntaxKind.TildeToken ? ~(p as number) : p));
       switch (e.operator) {
         // (The negative of a whole number wraps as the game's does: −(−2 147 483 648) is −2 147 483 648 — a literal past the top is a u32 by the type.)
         case ts.SyntaxKind.MinusToken: return { value: typeof v.value === "number" && Number.isInteger(v.value) && !ts.isNumericLiteral(this.unwrap(e.operand)) && brandOfType(ts, this.c.checker, this.c.checker.getTypeAtLocation(e.operand)) !== "fixed" ? -(v.value) | 0 : -(v.value as number) };
@@ -1408,52 +1241,163 @@ export class Structured {
       // A text with name() or color() in it is put together with `+` here, and compared in the game (`readsMark` in hoist.ts).
       const markIn = (v: unknown) => typeof v === "string" && hasTextMark(v);
       if ((markIn(l.value) || markIn(r.value)) && e.operatorToken.kind !== ts.SyntaxKind.PlusToken) return undefined;
-      if (e.operatorToken.kind === ts.SyntaxKind.InKeyword) {
-        if (!l.self || typeof r.value !== "object" || r.value === null || isBuilder(r.value)) return undefined;
-        const place = this.keyIn(r.value, l, e.left);
-        return place && { value: (place.value as string) in (r.value as object) };
+      const asked = this.knownOfPlayer(e, l.value, r.value);
+      if (asked) return asked.value === undefined ? undefined : { value: asked.value };
+      switch (e.operatorToken.kind) {
+        case ts.SyntaxKind.EqualsEqualsEqualsToken: return { value: l.value === r.value };
+        case ts.SyntaxKind.ExclamationEqualsEqualsToken: return { value: l.value !== r.value };
+        // (== and != as TypeScript lets them be written between two values of one type: the same as === and !==.)
+        case ts.SyntaxKind.EqualsEqualsToken: return { value: l.value === r.value };
+        case ts.SyntaxKind.ExclamationEqualsToken: return { value: l.value !== r.value };
       }
-      if ((l.self || r.self) && e.operatorToken.kind === ts.SyntaxKind.PlusToken && (typeof l.value === "string" || typeof r.value === "string")) {
-        return this.use?.written(e) ? { value: `${l.value as string}${r.value as string}` } : this.forPlayers((ask) => (ask.text as (...a: unknown[]) => string)(0, true, [l.value, r.value], [...(l.self ? [0] : []), ...(r.self ? [1] : [])]));
+      const a = l.value as number;
+      const b = r.value as number;
+      // (Whole numbers add, subtract and multiply as the game does, in 32 bits — wrapping at the ends, or from 0 up for a
+      // u32 — here as there: `i + 2147483647` for i = 1 is −2 147 483 648. A fraction on either side computes as one.)
+      const bits = wholeArithmetic(ts, this.c.checker, e);
+      const whole = typeof a === "number" && typeof b === "number" && Number.isInteger(a) && Number.isInteger(b) && bits !== "fraction";
+      const wrap = (v: number) => (bits === "u32" ? v >>> 0 : v | 0);
+      switch (e.operatorToken.kind) {
+        case ts.SyntaxKind.PlusToken: return { value: whole ? wrap(a + b) : (a as unknown as string) + (b as unknown as string) };
+        case ts.SyntaxKind.MinusToken: return { value: whole ? wrap(a - b) : a - b };
+        case ts.SyntaxKind.AsteriskToken: return { value: whole ? wrap(Math.imul(a, b)) : a * b };
+        // (Whole numbers divide as whole numbers, towards zero, here as in the game: `7 / 2` is 3, `7 / fixed(2)` 3.5. A
+        // fraction on either side divides as a fraction; a divisor of 0 is left to the check that names it.)
+        case ts.SyntaxKind.SlashToken: return { value: wholeQuotient(ts, this.c.checker, e) && Number.isInteger(a) && Number.isInteger(b) && b !== 0 ? Math.trunc(a / b) : a / b };
+        case ts.SyntaxKind.PercentToken: return { value: a % b };
+        case ts.SyntaxKind.AsteriskAsteriskToken: return { value: a ** b };
+        // (A shift by 32 or more, or by a number below zero, leaves nothing but the sign, as the game's does — JavaScript would shift by the remainder.)
+        case ts.SyntaxKind.LessThanLessThanToken: return { value: b >>> 0 >= 32 ? 0 : a << b };
+        case ts.SyntaxKind.GreaterThanGreaterThanToken: return { value: b >>> 0 >= 32 ? (a < 0 ? -1 : 0) : a >> b };
+        case ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken: return { value: b >>> 0 >= 32 ? 0 : a >>> b };
+        case ts.SyntaxKind.AmpersandToken: return { value: a & b };
+        case ts.SyntaxKind.BarToken: return { value: a | b };
+        case ts.SyntaxKind.CaretToken: return { value: a ^ b };
+        case ts.SyntaxKind.LessThanToken: return { value: a < b };
+        case ts.SyntaxKind.LessThanEqualsToken: return { value: a <= b };
+        case ts.SyntaxKind.GreaterThanToken: return { value: a > b };
+        case ts.SyntaxKind.GreaterThanEqualsToken: return { value: a >= b };
+        default: return undefined;
       }
-      // (`p === 13` of a parameter given CurrentPlayer is true, as it always was.)
-      if ((l.self || r.self) && !((l.self || this.use?.is13(e.left)) && (r.self || this.use?.is13(e.right)) && isEquality(ts, e.operatorToken.kind))) return this.forSelf([l, r], (a, b) => this.workedOut(e, a, b)?.value);
-      return this.workedOut(e, l.value, r.value);
     }
     if (ts.isConditionalExpression(e)) {
       const c = sub(e.condition);
       if (!c || inGame(c.value)) return undefined;
-      const yes = c.self ? this.forSelf([c], (p) => p !== 0) : c;
-      return yes && (yes.value ? sub(e.whenTrue) : sub(e.whenFalse));
+      return c.value ? sub(e.whenTrue) : sub(e.whenFalse);
     }
     return undefined;
   }
 
-  /** What may be nothing (`u?.hp`, `xs.at(i)`, `xs.pop()`), or the number `instead` gives when it is. Undefined for anything else. */
-  private orElse(left: TS.Expression, instead: () => NumExpr | null, e: TS.Expression): NumExpr | null | undefined {
+  /* ── CurrentPlayer in a program: 13, but for being asked whether a player is him, and for a place of the program's ── */
+
+  /** The players the program may be running for: the one it is for, or its several — any of the eight for a group, which the map settles. */
+  private selves(): readonly number[] {
+    const { owners } = this.c;
+    return owners.length === 1 && owners[0] < 12 || owners.every((o) => o < 8) ? owners : [0, 1, 2, 3, 4, 5, 6, 7];
+  }
+
+  /** The number of the player the program runs for. */
+  private self(at: TS.Node): NumExpr {
+    const all = this.selves();
+    return all.length === 1 ? num(all[0]) : this.mark<NumExpr>({ kind: "read", read: { source: "player", fact: "self", player: CURRENT_PLAYER }, at: this.at(at), label: this.label(at) }, at);
+  }
+
+  /**
+   * The parameters a function asks of whether they are a player, or looks up a place by: given CurrentPlayer the answer is
+   * the 13's as it is written, which a variable of the function's would not tell from any other number. `asksOf` notes the
+   * one an expression is, under another name too.
+   */
+  private readonly askedOf = new Set<TS.Node>();
+  private asksOf(x: TS.Expression): void {
     const { ts } = this;
-    // `u?.hp ?? 0` of a unit or none: its field while it is there and on the map, the other value when not.
-    if (ts.isPropertyAccessExpression(left) && left.questionDotToken && this.isUnitTyped(left.expression)) {
-      const found = this.unitMember(left);
-      const other = instead();
-      if (!found || !other) return null;
-      const at = this.at(e), label = this.label(e);
-      const choice = (unit: UnitExpr): NumExpr | null => {
-        const value = this.unitField(left, { ...found, unit });
-        return value && this.mark<NumExpr>({ kind: "ternary", cond: { kind: "unitAlive", unit, at, label }, whenTrue: value, whenFalse: other, at, label }, e);
-      };
-      if (!worksOnce(found.unit)) return choice(found.unit);
-      // (`createUnit(…)?.hp ?? 0`: the unit once, for whether there is one and for its field, where the program gets to it.)
-      const u = this.newVar("(unit)", "unit", at, { temp: true }), value = choice(unitRef(u));
-      const result = this.newVar("(its field)", "number", at, { temp: true, ...this.widthOf(this.c.checker.getTypeAtLocation(e)) });
-      return value && this.mark<NumExpr>({ kind: "call", call: { at, label, params: [{ decl: u, init: found.unit, label }], result: { decl: result, kind: "number" }, body: [{ kind: "return", value, at, label } as Stmt] } }, e);
+    for (let e = this.unwrap(x), n = 0; ts.isIdentifier(e) && n < 8; n++) {
+      const d = this.c.checker.getSymbolAtLocation(e)?.valueDeclaration;
+      if (d && ts.isParameter(d)) { this.askedOf.add(d); return; }
+      if (!d || !ts.isVariableDeclaration(d) || !d.initializer) return;
+      e = this.unwrap(d.initializer);
     }
-    const taken = ts.isCallExpression(left) && ts.isPropertyAccessExpression(left.expression) ? left.expression.name.text : "";
-    // (`rows[i].pop() ?? -1`: the row an array of arrays holds at i is the list, as `listOf` finds it.)
-    const list = taken === "pop" || taken === "shift" ? this.listOf((left as TS.CallExpression & { expression: TS.PropertyAccessExpression }).expression.expression) : undefined;
+  }
+
+  /** Whether an expression is a player by its type; by the one it was declared with where TypeScript has nothing left of it (`let boss: Player | null = null`, set in a callback). */
+  private isPlayerTyped(e: TS.Expression): boolean {
+    const { ts } = this, { checker } = this.c, x = this.unwrap(e), type = checker.getTypeAtLocation(x);
+    if (isPlayerType(ts, checker, type)) return true;
+    if (!(type.flags & (ts.TypeFlags.Never | ts.TypeFlags.Null | ts.TypeFlags.Undefined)) || !(ts.isIdentifier(x) || ts.isPropertyAccessExpression(x))) return false;
+    const symbol = checker.getSymbolAtLocation(ts.isIdentifier(x) ? x : x.name);
+    return !!symbol && isPlayerType(ts, checker, checker.getTypeOfSymbol(symbol));
+  }
+
+  /** Whether an expression is CurrentPlayer: 13 known when the script is built, and a player by its type (a count of 13 is none). */
+  private isCurrent(e: TS.Expression, h = this.evaluate(e)): boolean { return h?.value === CURRENT_PLAYER && this.isPlayerTyped(e); }
+
+  /**
+   * `by === CurrentPlayer` where the program asks it and `by` is a player known when the script is built, as in a handler written
+   * out for each player: whether he is the one the program runs for, `value` left out when that differs from one of its
+   * players to another. Undefined for anything else, 13 against 13 too.
+   */
+  private knownOfPlayer(e: TS.BinaryExpression, l: unknown, r: unknown): { value?: boolean } | undefined {
+    const op = compareOp(this.ts, e.operatorToken.kind);
+    if (op === "==" || op === "!=") { this.asksOf(e.left); this.asksOf(e.right); }
+    if ((op !== "==" && op !== "!=") || (l === CURRENT_PLAYER) === (r === CURRENT_PLAYER)) return undefined;
+    const other = l === CURRENT_PLAYER ? r : l;
+    if (typeof other !== "number" || !this.isPlayerTyped(e.left) || !this.isPlayerTyped(e.right)) return undefined;
+    const is = this.selves().filter((p) => p === other).length;
+    return is && is < this.selves().length ? {} : { value: (is > 0) === (op === "==") };
+  }
+
+  /** `x === CurrentPlayer`: `x` is 13, or the player the program runs for. No player at all (a unit that is gone has owner 0) is neither. */
+  private isCurrentPlayer(x: TS.Expression, e: TS.BinaryExpression): BoolExpr | null {
+    const { ts } = this, u = this.unwrap(x), at = this.at(e), label = `L${this.line(e)}: ${e.getText(this.body.sf).replace(/\s+/g, " ")}`;
+    const is = (left: NumExpr, right: NumExpr): BoolExpr => this.mark<BoolExpr>({ kind: "compare", op: "==", left, right, at, label }, e);
+    const either = (v: NumExpr): BoolExpr => (this.maybe13(v) ? { kind: "or", items: [is(v, this.self(e)), is(v, num(CURRENT_PLAYER))] } : is(v, this.self(e)));
+    // A number or nothing (B9), and what a Map has for a key: there is one, and it is him.
+    const got = ts.isCallExpression(u) && ts.isPropertyAccessExpression(u.expression) && u.expression.name.text === "get" && ["hash", "keyed"].includes(this.bindingOf(u.expression.expression)?.kind ?? "");
+    if (got || this.maybeOf(x)) {
+      const m = this.maybeValue(x, "number");
+      if (!m) return null;
+      return got || isOnce([m.value, m.there]) ? this.eachOnce([[m.value, "number"], [m.there, "boolean"]], e, ([v, there]) => ({ kind: "and", items: [there as BoolExpr, either(v as NumExpr)] })) : { kind: "and", items: [m.there, either(m.value as NumExpr)] };
+    }
+    const v = this.playerOrNone(x);
+    return v && (isOnce(v) && this.maybe13(v) ? this.eachOnce([[v, "number"]], e, ([held]) => either(held as NumExpr)) : either(v));
+  }
+
+  /** Whether a number may be the 13 that stands for the current player. */
+  private maybe13(v: NumExpr): boolean {
+    return v.kind === "const" ? v.value === CURRENT_PLAYER : v.kind === "ternary" ? this.maybe13(v.whenTrue) || this.maybe13(v.whenFalse) : !NEVER_13.has(v.kind);
+  }
+
+  /** A player as a number, and -1 for none where he is read here: 0, which nothing reads as, is Player 1. */
+  private playerOrNone(x: TS.Expression): NumExpr | null {
+    const { ts } = this, e = this.unwrap(x), at = this.at(e), label = this.label(e);
+    const h = this.evaluate(x);
+    if (h) return h.value === undefined || h.value === null ? num(-1) : this.num(x);
+    if (ts.isConditionalExpression(e)) {
+      const known = this.knownCondition(e.condition);
+      if (known !== undefined) return this.playerOrNone(known ? e.whenTrue : e.whenFalse);
+      const cond = this.bool(e.condition), whenTrue = this.playerOrNone(e.whenTrue), whenFalse = this.playerOrNone(e.whenFalse);
+      return whenTrue && whenFalse && this.mark<NumExpr>({ kind: "ternary", cond, whenTrue, whenFalse, at, label }, e);
+    }
+    if (ts.isPropertyAccessExpression(e) && this.isUnitTyped(e.expression)) {
+      const m = this.unitMember(e), v = m && this.unitField(e, m);
+      return v?.kind === "unitField" ? { ...v, none: true } : v;
+    }
+    const taken = this.takenOr(e, () => num(-1), e);
+    if (taken !== undefined) return taken;
+    // (`boss.target?.who` through a reference (B9): no instance.)
+    const base = this.optionalBase(e);
+    if (!base) return this.num(x);
+    const there = this.num(base), value = there && this.num(x);
+    return value && there && this.mark<NumExpr>({ kind: "ternary", cond: { kind: "compare", op: "!=", left: there, right: num(0), at, label }, whenTrue: value, whenFalse: num(-1), at, label }, e);
+  }
+
+  /** `xs.at(i)`, `xs.pop()`, `xs.shift()` of numbers, or the number `instead` gives where the list has none. Undefined for anything else. */
+  private takenOr(left: TS.Expression, instead: () => NumExpr | null, e: TS.Expression): NumExpr | null | undefined {
+    const { ts } = this;
+    if (!ts.isCallExpression(left) || !ts.isPropertyAccessExpression(left.expression)) return undefined;
+    const taken = left.expression.name.text;
     // `xs.at(i) ?? 0`: the other value for a place past either end.
-    const atOf = taken === "at" ? this.bindingOf((left as TS.CallExpression & { expression: TS.PropertyAccessExpression }).expression.expression) : undefined;
-    if (atOf?.kind === "array" && atOf.a.kind === "number" && ts.isCallExpression(left) && left.arguments.length === 1) {
+    const atOf = taken === "at" ? this.bindingOf(left.expression.expression) : undefined;
+    if (atOf?.kind === "array" && atOf.a.kind === "number" && left.arguments.length === 1) {
       const i = this.num(left.arguments[0]);
       const other = instead();
       if (!i || !other) return null;
@@ -1462,55 +1406,31 @@ export class Structured {
       const [first, place] = this.twice(this.fromEnd(i, length, e), e);
       return this.mark<NumExpr>({ kind: "ternary", cond: { kind: "and", items: [{ kind: "compare", op: ">=", left: first, right: num(0), at, label }, { kind: "compare", op: "<", left: place, right: length, at, label }] }, whenTrue: { kind: "element", array: atOf.a.id, index: place, at }, whenFalse: other, at, label }, e);
     }
-    if (list?.kind === "array") {
-      const popped = this.num(left);
-      const other = instead();
-      if (!popped || !other) return null;
-      const at = this.at(e);
-      return this.mark<NumExpr>({ kind: "ternary", cond: { kind: "compare", op: ">", left: { kind: "length", array: list.a.id, at }, right: num(0), at, label: this.label(e) }, whenTrue: popped, whenFalse: other, at, label: this.label(e) }, e);
-    }
-    return undefined;
+    // (`rows[i].pop() ?? -1`: the row an array of arrays holds at i is the list, as `listOf` finds it.)
+    const list = taken === "pop" || taken === "shift" ? this.listOf(left.expression.expression) : undefined;
+    if (list?.kind !== "array") return undefined;
+    const popped = this.num(left);
+    const other = instead();
+    if (!popped || !other) return null;
+    const at = this.at(e);
+    return this.mark<NumExpr>({ kind: "ternary", cond: { kind: "compare", op: ">", left: { kind: "length", array: list.a.id, at }, right: num(0), at, label: this.label(e) }, whenTrue: popped, whenFalse: other, at, label: this.label(e) }, e);
   }
 
-  /** `a op b` of two values the script has, as the game would work it out; undefined for an operator that is none of these. */
-  private workedOut(e: TS.BinaryExpression, left: unknown, right: unknown): Hoisted | undefined {
-    const { ts } = this;
-    switch (e.operatorToken.kind) {
-      case ts.SyntaxKind.EqualsEqualsEqualsToken: return { value: left === right };
-      case ts.SyntaxKind.ExclamationEqualsEqualsToken: return { value: left !== right };
-      // (== and != as TypeScript lets them be written between two values of one type: the same as === and !==.)
-      case ts.SyntaxKind.EqualsEqualsToken: return { value: left === right };
-      case ts.SyntaxKind.ExclamationEqualsToken: return { value: left !== right };
-    }
-    const a = left as number;
-    const b = right as number;
-    // (Whole numbers add, subtract and multiply as the game does, in 32 bits — wrapping at the ends, or from 0 up for a
-    // u32 — here as there: `i + 2147483647` for i = 1 is −2 147 483 648. A fraction on either side computes as one.)
-    const bits = wholeArithmetic(ts, this.c.checker, e);
-    const whole = typeof a === "number" && typeof b === "number" && Number.isInteger(a) && Number.isInteger(b) && bits !== "fraction";
-    const wrap = (v: number) => (bits === "u32" ? v >>> 0 : v | 0);
-    switch (e.operatorToken.kind) {
-      case ts.SyntaxKind.PlusToken: return { value: whole ? wrap(a + b) : (a as unknown as string) + (b as unknown as string) };
-      case ts.SyntaxKind.MinusToken: return { value: whole ? wrap(a - b) : a - b };
-      case ts.SyntaxKind.AsteriskToken: return { value: whole ? wrap(Math.imul(a, b)) : a * b };
-      // (Whole numbers divide as whole numbers, towards zero, here as in the game: `7 / 2` is 3, `7 / fixed(2)` 3.5. A
-      // fraction on either side divides as a fraction; a divisor of 0 is left to the check that names it.)
-      case ts.SyntaxKind.SlashToken: return { value: wholeQuotient(ts, this.c.checker, e) && Number.isInteger(a) && Number.isInteger(b) && b !== 0 ? Math.trunc(a / b) : a / b };
-      case ts.SyntaxKind.PercentToken: return { value: a % b };
-      case ts.SyntaxKind.AsteriskAsteriskToken: return { value: a ** b };
-      // (A shift by 32 or more, or by a number below zero, leaves nothing but the sign, as the game's does — JavaScript would shift by the remainder.)
-      case ts.SyntaxKind.LessThanLessThanToken: return { value: b >>> 0 >= 32 ? 0 : a << b };
-      case ts.SyntaxKind.GreaterThanGreaterThanToken: return { value: b >>> 0 >= 32 ? (a < 0 ? -1 : 0) : a >> b };
-      case ts.SyntaxKind.GreaterThanGreaterThanGreaterThanToken: return { value: b >>> 0 >= 32 ? 0 : a >>> b };
-      case ts.SyntaxKind.AmpersandToken: return { value: a & b };
-      case ts.SyntaxKind.BarToken: return { value: a | b };
-      case ts.SyntaxKind.CaretToken: return { value: a ^ b };
-      case ts.SyntaxKind.LessThanToken: return { value: a < b };
-      case ts.SyntaxKind.LessThanEqualsToken: return { value: a <= b };
-      case ts.SyntaxKind.GreaterThanToken: return { value: a > b };
-      case ts.SyntaxKind.GreaterThanEqualsToken: return { value: a >= b };
-      default: return undefined;
-    }
+  /**
+   * `lives[CurrentPlayer]` of a list of the program's with no cell 13: the cell of the player the program runs for. Undefined
+   * for any other place, 13 of a longer list too; null, with a sentence, when the list has no cell for one of the players. `h`: what the
+   * place was worked out to be; `length`: how many the list has, 0 where that is not known when the script is built.
+   */
+  private ownPlace(e: TS.Expression, h: Hoisted | undefined, name: string, length: number, what: "cell" | "row" | "record"): NumExpr | null | undefined {
+    if (!length || length > CURRENT_PLAYER) return undefined;
+    this.asksOf(e);
+    if (!h || !this.isCurrent(e, h)) return undefined;
+    const all = this.selves(), past = all.find((p) => p >= length);
+    if (past === undefined) return this.self(e);
+    const has = `${name} has ${length} ${what}${length === 1 ? "" : "s"}`;
+    this.c.error(e, all === this.c.owners ? `${has}, and this program runs for P${past + 1}: give it one for every player the program is for, P${past + 1}'s is ${name}[${past}].`
+      : `${has}, and this program may run for any player from P1 to P8: give it 8.`);
+    return null;
   }
 
   /** A thunk's outcome, computed the first time and kept — an error is thrown again at every use. */
@@ -1518,14 +1438,11 @@ export class Structured {
     let o = memo.get(k);
     if (!o) {
       const before = made.n;
-      o = this.runForPlayers(thunk, at);
-      if (o.ok && o.value === undefined && made.n > before && this.ts.isCallExpression(at) && runsUnseen(this.ts, this.c.checker, at)) o = { ok: false, error: new LowerError(LOST) };
-      if (o.asked && memo !== this.body.others?.get(this.selves().join())?.memo && memo !== this.body.others?.get(this.selves().join())?.constMemo) this.body.askedFor = this.selves().join();
+      try { o = { ok: true, value: thunk() }; if (o.value === undefined && made.n > before && this.ts.isCallExpression(at) && runsUnseen(this.ts, this.c.checker, at)) o = { ok: false, error: new LowerError(LOST) }; } catch (error) { o = { ok: false, error }; }
       memo.set(k, o);
     }
     if (o.ok) return o.value;
     const err = o.error;
-    if (err instanceof AskedError) throw new ValueError(at, err.message);
     const message = err instanceof Error ? err.message : String(err);
     const i = (err as { __trigscriptConst?: number } | null)?.__trigscriptConst;
     const decl = i !== undefined ? this.body.plan.constList[i] : undefined;
@@ -1542,43 +1459,13 @@ export class Structured {
 
   /** A hoisted expression's value: its thunk, called the first time the walk reaches it. */
   private hoistedValue(k: number, at: TS.Node): unknown {
-    const o = this.answered("memo", k, at);
-    return this.force(o.memo, k, o.values.h[k], at);
+    return this.force(this.body.memo, k, this.body.values.h[k], at);
   }
 
   /** A build-time constant of the body, computed now if nothing needed it before. */
   private constValue(decl: TS.VariableDeclaration): unknown {
     const i = this.body.plan.consts.get(decl)!;
-    const o = this.answered("constMemo", i, decl.initializer!);
-    return this.force(o.constMemo, i, o.values.c[i], decl.initializer!);
-  }
-
-  /**
-   * What the body was worked out to be for the players of this program. A function several programs call is worked out once for
-   * all of them, until something in it asks which player CurrentPlayer is: then once for each set of players — which what keeps
-   * something from one time to the next cannot be.
-   */
-  private answered(which: "memo" | "constMemo", k: number, at: TS.Node): Pick<Body, "values" | "memo" | "constMemo"> {
-    const { body } = this, players = this.selves().join();
-    const once = body[which].get(k);
-    if (body.askedFor === undefined || body.askedFor === players || !body.again || (once && !once.asked && once.ok && !this.leansOnAsked(at))) return body;
-    let o = body.others?.get(players);
-    if (!o) (body.others ??= new Map()).set(players, o = { values: body.again(), memo: new Map(), constMemo: new Map() });
-    if (!o[which].has(k)) {
-      const kept = this.use?.keeps(at);
-      if (kept) throw new ValueError(at, `Programs for different players call ${body.name ?? "this function"}(), and it asks which player CurrentPlayer is: it is worked out for each of them, and ${kept} changes what the script keeps. Hand on what comes of it as an argument.`);
-    }
-    return o;
-  }
-  /** Whether an expression names a constant of the body that asked which player it is. */
-  private leansOnAsked(at: TS.Node): boolean {
-    const { ts } = this, { plan, constMemo } = this.body;
-    const look = (n: TS.Node): boolean => {
-      const d = ts.isIdentifier(n) ? this.c.checker.getSymbolAtLocation(n)?.valueDeclaration : undefined;
-      const i = d && ts.isVariableDeclaration(d) ? plan.consts.get(d) : undefined;
-      return (i !== undefined && (!!constMemo.get(i)?.asked || look((d as TS.VariableDeclaration).initializer!))) || !!ts.forEachChild(n, (c) => look(c) || undefined);
-    };
-    return look(at);
+    return this.force(this.body.constMemo, i, this.body.values.c[i], decl.initializer!);
   }
 
   private isLibraryCall(e: TS.Expression, name: string): boolean {
@@ -2486,7 +2373,7 @@ export class Structured {
       if (list.flags & ts.NodeFlags.Const) {
         const known = this.evaluate(d.initializer);
         const v = known?.value;
-        if (known && (typeof v === "number" || typeof v === "boolean" || typeof v === "string")) { this.scope.bind(d, { kind: "value", value: v, ...(known.self ? { self: true } : {}) }); continue; }
+        if (known && (typeof v === "number" || typeof v === "boolean" || typeof v === "string")) { this.scope.bind(d, { kind: "value", value: v }); continue; }
       }
       const init = this.unwrap(d.initializer);
       if (ts.isCallExpression(init) && ts.isIdentifier(init.expression)) {
@@ -2904,9 +2791,9 @@ export class Structured {
       // `#hp` is kept under the name it is written with, not the one the checker makes of it.
       const key = d && (ts.isPropertyDeclaration(d) || ts.isParameter(d)) ? this.memberKey(d.name as TS.PropertyName) ?? p.name : p.name;
       const kind = this.kindOf(t);
-      if (kind === "number" || kind === "boolean") { fields.set(key, { kind, width: kind === "number" ? this.widthOf(t) : {}, ...(kind === "number" && isPlayerType(checker, t) ? { player: true } : {}) }); continue; }
+      if (kind === "number" || kind === "boolean") { fields.set(key, { kind, width: kind === "number" ? this.widthOf(t) : {} }); continue; }
       const maybe = kind ? null : this.maybeKind(t);
-      if (maybe) { fields.set(key, { kind: "maybe", of: maybe, width: maybe === "number" ? this.widthOf(checker.getNonNullableType(t)) : {}, ...(maybe === "number" && isPlayerType(checker, t) ? { player: true } : {}) }); continue; }
+      if (maybe) { fields.set(key, { kind: "maybe", of: maybe, width: maybe === "number" ? this.widthOf(checker.getNonNullableType(t)) : {} }); continue; }
       if (kind === "unit") { fields.set(key, { kind: "unit" }); continue; }
       if (this.isTextType(t)) { fields.set(key, { kind: "text" }); continue; }
       if (checker.isArrayType(t) || checker.isTupleType(t)) {
@@ -2937,10 +2824,8 @@ export class Structured {
 
   /** A row's shape: what the binding says, or — of an array whose every field is a number or a boolean — read off its arrays. */
   private rowShape(of: Records): RowShape {
-    return of.shape ?? new Map([...of.fields].map(([f, a]) => [f, { kind: a.kind, width: {}, ...(this.playerColumns.has(a.id) ? { player: true } : {}) }]));
+    return of.shape ?? new Map([...of.fields].map(([f, a]) => [f, { kind: a.kind, width: {} }]));
   }
-  /** The columns of records of numbers and booleans that hold a player (`RowField.player`). */
-  private readonly playerColumns = new Set<string>();
 
   /** The plain arrays a shape is kept in, by the key of each. */
   private columnsOf(shape: RowShape, prefix = ""): { key: string; kind: "number" | "boolean"; width: { bits?: 8 | 16; unsigned?: boolean } }[] {
@@ -3151,7 +3036,7 @@ export class Structured {
         let v: NumExpr | BoolExpr | null;
         if ("value" in src) {
           if (f.kind === "boolean") { if (typeof src.value !== "boolean") { this.c.error(where, `${name}: ${field} is true or false, got ${describe(src.value)}.`); return false; } v = { kind: "const", value: src.value }; }
-          else v = this.constOf({ value: src.value, self: f.player }, where);
+          else v = this.constOf({ value: src.value }, where);
         } else if ("expr" in src) v = f.kind === "number" ? this.num(src.expr) : this.boolValue(src.expr);
         // (An instance kept by reference — `new Boss(this)` — is its row.)
         else v = src.binding.kind === "record" ? (f.kind === "number" && src.binding.ref ? (src.binding.ref.place as NumExpr) : null) : (this.valueOf(src.binding, f.kind, where) as NumExpr | BoolExpr | null);
@@ -3161,7 +3046,7 @@ export class Structured {
       }
       case "maybe": {
         let got: { value: NumExpr | BoolExpr; there: BoolExpr } | null;
-        if ("value" in src) got = src.value === undefined || src.value === null ? { value: f.of === "number" ? num(0) : FALSE, there: FALSE } : (() => { const v = f.of === "number" ? this.constOf({ value: src.value, self: f.player }, where) : typeof src.value === "boolean" ? { kind: "const" as const, value: src.value } : null; return v ? { value: v, there: TRUE } : null; })();
+        if ("value" in src) got = src.value === undefined || src.value === null ? { value: f.of === "number" ? num(0) : FALSE, there: FALSE } : (() => { const v = f.of === "number" ? this.constOf({ value: src.value }, where) : typeof src.value === "boolean" ? { kind: "const" as const, value: src.value } : null; return v ? { value: v, there: TRUE } : null; })();
         else if ("expr" in src) got = this.maybeValue(src.expr, f.of);
         else if (src.binding.kind === "maybe") { const both = this.bothOf(src.binding, where, true); got = { value: this.valueOf(both.value, f.of, where) as NumExpr | BoolExpr, there: this.thereOf(both, where) }; }
         else got = (() => { const v = this.valueOf(src.binding, f.of, where) as NumExpr | BoolExpr | null; return v ? { value: v, there: TRUE } : null; })();
@@ -3370,7 +3255,7 @@ export class Structured {
    * list of numbers, booleans or texts, which a program looks up as they are, only one with holes (`undefined`, null).
    */
   private tableAt(e: TS.ElementAccessExpression): Binding | undefined {
-    if (this.evaluatePlace(e.argumentExpression)) return undefined;
+    if (this.evaluate(e.argumentExpression)) return undefined;
     const records = this.recordTable(e.expression);
     if (records) { const index = this.rowIndex(records, e.argumentExpression); return index ? this.rowOf(records, index) : undefined; }
     const list = this.evaluate(e.expression)?.value;
@@ -3381,7 +3266,7 @@ export class Structured {
       if (typeof made === "string") throw new ValueError(e, made);
       this.columnLists.set(list, column = made);
     }
-    const index = this.placeOf(list, e.argumentExpression);
+    const index = this.num(e.argumentExpression);
     return index ? column(index) : undefined;
   }
 
@@ -3521,9 +3406,14 @@ export class Structured {
     return i < 0 ? undefined : num(i);
   }
 
+  /** How many records an array of them has, 0 when it grows. */
+  private fixedLength(of: Records): number { const [first] = of.fields.values(); return !first || first.dynamic ? 0 : first.length; }
+
   private rowIndex(of: Extract<Binding, { kind: "records" }>, e: TS.Expression): NumExpr | null {
-    const h = this.evaluatePlace(e);
-    if (!h) return of.rows ? this.placeOf(of.rows, e) : this.num(e);
+    const h = this.evaluate(e);
+    const own = this.ownPlace(e, h, of.name, this.fixedLength(of), "record");
+    if (own !== undefined) return own;
+    if (!h) return this.num(e);
     const i = this.asInteger(h, e);
     if (i === null) return null;
     const first = [...of.fields.values()][0];
@@ -3593,8 +3483,6 @@ export class Structured {
       const a = this.newArray(`${name}.${key.replace(/ /g, ".")}`, kind, rows.length, this.sourceOf(at), width);
       if (dynamic) a.dynamic = true;
       fields.set(key, a);
-      const f = shape.get(key);
-      if (f && "player" in f && f.player) this.playerColumns.add(a.id);
     }
     const plain = [...shape.values()].every((f) => f.kind === "number" || f.kind === "boolean");
     const records: Records = { kind: "records", name, fields, ...(cls ? { cls } : {}), ...(plain ? {} : { shape }) };
@@ -3920,7 +3808,7 @@ export class Structured {
     const keyed: Keyed = {
       kind: "keyed", as, name, domain: length, key: "unit",
       ...(as === "map" ? { values: this.newArray(name, booleans ? "boolean" : "number", length, at, { shared: true, values: cells, ...(cells.some((v) => v > I32_MAX) ? { unsigned: true } : {}) }) } : {}),
-      present: this.newArray(`${name} (has)`, "boolean", length, at, { shared: true, values: has }), script: value,
+      present: this.newArray(`${name} (has)`, "boolean", length, at, { shared: true, values: has }),
     };
     this.collections.set(value, keyed);
     return keyed;
@@ -3935,17 +3823,20 @@ export class Structured {
     }
     const what = KEY_DOMAINS[b.key].what;
     if (typeof value !== "number" || !Number.isInteger(value)) { this.c.error(at, `${b.name}'s keys are ${what}; got ${describe(value)}.`); return null; }
-    if (b.key === "player" && value === PlayerGroup.CurrentPlayer) { this.c.error(at, `CurrentPlayer is not a key of ${b.name} where it is written whole: which player that is, the program knows as it runs. Set it after, ${b.as === "record" ? `${b.name}[CurrentPlayer] = …` : b.as === "map" ? `${b.name}.set(CurrentPlayer, …)` : `${b.name}.add(CurrentPlayer)`}.`); return null; }
+    if (b.key === "player" && value === PlayerGroup.CurrentPlayer && b.as === "record") { this.c.error(at, `${b.name} cannot start with a cell for CurrentPlayer: which player that is differs in each player's run. Write ${b.name}[CurrentPlayer] = … on a line after it.`); return null; }
+    if (b.key === "player" && value === PlayerGroup.CurrentPlayer) { this.c.error(at, `CurrentPlayer is not a key of ${b.name}: it would be one cell for everybody. In a program of every player a plain variable is already one per player.`); return null; }
     if (value < 0 || value >= b.domain) { this.c.error(at, `${b.name}'s keys are ${what} (0 … ${b.domain - 1}); got ${value}.`); return null; }
     return value;
   }
 
   /** A key as the index of its cell: a constant checked here, or a number of the program (`u.type`, `u.owner`), which the array's own ends bound. */
   private keyIndex(b: Keyed, e: TS.Expression): NumExpr | null {
-    const h = this.evaluatePlace(e);
+    const h = this.evaluate(e);
+    const own = b.as === "record" && b.key === "player" ? this.ownPlace(e, h, b.name, b.domain, "cell") : undefined;
+    if (own !== undefined) return own;
     if (h && !isGameValue(h.value)) { const k = this.keyConstant(b, h.value, e); return k === null ? null : num(k); }
     if (b.literals) return this.literalPlace(b.literals, e);
-    return b.script ? this.placeOf(b.script, e) : this.num(e);
+    return this.num(e);
   }
 
   /** The texts of a union of string literals (`"red" | "blue"`, or one alone), in the order the type has them; undefined for any other type. */
@@ -4245,9 +4136,11 @@ export class Structured {
 
   /** `grid[i]`: a row of it — or, of a deeper one, the grid inside. A constant past a known end is an error, as it is for an array. */
   private partOf(grid: Grid, e: TS.Expression, node: TS.Node): Binding | undefined {
-    const h = this.evaluatePlace(e);
+    const h = this.evaluate(e);
     let index: NumExpr | null;
-    if (h) {
+    const own = this.ownPlace(e, h, grid.name, grid.dims[0], "row");
+    if (own !== undefined) index = own;
+    else if (h) {
       const i = this.asInteger(h, e);
       if (i === null) return undefined;
       if (i < 0 || (grid.dims[0] > 0 && i >= grid.dims[0])) { this.c.error(e, `${grid.name} has ${grid.dims[0]} row${grid.dims[0] === 1 ? "" : "s"}, 0 … ${grid.dims[0] - 1}; there is no ${grid.name}[${i}].`); return undefined; }
@@ -4270,7 +4163,8 @@ export class Structured {
   private rowCell(row: Row, e: TS.Expression, node: TS.Node): { a: ArrayDecl; index: NumExpr } | null {
     const at = this.at(node);
     const label = this.label(node);
-    const h = this.evaluatePlace(e);
+    const h = this.evaluate(e), own = this.ownPlace(e, h, row.name, row.length, "cell");
+    if (own !== undefined) return own && { a: row.a, index: this.scaled(own, 1, row.offset, node) };
     if (h) {
       const x = this.asInteger(h, e);
       if (x === null) return null;
@@ -4382,7 +4276,7 @@ export class Structured {
       if (shape.kind === "boolean") { if (typeof v !== "boolean") { this.c.error(where, `Expected true or false, got ${describe(v)}.`); return false; } cells.push({ kind: "const", value: v }); return true; }
       const n = this.asInteger({ value: v }, where);
       if (n === null) return false;
-      cells.push(n === CURRENT_PLAYER && this.ofPlayers(where) ? this.self(where) : num(n));
+      cells.push(num(n));
       return true;
     };
     const known = (v: unknown, depth: number, where: TS.Node): boolean => {
@@ -4644,13 +4538,13 @@ export class Structured {
     const { ts } = this;
     const e = this.unwrap(init);
     const h = this.evaluate(init);
-    if (h) return { kind: "value", value: h.value, ...(h.self ? { self: true } : {}) };
+    if (h) return { kind: "value", value: h.value };
     if (ts.isArrayLiteralExpression(e)) {
       const items: Binding[] = [];
       for (const x of e.elements) {
         if (ts.isSpreadElement(x) || ts.isOmittedExpression(x)) { this.c.error(x, "An array that is taken apart where it is written has its items written out: [a, b] = [b, a]."); return null; }
         const known = this.evaluate(x);
-        if (known) { items.push({ kind: "value", value: known.value, ...(known.self ? { self: true } : {}) }); continue; }
+        if (known) { items.push({ kind: "value", value: known.value }); continue; }
         const held = this.bindingOf(x);
         if (held && held.kind !== "var" && held.kind !== "cell") { items.push(held); continue; }
         if (this.isTextTyped(x)) {
@@ -4684,11 +4578,7 @@ export class Structured {
     const b = this.bindingOf(expr);
     if (b?.kind === "record") return (this.atOnePlace(b, expr) as Extract<Binding, { kind: "record" }>).fields;
     const h = b ? undefined : this.evaluate(expr);
-    if (h && typeof h.value === "object" && h.value !== null) {
-      // (`{ who: CurrentPlayer }`: a player's 13 is the program's own, as it is by its name.)
-      const of = this.c.checker.getTypeAtLocation(expr), self = (k: string) => { const p = of.getProperty(k); return !!p && isPlayerType(this.c.checker, this.c.checker.getTypeOfSymbolAtLocation(p, expr)); };
-      return new Map(Object.entries(h.value as Record<string, unknown>).map(([k, value]) => [k, { kind: "value", value, ...(value === CURRENT_PLAYER && self(k) ? { self: true } : {}) } as Binding]));
-    }
+    if (h && typeof h.value === "object" && h.value !== null) return new Map(Object.entries(h.value as Record<string, unknown>).map(([k, value]) => [k, { kind: "value", value } as Binding]));
     this.c.error(expr, "... inside { } spreads a record.");
     return null;
   }
@@ -4700,7 +4590,7 @@ export class Structured {
     if (b.kind !== "value") return this.takenCopy(b, name, at);
     const kind: Kind = typeof b.value === "boolean" ? "boolean" : "number";
     const v = this.newVar(name, kind, this.sourceOf(at));
-    const n = kind === "number" ? this.constOf(b, at) : null;
+    const n = kind === "number" ? this.constOf({ value: b.value }, at) : null;
     this.emit({ kind: "declare", decl: v, init: kind === "boolean" ? { kind: "const", value: b.value as boolean } : n ?? num(0), at: this.at(at), label: this.label(at) }, at);
     return { kind: "var", v };
   }
@@ -5137,7 +5027,7 @@ export class Structured {
    * no power of a variable — a loop of products says it). `a ** 0` is 1.
    */
   private power(baseE: TS.Expression, expE: TS.Expression, e: TS.Expression): NumExpr | null {
-    const h = this.evaluatePlace(expE);
+    const h = this.evaluate(expE);
     const n = h ? this.asInteger(h, expE) : null;
     if (n === null) { if (!h) this.c.error(expE, "The power is known when the script is built: a ** 2, Math.pow(a, 3). For one the game works out, multiply in a loop."); return null; }
     if (n < 0) { this.c.error(expE, "A negative power is a fraction below 1, which a whole number of the game has no room for."); return null; }
@@ -5482,7 +5372,7 @@ export class Structured {
     if (b.kind === "fn" && kind === "number") return this.functionId(b.fn, at);
     if (b.kind === "value") {
       if (kind === "boolean" && typeof b.value === "boolean") return { kind: "const", value: b.value };
-      if (kind === "number") return this.constOf(b, at);
+      if (kind === "number") return this.constOf({ value: b.value }, at);
     }
     this.c.error(at, `Expected a ${kind} here.`);
     return null;
@@ -6064,10 +5954,8 @@ export class Structured {
     };
     const constant = (v: unknown, where: TS.Node): NumExpr | BoolExpr | null => {
       if (kind === "boolean") { if (typeof v === "boolean") return { kind: "const", value: v }; this.c.error(where, `Expected true or false, got ${describe(v)}.`); return null; }
-      return this.constOf({ value: v, self: filled }, where);
+      return this.constOf({ value: v }, where);
     };
-    // (`new Array(4).fill(CurrentPlayer)`: a list of players, which TypeScript takes for one of numbers.)
-    const filled = ts.isCallExpression(init) && ts.isPropertyAccessExpression(init.expression) && init.expression.name.text === "fill" && init.arguments.length === 1 && !!this.evaluate(init.arguments[0])?.self;
     const h = this.evaluate(init);
     if (h) {
       // The whole list was known when the script was built.
@@ -6094,7 +5982,7 @@ export class Structured {
     if (ts.isCallExpression(init) && ts.isPropertyAccessExpression(init.expression) && init.expression.name.text === "fill" && init.arguments.length === 1) {
       const made = this.unwrap(init.expression.expression);
       if ((ts.isNewExpression(made) || ts.isCallExpression(made)) && made.arguments?.length === 1) {
-        const n = this.evaluatePlace(made.arguments[0]);
+        const n = this.evaluate(made.arguments[0]);
         if (n && typeof n.value === "number" && Number.isInteger(n.value)) {
           const fill = one(init.arguments[0]);
           const a = fill ? make(n.value) : null;
@@ -6175,11 +6063,10 @@ export class Structured {
       const index = this.keyIndex(b, e.argumentExpression);
       return index ? { a: b.values, index } : null;
     }
-    let a = b?.kind === "array" ? b.a : undefined, table: unknown;
+    let a = b?.kind === "array" ? b.a : undefined;
     if (!a) {
       let list = this.evaluate(e.expression)?.value;
-      table = list;
-      if (this.evaluatePlace(e.argumentExpression)) return undefined;
+      if (this.evaluate(e.argumentExpression)) return undefined;
       // `const price: Record<UnitType, number> = { [units.TerranMarine]: 50 }` outside the program: a list with gaps, 0 where nothing was written.
       if (list && typeof list === "object" && !Array.isArray(list) && !(list instanceof Map) && !(list instanceof Set)) {
         const keys = Object.keys(list);
@@ -6216,9 +6103,8 @@ export class Structured {
         this.tables.set(list, a);
       }
     }
-    const past = a.dynamic ? undefined : this.selfPast(e.argumentExpression, a.length);
-    if (past !== undefined) { this.c.error(e.argumentExpression, `${a.name} has ${a.length} cell${a.length === 1 ? "" : "s"}, 0 … ${a.length - 1}, and this program runs for P${past + 1}, whose own would be ${a.name}[${past}]: give the list a cell for every player the program is for.`); return null; }
-    const h = this.evaluatePlace(e.argumentExpression);
+    const h = this.evaluate(e.argumentExpression), own = this.ownPlace(e.argumentExpression, h, a.name, a.dynamic ? 0 : a.length, "cell");
+    if (own !== undefined) return own && { a, index: own };
     if (h) {
       const i = this.asInteger(h, e.argumentExpression);
       if (i === null) return null;
@@ -6231,7 +6117,7 @@ export class Structured {
       if (!a.dynamic && (i < 0 || i >= a.length)) { this.c.error(e.argumentExpression, `${a.name} has ${a.length} cell${a.length === 1 ? "" : "s"}, 0 … ${a.length - 1}; there is no ${a.name}[${i}].`); return null; }
       return { a, index: num(i) };
     }
-    const index = this.placeOf(table, e.argumentExpression);
+    const index = this.num(e.argumentExpression);
     return index ? { a, index } : null;
   }
 
@@ -6554,7 +6440,6 @@ export class Structured {
     let h: Hoisted | undefined;
     // Asked before the walk reaches the expression: one that cannot be worked out yet is simply not known to have an id.
     try { h = this.evaluate(e); } catch { return false; }
-    if (h?.self) return !!this.forSelf([h], (p) => p);
     if (h) return !isGameValue(h.value) && (typeof h.value === "number" || typeof h.value === "boolean" || (typeof h.value === "string" && !hasTextMark(h.value)));
     if (ts.isConditionalExpression(e)) return this.hasId(e.whenTrue) && this.hasId(e.whenFalse);
     if (ts.isElementAccessExpression(e)) {
@@ -7191,7 +7076,7 @@ export class Structured {
       if (list && Array.isArray(list.value)) {
         if (!list.value.every((v) => typeof v === "string")) { this.c.error(e.expression, "A list a program looks a text up in holds texts only."); return null; }
         const table = this.textTable(list.value, e.expression);
-        const index = table ? this.placeOf(list.value, e.argumentExpression) : null;
+        const index = table ? this.num(e.argumentExpression) : null;
         return table && index ? this.mark<TextExpr>({ kind: "textOf", array: table.id, index, at: this.at(e) }, e) : null;
       }
       if (this.isTextTyped(e.expression)) {
@@ -7379,7 +7264,7 @@ export class Structured {
   private textOf(expr: TS.Expression): TextPart[] | null {
     const { ts } = this;
     const e = this.unwrap(expr);
-    const h = this.evaluatePlace(expr);
+    const h = this.evaluate(expr);
     if (h && !isGameValue(h.value)) {
       const v = h.value;
       if (typeof v === "string") return textParts(v);
@@ -8642,7 +8527,7 @@ export class Structured {
           const squad = this.arrayOf(left.expression);
           if (squad?.kind === "units") {
             if (op !== ts.SyntaxKind.EqualsToken) { this.c.error(e, "A unit takes = only."); return; }
-            const at = this.evaluatePlace(left.argumentExpression);
+            const at = this.evaluate(left.argumentExpression);
             const index = at ? (() => { const i = this.asInteger(at, left.argumentExpression); return i === null ? null : num(i); })() : this.num(left.argumentExpression);
             const i = index && this.temp(this.placeIndex(index, e, e.right, true), e);
             const found = this.unitExpr(e.right);
@@ -8815,7 +8700,7 @@ export class Structured {
         this.hashMethod(e, list, method, "statement");
         return;
       }
-      const made = list?.kind === "keyed" ? list : !list && e.arguments.length && !this.evaluatePlace(e.arguments[0]) ? this.collectionOf(e.expression.expression) : undefined;
+      const made = list?.kind === "keyed" ? list : !list && e.arguments.length && !this.evaluate(e.arguments[0]) ? this.collectionOf(e.expression.expression) : undefined;
       if (made) { this.keyedCall(e, made, e.expression.name.text, "statement"); return; }
       const member = this.unitMember(e.expression);
       if (member) { this.unitCall(e, member); return; }
@@ -8877,8 +8762,6 @@ export class Structured {
     const h = this.evaluate(expr);
     if (!h) return undefined;
     if (h.value === undefined || h.value === null) return false;
-    // (P1's number is 0, which is false.)
-    if (h.self) return this.forSelf([h], (p) => p !== 0)?.value as boolean | undefined;
     const v = h.value;
     if (typeof v === "boolean") return v;
     if (typeof v === "number") return v !== 0;
@@ -9021,7 +8904,7 @@ export class Structured {
     const decl = s.initializer.declarations[0];
     if (!ts.isIdentifier(decl.name) || !decl.initializer) return null;
     const isVar = (e: TS.Expression) => { const u = this.unwrap(e); return ts.isIdentifier(u) && declarationOf(ts, this.c.checker, u) === decl; };
-    const integer = (e: TS.Expression): number | null => { const h = this.evaluatePlace(e); return h && typeof h.value === "number" && Number.isInteger(h.value) ? h.value : null; };
+    const integer = (e: TS.Expression): number | null => { const h = this.evaluate(e); return h && typeof h.value === "number" && Number.isInteger(h.value) ? h.value : null; };
     const start = integer(decl.initializer);
     if (start === null) return null;
     const cond = this.unwrap(s.condition);
@@ -9358,16 +9241,10 @@ export class Structured {
     const value = this.num(s.expression);
     if (!value) return;
     const clauses = s.caseBlock.clauses;
-    // `switch (p) { case CurrentPlayer: … }` of a player that is CurrentPlayer: that case, whoever it is.
-    const self = !!this.evaluate(s.expression)?.self, own = self ? clauses.findIndex((c) => ts.isCaseClause(c) && !!this.evaluate(c.expression)?.self) : -1;
-    if (own >= 0 && clauses.slice(0, own).every((c) => ts.isCaseClause(c) && ((n) => typeof n === "number" && !this.selves().includes(n))(this.evaluate(c.expression)?.value))) { this.oneCase(s, own, ctx); return; }
     // A case whose value could not be read keeps its body (it can be fallen into) but no test: NaN stands for that.
     const values: (number | null)[] = clauses.map((c) => {
       if (ts.isDefaultClause(c)) return null;
-      const h = this.evaluatePlace(c.expression);
-      // (`case CurrentPlayer` of a player who is none of the program's, a group: not that one.)
-      if (!h && value.kind === "const" && !this.selves().includes(value.value) && this.evaluate(c.expression)?.self) return Number.NaN;
-      if (!h && this.evaluate(c.expression)?.self) { this.c.error(c.expression, "Which player CurrentPlayer is differs in each run of a program for several players, and a case is one number: test it with an if (p === CurrentPlayer) before the switch."); return Number.NaN; }
+      const h = this.evaluate(c.expression);
       if (!h) { this.notConstant(c.expression, "A case value"); return Number.NaN; }
       const n = this.asInteger(h, c.expression);
       return n === null ? Number.NaN : n;
@@ -9392,13 +9269,6 @@ export class Structured {
     const scope = new Scope(this.scope);
     const cases = clauses.slice(from, to).map((c, i) => ({ value: value.kind === "const" ? value.value | 0 : values[from + i], body: this.collect(() => this.block(c.statements, { fn: ctx.fn, canBreak: true, canContinue: ctx.canContinue, exits: { break: [], continue: ctx.exits?.continue ?? [] } }, scope)) }));
     this.emit({ kind: "switch", value, cases, at: this.at(s), label: this.label(s) }, s);
-  }
-
-  /** The one case of a switch that applies, known when the script is built, and those it falls through into. */
-  private oneCase(s: TS.SwitchStatement, from: number, ctx: Ctx) {
-    const { clauses } = s.caseBlock, scope = new Scope(this.scope);
-    const cases = clauses.slice(from).map((c, i) => ({ value: i, body: this.collect(() => this.block(c.statements, { fn: ctx.fn, canBreak: true, canContinue: ctx.canContinue, exits: { break: [], continue: ctx.exits?.continue ?? [] } }, scope)) }));
-    this.emit({ kind: "switch", value: num(0), cases, at: this.at(s), label: this.label(s) }, s);
   }
 
   /** `switch (s)` over a text: which case it is — the first whose text it equals — is worked out as a number, and the switch is over that. */
@@ -12904,8 +12774,15 @@ export class Structured {
     // The same call as a called function takes it: what each parameter is set to, or the array it stands for. Null once this call can only be inlined.
     let args: CallArgument[] | null = [];
     let why = "";
+    /** The parameters given CurrentPlayer, by their places. */
+    const current: number[] = [];
     const asCalled = (a: CallArgument | string) => {
-      if (typeof a !== "string") { args?.push(a); return; }
+      if (typeof a !== "string") {
+        const p = args && parameters[args.length];
+        if (p && "init" in a && a.init.kind === "const" && a.init.value === CURRENT_PLAYER && isPlayerType(this.ts, this.c.checker, this.c.checker.getTypeAtLocation(p.name)) && !this.assigns(body, p)) current.push(args!.length);
+        args?.push(a);
+        return;
+      }
       if (args) why = a;
       args = null;
     };
@@ -12964,7 +12841,7 @@ export class Structured {
       if (taken?.[i]) { scope.bind(p, taken[i]!); return; }
       if (item && arg) {
         // One of what `...xs` spread: a value of the script as it is, a cell or a unit into a variable of the parameter's own.
-        if (item.kind === "value") { scope.bind(p, item); asCalled(this.constantArgument(item.value, label, p, item.self ? arg : undefined) ?? `${p.name.text} is ${describe(item.value)}, which only the script has`); return; }
+        if (item.kind === "value") { scope.bind(p, item); asCalled(this.constantArgument(item.value, label, p) ?? `${p.name.text} is ${describe(item.value)}, which only the script has`); return; }
         const k = this.kindOf(this.c.checker.getTypeAtLocation(p.name));
         const init = k ? this.valueOf(item, k, arg) : null;
         if (!k || !init) { ok = false; return; }
@@ -12987,8 +12864,8 @@ export class Structured {
         const h = this.evaluate(p.initializer);
         this.leaveBody(saved);
         if (!h) { this.notConstant(p.initializer, "A default value"); ok = false; return; }
-        scope.bind(p, { kind: "value", value: h.value, ...(h.self ? { self: true } : {}) });
-        asCalled(this.constantArgument(h.value, label, p, h.self ? p.initializer : undefined) ?? `${p.name.text} is ${describe(h.value)}, which only the script has`);
+        scope.bind(p, { kind: "value", value: h.value });
+        asCalled(this.constantArgument(h.value, label, p) ?? `${p.name.text} is ${describe(h.value)}, which only the script has`);
         return;
       }
       // `twice(() => n++)`, `each(xs, add)` (B3): the function itself, known when the script is built — a call of the
@@ -13050,7 +12927,7 @@ export class Structured {
       }
       // By value: a read passed as an argument is read once, at the call, into a variable of the parameter's own.
       if (h && !isGameValue(h.value)) {
-        const constant = this.constantArgument(h.value, label, p, h.self ? arg : undefined);
+        const constant = this.constantArgument(h.value, label, p);
         const k = this.kindOf(this.c.checker.getTypeAtLocation(p.name));
         if (constant && "init" in constant && k && this.assigns(body, p)) {
           // The function assigns it (`n--`): a variable of the parameter's own that starts from the value, as one passed a variable is.
@@ -13060,7 +12937,7 @@ export class Structured {
           asCalled(constant);
           return;
         }
-        scope.bind(p, { kind: "value", value: h.value, ...(h.self ? { self: true } : {}) });
+        scope.bind(p, { kind: "value", value: h.value });
         asCalled(constant ?? `${p.name.text} is ${describe(h.value)}, which only the script has`);
         return;
       }
@@ -13166,7 +13043,17 @@ export class Structured {
 
     const at = this.sourceOfIn(target, (decl as { name?: TS.Node }).name ?? decl);
     // A generic function is one copy for each set of what its type parameters are, as it is one for each array.
-    const site = args ? this.siteOf(decl, args, as.closure ?? undefined, [...(typeArgs ? [...typeArgs.values()].map((t) => this.c.checker.typeToString(t)) : []), ...(acts ? ["(its action)"] : [])].join(",") || undefined) : undefined;
+    const siteNow = () => (args ? this.siteOf(decl, args, as.closure ?? undefined, [...(typeArgs ? [...typeArgs.values()].map((t) => this.c.checker.typeToString(t)) : []), ...(acts ? ["(its action)"] : [])].join(",") || undefined) : undefined);
+    // A function that asks who a parameter is, given CurrentPlayer for it: one of its own. True when that was not known before.
+    const settle = (): boolean => {
+      parameters.forEach((p, i) => { if (given[i] && this.askedOf.has(p)) this.asksOf(given[i]); });
+      if (!args) return false;
+      const mine = current.filter((i) => args![i] !== CURRENT_ARGUMENT && this.askedOf.has(parameters[i]));
+      if (mine.length) args = args.map((a, i) => (mine.includes(i) ? CURRENT_ARGUMENT : a));
+      return mine.length > 0;
+    };
+    settle();
+    let site = siteNow();
     if (site && args) {
       if (site.fn) {
         // What its body names from outside it, for a kept function that calls it: the body is not walked again.
@@ -13194,6 +13081,7 @@ export class Structured {
           let made: FuncDecl | string;
           try { made = open >= 2 ? "it is called from inside itself, by way of a function that cannot be one that is called" : this.callable(parameters, body, target, name ?? "function", decl, kind, args, closure, at, site); } finally { this.attempting.set(decl, open); site.busy = false; site.making = undefined; }
           if (typeof made === "string") site.never = made;
+          else if (settle()) { site.fn = made; site = siteNow()!; }
           else {
             site.fn = made;
             // (A first call from before the function that is being tried now: `made` is called from outside it.)
@@ -13214,7 +13102,8 @@ export class Structured {
         : "Functions nest too deeply: a call that is inlined is a copy of the function's body, and these are sixteen inside one another.");
       return undefined;
     }
-    if (site) site.walking = (site.walking ?? 0) + 1;
+    const walked = site;
+    if (walked) walked.walking = (walked.walking ?? 0) + 1;
     this.walkingBodies.set(decl, (this.walkingBodies.get(decl) ?? 0) + 1);
     for (const p of out.params) if (p.decl.kind === "number" && this.allKnown(p.init as NumExpr)) this.knownAtCall.add(p.decl.id);
     try {
@@ -13229,9 +13118,10 @@ export class Structured {
         out.params = [];
       }
     } finally {
-      if (site) site.walking = (site.walking ?? 1) - 1;
+      if (walked) walked.walking = (walked.walking ?? 1) - 1;
       this.walkingBodies.set(decl, (this.walkingBodies.get(decl) ?? 1) - 1);
     }
+    if (settle()) site = siteNow();
     // Made a function that is called while this copy of it was being walked — it calls itself: this call is one of that function too.
     if (site?.fn && args) return this.calls(out, site.fn, args);
     if (site && args && !site.first && !site.fn && !site.never) site.first = { call: out, args, born: this.nextId };
@@ -13282,8 +13172,7 @@ export class Structured {
   }
 
   /** A value the script has, as what a parameter that is a variable is set to: a whole number or a boolean, else nothing. */
-  private constantArgument(value: unknown, label: string, parameter: TS.ParameterDeclaration, self?: TS.Node): CallArgument | null {
-    if (value === CURRENT_PLAYER && (self || this.isSelf(parameter.name))) return { init: this.self(self ?? parameter), label };
+  private constantArgument(value: unknown, label: string, parameter: TS.ParameterDeclaration): CallArgument | null {
     // `hurt(null, 1)`: no unit, for a parameter that is one.
     if (value === null || value === undefined) {
       const type = this.c.checker.getTypeAtLocation(parameter.name);
@@ -13643,25 +13532,11 @@ export class Structured {
    * A number known when the script is built, as a constant of the program: a whole number as it is, one with a fraction
    * a fixed number (16.16, `numbers.ts`), which is what makes `0.5`, `Math.PI` and `Math.cos(1)` mean what they say.
    */
-  private constOf(h: { value: unknown; self?: boolean }, at: TS.Node): NumExpr | null {
+  private constOf(h: { value: unknown }, at: TS.Node): NumExpr | null {
     const v = h.value;
-    if (v === CURRENT_PLAYER && (h.self || this.ofPlayers(at))) return this.self(at);
     if (typeof v === "number" && Number.isFinite(v) && !Number.isInteger(v)) return this.fixedConst(v, at);
     const n = this.asInteger(h, at);
     return n === null ? null : num(n);
-  }
-
-  /** Whether a node is a player, or a list, a Map or a Record of them: a 13 in it is CurrentPlayer. */
-  private ofPlayers(at: TS.Node): boolean {
-    const { checker } = this.c, { ts } = this;
-    const held = (type: TS.Type, depth: number): boolean => {
-      if (isPlayerType(checker, type)) return true;
-      if (depth > 4 || !(type.flags & ts.TypeFlags.Object)) return false;
-      const args = ["Map", "ReadonlyMap", "Set", "ReadonlySet"].includes(type.symbol?.name ?? "") ? checker.getTypeArguments(type as TS.TypeReference) : [];
-      const item = args[args.length - 1] ?? checker.getIndexTypeOfType(type, ts.IndexKind.Number) ?? checker.getIndexTypeOfType(type, ts.IndexKind.String);
-      return !!item && held(item, depth + 1);
-    };
-    return held(checker.getTypeAtLocation(at), 0) || (ts.isExpression(at) && held(checker.getContextualType(at) ?? checker.getTypeAtLocation(at), 0));
   }
 
   private fixedConst(v: number, at: TS.Node): NumExpr | null {
@@ -13742,16 +13617,6 @@ export class Structured {
   }
 
   private num(expr: TS.Expression): NumExpr | null {
-    const n = this.numOf(expr);
-    // (A table of the script's with CurrentPlayer in it, `[P8, CurrentPlayer][i]`: it holds 13, which is the program's own player.)
-    if (n?.kind !== "element" || !this.tablesOfSelf.has(n.array) || !this.isSelf(expr)) return n;
-    const [index, again] = this.twice(n.index, expr), at = this.at(expr), label = this.label(expr);
-    return this.mark<NumExpr>({ kind: "ternary", cond: { kind: "compare", op: "==", left: { ...n, index }, right: num(CURRENT_PLAYER), at, label }, whenTrue: this.self(expr), whenFalse: { ...n, index: again }, at, label }, expr);
-  }
-  /** The tables of the script's that have a 13 in them. */
-  private readonly tablesOfSelf = new Set<string>();
-
-  private numOf(expr: TS.Expression): NumExpr | null {
     const { ts } = this;
     const e = this.unwrap(expr);
     // A function as a value (B3): its number.
@@ -13794,8 +13659,6 @@ export class Structured {
     // No function: `let f: (() => void) | undefined = undefined`; no instance (B9): `let next: Node | null = null`.
     if (h && (h.value === undefined || h.value === null) && this.noFunction(expr)) return num(0);
     if (!h) { const updated = this.updateValue(e); if (updated !== undefined) return updated; }
-    const asked = h ? undefined : this.askedOfList(e);
-    if (asked && typeof asked[0].value === "number") return asked.slice(1).reduce<NumExpr>((rest, a) => ({ kind: "ternary", cond: a.when, whenTrue: num(a.value as number), whenFalse: rest, at: this.at(e), label: this.label(e) }), num(asked[0].value));
     // `best ?? 0` of a number or nothing (B9); `xs.find(…) ?? 0` stays the search's own.
     if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) {
       const left = this.unwrap(e.left);
@@ -13930,8 +13793,24 @@ export class Structured {
     // `queue.pop() ?? 0`: what TypeScript asks for, since a pop of an empty array is undefined there. The other value when it is empty.
     if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) {
       const left = this.unwrap(e.left);
-      const known = this.orElse(left, () => this.num(e.right), e);
-      if (known !== undefined) return known;
+      // `u?.hp ?? 0` of a unit or none: its field while it is there and on the map, the other value when not.
+      if (ts.isPropertyAccessExpression(left) && left.questionDotToken && this.isUnitTyped(left.expression)) {
+        const found = this.unitMember(left);
+        const other = this.num(e.right);
+        if (!found || !other) return null;
+        const at = this.at(e), label = this.label(e);
+        const choice = (unit: UnitExpr): NumExpr | null => {
+          const value = this.unitField(left, { ...found, unit });
+          return value && this.mark<NumExpr>({ kind: "ternary", cond: { kind: "unitAlive", unit, at, label }, whenTrue: value, whenFalse: other, at, label }, e);
+        };
+        if (!worksOnce(found.unit)) return choice(found.unit);
+        // (`createUnit(…)?.hp ?? 0`: the unit once, for whether there is one and for its field, where the program gets to it.)
+        const u = this.newVar("(unit)", "unit", at, { temp: true }), value = choice(unitRef(u));
+        const result = this.newVar("(its field)", "number", at, { temp: true, ...this.widthOf(this.c.checker.getTypeAtLocation(e)) });
+        return value && this.mark<NumExpr>({ kind: "call", call: { at, label, params: [{ decl: u, init: found.unit, label }], result: { decl: result, kind: "number" }, body: [{ kind: "return", value, at, label } as Stmt] } }, e);
+      }
+      const taken = this.takenOr(left, () => this.num(e.right), e);
+      if (taken !== undefined) return taken;
       const getter = ts.isCallExpression(left) && ts.isPropertyAccessExpression(left.expression) && left.expression.name.text === "get" ? left.expression.expression : undefined;
       const bound = getter ? this.bindingOf(getter) : undefined;
       // `seen.get(k) ?? 100` of a Map over any number: the other value for a key it has not got.
@@ -14052,7 +13931,7 @@ export class Structured {
         this.c.error(e, `${list.name}.${e.expression.name.text}(…) is not a number: an array of texts has indexOf(text), lastIndexOf(text) and length for those.`);
         return null;
       }
-      const made = list?.kind === "keyed" ? list : !list && e.arguments.length && !this.evaluatePlace(e.arguments[0]) ? this.collectionOf(e.expression.expression) : undefined;
+      const made = list?.kind === "keyed" ? list : !list && e.arguments.length && !this.evaluate(e.arguments[0]) ? this.collectionOf(e.expression.expression) : undefined;
       if (made) {
         const out = this.keyedCall(e, made, e.expression.name.text, "number");
         return out && out !== true ? (out as NumExpr) : null;
@@ -14316,7 +14195,7 @@ export class Structured {
     if (ts.isElementAccessExpression(e)) {
       const of = this.arrayOf(e.expression);
       if (of?.kind === "units") {
-        const h = this.evaluatePlace(e.argumentExpression);
+        const h = this.evaluate(e.argumentExpression);
         const index = h ? (() => { const i = this.asInteger(h, e.argumentExpression); return i === null ? null : num(i); })() : this.num(e.argumentExpression);
         return index ? this.unitAtIndex(of, index, e) : null;
       }
@@ -14695,8 +14574,6 @@ export class Structured {
   private hoistedBool(h: Hoisted, at: TS.Node): BoolExpr {
     const v = h.value;
     if (typeof v === "boolean") return v ? TRUE : FALSE;
-    // (P1's number is 0, and 0 is false: `if (CurrentPlayer)`.)
-    if (h.self) return this.mark<BoolExpr>({ kind: "compare", op: "!=", left: this.self(at), right: num(0), at: this.at(at), label: this.label(at) }, at);
     if (typeof v === "number") return v !== 0 ? TRUE : FALSE;
     if (typeof v === "string") return v !== "" ? TRUE : FALSE;
     if (isCondition(v)) return this.conditionOf(v, at);
@@ -14778,8 +14655,6 @@ export class Structured {
     }
     const h = this.evaluate(expr);
     if (h) return this.hoistedBool(h, e);
-    const asked = this.askedOfList(e);
-    if (asked) return this.mark<BoolExpr>({ kind: "or", items: asked.filter((a) => (typeof a.value === "boolean" ? a.value : a.value !== 0)).map((a) => a.when) }, e);
     // `open[door]`: the field the door is.
     const picked = this.fieldAtText(e);
     if (picked === null) return FALSE;
@@ -14930,7 +14805,7 @@ export class Structured {
         if (!out || out === true) return FALSE;
         return numeric ? this.mark<BoolExpr>({ kind: "test", expr: out as NumExpr, at: this.at(e), label: this.label(e) }, e) : (out as BoolExpr);
       }
-      const made = list?.kind === "keyed" ? list : !list && e.arguments.length && !this.evaluatePlace(e.arguments[0]) ? this.collectionOf(e.expression.expression) : undefined;
+      const made = list?.kind === "keyed" ? list : !list && e.arguments.length && !this.evaluate(e.arguments[0]) ? this.collectionOf(e.expression.expression) : undefined;
       if (made) {
         // get() of a Map of numbers tested as one is `!= 0`, as any number is.
         const numeric = e.expression.name.text === "get" && made.values?.kind === "number";
@@ -15027,6 +14902,16 @@ export class Structured {
       const right = this.text(e.right);
       return left && right ? this.mark<BoolExpr>({ kind: "textCompare", op, left, right, at: this.at(e), label: this.label(e) }, e) : FALSE;
     }
+    // `by === CurrentPlayer`, of two players: 13, or the one the program runs for.
+    if (op === "==" || op === "!=") {
+      this.asksOf(e.left);
+      this.asksOf(e.right);
+      const current = this.isCurrent(e.right) ? e.left : this.isCurrent(e.left) ? e.right : undefined;
+      if (current && this.isPlayerTyped(current)) {
+        const is = this.isCurrentPlayer(current, e);
+        return !is ? FALSE : op === "==" ? is : { kind: "not", expr: is };
+      }
+    }
     // A number or nothing (B9): against undefined, whether there is one; against a value, there is one and it is that.
     {
       const { ts } = this;
@@ -15107,21 +14992,6 @@ export class Structured {
       const same = this.sameValue(l, r, "boolean", e);
       return op === "==" ? same : { kind: "not", expr: same };
     }
-    // `by === CurrentPlayer`: the player the program runs for — or 13, which a list of the script's or a number of its own may have for it.
-    if (op === "==" || op === "!=") {
-      const mine = [e.left, e.right].map((x) => !!this.evaluate(x)?.self);
-      if (mine[0] !== mine[1]) {
-        const player = isPlayerType(this.c.checker, this.c.checker.getTypeAtLocation(mine[0] ? e.right : e.left));
-        // (Nothing is no player, P1 neither: `first(…)?.owner === CurrentPlayer`.)
-        const side = mine[0] ? e.right : e.left, maybe = this.orElse(this.unwrap(side), () => num(-1), side);
-        const other = maybe === undefined ? this.num(side) : maybe;
-        if (!other) return FALSE;
-        const is = (x: NumExpr, y: NumExpr) => this.mark<BoolExpr>({ kind: "compare", op: "==", left: x, right: y, at: this.at(e), label: this.label(e) }, e);
-        const either = (x: NumExpr): BoolExpr => ({ kind: "or", items: [is(x, this.self(e)), is(x, num(CURRENT_PLAYER))] });
-        const same = !player || NEVER_13.has(other.kind) ? is(other, this.self(e)) : isOnce(other) ? this.eachOnce([[other, "number"]], e, ([x]) => either(x as NumExpr)) : either(other);
-        return op === "==" ? same : { kind: "not", expr: same };
-      }
-    }
     // A function against undefined (B3): a function's number is never 0, and no function is.
     const fnSide = (x: TS.Expression) => this.isFunctionType(this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(x))) || !!this.refClasses(this.c.checker.getTypeAtLocation(x));
     const l = isNull(e.left) && fnSide(e.right) ? num(0) : this.num(e.left);
@@ -15146,8 +15016,6 @@ function foldedCompare(cond: BoolExpr): boolean | undefined {
     case "!=": return a !== b;
   }
 }
-
-const isEquality = (ts: typeof TS, kind: TS.SyntaxKind): boolean => { const op = compareOp(ts, kind); return op === "==" || op === "!="; };
 
 function compareOp(ts: typeof TS, kind: TS.SyntaxKind): CompareOp | null {
   switch (kind) {

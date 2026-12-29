@@ -3,7 +3,7 @@ import type { ArrayDecl, FuncDecl, NumExpr, VarDecl } from "./ir";
 
 /** What a declaration of the body is bound to while it is walked: a build-time value, a variable of the program, or a record of bindings. */
 export type Binding =
-  | { kind: "value"; value: unknown; /** It is CurrentPlayer (`Structured#forSelf`), whatever the type of what holds it says. */ self?: boolean }
+  | { kind: "value"; value: unknown }
   | { kind: "var"; v: VarDecl }
   /** An array of the program: `let hp = [0, 0, 0]`, or a list known when the script was built that a program indexes with a variable. */
   | { kind: "array"; a: ArrayDecl }
@@ -32,7 +32,7 @@ export type Binding =
    * array with a cell for every id there is. `values` is absent for a Set; `present` says which keys were set (absent for
    * a Record, whose every key reads its value or 0); `size` counts them. `as` is how the source reaches it.
    */
-  | { kind: "keyed"; as: "record" | "map" | "set"; name: string; domain: number; key: string; values?: ArrayDecl; present?: ArrayDecl; size?: VarDecl; /** Keys that are texts of a union known when the script is built (`Map<"red" | "blue", number>`): each the cell at its place here. */ literals?: readonly string[]; /** The script's own Map or Set these are the tables of. */ script?: ReadonlyMap<unknown, unknown> | ReadonlySet<unknown> }
+  | { kind: "keyed"; as: "record" | "map" | "set"; name: string; domain: number; key: string; values?: ArrayDecl; present?: ArrayDecl; size?: VarDecl; /** Keys that are texts of a union known when the script is built (`Map<"red" | "blue", number>`): each the cell at its place here. */ literals?: readonly string[] }
   /**
    * A `Map` or a `Set` over any number: the entries in the order they went in — `keys`, `values` (a Map's), `live` (false
    * once deleted) — and `slots`, the table a key is found through: a power of two of cells, each 0 or an entry's place
@@ -99,8 +99,7 @@ export type Place = { a: ArrayDecl; index: NumExpr } | { v: VarDecl };
  */
 export type RowShape = Map<string, RowField>;
 export type RowField =
-  /** `player`: it holds a player, so a 13 given to it is CurrentPlayer. */
-  | { kind: "number" | "boolean"; width: { bits?: 8 | 16; unsigned?: boolean }; player?: boolean }
+  | { kind: "number" | "boolean"; width: { bits?: 8 | 16; unsigned?: boolean } }
   /** A unit: `ptr`, `epd`, `uid`. */
   | { kind: "unit" }
   /** An array that grows, its handle the row's: `block`, `length`, `room`, `size`. The row owns the block. */
@@ -112,7 +111,7 @@ export type RowField =
   /** A record, or an instance, inside the row: its fields' columns under its name. */
   | { kind: "record"; shape: RowShape; cls?: TS.ClassDeclaration; /** An instance of a generic class: what its type parameters are. */ typeArgs?: TypeArgs }
   /** A number or a boolean that may be undefined (B9): its column, and `there`, whether it holds one. */
-  | { kind: "maybe"; of: "number" | "boolean"; width: { bits?: 8 | 16; unsigned?: boolean }; player?: boolean };
+  | { kind: "maybe"; of: "number" | "boolean"; width: { bits?: 8 | 16; unsigned?: boolean } };
 
 /** The parts of a unit, and of an array's handle, in the order their columns are kept. */
 export const UNIT_PARTS = ["ptr", "epd", "uid"] as const;

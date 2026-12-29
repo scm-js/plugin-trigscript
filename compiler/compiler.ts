@@ -21,8 +21,7 @@ import { weaponProgram, weaponWarnings } from "./weapons";
 import { MODULE_NAME } from "./api";
 import { isTestFile, listTests, runTests, TestRegistry, TESTING_NAMES, type TestReport, type TestRunOptions } from "./testing";
 import { DECLARATIONS_FILE, generateDeclarations } from "./declarations";
-import { inside, PlayerUse, short } from "./currentPlayer";
-import { askedInGame, isOnCall, isScriptClass, isScriptFunction, scriptArrow, scriptSources, sharedField, brandOfType, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
+import { isOnCall, isScriptClass, isScriptFunction, scriptArrow, scriptSources, sharedField, brandOfType, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
 import { locate, resolveModule, runModules, STDLIB_DIR, type LinkedFile } from "./link";
 import { isMediaFile, mediaValue } from "./media";
 import { STDLIB, stdlibImports, stdlibPath } from "./stdlib";
@@ -133,6 +132,43 @@ export interface LineHint {
   /** The short form the editor shows at the end of the line ("unrolled ×6"). */
   label: string;
   note: string;
+}
+
+/** `CurrentPlayer + 1`, `player ${CurrentPlayer}` written in a program's body: 13 and not the player's own number, said on the line. */
+function currentPlayerHints(ts: typeof TS, checker: TS.TypeChecker, body: TS.Node): LineHint[] {
+  const out: LineHint[] = [], sf = body.getSourceFile(), K = ts.SyntaxKind;
+  const MATHS = new Set([K.PlusToken, K.MinusToken, K.AsteriskToken, K.SlashToken, K.PercentToken, K.AsteriskAsteriskToken, K.AmpersandToken, K.BarToken, K.CaretToken, K.LessThanLessThanToken, K.GreaterThanGreaterThanToken, K.GreaterThanGreaterThanGreaterThanToken,
+    K.PlusEqualsToken, K.MinusEqualsToken, K.AsteriskEqualsToken, K.SlashEqualsToken, K.PercentEqualsToken, K.AmpersandEqualsToken, K.BarEqualsToken, K.CaretEqualsToken]);
+  const is = (x: TS.Expression): boolean => {
+    let e = x;
+    while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e)) e = e.expression;
+    if (ts.isIdentifier(e)) return libraryName(ts, checker, e) === "CurrentPlayer";
+    return ts.isPropertyAccessExpression(e) && e.name.text === "Current" && ts.isIdentifier(e.expression) && libraryName(ts, checker, e.expression) === "players";
+  };
+  const isText = (x: TS.Expression) => !!(checker.getTypeAtLocation(x).flags & ts.TypeFlags.StringLike);
+  /** A text that is looked up or compared by, and not shown: `gold.get(`p${CurrentPlayer}`)`, `KEY[`…`]`. */
+  const isKey = (n: TS.Node): boolean => {
+    const p = n.parent;
+    if (ts.isElementAccessExpression(p)) return p.argumentExpression === n;
+    if (ts.isComputedPropertyName(p) || ts.isCaseClause(p)) return true;
+    if (ts.isBinaryExpression(p)) return ![K.PlusToken, K.PlusEqualsToken, K.EqualsToken].includes(p.operatorToken.kind);
+    if (ts.isCallExpression(p)) return ts.isPropertyAccessExpression(p.expression) && !!checker.getPropertyOfType(checker.getTypeAtLocation(p.expression.expression), "has") || ts.isPropertyAccessExpression(p.expression) && /^(?:includes|indexOf|lastIndexOf|startsWith|endsWith)$/.test(p.expression.name.text);
+    return ts.isParenthesizedExpression(p) && isKey(p);
+  };
+  const say = (n: TS.Node, note: string) => {
+    const line = sf.getLineAndCharacterOfPosition(n.getStart()).line + 1;
+    if (!out.some((h) => h.line === line)) out.push({ file: sf.fileName, line, label: "CurrentPlayer is 13", note });
+  };
+  const visit = (n: TS.Node): void => {
+    const shown = ts.isTemplateSpan(n) && is(n.expression) && !ts.isTaggedTemplateExpression(n.parent.parent) && !isKey(n.parent) ? n.expression
+      : ts.isBinaryExpression(n) && n.operatorToken.kind === K.PlusToken && !isKey(n) ? (is(n.left) && isText(n.right) ? n.left : is(n.right) && isText(n.left) ? n.right : undefined) : undefined;
+    if (shown) say(shown, "CurrentPlayer is 13 as a number, not the player's own, and that is what this text shows. Write ${name(CurrentPlayer)} for the player's name.");
+    else if ((ts.isBinaryExpression(n) && MATHS.has(n.operatorToken.kind) && (is(n.right) || is(n.left)) && !isText(n)) || (ts.isPrefixUnaryExpression(n) && [K.MinusToken, K.PlusToken, K.TildeToken].includes(n.operator) && is(n.operand)))
+      say(n, "CurrentPlayer is 13 as a number, not the player's own, and that is what this counts with. Keep a number for each player in a list of the program's, let slot = [1, 2, 3, 4, 5, 6, 7, 8]: slot[CurrentPlayer] is the cell of the player the program runs for.");
+    ts.forEachChild(n, visit);
+  };
+  visit(body);
+  return out;
 }
 
 export interface ProgramInfo {
@@ -413,21 +449,8 @@ function keepNarrowed(ts: typeof TS, checker: TS.TypeChecker): void {
   };
 }
 
-/** What one pass over a script leaves for the next (`compileScript`). */
-interface Pass { program?: TS.Program; checker?: TS.TypeChecker; readonly askedInGame: Set<TS.Node> }
-
 /** Compile a script against a map's names. Never throws for script errors — read `diagnostics`. */
 export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNames, options: CompileOptions): CompileResult {
-  // Once — and again, from planning on, when what the script worked out turned out to differ from player to player of a program
-  // for several (`currentPlayer.ts`): that is the program's own the next time. The set only grows, so this ends.
-  const pass: Pass = { askedInGame: new Set() };
-  for (;;) {
-    const before = pass.askedInGame.size, out = compilePass(ts, files, names, options, pass);
-    if (pass.askedInGame.size === before) return out;
-  }
-}
-
-function compilePass(ts: typeof TS, files: ScriptFiles, names: ScriptNames, options: CompileOptions, pass: Pass): CompileResult {
   const diagnostics: ScriptDiagnostic[] = [];
   const result = (extra: Partial<CompileResult> = {}): CompileResult => {
     diagnostics.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.column - b.column);
@@ -477,10 +500,9 @@ function compilePass(ts: typeof TS, files: ScriptFiles, names: ScriptNames, opti
     fileExists: (f) => texts.has(f),
     readFile: (f) => texts.get(f),
   };
-  const program = pass.program ??= ts.createProgram([...fileNames, DECLARATIONS_FILE], compilerOptions, host);
-  const checker = pass.checker ??= program.getTypeChecker();
-  if (!pass.askedInGame.size) keepNarrowed(ts, checker);
-  askedInGame.set(checker, pass.askedInGame);
+  const program = ts.createProgram([...fileNames, DECLARATIONS_FILE], compilerOptions, host);
+  const checker = program.getTypeChecker();
+  keepNarrowed(ts, checker);
   scriptSources.set(checker, program.getSourceFiles().filter((f) => !f.isDeclarationFile));
   const position = (sf: TS.SourceFile, start: number, end: number) => {
     const a = sf.getLineAndCharacterOfPosition(start);
@@ -648,8 +670,7 @@ function compilePass(ts: typeof TS, files: ScriptFiles, names: ScriptNames, opti
   for (const d of diagnostics) planned.add(`${d.file}:${d.line}`);
 
   /* ── Emit ── */
-  const asks: TS.Node[] = [];
-  const emitted = program.emit(undefined, (name, text) => { outputs.set(name, text); }, undefined, false, { before: [transformer(ts, checker, { fileIndex, asks, planFor: (arrow) => plans.get(arrow), planForClass: (cls) => classPlans.get(cls), planForListener: (stmt) => plans.get(stmt), planForFunction: (fn) => functionPlans.get(fn) })] });
+  const emitted = program.emit(undefined, undefined, undefined, false, { before: [transformer(ts, checker, { fileIndex, planFor: (arrow) => plans.get(arrow), planForClass: (cls) => classPlans.get(cls), planForListener: (stmt) => plans.get(stmt), planForFunction: (fn) => functionPlans.get(fn) })] });
   for (const d of emitted.diagnostics) {
     if (d.category === ts.DiagnosticCategory.Error) diagnostics.push({ file: ENTRY_FILE, line: 1, column: 1, endLine: 1, endColumn: 1, message: ts.flattenDiagnosticMessageText(d.messageText, "\n"), source: "typescript" });
   }
@@ -694,7 +715,7 @@ function compilePass(ts: typeof TS, files: ScriptFiles, names: ScriptNames, opti
     const found = byPosition.get(`${d.at[0]}:${d.pos}`);
     if (!found) b = null;
     else {
-      try { b = newBody(found.plan, found.sf, d.hoisted(), found.name, d.hoisted); } catch { b = null; }
+      try { b = newBody(found.plan, found.sf, d.hoisted(), found.name); } catch { b = null; }
     }
     bodies.set(d, b);
     return b;
@@ -712,7 +733,7 @@ function compilePass(ts: typeof TS, files: ScriptFiles, names: ScriptNames, opti
       const ran = collector.classes.get(key);
       b = null;
       if (found && ran) {
-        try { b = newBody(found.plan, found.sf, ran.hoisted(), found.name, ran.hoisted); } catch { b = null; }
+        try { b = newBody(found.plan, found.sf, ran.hoisted(), found.name); } catch { b = null; }
         for (const e of found.plan.errors) nodeError(e.node, e.message);
       }
       classBodies.set(cls, b);
@@ -731,7 +752,7 @@ function compilePass(ts: typeof TS, files: ScriptFiles, names: ScriptNames, opti
       const ran = collector.functions.get(key);
       b = null;
       if (found && ran) {
-        try { b = newBody(found.plan, found.sf, ran.hoisted(), found.name, ran.hoisted); } catch { b = null; }
+        try { b = newBody(found.plan, found.sf, ran.hoisted(), found.name); } catch { b = null; }
         for (const e of found.plan.errors) nodeError(e.node, e.message);
       }
       functionBodies.set(fn, b);
@@ -762,16 +783,6 @@ function compilePass(ts: typeof TS, files: ScriptFiles, names: ScriptNames, opti
   const hints: LineHint[] = [];
   const ir: Program[] = [];
   let syncSlots = 0;
-  const asked = pass.askedInGame.size;
-  // What the game works out only because it asks which player it runs for: an error there says so.
-  const use = asked ? new PlayerUse(ts, checker) : undefined;
-  const askedFor = (node: TS.Node): string => {
-    const f = use && [...pass.askedInGame].find((n) => {
-      const fn = ts.isCallExpression(n) || ts.isNewExpression(n) ? use.callee(n) : undefined;
-      return inside(node, n) || (fn && inside(node, fn)) || (ts.isExpression(node) && !ts.isFunctionLike(node) && inside(n, node));
-    });
-    return f ? ` (Which player CurrentPlayer is differs in each run of a program for several players, so ${short(f)} is worked out in the game here, and not when the script is built.)` : "";
-  };
   for (const entry of collector.entries) {
     const from = sourceOf(entry.kind === "trigger" ? entry.at : entry.descriptor.at);
     if (from && isTestFile(from.file)) {
@@ -798,7 +809,7 @@ function compilePass(ts: typeof TS, files: ScriptFiles, names: ScriptNames, opti
     const forTasks: TaskRef[] = [];
     for (;;) {
       const said: [TS.Node, string, "compiler" | "script" | undefined][] = [];
-      emitted = new Structured({ ts, checker, body, owner, owners, perPlayer: entry.options.perPlayer, strings: collector.strings, error: (node, message, source) => { said.push([node, plainTypes(message) + askedFor(node), source]); }, resolve, classBody, functionBody, shared, boxed, refs, classes: scriptClasses(), files: scriptFiles(), unitTypes: names.unitTypes, asking: collector.asking, asks, askedInGame: pass.askedInGame }).run();
+      emitted = new Structured({ ts, checker, body, owner, owners, perPlayer: entry.options.perPlayer, strings: collector.strings, error: (node, message, source) => { said.push([node, plainTypes(message), source]); }, resolve, classBody, functionBody, shared, boxed, refs, classes: scriptClasses(), files: scriptFiles(), unitTypes: names.unitTypes }).run();
       if (emitted.boxes?.length || emitted.refs?.length) { for (const d of emitted.boxes ?? []) boxed.add(d); for (const c of emitted.refs ?? []) refs.add(c); if (emitted.refsForTasks) { if (!forTasks.length) before = said.map(([node, message]) => [node, message]); forTasks.push(...emitted.refsForTasks); } continue; }
       const found = said.filter(([node, message]) => !before.some((b) => b[0] === node && b[1] === message));
       if (forTasks.length && (found.length || forTasks.some((t) => t.never))) {
@@ -838,10 +849,8 @@ function compilePass(ts: typeof TS, files: ScriptFiles, names: ScriptNames, opti
       if (planned.has(`${d.at.file}:${d.at.line}`)) continue;
       diagnostics.push({ file: d.at.file, line: d.at.line, column: d.at.column, endLine: d.at.line, endColumn: d.at.column + 1, message: d.message, source: "compiler" });
     }
-    hints.push(...check.hints);
+    hints.push(...check.hints, ...currentPlayerHints(ts, checker, body.plan.body));
   }
-  // Gone through again with what differs from player to player as the program's own (`compileScript`).
-  if (pass.askedInGame.size !== asked) return result();
   // The weapons defined at the top of a file: a program of the build's own, last in the list (a program keeps its place) and first to run.
   const weaponsAt = (at: { file: string; line: number }, message: string) => { diagnostics.push({ file: at.file, line: at.line, column: 1, endLine: at.line, endColumn: 2, message, source: "compiler" }); };
   const defining = weaponProgram(collector.weapons, ir, names, weaponsAt);
