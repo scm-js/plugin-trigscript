@@ -9154,7 +9154,9 @@ export class Structured {
     const ownKind = held?.kind === "var" && held.v.kind !== "text";
     if (held?.kind === "maybe" && this.onlyNothing(e)) { const t = this.valueText(this.bothOf(held, e).value, e); return t && this.partsOf(t); }
     if ((this.isTextTyped(e) || (held && this.textBinding(held))) && !ownKind) {
-      const none = held?.kind === "maybe" ? undefined : this.noneWord(expr), t = none ? this.textOr(e, () => ({ kind: "text", text: none }), e) : this.text(e);
+      const none = held?.kind === "maybe" ? undefined : this.noneWord(expr);
+      // (Of a table of the script's, some of whose rows have none, `maybeText` says to ask first.)
+      const t = none ? this.textOr(e, () => ({ kind: "text", text: none }), e) : held?.kind === "maybe" && !(e.flags & ts.NodeFlags.OptionalChain) ? this.textHere(e) : this.text(e);
       return t ? this.partsOf(t) : null;
     }
     // A text held where the type says more (a component's `children`, typed `Children`): the text it holds.
