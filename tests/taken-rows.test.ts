@@ -51,8 +51,8 @@ describe("a row that has a name already, taken out under another", () => {
     expect(said("const r = q[1]; const t = q.pop()!; t.a = 9; print(`${r.a}`);")).toMatch(twice);
     expect(said("const r = q[1]; q.unshift(q.pop()!); q[0].a = 9; print(`${r.a}`);")).toMatch(twice);
     expect(said("const r = q[0]; const take = () => { const t = q.shift()!; t.a = 9; }; take(); print(`${r.a}`);")).toMatch(twice);
-    expect(said("const f = q.filter((x) => x.a > 1); const t = q.pop()!; t.a = 9; print(`${f[0].a}`);")).toMatch(/filter\(\) gives the records of q themselves in TypeScript/);
-    expect(said("const f = q.filter((x) => x.a > 1); [q[0], q[1]] = [q[1], q[0]]; f[0].a = 9; print(`${q[0].a}`);")).toMatch(/filter\(\) gives the records of q themselves in TypeScript/);
+    expect(said("const f = q.filter((x) => x.a > 1); const t = q.pop()!; t.a = 9; print(`${f[0].a}`);")).toMatch(/filter\(\) holds the records of q themselves in TypeScript/);
+    expect(said("const f = q.filter((x) => x.a > 1); [q[0], q[1]] = [q[1], q[0]]; f[0].a = 9; print(`${q[0].a}`);")).toMatch(/filter\(\) holds the records of q themselves in TypeScript/);
   });
   it("is fine where nothing is, or where the first name is done with", async () => {
     await agree(TWO + "const r = q[1]; r.a = 4; const t = q.pop()!; print(`${r.a} ${t.a}`);", ["4 4"]);

@@ -92,7 +92,7 @@ describe("what filter() gives is the records themselves", () => {
   });
   it("a record's then is a copy: refused where the list is asked after, and not where it is not", async () => {
     const top = "let foes: { hp: number }[] = []; for (let i = 0; i < 4; i++) foes.push({ hp: i });";
-    expect(messages(`program(async () => { ${top} for (const f of foes.filter((f) => f.hp > 1)) { f.hp--; if (f.hp === 1) foes.splice(2, 1); } print(foes.map((f) => f.hp).join(",")); });`)).toEqual([expect.stringMatching(/filter\(\) gives copies of foes's records here/)]);
+    expect(messages(`program(async () => { ${top} for (const f of foes.filter((f) => f.hp > 1)) { f.hp--; if (f.hp === 1) foes.splice(2, 1); } print(foes.map((f) => f.hp).join(",")); });`)).toEqual([expect.stringMatching(/filter\(\) holds the records of foes themselves in TypeScript, and here copies of them: f\.hp \(line 1\) changes one/)]);
     await agree(`${top} const left = foes.filter((f) => f.hp > 1); foes.length = 0; for (const f of left) f.hp++; print(left.map((f) => f.hp).join(","));`, ["3,4"]);
   });
 });
