@@ -477,9 +477,17 @@ export class World {
 
   /* ── actions ── */
 
-  /** The first `count` of the units at a location, as the game takes them: from left to right, whatever their age; 0 is all of them. */
-  private some(list: SimUnit[], count: number): SimUnit[] {
-    return count > 0 ? [...list].sort((a, b) => a.x - b.x).slice(0, count) : list;
+  /**
+   * The units of these owners an action at a location takes, `count` of them (0: all). The game goes through the edges of the units' boxes from the
+   * left of the location to its right, so whose left edge comes first is first (one that sticks out on the left goes by its right edge), whatever
+   * their age, and of several at the same place the newest.
+   */
+  private taken(owners: readonly number[] | undefined, a: ActionRecord, count = a.modifier): SimUnit[] {
+    const list = this.touching(owners, a.unitId, a.location);
+    if (!(count > 0)) return list;
+    const from = this.locations.get(a.location)?.left ?? 0;
+    const edge = (u: SimUnit) => { const [left, , right] = this.stats(u.type)?.size ?? [0, 0, 0]; return u.x - left >= from ? u.x - left : u.x + right; };
+    return list.reverse().sort((a, b) => edge(a) - edge(b)).slice(0, count);
   }
 
   /**
@@ -500,29 +508,29 @@ export class World {
       }
       case ActionType.KillUnit: for (const u of this.matching(owners, a.unitId)) this.gone(u, true, undefined, false); return true;
       case ActionType.RemoveUnit: for (const u of this.matching(owners, a.unitId)) this.gone(u, false); return true;
-      case ActionType.KillUnitAt: for (const u of this.some(this.touching(owners, a.unitId, a.location), a.modifier)) this.gone(u, true, undefined, false); return true;
-      case ActionType.RemoveUnitAt: for (const u of this.some(this.touching(owners, a.unitId, a.location), a.modifier)) this.gone(u, false); return true;
+      case ActionType.KillUnitAt: for (const u of this.taken(owners, a)) this.gone(u, true, undefined, false); return true;
+      case ActionType.RemoveUnitAt: for (const u of this.taken(owners, a)) this.gone(u, false); return true;
       case ActionType.GiveUnits: {
         const to = this.players.of(a.target, current)[0];
-        if (to !== undefined && to < 12) for (const u of this.some(this.touching(owners, a.unitId, a.location), a.modifier)) this.setOwner(u, to);
+        if (to !== undefined && to < 12) for (const u of this.taken(owners, a)) this.setOwner(u, to);
         return true;
       }
       case ActionType.MoveUnit: {
         const { x, y } = this.centreOf(a.target);
-        for (const u of this.some(this.touching(owners, a.unitId, a.location), a.modifier)) { u.x = x; u.y = y; }
+        for (const u of this.taken(owners, a)) { u.x = x; u.y = y; }
         return true;
       }
       case ActionType.MoveLocation: {
-        // Onto the first such unit where it is looked for, the one furthest left; with none there, onto the middle of where it was looked for.
-        const u = this.some(this.touching(owners, a.unitId, a.location), 1)[0];
+        // Onto the first such unit where it is looked for, the first from the left; with none there, onto the middle of where it was looked for.
+        const u = this.taken(owners, a, 1)[0];
         const p = u ?? this.centreOf(a.location);
         this.centre(a.target, p.x, p.y);
         return true;
       }
-      case ActionType.ModifyHitPoints: for (const u of this.some(this.touching(owners, a.unitId, a.location), a.modifier)) this.setPoints(u, share(u.maxHp, a.target)); return true;
-      case ActionType.ModifyShields: for (const u of this.some(this.touching(owners, a.unitId, a.location), a.modifier)) u.shields = Math.floor((u.maxShields * Math.min(100, a.target)) / 100); return true;
-      case ActionType.ModifyEnergy: for (const u of this.some(this.touching(owners, a.unitId, a.location), a.modifier)) u.energy = Math.floor((200 * Math.min(100, a.target)) / 100); return true;
-      case ActionType.ModifyResourceAmount: for (const u of this.some(this.touching(owners, a.unitId, a.location), a.modifier)) u.resources = Math.min(0xffff, a.target >>> 0); return true;
+      case ActionType.ModifyHitPoints: for (const u of this.taken(owners, a)) this.setPoints(u, share(u.maxHp, a.target)); return true;
+      case ActionType.ModifyShields: for (const u of this.taken(owners, a)) u.shields = Math.floor((u.maxShields * Math.min(100, a.target)) / 100); return true;
+      case ActionType.ModifyEnergy: for (const u of this.taken(owners, a)) u.energy = Math.floor((200 * Math.min(100, a.target)) / 100); return true;
+      case ActionType.ModifyResourceAmount: for (const u of this.taken(owners, a)) u.resources = Math.min(0xffff, a.target >>> 0); return true;
       case ActionType.SetResources: {
         const n = a.target >>> 0;
         const set = (cur: number) => (a.modifier === SetModifier.SetTo ? n : a.modifier === SetModifier.Add ? (cur + n) % U32 : Math.max(0, cur - n));

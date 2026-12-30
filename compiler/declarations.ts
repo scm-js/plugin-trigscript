@@ -148,7 +148,10 @@ ${kw}interface Unit {
   kills: number;
   /** What the unit is doing: \`if (u.orderId == orders.Move)\`. orders.PlayerGuard is standing guard, orders.AttackUnit attacking. */
   readonly orderId: Order;
-  /** The unit the order is aimed at (the one followed, attacked, mined …), or null when it is aimed at a place or at nothing. */
+  /**
+   * The unit the order is aimed at (the one followed, attacked, mined …), or null when it is aimed at a place or at nothing. Of a tank or a Goliath
+   * that fires while it drives, the unit its guns aim at.
+   */
   readonly orderTarget: Unit | null;
   /**
    * The unit this one was last sent toward by an order at a unit, or null. Kept after that order ends, when
@@ -214,7 +217,7 @@ ${kw}interface Unit {
    * for changing the game. on.attacked() is what tells a program of a hit.
    */
   readonly underAttack: boolean;
-  /** True while the unit's order is aimed at another unit (attacking, following, repairing …). */
+  /** True while the unit's order is aimed at another unit (attacking, following, repairing …), or the guns of a driving tank or Goliath are. */
   readonly hasTarget: boolean;
   /** True while the unit rides in a transport or a bunker. */
   readonly inTransport: boolean;
@@ -900,7 +903,8 @@ ${kw}const on: {
    * the player whose attack killed it, also when that attack lands after the unit that fired it is gone. A unit a trigger
    * or a program kills or removes, one that goes down with its transport, or one Spawn Broodlings takes is not
    * handed on (on.died() hears every one); nor is one its own player killed (a storm on your own units), for which the
-   * game keeps no attacker, as it counts no kill.
+   * game keeps no attacker, as it counts no kill. Whose a shot is that outlives its unit is read from the counts of kills(): of a type whose
+   * counts the map writes itself, with setMemory(), \`by\` is who hurt the unit before that shot.
    * \`on.killed({ owner: P8, by: P1 }, (u, by) => setResources(by, "add", 25, "ore"))\`
    */
   killed(handler: (unit: DeadUnit, by: Player) => void, options?: EventOptions): Task;

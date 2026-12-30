@@ -272,7 +272,8 @@ The other three sources (version 19):
   Unit, Remove Unit, a program's `kill()` and a unit that went down with its transport leave the hit points and,
   unless the unit was hurt before, 8. `was` is that player. In a map the pass first holds the byte against the game's
   own counts of kills, which it keeps a copy of (`credited` in `backend/units.ts`): where the count of the player it names did not go up
-  and another's did, that one is written into the record. An attack whose unit is gone when it lands leaves no player there. `event.by`: only the units that player killed (13,
+  and another's did, that one is written into the record. The units of a type whose counts the map itself writes — a `setMemory()` of the script's or a
+  trigger's to 0x5878A4 and on — are left as they are, and so are all in a map that moves the current player's pointer (0x6509B0) itself. An attack whose unit is gone when it lands leaves no player there. `event.by`: only the units that player killed (13,
   the current player). The front end copies the handler for each of the eight killers when it takes the killer,
   so that it is a value of the script in each copy.
 - `ordered` and `morphed`: when the IR has either, the pass first walks the whole visible list and holds each
@@ -742,7 +743,7 @@ resources, 2²⁴ − 1 hit points.
 
 Of a hull with guns, `cooldown` is the guns' (the hull's is always 0), and a write of `cooldown`, `stim`, `ensnare`, `lockdown`,
 `stasis`, `maelstrom` and `hallucinated`, a `give` and a `stop` are done to both: it is the guns that fire, at their own rate, while nothing
-disables them, and for their own owner. The rest is the hull's alone.
+disables them, and for their own owner. `orderTarget` and `hasTarget` are the hull's, and the guns' where the hull's order is aimed at no unit: it fires as it drives. The rest is the hull's alone.
 
 A unit variable is a pointer into the game's unit table with the slot's uniqueness byte
 beside it: the game reuses a dead unit's slot, so the lowering checks before every use

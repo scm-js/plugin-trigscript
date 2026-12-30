@@ -50,7 +50,9 @@ describe("units: the front end", () => {
     // (It was: `first(…)?.hp` printed "undefined", and `if (first(…)?.cloaked)` left nothing — the pick's own field.)
     const r = compile(`print(\`\${first({ owner: P1 })?.hp}\`); if (nearest(units.TerranMarine, ${at(2)})?.burrowed) print("b"); let n = first({ owner: P2 })!.hp + 1;`);
     const [print, test, decl] = r.ir[0].body as Stmt[];
-    expect(print).toMatchObject({ kind: "print", parts: [{ kind: "number", expr: { kind: "unitField", field: "hp", unit: { kind: "pick", by: "first" } } }] });
+    // (In a text with whether it is there, for "undefined" where it is not.)
+    const pick = { kind: "pick", by: "first" };
+    expect(print).toMatchObject({ kind: "print", parts: [{ kind: "value", text: { call: { body: [{ init: { kind: "unitField", field: "hp", unit: pick } }, { init: { kind: "unitAlive", unit: pick } }, { kind: "if" }, { kind: "return" }] } } }] });
     expect(test).toMatchObject({ kind: "if", cond: { kind: "unitFlag", flag: "burrowed", unit: { kind: "pick", by: "nearest" } } });
     expect(decl).toMatchObject({ kind: "declare", init: { kind: "binary", op: "+", left: { kind: "unitField", field: "hp", unit: { kind: "pick" } } } });
     expect(run(`let n = 0; n = first({ owner: P1 })!.hp;`).value("n")).toBe(40);

@@ -16,7 +16,7 @@ import { scenario } from "./ownScenario";
 import { walkBuiltMap, type GameAction, type GameDwords } from "./ownWalk";
 
 const LIB = defaultLib(), NAMES = defaultScriptNames(), CHK = scenario();
-const IMPORT = `import { program, on, sleep, frames, nextFrame, print, units, unitsOf, first, killUnit, once, rose, start, minerals, P1, P2, P3, P8, P9, AllPlayers, CurrentPlayer, weapons, defineWeapon, modifyHitPoints, modifyShields, locations, shared, type Unit, type Player } from "trigscript";\n`;
+const IMPORT = `import { program, on, trigger, memory, kills, setMemory, sleep, frames, nextFrame, print, units, unitsOf, first, killUnit, once, rose, start, minerals, P1, P2, P3, P8, P9, AllPlayers, CurrentPlayer, weapons, defineWeapon, modifyHitPoints, modifyShields, locations, shared, type Unit, type Player } from "trigscript";\n`;
 const raw = (source: string): CompileResult => compileScript(ts, { "main.ts": IMPORT + source }, NAMES, { lib: LIB });
 const compile = (source: string): CompileResult => {
   const r = raw(source);
@@ -339,6 +339,24 @@ describe("on.killed() goes by the player whose count of kills went up", () => {
         if (f === 12) struck(g, 3, NOBODY, 0);
       });
     expect(lines).toEqual(["5:P1 1", "8:P3 7", "10:P3 1", "12:P1 1"]);
+  });
+  it("kills pooled on one player, paid out and set back to 0 by the script leave the last attacker the killer, and the types beside them go by the counts", () => {
+    const cell = (type: number, player: number) => `0x5878a4 + 4 * (${12 * type} + ${player})`;
+    const pool = `const k = kills(P2, units.ZergZergling); if (k > 0) { setMemory(${cell(ZERGLING, 0)}, "add", 1); setMemory(${cell(ZERGLING, 1)}, "set", 0); }`;
+    const put = (g: Units) => { for (let i = 0; i < 4; i++) g.make(ZERGLING, 7, 35); g.make(MARINE, 7, 40); };
+    const turn = (f: number, g: Units) => {
+      if (f === 3) g.hit(4, 1, 256);
+      if (f >= 4 && f <= 10 && f % 2 === 0) struck(g, f / 2 - 2, 1, 1);
+      if (f === 12) struck(g, 4, NOBODY, 2);
+    };
+    const want = ["4:37 by 1", "6:37 by 1", "8:37 by 1", "10:37 by 1", "12:0 by 2"];
+    expect(heard("", put, turn)).toEqual(want);
+    expect(played(`program(async () => { on.killed((u, by) => print(\`\${u.type} by \${by}\`)); while (true) { ${pool} await nextFrame(); } });`, 14, put, turn).lines).toEqual(want);
+    // A trigger's write likewise, and one of a trigger that moves the current player's pointer, whose target nobody knows: then no type's counts say anything.
+    expect(played(`trigger(P1, [memory(${cell(ZERGLING, 1)}, ">=", 1)], [setMemory(${cell(ZERGLING, 0)}, "add", 1), setMemory(${cell(ZERGLING, 1)}, "set", 0)], { preserve: true });
+      program(async () => { on.killed((u, by) => print(\`\${u.type} by \${by}\`)); });`, 14, put, turn).lines).toEqual(want);
+    expect(played(`trigger(P1, [memory(${cell(ZERGLING, 1)}, ">=", 99)], [setMemory(0x6509b0, "set", 7), setMemory(0x6509b0, "set", 0)], { preserve: true });
+      program(async () => { on.killed((u, by) => print(\`\${u.type} by \${by}\`)); });`, 14, put, turn).lines).toEqual([...want.slice(0, 4), "12:0 by 1"]);
   });
 });
 
@@ -779,6 +797,30 @@ describe("a Goliath, a Siege Tank and their guns", () => {
       const u = first({ type: units.TerranGoliath }); if (u) print(\`\${u.cooldown}\`); for (const m of unitsOf(P2)) print(\`\${m.cooldown}\`); });`, 5, (g) => { both(g); g.field(1, 0x55, 8, 17); g.field(3, 0x55, 8, 3); }, () => {}, () => {});
     expect(lines.map((l) => l.split(":")[1])).toEqual(["17", "17", "3", "0"]);
     expect([units.field(0, 0x117, 8), units.field(0, 0x4c, 8), units.field(1, 0x117, 8), units.field(1, 0x4c, 8)]).toEqual([0, 1, 9, 2]);
+  });
+
+  it("what one fires at as it drives, its hull's order aimed at no unit, is what it aims at; and a hull's own target goes first", () => {
+    // (0x5c: the unit an order is aimed at.) The Goliath drives, the tank attacks the Zergling, and a Marine beside them has no guns.
+    const said = `const t = u.orderTarget; print(\`\${u.type} \${u.hasTarget} \${t ? t.type : -1}\`);`;
+    for (const body of [`for (const u of unitsOf(P2)) { ${said} }`, `for (const type of [units.TerranGoliath, units.TerranSiegeTankTankMode, units.TerranMarine]) { const u = first({ type }); if (u) { ${said} } }`, `for (const u of unitsOf(P2, { type: units.TerranGoliath })) { ${said} } for (const u of unitsOf(P2, { type: units.TerranSiegeTankTankMode })) { ${said} } for (const u of unitsOf(P2, { type: units.TerranMarine })) { ${said} }`]) {
+      const { lines } = played(`program(async () => { await sleep(frames(2)); ${body} await nextFrame(); ${body} });`, 6, (g) => { both(g); g.make(ZERGLING, 2, 35); g.make(GHOST, 2, 45); }, (f, g) => {
+        if (f === 2) { g.field(1, 0x5c, 32, place(5)); g.field(2, 0x5c, 32, place(5)); g.field(3, 0x5c, 32, place(6)); }
+        if (f === 4) for (const n of [1, 2, 3]) g.field(n, 0x5c, 32, 0);
+      }, () => {});
+      expect(lines.map((l) => l.split(":")[1])).toEqual(["3 true 37", "5 true 37", "0 false -1", "3 false -1", "5 false -1", "0 false -1"]);
+    }
+  });
+
+  it("a give() and a stop() at many places of a script take little more than one of each, and each does what it says", () => {
+    const bytes = (body: string) => { const out = buildOwnMap({ chk: CHK, compiled: compile(`program(async () => { let n = 0; while (true) { const u = first({ owner: P2 }); if (u) { n++; ${body} } await nextFrame(); } });`) }); if (isRefused(out)) throw new Error(out.refused); return out.stats.payloadBytes; };
+    const many = (what: (i: number) => string) => Array.from({ length: 20 }, (_, i) => `if (n == ${i}) ${what(i)};`).join(" ");
+    const none = bytes("");
+    // (Written out at each place they came to 2,500,000 and 270,000 more. In 4.8.0, which left the guns behind, a give was 56,000.)
+    expect(bytes(many((i) => `u.give(P${1 + (i % 4)})`)) - none).toBeLessThan(400_000);
+    expect(bytes(many(() => "u.stop()")) - none).toBeLessThan(200_000);
+    const { units } = played(`program(async () => { await sleep(frames(2)); const tank = first({ type: units.TerranSiegeTankTankMode }), m = first({ type: units.TerranMarine }); if (tank) tank.give(P3); if (m) m.give(P1); await nextFrame(); if (tank) { tank.give(P1); tank.stop(); } first({ owner: P2 })?.give(P8); });`, 8, both, () => {}, () => {});
+    expect([0, 1, 2, 3, 4].map((n) => units.field(n, 0x4c, 8))).toEqual([7, 7, 0, 0, 0]);
+    expect([0, 1, 2, 3, 4].map((n) => units.field(n, 0x4d, 8))).toEqual([3, 3, 1, 1, 3]);
   });
 
   it("one order and one morph are heard, and the guns' by a listener that names them", () => {
