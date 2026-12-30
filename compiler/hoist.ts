@@ -1949,14 +1949,14 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       const itself = (e: TS.Node): boolean => ts.isIdentifier(e) && nameOf(e) === d;
       return holds(where, (n) => (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment && (itself(n.left) || holds(n.left, itself))) || ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken) && itself(n.operand)), () => false);
     }
-    /** Whether a `for` counts between bounds that are known, by one, and its bound is no number a row has: it is written out. */
+    /** Whether a `for` counts between bounds that are known, and its bound is no number a row has: it is written out. */
     function counted(loop: TS.ForStatement): boolean {
       const { initializer, condition, incrementor, statement } = loop;
       if (!initializer || !ts.isVariableDeclarationList(initializer) || initializer.declarations.length !== 1 || !condition || !ts.isBinaryExpression(condition) || !COMPARES.has(condition.operatorToken.kind) || !incrementor) return false;
       const [d] = initializer.declarations, itself = (e: TS.Node): boolean => ts.isIdentifier(e) && nameOf(e) === d, long = condition.right;
       const steady = (ts.isPropertyAccessExpression(long) && long.name.text === "length") || !holds(long, (n) => ts.isIdentifier(n) && names.has(nameOf(n)!), () => false);
       // (One that waits and whose number nothing reads may be a loop of the game in a handler.)
-      return !!d.initializer && sure(d.initializer) && itself(condition.left) && steady && sure(long) && (ts.isPostfixUnaryExpression(incrementor) || ts.isPrefixUnaryExpression(incrementor)) && itself(incrementor.operand) && !setIn(statement, d)
+      return !!d.initializer && sure(d.initializer) && itself(condition.left) && steady && sure(long) && (ts.isPostfixUnaryExpression(incrementor) || ts.isPrefixUnaryExpression(incrementor) ? itself(incrementor.operand) : ts.isBinaryExpression(incrementor) && [ts.SyntaxKind.PlusEqualsToken, ts.SyntaxKind.MinusEqualsToken].includes(incrementor.operatorToken.kind) && itself(incrementor.left) && ts.isNumericLiteral(incrementor.right)) && !setIn(statement, d)
         && (!holds(statement, ts.isAwaitExpression) || holds(statement, itself, () => false));
     }
     /** Whether a function is the script's alone: it reads nothing of the game or the program, and keeps nothing. */
@@ -2017,16 +2017,17 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
         } else if (ts.isIfStatement(p)) { if (n !== p.expression && !plainTest(p.expression)) return false; }
         else if (ts.isSwitchStatement(p)) { if (n !== p.expression && !(eachEnds(p) && sure(p.expression) && p.caseBlock.clauses.every((c) => !ts.isCaseClause(c) || sure(c.expression)))) return false; }
         else if (ts.isFunctionLike(p)) {
-          if (isCallback(p)) { if (methodOf(p.parent) !== "forEach" || !sure(((p.parent as TS.CallExpression).expression as TS.PropertyAccessExpression).expression) || (ts.isBlock(p.body) && !endsLast(p.body))) return false; continue; }
+          if (isCallback(p)) { if ((methodOf(p.parent) !== "forEach" && !(methodOf(p.parent) === "map" && sure(p.parent))) || !sure(((p.parent as TS.CallExpression).expression as TS.PropertyAccessExpression).expression) || (ts.isBlock(p.body) && !endsLast(p.body))) return false; continue; }
           const d = named(p);
           if (!d) return false;
           if (runsWhole(p)) return uses(d).every((u) => { const call = called(u); return !!call && !within(call, p) && call.arguments.every(sure) && straight(call); });
           const body = (p as TS.FunctionLikeDeclaration).body;
           return !!body && (!ts.isBlock(body) || endsLast(body)) && !!callsOf(p)?.every(straight);
         } else if (ts.isBinaryExpression(p)) { if (n === p.right && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(p.operatorToken.kind)) return false; }
+        else if (ts.isConditionalExpression(p)) { if (n !== p.condition || !plainTest(p.condition)) return false; }
         else if (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p) || ts.isCallExpression(p)) { if (p.flags & ts.NodeFlags.OptionalChain) return false; }
         else if (!ts.isBlock(p) && !ts.isCaseBlock(p) && !ts.isCaseOrDefaultClause(p) && !ts.isExpressionStatement(p) && !ts.isReturnStatement(p) && !ts.isTemplateSpan(p) && !ts.isTemplateExpression(p) && !ts.isVariableDeclaration(p) && !ts.isVariableDeclarationList(p) && !ts.isVariableStatement(p)
-          && !ts.isParenthesizedExpression(p) && !ts.isNonNullExpression(p) && !ts.isAsExpression(p) && !ts.isPrefixUnaryExpression(p) && !ts.isArrayLiteralExpression(p) && !ts.isAwaitExpression(p) && !ts.isSpreadElement(p)) return false;
+          && !ts.isParenthesizedExpression(p) && !ts.isNonNullExpression(p) && !ts.isAsExpression(p) && !ts.isPrefixUnaryExpression(p) && !ts.isArrayLiteralExpression(p) && !ts.isObjectLiteralExpression(p) && !ts.isPropertyAssignment(p) && !ts.isAwaitExpression(p) && !ts.isSpreadElement(p)) return false;
       }
       return true;
     };
