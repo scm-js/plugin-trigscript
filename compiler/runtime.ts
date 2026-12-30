@@ -75,6 +75,11 @@ export const isRead = (v: unknown): v is ReadValue => typeof v === "object" && v
 export interface PrintValue { readonly __trigscript: "print"; readonly text: string; readonly to: number; readonly position: "chat" | "center" }
 /** How many actions and prints the script's own code has made while it was worked out: how a call of the script's that made some and gave nothing back is found. */
 export const made = { n: 0 };
+/**
+ * Whether a player is the one the program runs for, while something is worked out for a program (`isSelf`; it throws where that differs
+ * from one run to another); none while the script itself runs. `asked`: how often it had to be known.
+ */
+export const running: { isSelf?: (player: number) => boolean; asked: number } = { asked: 0 };
 export const isPrint = (v: unknown): v is PrintValue => typeof v === "object" && v !== null && (v as PrintValue).__trigscript === "print";
 
 /**
@@ -790,6 +795,28 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
   // After each class at the top of a file (hoist.ts#transformer): what its bodies compute when the script is built, for a
   // program that makes an instance of it.
   rt.__class = (_cls: unknown, d: { at: [number, number]; pos: number; hoisted: () => HoistedThunks }) => { collector.classes.set(`${d.at[0]}:${d.pos}`, { hoisted: d.hoisted }); };
+  /**
+   * A comparison of players, or a list, a Map, a Set, a Record or a switch asked for one, that runs when the script is built (hoist.ts#asksPlayer):
+   * CurrentPlayer is 13 there, and no player's equal. For a program it is asked of the player it runs for; at the top of a script nobody can say.
+   */
+  const player = (x: unknown): x is number => typeof x === "number" && x < PLAYER_SLOTS;
+  /** What is to be looked for among `all` in place of `x`: the one of them that is CurrentPlayer, where `x` is him, or 13 where they have him and `x` is that player. */
+  const him = (x: unknown, all: readonly unknown[], strict: boolean): unknown => {
+    const has = all.includes(PlayerGroup.CurrentPlayer);
+    if (x === PlayerGroup.CurrentPlayer ? has || !all.some(player) : !has || !player(x) || all.includes(x)) return x;
+    running.asked++;
+    if (running.isSelf) return x === PlayerGroup.CurrentPlayer ? all.find((p) => player(p) && running.isSelf!(p)) ?? x : running.isSelf(x as number) ? PlayerGroup.CurrentPlayer : x;
+    if (strict && x === PlayerGroup.CurrentPlayer) throw new ScriptError("Which player it runs for is known only in the game, so CurrentPlayer cannot be asked about here, where things are worked out when the script is built: ask it inside the program(), or name the player himself, P1, in place of CurrentPlayer.");
+    return x;
+  };
+  rt.__player = (how: string, strict: boolean, x: unknown, of: unknown): unknown => {
+    if (how === "asked") return running.asked;
+    if (how === "is") return x === PlayerGroup.CurrentPlayer ? him(x, [of], strict) === of : him(of, [x], strict) === x;
+    if (how === "case") return him(x, of as unknown[], strict);
+    if (how === "[]") return of === null || of === undefined ? (of as unknown as Record<string, unknown>)[x as number] : (of as Record<string, unknown>)[him(x, Object.keys(of as object).map(Number), strict) as number];
+    const list = of as { [m: string]: (x: unknown) => unknown } & Iterable<unknown>;
+    return list[how](him(x, list instanceof Map ? [...list.keys()] : [...list], strict));
+  };
   rt.__fn = (_fn: unknown, d: { at: [number, number]; pos: number; hoisted: () => HoistedThunks }) => { collector.functions.set(`${d.at[0]}:${d.pos}`, { hoisted: d.hoisted }); };
   rt.textColors = TEXT_COLORS;
   rt.__jsx = jsxAtBuild;
@@ -906,6 +933,6 @@ export function runtimeNames(names: ScriptNames): string[] {
   out.push("seconds", "minutes", "frames", "cycles", "sleep", "nextFrame", "until", "sync", "select", "local", "start", "rose", "once", "shared", "clamp", "u32", "i32", "fixed");
   out.push(...READER_NAMES, "races", "slots", "name", "color", "print");
   out.push(...UNIT_CALL_NAMES, "colors", ...INPUT_CALL_NAMES, "bounds");
-  out.push("textColors", "ui", "on", "reserveLocation", "cover", "tone", "noise", "silence", "mixdown", "together", "samples", "fm", "pluck", "__jsx", "__fragment", "__class", "__fn", "__listen");
+  out.push("textColors", "ui", "on", "reserveLocation", "cover", "tone", "noise", "silence", "mixdown", "together", "samples", "fm", "pluck", "__jsx", "__fragment", "__class", "__fn", "__listen", "__player");
   return out;
 }

@@ -9,7 +9,7 @@ import { defaultScriptNames } from "../compiler/names";
 import { buildOwnMap, isRefused } from "../compiler/backend/build";
 import { simulatePrograms } from "../compiler/simulateIr";
 import { defaultLib } from "../bundle/lib.mjs";
-import { agree } from "./allThree";
+import { agree, three } from "./allThree";
 import { OWN } from "./randomRun";
 import { scenario } from "./ownScenario";
 import { walkBuiltMap } from "./ownWalk";
@@ -42,6 +42,8 @@ async function same(source: string): Promise<string[]> {
   expect(walkBuiltMap(out.chk, out.stats.players, out.stats.entries, 40).printed.map((p) => p.text), source).toEqual(want);
   return want;
 }
+
+const prints = async (src: string, want: string[]) => expect(await three(src)).toEqual({ js: want, sim: want, map: want, faults: [] });
 
 describe("a table's look-up kept in a name", () => {
   it("is asked about under the name as where it stands", async () => {
@@ -757,4 +759,23 @@ describe("a list nothing is put in", () => {
     await agree("const rows: { k: number; t: string }[] = []; let n = 0; n++; if (rows.length > 1) rows.shift(); print(`${rows.length} ${n}`);", ["0 1"]);
     await agree("const names: string[] = []; let n = 0; n++; names.shift(); names.pop(); names.length = 0; print(`${names.length} ${n}`);", ["0 1"]);
   });
+});
+
+describe("a number or another, where the row may not be there", () => {
+  it("of a search", () => prints("const ITEMS = [{ id: 1, cost: 100 }, { id: 2, cost: 200 }]; program(() => { let k = 6; k++; print(`${ITEMS.find((x) => x.id === k)?.cost || 50}`); });", ["50"]));
+  it("of a search with a name", () => prints("const ITEMS = [{ id: 1, cost: 100 }, { id: 2, cost: 200 }]; program(() => { let k = 6; k++; const r = ITEMS.find((x) => x.id === k); print(`${r?.cost || 50}`); });", ["50"]));
+  it("of instances", () => prints("class I { constructor(public id: number, public cost: number) {} } program(() => { let k = 1; const l = [new I(1, 100), new I(2, 0)]; l.push(new I(3, 30)); while (k < 5) { const r = l.find((x) => x.id === k); print(`${r?.cost || 50} ${l.find((x) => x.id === k)?.cost || 51} ${l.findLast((x) => x.id === k)?.cost || 52}`); k++; } });", ["100 100 100", "50 51 52", "30 30 30", "50 51 52"]));
+  it("of a place", () => prints("program(() => { let k = 0; const l = [{ v: 1 }, { v: 0 }]; l.push({ v: 3 }); while (k < 5) { print(`${l.at(k)?.v || 9} ${l[k]?.v || 8} ${l.at(k)?.v || 0}`); k++; } });", ["1 1 1", "9 8 0", "3 3 3", "9 8 0", "9 8 0"]));
+  it("of a field that may be missing", () => prints("interface R { id: number; cost?: number } program(() => { let k = 0; const l: R[] = [{ id: 1, cost: 4 }, { id: 2 }]; l.push({ id: 3, cost: 0 }); while (k < 5) { print(`${l.find((x) => x.id === k)?.cost || 9} ${l[k]?.cost || 8} ${l.find((x) => x.id === k)?.cost === l[k - 1]?.cost}`); k++; } });", ["9 4 true", "4 8 true", "9 8 true", "9 8 true", "9 8 true"]));
+  it("what is after the || is worked out only then", () => prints("program(() => { let k = 0, c = 0; const l = [{ id: 1, v: 0 }, { id: 2, v: 5 }]; l.push({ id: 3, v: 6 }); const f = () => { c++; return c; }; while (k < 5) { const z = l.find((x) => x.id === k)?.v || f(); print(`${z} ${c}`); k++; } });", ["1 1", "2 2", "5 2", "6 2", "3 3"]));
+  it("texts", () => prints("const N = [\"a\", \"\", \"c\"]; program(() => { let k = 0; const l = [\"x\", \"\"]; l.push(\"z\"); while (k < 5) { print(`${N[k] || \"no\"} ${l[k] || \"none\"} ${l.at(k)?.toUpperCase() || \"NONE\"}`); k++; } });", ["a x X", "no none NONE", "c z Z", "no none NONE", "no none NONE"]));
+  it("against another that is not there", () => prints("const ITEMS = [{ id: 1, cost: 100 }, { id: 2, cost: 200 }]; program(() => { let k = 6; k++; print(`${ITEMS.find((x) => x.id === k)?.cost === ITEMS[k]?.cost}`); });", ["true"]));
+  it("against another, each way", () => prints("program(() => { let k = 0; const l = [{ id: 1, v: 1 }, { id: 2, v: 0 }]; l.push({ id: 3, v: 3 }); while (k < 5) { print(`${l.find((x) => x.id === k)?.v === l[k]?.v} ${l[k]?.v === l.find((x) => x.id === k)?.v} ${l.find((x) => x.id === k)?.v !== l[k - 1]?.v}`); k++; } });", ["false false false", "false false false", "false false false", "false false false", "true true false"]));
+  it("against another, numbers, booleans and texts", () => prints("program(() => { let k = 0; const l = [{ id: 1, v: 0, on: true, t: \"a\" }, { id: 2, v: 5, on: false, t: \"b\" }]; l.push({ id: 0, v: 6, on: true, t: \"c\" }); while (k < 5) { const r = l.find((x) => x.id === k), q = l[k]; print(`${r?.v === q?.v} ${r?.on === l[k]?.on} ${r?.t === l[k]?.t} ${r?.v !== l[k - 1]?.v} ${r?.v === k}`); k++; } });", ["false true false true false", "false false false false false", "false false false false false", "true true true true false", "true true true false false"]));
+  it("against another, of fields that may be missing", () => prints("interface R { id: number; cost?: number } program(() => { let k = 0; const l: R[] = [{ id: 1, cost: 4 }, { id: 2 }]; l.push({ id: 3, cost: 0 }); while (k < 5) { const r = l.find((x) => x.id === k); print(`${r?.cost === l[k - 1]?.cost}`); print(`${r?.cost ?? 7}`); print(`${r?.cost === undefined}`);  k++; } });", ["true", "7", "true", "true", "4", "false", "true", "7", "true", "true", "0", "false", "true", "7", "true"]));
+  it("of a table, a list, a Map: no mistake", () => prints("const PRICE = new Map<number, number>([[1, 5], [2, 0], [4, 9]]); const ROWS = [{ w: 1, t: \"a\", on: true }, { w: 0, t: \"\", on: false }]; program(() => { let i = 0; const xs = [0, 4]; xs.push(i); while (i < 6) { print(`${PRICE.get(i) || 3} ${xs[i] || 7} ${xs.at(i) || i || 9} ${ROWS[i]?.w || 8} ${ROWS[i]?.t || \"none\"} ${ROWS.find((r) => r.w === i)?.t || \"nope\"}`); if (ROWS[i]?.on || xs[i]) print(\"on\"); i++; } });", ["3 7 9 1 a nope", "on", "5 4 4 8 none a", "on", "3 7 2 8 none nope", "3 7 3 8 none nope", "9 7 4 8 none nope", "3 7 5 8 none nope"]));
+  it("of a Map of the program's", () => prints("const M = new Map<number, number>([[1, 5]]); program(() => { const m = new Map<number, number>(); let k = 0; k++; m.set(k, 0); m.set(2, 6); while (k < 4) { const a = m.get(k) || 40; let b = M.get(k) || a; b += m.get(k) || 1; print(`${a} ${b} ${m.get(k) === M.get(k)}`); k++; } });", ["40 6 false", "6 12 false", "40 41 true"]));
+  it("of a flag: no mistake", () => prints("const ROWS = [{ w: 1, on: true }, { w: 0, on: false }]; program(() => { let i = 0; const l = [{ on: true }]; l.push({ on: false }); while (i < 4) { if (ROWS[i]?.on) print(\"on\"); if (l[i]?.on) print(\"l\"); if (!l[i]?.on) print(\"not\"); i++; } });", ["on", "l", "not", "not", "not"]));
+  it("of an instance of an instance: no mistake", () => prints("class R { mate: R | null = null; constructor(public text: string) {} } program(async () => { let i = 0; const rs = [new R(\"a\"), new R(\"b\")]; rs[0].mate = rs[1]; while (i < 4) { print(`${rs[i]?.mate?.text ?? \"x\"}`); i++; await nextFrame(); } });", ["b", "x", "x", "x"]));
+  it("a place that is read without asking is one", async () => { const r = compile("program(() => { let i = 1; const l = [1, 2]; l.push(3); i += 4; print(`${l[i]}`); });"); expect(simulatePrograms(r.ir, 4, { strings: r.strings }).faults).toHaveLength(1); });
 });

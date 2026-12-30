@@ -21,7 +21,7 @@ import { weaponProgram, weaponWarnings } from "./weapons";
 import { MODULE_NAME } from "./api";
 import { isTestFile, listTests, runTests, TestRegistry, TESTING_NAMES, type TestReport, type TestRunOptions, type TestWorld } from "./testing";
 import { DECLARATIONS_FILE, generateDeclarations } from "./declarations";
-import { declarationOf, asksCurrent, asksInGame, asksOfCurrent, isConditionAsBoolean, isConditionType, isOnCall, isScriptClass, isScriptFunction, scriptArrow, scriptSources, sharedField, brandOfType, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
+import { declarationOf, isConditionAsBoolean, isConditionType, isOnCall, isScriptClass, isScriptFunction, scriptArrow, scriptSources, sharedField, brandOfType, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
 import { leftOut, namesAsBooleans, NAME_NOT_FOUND, nobodyRuns, plainFault, valuesInTexts } from "./slips";
 import { locate, resolveModule, runModules, STDLIB_DIR, type LinkedFile } from "./link";
 import { isMediaFile, mediaValue } from "./media";
@@ -1121,44 +1121,51 @@ function checkValuesAsBooleans(ts: typeof TS, checker: TS.TypeChecker, sf: TS.So
     return isConditionType(ts, checker, t) && !checker.isArrayLikeType(t) ? "condition" : isLibraryType(t, "OneAction") && !(isLibraryType(t, "Unit") && inFunction(e)) ? "action" : null;
   };
   const inFunction = (e: TS.Node): boolean => { for (let p = e.parent; p; p = p.parent) if (ts.isFunctionLike(p)) return true; return false; };
-  /** Whether a name holds a condition or none: undefined, null or false. */
+  /** Whether a name is of a condition that may be left out (`when?: Condition`), or, in `filter((c) => !!c)`, of an item that may be none. */
   const mayBeNone = (e: TS.Expression): boolean => {
-    const t = checker.getTypeAtLocation(e);
-    return (ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) && t.isUnion()
-      && t.types.some((x) => (x.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)) !== 0 || (x.flags & ts.TypeFlags.BooleanLiteral && checker.typeToString(x) === "false"));
+    const t = checker.getTypeAtLocation(e), literal = (x: TS.Type) => (x.flags & ts.TypeFlags.BooleanLiteral ? checker.typeToString(x) : "");
+    return (ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) && t.isUnion() && !t.types.some((x) => literal(x) === "true" || (literal(x) === "false" && !filtered(e)))
+      && t.types.some((x) => (x.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)) !== 0 || literal(x) === "false");
   };
+  /** Whether something is what the function given to a filter() goes by. */
+  const filtered = (e: TS.Node): boolean => {
+    let fn = e.parent;
+    while (fn && !ts.isFunctionLike(fn)) fn = fn.parent;
+    return !!fn && ts.isCallExpression(fn.parent) && ts.isPropertyAccessExpression(fn.parent.expression) && fn.parent.expression.name.text === "filter";
+  };
+  const names = (n: TS.Node | undefined, what: string): boolean => !!n && ((ts.isExpression(n) && n.getText(sf) === what) || !!ts.forEachChild(n, (c) => names(c, what) || undefined));
   const short = (e: TS.Expression) => {
     const text = e.getText(sf).replace(/\s+/g, " ");
     const paren = text.indexOf("(");
     return paren > 0 ? `${text.slice(0, paren)}(…)` : text.length > 32 ? `${text.slice(0, 31)}…` : text;
   };
-  const test = (e: TS.Expression | undefined, kind = e && kindOf(e)) => {
+  /** `then`: what is done, or given, where it is so. */
+  const test = (e: TS.Expression | undefined, kind = e && kindOf(e), then?: TS.Node) => {
     if (!e) return;
     if (kind === "condition") {
+      // (`!when`: none, or one that does not hold? JavaScript has the first, a program the second.)
+      if (ts.isPrefixUnaryExpression(e.parent) && !filtered(e) && inFunction(e) && mayBeNone(e)) {
+        const none = checker.getTypeAtLocation(e).isUnion() && (checker.getTypeAtLocation(e) as TS.UnionType).types.some((x) => x.flags & ts.TypeFlags.Undefined) ? "undefined" : "null", what = short(e);
+        error(e.parent, `!${what} says two things of a condition that may be left out: that there is none, or that it does not hold. For none, write ${what} === ${none}; for one that holds or is left out, ${what} === ${none} || ${what}.`);
+        return;
+      }
       // (A function only programs call is the game's: `if (bring(p, …))` is asked there.)
       const fn = namedAround(ts, e);
       if (fn && !ranWhenBuilt(fn)) return;
-      // (`(when?: Condition) => when ? [when] : []`, `conds.filter((c) => !!c)`: whether there is one.)
-      if (mayBeNone(e)) return;
+      // (`(when?: Condition) => when ? [when] : []`, `conds.filter((c) => !!c)`: whether there is one, which is then used.)
+      if (mayBeNone(e) && (filtered(e) || names(then, e.getText(sf)))) return;
     }
     if (kind === "condition") error(e, `${short(e)} is a condition — a value the game tests, not a boolean. Put it in a trigger's conditions list (several conditions there must all hold), or test it in an if inside program().`);
     else if (kind === "action") error(e, `${short(e)} is an action, not a boolean: nothing happens until a trigger runs it. Put it in a trigger's actions list, or write it as a statement inside program().`);
   };
-  /** The function something is in, but for one handed to a list's method, which runs it (`TEAM.filter((p) => p !== CurrentPlayer)`). */
-  const functionAround = (n: TS.Node): boolean => {
-    for (let p = n.parent; p; p = p.parent) if (ts.isFunctionLike(p) && !(ts.isArrowFunction(p) && ts.isCallExpression(p.parent) && ts.isPropertyAccessExpression(p.parent.expression) && checker.isArrayLikeType(checker.getTypeAtLocation(p.parent.expression.expression)))) return true;
-    return false;
-  };
   const visit = (node: TS.Node) => {
     if (programs.has(node)) return;
-    // (In a function of its own, one a program may call, it is asked there.)
-    if ((asksCurrent(ts, checker, node) || (ts.isCallExpression(node) && asksOfCurrent(ts, checker, node) && !asksInGame(ts, checker, checker.getResolvedSignature(node)!.declaration!))) && !functionAround(node)) error(node, "Which player it runs for is known only in the game, so CurrentPlayer cannot be asked about here, where things are worked out when the script is built: move this into the program().");
-    if (ts.isIfStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node)) test(node.expression);
+    if (ts.isIfStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node)) test(node.expression, undefined, ts.isIfStatement(node) ? node.thenStatement : undefined);
     else if (ts.isForStatement(node)) test(node.condition);
-    else if (ts.isConditionalExpression(node)) test(node.condition);
+    else if (ts.isConditionalExpression(node)) test(node.condition, undefined, node.whenTrue);
     else if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken) test(node.operand);
     else if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken || node.operatorToken.kind === ts.SyntaxKind.BarBarToken)) {
-      test(node.left);
+      test(node.left, undefined, node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ? node.right : node.left);
       // (`[HARD && bring(…)]`: the condition itself when HARD is, which a list of conditions takes. What tests the whole is told where it does.)
       if (ts.isExpressionStatement(node.parent)) test(node.right);
     } else if (ts.isBinaryExpression(node) && [node.left, node.right].some((x) => (checker.getTypeAtLocation(x).flags & ts.TypeFlags.BooleanLike) !== 0) && [ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken].includes(node.operatorToken.kind)) {

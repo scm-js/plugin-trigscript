@@ -18,7 +18,7 @@ const CHANGES: ReadonlySet<string> = new Set(["push", "fill", "set", "add", "del
 
 type Fn = TS.SignatureDeclaration & { body?: TS.Node };
 /** What moved the rows (the method called, the assignment), and the call in the name's own function it is reached by, where it is in another. */
-export interface Move { node: TS.Node; via: TS.Node; how: string }
+export interface Move { node: TS.Node; via: TS.Node; how: string; /** Only that it may have by then: a task, or an event's handler, goes on beside whatever else moves them. */ later?: true }
 export interface MovedUse { move: Move; use: TS.Node }
 
 type State = ReadonlyMap<TS.Node, Move> | undefined;
@@ -35,6 +35,8 @@ interface Follow {
   after(n: TS.Node, s: ReadonlyMap<TS.Node, Move>, via: TS.Node | undefined): State;
   /** Whether a function of the script has anything to do with it. */
   asks(fn: Fn): boolean;
+  /** What is said while a function handed to start(), until() or an event goes on, which runs beside the rest; without it those are passed over. */
+  later?(s: ReadonlyMap<TS.Node, Move>): ReadonlyMap<TS.Node, Move>;
 }
 
 interface Way { label?: string; loop: boolean; breaks: State; continues: State }
@@ -44,7 +46,9 @@ export class Moved {
   private readonly checker: TS.TypeChecker;
   private readonly files: readonly TS.SourceFile[];
   private readonly moving = new Map<TS.Node, boolean>();
-  private readonly known = new Map<TS.Node, MovedUse[]>();
+  private readonly known = new Map<TS.Node, Map<TS.Node | undefined, MovedUse[]>>();
+  private readonly rowOf = new Map<TS.Node, { list?: TS.Node; type: TS.Type }>();
+  private readonly handing = new Map<TS.Node, boolean>();
   private runningBeside: Fn[] | undefined;
   private asking = 0;
 
@@ -136,25 +140,33 @@ export class Moved {
   /**
    * The uses of `d` — a name for a row of the list `of`, or, a parameter, of some list of its type — that come after the
    * rows moved; of a method, those of the instance it is called on (`this`). `row`: a row whose type the list is of, where
-   * the name is for a part of one. What the walk cannot follow has none.
+   * the name is for a part of one; `as`: the name it is a second one of. What the walk cannot follow has none.
    */
-  uses(d: TS.VariableDeclaration | TS.ParameterDeclaration | TS.MethodDeclaration, of: TS.Expression | undefined, row?: TS.Expression): readonly MovedUse[] {
+  uses(d: TS.VariableDeclaration | TS.ParameterDeclaration | TS.MethodDeclaration | TS.BindingElement, of: TS.Expression | undefined, row?: TS.Expression, as?: TS.Node): readonly MovedUse[] {
     let had = this.known.get(d);
-    if (!had) this.known.set(d, had = this.usesOf(d, of, row));
-    return had;
+    if (!had) this.known.set(d, had = new Map());
+    let uses = had.get(as);
+    if (!uses) had.set(as, uses = this.usesOf(d, of, row, as));
+    return uses;
   }
 
-  private usesOf(d: TS.VariableDeclaration | TS.ParameterDeclaration | TS.MethodDeclaration, of: TS.Expression | undefined, row?: TS.Expression): MovedUse[] {
+  private usesOf(d: TS.VariableDeclaration | TS.ParameterDeclaration | TS.MethodDeclaration | TS.BindingElement, of: TS.Expression | undefined, row?: TS.Expression, as?: TS.Node): MovedUse[] {
     const { ts, checker } = this, method = ts.isMethodDeclaration(d), name = d.name;
     if (!method && !ts.isIdentifier(name)) return [];
     let start: TS.Node = d;
-    if (!ts.isVariableDeclaration(d)) { const body = method ? d.body : (d.parent as Fn).body; if (!body) return []; start = body; }
+    let around: TS.Node = d;
+    while (ts.isBindingElement(around)) around = around.parent.parent;
+    if (!ts.isVariableDeclaration(around)) { const body = method ? d.body : (around.parent as Fn).body; if (!body) return []; start = body; }
     else do start = start.parent; while (!ts.isBlock(start) && !ts.isSourceFile(start) && !ts.isCaseBlock(start) && !ts.isForOfStatement(start) && !ts.isForStatement(start));
-    if (!this.moves(start) && !(this.beside().length && this.waits(start))) return [];
-    const mine = of && this.listOf(of);
-    const type = of ? this.element(of) : row ? checker.getNonNullableType(checker.getTypeAtLocation(row)) : method ? checker.getTypeAtLocation(d.parent) : checker.getNonNullableType(checker.getTypeAtLocation(name));
+    const tasks = this.files.some((f) => this.moves(f)) && this.handsOver(start);
+    if (!tasks && !this.moves(start) && !(this.beside().length && this.waits(start))) return [];
+    const first = as && this.rowOf.get(as), mine = first ? first.list : of && this.listOf(of);
+    const type = first ? first.type : of ? this.element(of) : row ? checker.getNonNullableType(checker.getTypeAtLocation(row)) : method ? checker.getTypeAtLocation(d.parent) : checker.getNonNullableType(checker.getTypeAtLocation(name));
     if (!type) return [];
-    const isUse = (n: TS.Node): boolean => (method ? n.kind === ts.SyntaxKind.ThisKeyword : ts.isIdentifier(n) && n !== name && n.text === (name as TS.Identifier).text && declarationOf(ts, checker, n) === d);
+    this.rowOf.set(d, { type, ...(mine ? { list: mine } : {}) });
+    // (`this` in another method is another's.)
+    const itself = (n: TS.Node): boolean => { let f = n.parent; while (f && (ts.isArrowFunction(f) || !ts.isFunctionLike(f))) f = f.parent; return f === d; };
+    const isUse = (n: TS.Node): boolean => (method ? n.kind === ts.SyntaxKind.ThisKeyword && itself(n) : ts.isIdentifier(n) && n !== name && n.text === (name as TS.Identifier).text && declarationOf(ts, checker, n) === d);
     const same = (list: TS.Expression): boolean => {
       const other = this.listOf(list);
       if (mine && other) return mine === other;
@@ -164,11 +176,11 @@ export class Moved {
     const out = new Map<TS.Node, MovedUse>();
     const names = (n: TS.Node): boolean => (isUse(n) && !method) || !!ts.forEachChild(n, (c) => names(c) || undefined);
     const mark = (s: ReadonlyMap<TS.Node, Move>, node: TS.Node, how: string, via: TS.Node | undefined) => new Map([...s, [node, { node, via: via ?? node, how }]]);
-    const done = this.flow(start, ts.isVariableDeclaration(d) ? undefined : method ? d : d.parent as TS.Node, {
-      anew: (n) => n === d,
-      name: (n, s, via) => {
-        // (`this` in another method is another's.)
-        if (s.size && !out.has(n) && isUse(n) && !(method && via)) out.set(n, { move: [...s.values()][0], use: n });
+    const anywhere = tasks ? this.files.flatMap((f) => this.movesIn({ body: f } as unknown as Fn, same)) : [];
+    const done = this.flow(start, ts.isVariableDeclaration(around) ? undefined : method ? d : around.parent as TS.Node, {
+      anew: (n) => n === around,
+      name: (n, s) => {
+        if (s.size && !out.has(n) && isUse(n)) out.set(n, { move: [...s.values()][0], use: n });
         return s;
       },
       after: (n, s, via) => {
@@ -179,6 +191,7 @@ export class Moved {
         return callee && ts.isPropertyAccessExpression(callee) && MOVES.has(callee.name.text) && !this.fresh(callee.expression) && same(callee.expression) ? mark(s, n, callee.name.text, via) : s;
       },
       asks: (fn) => this.moves(fn) || names(fn.body!),
+      later: (s) => new Map([...anywhere.map((m): [TS.Node, Move] => [m.node, { ...m, via: m.node, later: true }]), ...s]),
     });
     return done ? [...out.values()] : [];
   }
@@ -190,6 +203,8 @@ export class Moved {
     const running: TS.Node[] = [];
     const ways: Way[] = [];
     let via: TS.Node | undefined;
+    /** The try blocks around: what is said where one may be left by an error, and by any other way than its end. */
+    const tries: { thrown: State; left: State }[] = [];
     const join = (a: State, b: State): State => (!a ? b : !b || b === a || !b.size ? a : !a.size ? b : new Map([...a, ...b]));
     const all = (nodes: readonly TS.Node[], s: State): State => { for (const n of nodes) s = visit(n, s); return s; };
     /** What may run any number of times: `turn` twice shows all a turn can bring the next. */
@@ -205,7 +220,7 @@ export class Moved {
     const run = (fn: Fn, s: State, from: TS.Node): State => {
       if (!fn.body || running.includes(fn) || running.length > 12) return s;
       if (!at.asks(fn)) return s;
-      const outer = via, back = ways.splice(0);
+      const outer = via, back = ways.splice(0), marks = tries.map((t) => t.left);
       via ??= from;
       running.push(fn);
       const way: Way = { loop: false, breaks: undefined, continues: undefined, label: "(return)" };
@@ -214,13 +229,20 @@ export class Moved {
       running.pop();
       ways.splice(0, ways.length, ...back);
       via = outer;
+      // (What it leaves by its own return stays in it.)
+      tries.forEach((t, i) => { if (i < marks.length) t.left = marks[i]; });
       return join(end, way.breaks);
     };
+    /** What start(), until() or an event is given: it begins once the rest waits, and what it moves is asked there (`after`). */
+    const beside = (fn: Fn | undefined, s: State, from: TS.Node): void => { if (fn && s && at.later) run(fn, at.later(s), from); };
+    /** After what may have changed what is said: an error may be thrown from here on. */
+    const moved = (before: State, now: State): State => { const t = tries[tries.length - 1]; if (t && now !== before) t.thrown = join(t.thrown, now); return now; };
+    const leave = (s: State): void => { for (const t of tries) t.left = join(t.left, s); };
     const visit = (n: TS.Node | undefined, s: State): State => {
       if (!n || !s || ts.isTypeNode(n) || --left < 0) return s;
       if (ts.isVariableDeclaration(n) && at.anew(n)) { s = visit(n.initializer, s); return s && (at.made?.(n) ?? NONE); }
       if (ts.isIdentifier(n) || n.kind === ts.SyntaxKind.ThisKeyword) return at.name(n, s, via);
-      if (ts.isAwaitExpression(n)) { s = visit(n.expression, s); return s && at.after(n, s, via); }
+      if (ts.isAwaitExpression(n)) { s = visit(n.expression, s); return s && moved(s, at.after(n, s, via)); }
       if (ts.isFunctionLike(n)) return s;
       if (ts.isIfStatement(n)) { s = visit(n.expression, s); return join(visit(n.thenStatement, s), visit(n.elseStatement, s)); }
       if (ts.isConditionalExpression(n)) { s = visit(n.condition, s); return join(visit(n.whenTrue, s), visit(n.whenFalse, s)); }
@@ -234,15 +256,30 @@ export class Moved {
       }
       if (ts.isIterationStatement(n, false)) return loops(n, s);
       if (ts.isBreakOrContinueStatement(n)) {
+        leave(s);
         const way = [...ways].reverse().find((w) => (n.label ? w.label === n.label.text : w.label !== "(return)" && (w.loop || (ts.isBreakStatement(n) && !w.label))));
         if (way) { if (ts.isBreakStatement(n)) way.breaks = join(way.breaks, s); else way.continues = join(way.continues, s); }
         return undefined;
       }
-      if (ts.isReturnStatement(n)) { s = visit(n.expression, s); const way = ways.find((w) => w.label === "(return)"); if (way) way.breaks = join(way.breaks, s); return undefined; }
-      if (ts.isThrowStatement(n)) { visit(n.expression, s); return undefined; }
+      if (ts.isReturnStatement(n)) { s = visit(n.expression, s); leave(s); const way = ways.find((w) => w.label === "(return)"); if (way) way.breaks = join(way.breaks, s); return undefined; }
+      if (ts.isThrowStatement(n)) { s = visit(n.expression, s); const t = tries[tries.length - 1]; if (t) t.thrown = join(t.thrown, s); return undefined; }
       if (ts.isTryStatement(n)) {
-        const body = visit(n.tryBlock, s), caught = n.catchClause ? visit(n.catchClause.block, join(s, body)) : undefined;
-        return n.finallyBlock ? visit(n.finallyBlock, join(join(s, body), caught)) && join(body, caught) : join(body, caught);
+        const t: { thrown: State; left: State } = { thrown: s, left: undefined };
+        tries.push(t);
+        const body = visit(n.tryBlock, s);
+        tries.pop();
+        // (Thrown in the catch, or left by it: the finally runs all the same.)
+        const u: { thrown: State; left: State } = { thrown: undefined, left: t.left };
+        if (n.finallyBlock) tries.push(u);
+        const caught = n.catchClause ? visit(n.catchClause.block, join(t.thrown, body)) : undefined;
+        if (!n.finallyBlock) { const up = tries[tries.length - 1]; if (up && !n.catchClause) up.thrown = join(up.thrown, t.thrown); return join(body, caught); }
+        tries.pop();
+        const end = join(body, caught), last = visit(n.finallyBlock, join(join(join(t.thrown, end), u.thrown), u.left));
+        // What the finally moved is moved for whoever left through it, too.
+        if (u.left && last) for (const w of ways) { if (w.breaks) w.breaks = join(w.breaks, last); if (w.continues) w.continues = join(w.continues, last); }
+        const up = tries[tries.length - 1];
+        if (up) up.thrown = join(up.thrown, last);
+        return end && last;
       }
       if (ts.isSwitchStatement(n)) {
         s = visit(n.expression, s);
@@ -257,18 +294,24 @@ export class Moved {
         const op = n.operatorToken.kind;
         if (op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.BarBarToken || op === ts.SyntaxKind.QuestionQuestionToken) { s = visit(n.left, s); return join(s, visit(n.right, s)); }
         s = visit(n.right, visit(n.left, s));
-        return s && at.after(n, s, via);
+        return s && moved(s, at.after(n, s, via));
       }
-      if (ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) { s = visit(n.operand, s); return s && at.after(n, s, via); }
+      if (ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) { s = visit(n.operand, s); return s && moved(s, at.after(n, s, via)); }
       if (ts.isCallExpression(n)) {
         const callee = this.unwrap(n.expression);
         s = visit(ts.isPropertyAccessExpression(callee) ? callee.expression : callee, s);
-        const given: Fn[] = [];
-        for (const a of n.arguments) { const x = this.unwrap(a); if (ts.isArrowFunction(x) || ts.isFunctionExpression(x)) given.push(x); else s = visit(a, s); }
-        for (const fn of given) s = isOnCall(ts, checker, n) || libraryCallName(ts, checker, n) ? s : loop(s, (x) => run(fn, x, n));
+        const lib = isOnCall(ts, checker, n) ? "on" : libraryCallName(ts, checker, n), given: Fn[] = [], tasks: TS.CallExpression[] = [];
+        for (const a of n.arguments) {
+          const x = this.unwrap(a);
+          if (ts.isArrowFunction(x) || ts.isFunctionExpression(x)) given.push(x);
+          else if (lib === "start" && at.later && ts.isCallExpression(x) && this.runs(x)) { s = all([x.expression, ...x.arguments], s); tasks.push(x); }
+          else s = visit(a, s);
+        }
+        for (const fn of given) { if (lib) beside(fn, s, n); else s = loop(s, (x) => run(fn, x, n)); }
+        for (const x of tasks) beside(this.runs(x), s, x);
         const fn = this.runs(n);
         if (fn) s = run(fn, s, n);
-        return s && at.after(n, s, via);
+        return s && moved(s, at.after(n, s, via));
       }
       const kids: TS.Node[] = [];
       ts.forEachChild(n, (c) => { kids.push(c); });
@@ -391,6 +434,20 @@ export class Moved {
   }
 
   private like(a: TS.Type, b: TS.Type): boolean { return a === b || (this.checker.isTypeAssignableTo(a, b) && this.checker.isTypeAssignableTo(b, a)); }
+
+  /** Whether a piece of the script hands a function to start(), until() or an event, or starts a task. */
+  private handsOver(n: TS.Node): boolean {
+    const { ts, checker } = this, had = this.handing.get(n);
+    if (had !== undefined) return had;
+    const look = (x: TS.Node): boolean => {
+      const lib = ts.isCallExpression(x) && x.arguments.length > 0 && (isOnCall(ts, checker, x) ? "on" : libraryCallName(ts, checker, x));
+      if (lib && (lib === "start" || (x as TS.CallExpression).arguments.some((a) => { const y = this.unwrap(a); return ts.isArrowFunction(y) || ts.isFunctionExpression(y); }))) return true;
+      return !!ts.forEachChild(x, (c) => look(c) || undefined);
+    };
+    const out = look(n);
+    this.handing.set(n, out);
+    return out;
+  }
 
   /** The functions of the script a piece of it calls, and those they call. */
   private calls(n: TS.Node, seen = new Set<Fn>()): Fn[] {

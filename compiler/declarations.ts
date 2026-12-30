@@ -1273,6 +1273,8 @@ declare function __class(cls: unknown, descriptor: unknown): void;
 declare function __listen(descriptor: unknown, at?: unknown): void;
 /** What the build adds after each function at the top of a file, for a program that calls it with its own values. Not for scripts. */
 declare function __fn(fn: unknown, descriptor: unknown): void;
+/** What the build puts in place of a comparison of two players that runs when the script is built. Not for scripts. */
+declare function __player(how: string, strict: boolean, x?: unknown, of?: unknown): unknown;
 declare const __fragment: string;
 interface ArrayConstructor {
   new <T = number>(arrayLength: number): T[];
