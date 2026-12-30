@@ -26,7 +26,7 @@ describe("a record that may not be there", () => {
   });
   it("handed to a function or a task, spread, taken apart", async () => {
     await agree(TWO + "q.push({ a: 3 }); const f = (r: { a: number }) => r.a; print(`${q.length} ${f(q.pop()!)} ${q.length}`); const t = async (n: number, r: { a: number }) => { await nextFrame(); print(`${n} ${r.a}`); }; start(t(q.length, q.shift()!)); await nextFrame(); await nextFrame(); const c = { ...q.at(0)! }; const { a } = q.pop()!; print(`${a} ${c.a} ${q.length}`); print(h(q.pop()));", ["3 3 2", "2 1", "2 2 0", "none"], "function h(r?: { a: number }) { return r ? \"some\" : \"none\"; }");
-    expect(said(TWO + "const f = (r: { a: number }, n: number) => print(`${r.a} ${n}`); f(q.pop()!, q.length);")).toMatch(/Give this a name first: const row = q\.pop\(\)!;/);
+    await agree(TWO + "const f = (r: { a: number }, n: number) => print(`${r.a} ${n}`); f(q.pop()!, q.length);", ["2 1"]);
     expect(said(TWO + "const c = { n: q.length, ...q.pop()! }; print(`${c.a}`);")).toMatch(/Give this a name first/);
   });
   it("a let that starts as null", async () => {

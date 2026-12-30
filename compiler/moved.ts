@@ -109,8 +109,7 @@ export class Moved {
     const look = (n: TS.Node): boolean => {
       if (ts.isCallExpression(n)) {
         if (ts.isPropertyAccessExpression(n.expression) && MOVES.has(n.expression.name.text)) return true;
-        const to = this.runs(n);
-        if (to && this.moves(to)) return true;
+        if (this.ran(n).some((to) => this.moves(to))) return true;
       }
       if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && !!this.assigned(n.left)) return true;
       return !!ts.forEachChild(n, (c) => look(c) || undefined);
@@ -127,12 +126,53 @@ export class Moved {
     return d && this.ts.isFunctionLike(d) && !!(d as Fn).body && !d.getSourceFile().isDeclarationFile ? d as Fn : undefined;
   }
 
-  /** The function a name is for: declared, or a const's. */
-  private functionNamed(x: TS.Identifier): Fn | undefined {
-    const { ts } = this, d = declarationOf(ts, this.checker, x);
-    if (d && ts.isFunctionDeclaration(d)) return d;
-    const init = d && ts.isVariableDeclaration(d) && d.initializer && d.parent.flags & ts.NodeFlags.Const ? this.unwrap(d.initializer) : undefined;
-    return init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) ? init : undefined;
+  /**
+   * The functions a value that is one may be: by its name, a method's, one of two, and for a parameter what the calls of its function
+   * hand over. None for one of JavaScript's or the library's; undefined where it cannot be told.
+   */
+  private functionsOf(e: TS.Expression, depth = 0): Fn[] | undefined {
+    const { ts, checker } = this, x = this.unwrap(e);
+    if (depth > 8) return undefined;
+    if (ts.isArrowFunction(x) || ts.isFunctionExpression(x)) return [x];
+    const both = (all: readonly TS.Expression[]): Fn[] | undefined => { const each = all.map((y) => this.functionsOf(y, depth + 1)); return all.length && each.every((y) => !!y) ? each.flat() as Fn[] : undefined; };
+    if (ts.isConditionalExpression(x)) return both([x.whenTrue, x.whenFalse]);
+    const d = ts.isIdentifier(x) ? declarationOf(ts, checker, x) : ts.isPropertyAccessExpression(x) ? checker.getSymbolAtLocation(x.name)?.declarations?.[0] : undefined;
+    if (!d) return undefined;
+    if (d.getSourceFile().isDeclarationFile) return [];
+    if (ts.isFunctionLike(d) && (d as Fn).body) return [d as Fn];
+    if (ts.isParameter(d)) {
+      const i = (d.parent as Fn).parameters.indexOf(d);
+      return both(this.callersOf(d.parent as Fn).map((call) => call.arguments[i] ?? d.initializer ?? call.expression));
+    }
+    const is = ts.isPropertyAssignment(d) || (ts.isVariableDeclaration(d) && d.parent.flags & ts.NodeFlags.Const) ? (d as TS.PropertyAssignment).initializer : undefined;
+    return is && this.functionsOf(is, depth + 1);
+  }
+
+  private callers: Map<TS.Node, TS.CallExpression[]> | undefined;
+  private callersOf(fn: Fn): readonly TS.CallExpression[] {
+    if (!this.callers) {
+      const all = this.callers = new Map<TS.Node, TS.CallExpression[]>();
+      const look = (n: TS.Node): void => { const to = this.ts.isCallExpression(n) ? this.runs(n) : undefined; if (to) all.set(to, [...all.get(to) ?? [], n as TS.CallExpression]); this.ts.forEachChild(n, look); };
+      this.files.forEach(look);
+    }
+    return this.callers.get(fn) ?? [];
+  }
+
+  /**
+   * The functions of the script a call runs: its own, and what it is handed by a name (`ms.forEach(use)`; one written there is seen where it
+   * stands). `into`: the functions the walk came through, whose parameters were followed at their calls. `lost` is told of one that cannot be.
+   */
+  private ran(call: TS.CallExpression, into?: ReadonlySet<Fn>, lost?: (e: TS.Expression) => void): Fn[] {
+    const { ts, checker } = this, own = this.runs(call), out = own ? [own] : [];
+    const add = (e: TS.Expression): void => {
+      const x = this.unwrap(e), d = ts.isIdentifier(x) ? declarationOf(ts, checker, x) : undefined;
+      if (ts.isArrowFunction(x) || ts.isFunctionExpression(x) || (d && ts.isParameter(d) && into?.has(d.parent as Fn))) return;
+      const fns = this.functionsOf(x);
+      if (fns) out.push(...fns); else lost?.(x);
+    };
+    if (!own && call.expression.kind !== ts.SyntaxKind.SuperKeyword) add(call.expression);
+    for (const a of call.arguments) if (!ts.isSpreadElement(a) && checker.getSignaturesOfType(checker.getNonNullableType(checker.getTypeAtLocation(a)), ts.SignatureKind.Call).length) add(a);
+    return out;
   }
 
   /** The list an assignment gives other rows: `rows = …`, `rows.length = n`, `rows[i] = …`. */
@@ -313,9 +353,8 @@ export class Moved {
         const sorts = ts.isPropertyAccessExpression(callee) && callee.name.text === "sort";
         for (const a of n.arguments) {
           const x = this.unwrap(a);
-          const by = sorts && ts.isIdentifier(x) ? this.functionNamed(x) : undefined;
-          if (ts.isArrowFunction(x) || ts.isFunctionExpression(x)) given.push(x);
-          else if (by) given.push(by);
+          const by = checker.getSignaturesOfType(checker.getTypeAtLocation(x), ts.SignatureKind.Call).length ? this.functionsOf(x) : undefined;
+          if (by?.length) given.push(...by);
           else if (lib === "start" && at.later && ts.isCallExpression(x) && this.runs(x)) { s = all([x.expression, ...x.arguments], s); tasks.push(x); }
           else s = visit(a, s);
         }
@@ -475,10 +514,10 @@ export class Moved {
   }
 
   /** The functions of the script a piece of it calls, and those they call. */
-  private calls(n: TS.Node, seen = new Set<Fn>()): Fn[] {
+  private calls(n: TS.Node, lost?: (e: TS.Expression) => void): Fn[] {
+    const seen = new Set<Fn>();
     const look = (x: TS.Node): void => {
-      const to = this.ts.isCallExpression(x) ? this.runs(x) : undefined;
-      if (to && !seen.has(to)) { seen.add(to); look(to.body!); }
+      if (this.ts.isCallExpression(x)) for (const to of this.ran(x, seen, lost)) if (!seen.has(to)) { seen.add(to); look(to.body!); }
       this.ts.forEachChild(x, look);
     };
     look(n);
@@ -518,7 +557,9 @@ export class Moved {
       ts.forEachChild(n, look);
     };
     look(region);
-    for (const fn of this.calls(region)) look(fn.body!);
+    // (One that cannot be followed may do anything to what it takes.)
+    const takes = (e: TS.Expression): boolean => checker.getSignaturesOfType(checker.getNonNullableType(checker.getTypeAtLocation(e)), ts.SignatureKind.Call).some((s) => s.getParameters().some((p) => { const t = checker.getNonNullableType(checker.getTypeOfSymbol(p)), of = checker.isArrayType(t) ? checker.getIndexTypeOfType(t, ts.IndexKind.Number)! : t; return kinds.some((k) => checker.isTypeAssignableTo(k, of)); }));
+    for (const fn of this.calls(region, (e) => { if (takes(e)) out.push(e); })) look(fn.body!);
     if (this.waits(region)) for (const fn of this.beside()) look(fn.body!);
     return out;
   }
@@ -625,8 +666,7 @@ export class Moved {
     const look = (n: TS.Node): void => {
       if (ts.isCallExpression(n)) {
         if (ts.isPropertyAccessExpression(n.expression) && MOVES.has(n.expression.name.text) && !this.fresh(n.expression.expression) && same(n.expression.expression)) out.push({ node: n, how: n.expression.name.text });
-        const to = this.runs(n);
-        if (to) out.push(...this.movesIn(to, same, seen));
+        for (const to of this.ran(n, seen as Set<Fn>)) out.push(...this.movesIn(to, same, seen));
       }
       const to = ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken ? this.assigned(n.left) : undefined;
       if (to && same(to.list)) out.push({ node: n, how: to.how });

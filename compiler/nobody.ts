@@ -32,8 +32,9 @@ export const noted = (ir: object): Note | undefined => (ir as Noted).noted;
 /** A variable read where it was given `value` just before: whatever else it holds elsewhere, here it is that. (No part of the program: what walks it does not come by.) */
 export function like<T extends object>(ir: T, value: object): T { return Object.defineProperty(ir, "like", { value, enumerable: false, configurable: true, writable: true }); }
 
-/** Why a number may be nobody's: it stands beside a `there` that is false; a nobody was kept as 0; a place that is not there was read. */
-const BESIDE = 1, KEPT = 2, PAST = 4;
+/** Why a number may be nobody's: it stands beside a `there` that is false; a nobody was kept as 0; a place that is not there was read; it is -1,
+ *  which is no player until something is worked out from it. */
+const BESIDE = 1, KEPT = 2, PAST = 4, AWAY = 8;
 
 /** The numbers worked out from others. */
 const WORKED: ReadonlySet<string> = new Set(["binary", "unary", "intrinsic"]);
@@ -121,15 +122,16 @@ export function settleNobody(programs: readonly Followed[]): At[] {
 
   function settle() {
     const at = (where: string) => (stored.has(where) ? bits.get(where) ?? 0 : KEPT);
+    const isThere = (x: Node, names: Names): boolean => x.kind === "element" && names.within(x.array as string, x.index as Node);
     const why = (x: Node, names: Names): number => {
       if (counts(x)) return 0;
       const said = noted(x), said0 = said === "given" ? 0 : said === "none" ? BESIDE : KEPT;
       const found = x.like ? why(x.like as Node, names)
-        : x.kind === "const" ? (x.value === 0 ? said0 : 0)
+        : x.kind === "const" ? (x.value === 0 ? said0 : x.value === -1 && said === "none" ? AWAY : 0)
         : x.kind === "var" ? at(names.of(x.id as string))
-        : x.kind === "element" ? at(names.list(x.array as string)) | (names.within(x.array as string, x.index as Node) ? 0 : PAST)
+        : x.kind === "element" ? at(names.list(x.array as string)) | (isThere(x, names) ? 0 : PAST)
         : x.kind === "pop" ? at(names.list(x.array as string)) | PAST
-        : x.kind === "ternary" ? why(x.whenTrue as Node, names) | why(x.whenFalse as Node, names)
+        : x.kind === "ternary" ? why(x.whenTrue as Node, names) | (isThere(x.whenTrue as Node, names) && noted(x.whenFalse as Node) === "none" ? 0 : why(x.whenFalse as Node, names))
         : x.kind === "cast" ? why(x.expr as Node, names)
         : x.kind === "unitField" ? (x.field === "owner" && x.none ? 0 : said0)
         : x.kind === "call" ? at(names.of(((x.call as Node).result as { decl: { id: string } }).decl.id))

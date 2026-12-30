@@ -68,6 +68,8 @@ export interface ProgramPlan {
   builtLists: Set<TS.Node>;
   /** The hoisted expressions and the constants that go by such a list: worked out each time the walk comes to them, and not once for good. */
   anew: Set<TS.Node>;
+  /** The records and lists of them made in an argument (`run([{ hp: 1 }])`) whose fields the function changes: the program's, made at each call. */
+  madeAtCall: Set<TS.Node>;
 }
 
 export interface PlanOptions {
@@ -1285,16 +1287,16 @@ function planOnce(ts: typeof TS, checker: TS.TypeChecker, of: TS.ArrowFunction |
     // A block that holds the statement where it stands: its range the statement's, so that it has a place in the file.
     const body = ts.setTextRange(ts.factory.createBlock([of]), of);
     (body as { parent: TS.Node }).parent = of.parent;
-    const plan: ProgramPlan = { root: of, body, hoisted: [], index: new Map(), game: new Set(), consts: new Map(), constList: [], tree: [], errors: [], grows: new Set(), builtLists: new Set(), anew: new Set() };
+    const plan: ProgramPlan = { root: of, body, hoisted: [], index: new Map(), game: new Set(), consts: new Map(), constList: [], tree: [], errors: [], grows: new Set(), builtLists: new Set(), anew: new Set(), madeAtCall: new Set() };
     return planWithin(ts, checker, plan, undefined, options, forced);
   }
   const arrow = of;
-  const plan: ProgramPlan = { arrow, root: arrow.body, body: ts.isBlock(arrow.body) ? arrow.body : undefined as unknown as TS.Block, hoisted: [], index: new Map(), game: new Set(), consts: new Map(), constList: [], tree: [], errors: [], grows: new Set(), builtLists: new Set(), anew: new Set() };
+  const plan: ProgramPlan = { arrow, root: arrow.body, body: ts.isBlock(arrow.body) ? arrow.body : undefined as unknown as TS.Block, hoisted: [], index: new Map(), game: new Set(), consts: new Map(), constList: [], tree: [], errors: [], grows: new Set(), builtLists: new Set(), anew: new Set(), madeAtCall: new Set() };
   return planWithin(ts, checker, plan, arrow, options, forced);
 }
 
 function planClassOnce(ts: typeof TS, checker: TS.TypeChecker, cls: TS.ClassDeclaration, forced: Set<TS.Node>): ProgramPlan {
-  const plan: ProgramPlan = { root: cls, body: ts.factory.createBlock([]), hoisted: [], index: new Map(), game: new Set(), consts: new Map(), constList: [], tree: [], errors: [], grows: new Set(), builtLists: new Set(), anew: new Set() };
+  const plan: ProgramPlan = { root: cls, body: ts.factory.createBlock([]), hoisted: [], index: new Map(), game: new Set(), consts: new Map(), constList: [], tree: [], errors: [], grows: new Set(), builtLists: new Set(), anew: new Set(), madeAtCall: new Set() };
   return planWithin(ts, checker, plan, undefined, { parameters: true }, forced);
 }
 
@@ -1532,6 +1534,8 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
   };
   // What gives the records of a list in a list of its own.
   const COPIERS = new Set(["filter", "slice", "toSorted", "toReversed", "map"]);
+  /** By which name of the program's each list `outsideRows` found was copied, and from what. */
+  const copiedBy = new Map<TS.Identifier, { by: TS.VariableDeclaration; from: TS.Expression }>();
   /** The list outside the program whose records an expression gives, by whatever names of the program's: `FOES` of `[...FOES].sort(…)`. */
   const outsideRows = (e: TS.Expression, depth = 0): TS.Identifier | undefined => {
     if (depth > 12) return undefined;
@@ -1545,7 +1549,11 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     }
     const d = ts.isIdentifier(e) ? declarationOf(ts, checker, e) : undefined;
     if (!d || !ts.isVariableDeclaration(d) || d.getSourceFile().isDeclarationFile || isTopShared(ts, checker, d)) return undefined;
-    if (inside(d)) return d.initializer && d.parent.flags & ts.NodeFlags.Const && ts.isVariableStatement(d.parent.parent) ? outsideRows(d.initializer, depth + 1) : undefined;
+    if (inside(d)) {
+      const loop = ts.isForOfStatement(d.parent.parent) ? d.parent.parent.expression : undefined, from = loop ?? (ts.isVariableStatement(d.parent.parent) ? d.initializer : undefined), of = from && outsideRows(from, depth + 1);
+      if (of && !(loop && from === of) && !copiedBy.has(of)) copiedBy.set(of, { by: d, from: from! });
+      return of;
+    }
     const row = checker.getIndexTypeOfType(checker.getTypeAtLocation(d.name), ts.IndexKind.Number);
     return row && row.flags & ts.TypeFlags.Object ? e as TS.Identifier : undefined;
   };
@@ -1601,15 +1609,22 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       const atLength = ts.isElementAccessExpression(target) && ts.isPropertyAccessExpression(target.argumentExpression) && target.argumentExpression.name.text === "length"
         && ts.isIdentifier(target.argumentExpression.expression) && target.argumentExpression.expression.text === root.text;
       writeTo(root, direct, member, atLength);
-      writeBehind(root, direct, member, atLength, undefined, undefined, target);
+      writeBehind(root, direct, member, atLength);
     } else if (root && ts.isCallExpression(root)) rowsBehind(root); // (`mobs.at(-1)!.hp = 4`, `best(mobs).hp -= 2`)
+    // (Whichever way it is reached, a record of a copy of a list outside is the list's own. A cell of the copy, `l[0] = …`, is not.)
+    if (target && root && !(direct && checker.isArrayType(checker.getTypeAtLocation(root)))) rowsGiven(root, (name) => {
+      const d = declarationOf(ts, checker, name);
+      if (!d || !inside(d)) return;
+      const of = outsideRows(name), copy = of && copiedBy.get(of);
+      if (of && copy && (comesAgain(copy.by) || readElsewhere(of, copy.by))) error(target, copied(of, copy.from));
+    });
   };
   /**
    * `for (const d of doors) d.open = true`, `const d = doors.find(…)`, `const d = doors[0]`, `const t = shop`: what is
    * written through such a name is written into the list, or the record, it is of. A name for the whole of one is written
    * as that one is; of a part, a store into the list.
    */
-  const writeBehind = (name: TS.Identifier, direct: boolean, member: string | undefined, atLength: boolean, by?: TS.CallExpression, seen = new Set<TS.Node>(), at?: TS.Node) => {
+  const writeBehind = (name: TS.Identifier, direct: boolean, member: string | undefined, atLength: boolean, by?: TS.CallExpression, seen = new Set<TS.Node>()) => {
     const decl = declarationOf(ts, checker, name);
     if (!decl || seen.has(decl) || !ts.isVariableDeclaration(decl) || !inside(decl)) return;
     seen.add(decl);
@@ -1619,7 +1634,6 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       if (!e) return;
       // (`const o = ms.slice(); o.push(…);`: a list of its own, whose rows alone are the other's.)
       if (whole && direct && copies(e) && checker.isArrayType(checker.getTypeAtLocation(decl.name))) return;
-      if (copies(e) && at) { const of = outsideRows(e); if (of && (comesAgain(decl) || readElsewhere(of, decl))) { error(at, copied(of, e)); return; } }
       if (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e)) { behind(e.expression, whole); return; }
       if (ts.isConditionalExpression(e)) { behind(e.whenTrue, whole); behind(e.whenFalse, whole); return; }
       if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) { behind(e.left, whole); behind(e.right, whole); return; }
@@ -1632,7 +1646,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       if (whole) writeTo(e, direct, member, atLength);
       else if (list && ts.isVariableDeclaration(list) && inside(list) && ts.isVariableStatement(list.parent.parent)) rowWritten(list, e, by || undefined);
       else writeTo(e, false, undefined, false);
-      writeBehind(e, whole && direct, whole ? member : undefined, whole && atLength, by, seen, at);
+      writeBehind(e, whole && direct, whole ? member : undefined, whole && atLength, by, seen);
     };
     behind(loop ?? decl.initializer, !loop);
   };
@@ -1902,6 +1916,19 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     for (let p: TS.Node = home; p !== plan.root && p.parent; p = p.parent) if (functionWritten(p) && named(p) && runsWhole(p) && uses(named(p)!).every((u) => !!called(u)?.arguments.every(sure))) return true;
     /** Whether a function of the body's is run whole when the script is built, where it is called: it names nothing of the program's. */
     function runsWhole(fn: TS.Node): boolean { const d = named(fn); return !usesGame(ts, checker, fn) && !actsInGame(ts, checker, fn) && (!within(fn, plan.root) || (!!d && ts.isVariableDeclaration(d) && !plan.game.has(d) && hoistable(d.initializer!))); }
+    /**
+     * The one call of a function that also does something in the game, a line of its own (`attack();`) that the program comes to once:
+     * its body is walked there, as if it stood in place of the call. (In a loop that is written out the turns may share one body.)
+     */
+    function once(fn: TS.Node): TS.CallExpression | undefined {
+      const d = named(fn), all = d ? uses(d) : [], call = all.length === 1 ? called(all[0]) : undefined;
+      if (!call || within(call, fn) || runsWhole(fn) || (fn as TS.FunctionLikeDeclaration).asteriskToken) return undefined;
+      const waits = !!(fn as TS.FunctionLikeDeclaration).modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword), line = waits ? call.parent : call;
+      if ((waits && !ts.isAwaitExpression(line)) || !ts.isExpressionStatement(line.parent)) return undefined;
+      for (let p: TS.Node = home; p !== plan.root && p.parent; p = p.parent) if (ts.isIterationStatement(p, false) || isCallback(p)) return undefined;
+      for (let p: TS.Node = line.parent.parent; p !== home; p = p.parent) { if (p === plan.root) return undefined; if (ts.isFunctionLike(p) ? !once(p) : !ts.isBlock(p)) return undefined; if (ts.isFunctionLike(p)) break; }
+      return call;
+    }
     /** Whether a list is one made on the spot, which may be put in order without a word to any other: `[...ms]`, `ms.filter(…)`. */
     function fresh(e: TS.Expression): boolean { while (ts.isParenthesizedExpression(e)) e = e.expression; return ts.isArrayLiteralExpression(e) || (ts.isCallExpression(e) && ["filter", "map", "slice", "concat", "toSorted", "toReversed", "toSpliced", "from"].includes(methodOf(e) ?? "")) || (ts.isCallExpression(e) && SORTERS.has(methodOf(e) ?? "") && fresh((e.expression as TS.PropertyAccessExpression).expression)); }
     /** Whether something is worked out when the script is built, where the walk comes to it, and is the same for every player. */
@@ -1945,7 +1972,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
         if (d.initializer || d.dotDotDotToken || setIn(fn, d) || !named(fn)) return false;
         // (One that is run whole at each call may call itself.)
         if (runsWhole(fn)) return uses(named(fn)!).every((u) => within(u, fn) || (!!called(u) && given(called(u)!)));
-        return false;
+        return !!once(fn) && given(once(fn)!);
       }
       if (!ts.isVariableDeclaration(d) || !ts.isVariableDeclarationList(d.parent)) return false;
       if (ts.isForOfStatement(d.parent.parent)) return !setIn(d.parent.parent.statement, d) && sure(d.parent.parent.expression);
@@ -2011,7 +2038,8 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
         } else if (ts.isIfStatement(p)) { if (n !== p.expression && !plainTest(p.expression)) return false; }
         else if (ts.isFunctionLike(p)) {
           if (isCallback(p)) { if ((methodOf(p.parent) !== "forEach" && !(methodOf(p.parent) === "map" && sure(p.parent))) || !sure(((p.parent as TS.CallExpression).expression as TS.PropertyAccessExpression).expression) || (ts.isBlock(p.body) && !endsLast(p.body))) return false; continue; }
-          const d = named(p);
+          const d = named(p), one = once(p);
+          if (one) { const { body } = p as TS.FunctionLikeDeclaration; return (!body || !ts.isBlock(body) || (endsLast(body) && !holds(body, ts.isThrowStatement))) && straight(one); }
           return !!d && runsWhole(p) && uses(d).every((u) => { const call = called(u); return !!call && !within(call, p) && call.arguments.every(sure) && straight(call); });
         } else if (ts.isBinaryExpression(p)) { if (n === p.right && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(p.operatorToken.kind)) return false; }
         else if (ts.isConditionalExpression(p)) { if (n !== p.condition || !plainTest(p.condition)) return false; }
@@ -2022,38 +2050,51 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       return true;
     };
     const endsLast = (body: TS.Block): boolean => { const last = body.statements[body.statements.length - 1]; return !holds(body, (n) => ts.isReturnStatement(n) && n !== last) || toItsEnd(body, false); };
-    /** Where in the list's block something is run, at the latest: a function's body where it is called, a loop's at its end. */
-    const lastOf = (n: TS.Node): number => {
+    /** When a place is run: where it stands in the list's block, or where the one call it is in does and then where in that body. */
+    const when = (n: TS.Node, at: number): number[] | undefined => {
+      for (let p = n.parent; p && p !== home; p = p.parent) if (ts.isFunctionLike(p) && !isCallback(p)) { const one = once(p), up = one && when(one, one.end); return up && [...up, at]; }
+      return [at];
+    };
+    const after = (a: readonly number[], b: readonly number[]): boolean => { const i = a.findIndex((x, k) => x !== b[k]); return i >= 0 && i < b.length && a[i] > b[i]; };
+    const latest = (of: readonly number[][]): number[] => of.reduce((a, b) => (after(b, a) ? b : a));
+    /** When something is run, at the latest: a function's body where it is called, a loop's at its end. */
+    const lastOf = (n: TS.Node): number[] => {
       let end = n.end;
       for (let p = n.parent; p && p !== home; p = p.parent) {
         if (ts.isIterationStatement(p, false)) end = p.end;
         else if (isCallback(p)) end = p.parent.end;
-        const d = ts.isFunctionLike(p) && !isCallback(p) ? named(p) : undefined;
-        if (d) return Math.max(...uses(d).filter((u) => !within(u, p)).map(lastOf));
+        if (!ts.isFunctionLike(p) || isCallback(p)) continue;
+        const one = once(p), d = named(p);
+        if (one) return [...when(one, one.end)!, end];
+        if (d) return latest(uses(d).filter((u) => !within(u, p)).map(lastOf));
       }
-      return end;
+      return [end];
     };
     if (!writes.every((w) => straight(w))) return false;
-    const last = Math.max(...writes.map(lastOf));
+    const last = latest(writes.map(lastOf));
     // (A list that is made again, in each turn of a loop or at each call, is another one for the functions around that read it.)
     let anew = false;
     for (let p: TS.Node = home; p !== plan.root && p.parent; p = p.parent) if (ts.isIterationStatement(p, false) || (ts.isFunctionLike(p) && p !== plan.root)) anew = true;
     /** Whether something is only ever run after the last write. */
     const late = (n: TS.Node, seen = new Set<TS.Node>()): boolean => {
+      const at = when(n, n.pos);
+      if (at) return after(at, last);
       for (let p = n.parent; p && p !== home; p = p.parent) if (ts.isFunctionLike(p) && !isCallback(p)) {
-        const d = named(p);
+        const d = named(p), one = once(p);
+        if (one) return late(one, seen);
         if (anew && !runsWhole(p)) return false;
         if (!d) return late(p, seen);
         if (seen.has(d)) return true;
         seen.add(d);
         return uses(d).every((u) => late(u, seen));
       }
-      return n.pos > last;
+      return false;
     };
     /** Whether something is walked in its turn, where it is run. */
     const here = (n: TS.Node): boolean => {
       for (let p = n.parent; p && p !== home; p = p.parent) if (ts.isFunctionLike(p) && !isCallback(p)) {
-        const d = named(p);
+        const d = named(p), one = once(p);
+        if (one) return here(one);
         return !!d && runsWhole(p) && uses(d).map(called).every((call) => !!call && !within(call, p) && here(call));
       }
       return true;
@@ -2173,6 +2214,47 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     if (ts.isBinaryExpression(e) && (e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || e.operatorToken.kind === ts.SyntaxKind.BarBarToken || e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken)) return holdsFunction(e.left) || holdsFunction(e.right);
     return false;
   };
+  /** Whether all a function changes in records is changed by lines of its own, `heal(m);`, which it always comes to and which can be worked out whole. */
+  const changesInTurn = (fn: TS.FunctionLikeDeclaration, seen = new Set<TS.Node>()): boolean => {
+    if (!fn.body || !ts.isBlock(fn.body) || seen.has(fn)) return false;
+    const around = new Set(seen).add(fn);
+    const changes = (n: TS.Node): boolean => {
+      // (A function that names nothing of this one's changes what it is given, where it is called.)
+      if (functionWritten(n) === n || ts.isFunctionDeclaration(n)) return holds(n, (x) => { const d = ts.isIdentifier(x) ? nameOf(x) : undefined; return !!d && within(d, fn) && !within(d, n); }, () => false);
+      const target = ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment ? n.left : (ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken) ? n.operand : undefined;
+      if (target && !ts.isIdentifier(target)) return true;
+      let found = false;
+      if (ts.isCallExpression(n)) handedRows(n, () => { found = true; });
+      return found || holds(n, changes, () => true);
+    };
+    const { statements } = fn.body, leaves = (n: TS.Node): boolean => ts.isReturnStatement(n) || ts.isThrowStatement(n);
+    return statements.every((s, i) => {
+      if (i < statements.length - 1 && (leaves(s) || holds(s, leaves))) return false;
+      if (!changes(s)) return true;
+      if (!ts.isExpressionStatement(s) || !ts.isCallExpression(s.expression) || s.expression.arguments.some(changes)) return false;
+      const to = functionOf(s.expression);
+      return !!to && ((!usesGame(ts, checker, to) && !actsInGame(ts, checker, to) && !answersInGame(ts, checker, to) && !keepsState(ts, checker, to)) || changesInTurn(to, around));
+    });
+  };
+  const isTop = (d: TS.Node): boolean => { for (let p = d.parent; p; p = p.parent) if (ts.isFunctionLike(p)) return false; return true; };
+  /** Whether an argument makes a record, or a list of them, that the function changes: `run([{ hp: 1 }])`, `run(FOES.filter(…))`, `run(mk(1))`; not one that has a name. */
+  const madeFor = (call: TS.CallExpression, a: TS.Expression): TS.Expression | undefined => {
+    while (ts.isParenthesizedExpression(a) || ts.isAsExpression(a) || ts.isSatisfiesExpression(a) || ts.isNonNullExpression(a)) a = a.expression;
+    if (ts.isIdentifier(a) || ts.isPropertyAccessExpression(a) || ts.isElementAccessExpression(a) || ts.isNewExpression(a)) return undefined;
+    const fn = functionOf(call), type = checker.getTypeAtLocation(a), row = checker.isArrayType(type) ? checker.getIndexTypeOfType(type, ts.IndexKind.Number) : type;
+    // (An instance goes by reference.)
+    if (!fn || !row || !(row.flags & ts.TypeFlags.Object) || !!(row.symbol.flags & ts.SymbolFlags.Class) || checker.isArrayType(row) || !writesRow(fn, call.arguments.findIndex((x) => within(a, x)))) return undefined;
+    // (What is changed once, and where the walk comes to it, is worked out as the map is built, as ever.)
+    if (!comesAgain(call) && changesInTurn(fn)) return undefined;
+    if (ts.isObjectLiteralExpression(a)) return a;
+    let named = false, outside = false;
+    rowsGiven(a, (name) => { const d = declarationOf(ts, checker, name); named ||= !d || inside(d);  outside ||= !!d && ts.isVariableDeclaration(d) && isTop(d); });
+    if (named) return undefined;
+    // (The records of a list outside, as for a copy of it that has a name.)
+    const of = outsideRows(a);
+    if (of && (comesAgain(call) || readElsewhere(of, call))) { error(a, copied(of, a)); return undefined; }
+    return outside && !of ? undefined : a;
+  };
   const descend = (e: TS.Node, items: PlanItem[]) => {
     const fn = functionWritten(e);
     if (fn) { callback(fn, items); return; }
@@ -2210,7 +2292,14 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       for (const a of e.arguments ?? []) {
         let fn: TS.Expression = a;
         while (ts.isParenthesizedExpression(fn)) fn = fn.expression;
-        if (isCallbackArgument(ts, fn) || isTaskFunction(ts, checker, fn)) callback(fn, items); else value(a, items);
+        if (isCallbackArgument(ts, fn) || isTaskFunction(ts, checker, fn)) callback(fn, items);
+        else {
+          const made = ts.isCallExpression(e) ? madeFor(e, a) : undefined;
+          if (!made) { value(a, items); continue; }
+          plan.madeAtCall.add(made);
+          if (parameterWrite(e as TS.CallExpression, e.arguments!.indexOf(a)) === "grows") plan.grows.add(made);
+          if (hoistable(made) && checker.isArrayType(checker.getTypeAtLocation(made))) hoist(made, items); else descend(made, items);
+        }
       }
       return;
     }

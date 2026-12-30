@@ -154,6 +154,9 @@ describe("a player of the program against CurrentPlayer", () => {
   });
 
   it("is not so of what is worked out from nobody, and the line says that it is false for Player 1", () => {
+    // (Past the end of a table of the script's he is -1, which plus 1 is not Player 1 either.)
+    for (const p of ["((slots[t] + 1) as Player)", "((slots[t] * 2 + 2) as Player)", "((rows[t % 3]?.p + 1) as Player)", "next(slots[t])", "((w + 1) as Player)"])
+      expect([p, forOne(`const slots: Player[] = [P2, P1], rows = [{ p: P2 }, { p: P1 }], next = (x: Player) => (x + 1) as Player; let t = 0, s = ""; while (t < 4) { const w = slots[t]; s += ${p} === CurrentPlayer ? "y" : "n"; t++; } print(s);`, "", true)]).toEqual([p, ["nnnn"]]);
     const body = (p: string) => `const slots: Player[] = [P2, P1]; let q: Player[] = [P2]; q.push(P1); let t = 0, s = ""; while (t < 4) { s += ${p} === CurrentPlayer ? "y" : "n"; t++; } print(s);`;
     for (const p of ["(Math.min(q[t], 7) as Player)", "(Math.min(slots[t], 7) as Player)", "((slots[t] % 4) as Player)", "((q[t] + 0) as Player)", "(Math.abs(-q[t]) as Player)"]) {
       expect([p, forOne(body(p), "", true)]).toEqual([p, ["nnnn"]]);
@@ -189,14 +192,17 @@ describe("a player of the program against CurrentPlayer", () => {
     each("const m = new Map<number, Player>(); m.set(1, P1); m.set(2, P2); let t = 0, s = \"\"; while (t < 3) { const w = m.get(t); if (w !== undefined) s += isMe(w) ? \"y\" : \"n\"; t++; } print(s);", ["yn"], ["ny"], top);
   });
 
-  it("is not so of a field of a row that is not there, read with ?. and handed on, and the line says so", () => {
+  it("is not so of a field of a row that is not there, read with ?. and handed on, and is so of one that is", () => {
     const top = "type Row = { who: Player; at: { who: Player } };\nconst ROWS: Row[] = [{ who: P2, at: { who: P2 } }];\nclass Round { who?: Player; begin(p?: Player) { this.who = p; } }";
     const before = "const rows: Row[] = [{ who: P2, at: { who: P2 } }], round = new Round(), order: Player[] = [], o: { w: Player } = { w: P2 }, m = new Map<number, Player>(); let t = 0, n = 0, w: Player | undefined = P2, a: Player = P2, b: Player = P2;\nconst tell = async (p?: Player) => { if (p === CurrentPlayer) n++; await nextFrame(); }, look = (i: number) => rows[i]?.who;";
     const ways = (no: string) => [[`order.push(${no}!);`, "order[order.length - 1] === CurrentPlayer"], [`round.begin(${no});`, "round.who === CurrentPlayer"], [`o.w = ${no}!;`, "o.w === CurrentPlayer"], [`m.set(1, ${no}!);`, "m.get(1) === CurrentPlayer"], [`[a, b] = [${no}!, a];`, "a === CurrentPlayer"], [`w = ${no};`, "w === CurrentPlayer"], [`const c = ${no};`, "c === CurrentPlayer"], [`start(tell(${no}), { max: 4 });`, "n > 0"]];
     for (const no of ["rows[t]?.who", "ROWS[t]?.who", "rows[t]?.at.who", "rows[t]?.at?.who", "rows[t]?.at!.who", "look(t)"]) {
       const source = `${top}\nprogram(async () => { ${before} while (t < 3) { let s = "";\n${ways(no).map(([take, is]) => `{ ${take} s += ${is} ? "y" : "n"; }`).join("\n")}\nprint(s); t++; await nextFrame(); } });`;
       expect([no, ...printed(source, true)]).toEqual([no, "nnnnnnnn", "nnnnnnnn", "nnnnnnnn"]);
-      expect(compile(source).hints.filter((h) => h.label === "false for Player 1").length, no).toBeGreaterThan(3);
+      // (With a row of Player 1 after it, he is told from the rows that are not there. The task that is started runs after the line that asks.)
+      const his = source.replaceAll("[{ who: P2, at: { who: P2 } }]", "[{ who: P2, at: { who: P2 } }, { who: P1, at: { who: P1 } }]");
+      expect([no, ...printed(his, true)]).toEqual([no, "nnnnnnnn", "yyyyyyyn", "nnnnnnny"]);
+      expect(compile(his).hints.filter((h) => h.label === "false for Player 1"), no).toEqual([]);
     }
     // (With no `?.` JavaScript stops where there is no row: what is read is somebody.)
     expect(forOne("const rows: { who: Player }[] = [{ who: P2 }]; rows.push({ who: P1 }); const order: Player[] = []; let t = 0; while (t < 2) { order.push(rows[t].who); print(`${order[t] === CurrentPlayer}`); t++; }")).toEqual(["false", "true"]);

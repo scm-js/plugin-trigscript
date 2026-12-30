@@ -493,7 +493,7 @@ interface Dispatcher { fd: FuncDecl; params: ValueKind[]; result: ValueKind | "v
 
 /** A function at one set of arrays passed: inlined where it was first met, called from then on (`fn`), or never to be (`never` says why). */
 interface FunctionSite {
-  first?: { call: Call; args: CallArgument[]; /** Where the ids stood when it was met. */ born: number };
+  first?: { call: Call; args: CallArgument[]; /** What stands in front of it. */ laid?: Stmt[]; /** Where the ids stood when it was met. */ born: number };
   fn?: FuncDecl;
   never?: string;
   /** Being tried as a called function right now. */
@@ -1025,11 +1025,21 @@ export class Structured {
   /** The same of the unit whose field is written and given (`updateValue`). */
   private readonly pinnedUnits = new Map<TS.Node, UnitExpr>();
 
+  /** Whether a field of what a call gives, `rowOf(rows, P2)!.gold`, was worked out whole as the script was built: nothing in it is asked by itself. */
+  private askedWhole(e: TS.Expression): boolean {
+    const { ts } = this;
+    if (!this.body.plan.index.has(e)) return false;
+    let of = e;
+    while (ts.isPropertyAccessExpression(of) || ts.isElementAccessExpression(of)) of = this.unwrap(of.expression);
+    return of !== e && ts.isCallExpression(of);
+  }
+
   private bindingOf(expr: TS.Expression): Binding | undefined {
     const { ts } = this;
     const e = this.unwrap(expr);
     const pin = this.pinned.get(e);
     if (pin) return pin;
+    if (this.askedWhole(e)) return undefined;
     // `new P(4).x`: the instance made where it is written, under no name, its fields then read as any instance's.
     if (ts.isNewExpression(e)) {
       const cls = this.classOf(e.expression);
@@ -1856,16 +1866,17 @@ export class Structured {
       for (const s of returnsOf(v.call)) s.value = this.orNobody(s.value as NumExpr, e);
       return v;
     }
+    if (v.kind === "ternary" && v.whenFalse.kind === "const" && v.whenFalse.value === -1) return v;
     if (v.kind === "ternary") return Object.assign(v, { whenTrue: this.orNobody(v.whenTrue, e), whenFalse: this.orNobody(v.whenFalse, e) });
     if (v.kind === "unitField" && v.field === "owner") return Object.assign(v, { none: true });
-    if (v.kind === "const") return v.value === 0 && noted(v) === "none" ? num(-1) : v;
+    if (v.kind === "const") return v.value === 0 && noted(v) === "none" ? note(num(-1), "none") : v;
     if (v.kind !== "element" || counts(v.index)) return v;
     const a = this.arrays.find((x) => x.id === v.array), at = this.at(e), label = this.label(e);
     if (!a) return v;
     const has = this.gapsOf(a);
     if (!has && isFixedSize(a) && v.index.kind === "const") return v;
     const [index, again] = this.twice(v.index, e), cond = this.isPlace(a, index, again, e);
-    return this.mark<NumExpr>({ kind: "ternary", cond, whenTrue: note({ ...v, index: again }, has ? "set" : noted(v) === "bare" ? "bare" : "in"), whenFalse: num(-1), at, label }, e);
+    return this.mark<NumExpr>({ kind: "ternary", cond, whenTrue: note({ ...v, index: again }, has ? "set" : noted(v) === "bare" ? "bare" : "in"), whenFalse: note(num(-1), "none"), at, label }, e);
   }
 
   /** Which cells of an array were set, where it is one with gaps. */
@@ -6476,10 +6487,16 @@ export class Structured {
     return { kind: "var", v };
   }
 
-  /** A record of an array — `path[i++]`, `cs[p]` — at the place it is at now, worked out once for all of its fields. */
-  private atOnePlace(of: Binding, e: TS.Node): Binding {
+  /** A record of an array — `path[i++]`, `cs[p]` — at the place it is at now, worked out once for all of its fields; handed to a function, where the call is (`params`). */
+  private atOnePlace(of: Binding, e: TS.Node, params?: Call["params"]): Binding {
     if (this.keptRows.has(of)) return of;
     const places = new Map<NumExpr, NumExpr>();
+    const once = (index: NumExpr): NumExpr => {
+      if (!params) return this.temp(index, e, true);
+      const v = this.newVar("(index)", "number", this.at(e), { temp: true });
+      params.push({ decl: v, init: index, label: this.label(e) });
+      return varRef(v);
+    };
     const settle = (b: Binding): Binding => {
       if (b.kind === "record") {
         if (b.ref) return b;
@@ -6490,13 +6507,13 @@ export class Structured {
       if (b.kind === "row") {
         const from = b.of?.index ?? b.offset;
         if (from.kind === "const" || (from.kind === "var" && this.temps.has(from.id))) return b;
-        if (!places.has(from)) places.set(from, this.temp(from, e, true));
+        if (!places.has(from)) places.set(from, once(from));
         return b.of ? { ...b.of.again(places.get(from)!), name: b.name } : { ...b, offset: places.get(from)! };
       }
       if (b.kind === "unitAt" || !("index" in b) || !b.index) return b;
       const index = b.index as NumExpr;
       if (index.kind === "const" || (index.kind === "var" && this.temps.has(index.id))) return b;
-      if (!places.has(index)) places.set(index, this.temp(index, e, true));
+      if (!places.has(index)) places.set(index, once(index));
       return { ...b, index: places.get(index)! } as Binding;
     };
     const out = settle(of), from = this.rowFrom.get(of);
@@ -8192,7 +8209,9 @@ export class Structured {
       return null;
     }
     if (!element || (kind !== "number" && kind !== "boolean")) {
-      this.c.error(at, `An array of a program holds numbers or booleans; ${name} is ${this.c.checker.typeToString(type)}.`);
+      const own = name.split(".").at(-1)!, row = element && this.c.checker.getNonNullableType(element);
+      if (own !== name && row && this.plainRecordType(row)) this.c.error(at, `${name} is a list of records inside a record, and the program changes it. Give the list a name of its own, const ${own} = [{ … }, { … }];, and write ${own} for ${name}.`);
+      else this.c.error(at, `An array of a program holds numbers or booleans; ${name} is ${this.c.checker.typeToString(type)}.`);
       return null;
     }
     const init = this.unwrap(initializer);
@@ -15654,7 +15673,7 @@ export class Structured {
     const { ts } = this;
     let e = this.unwrap(x);
     if (ts.isCallExpression(e)) return this.rowCalledOn(e);
-    if (!ts.isPropertyAccessExpression(e)) return undefined;
+    if (!ts.isPropertyAccessExpression(e) || this.askedWhole(e)) return undefined;
     while (ts.isPropertyAccessExpression(e)) e = this.unwrap(e.expression);
     return (ts.isCallExpression(e) || ts.isElementAccessExpression(e)) && this.rowOfCall(e) ? e : undefined;
   }
@@ -15728,7 +15747,7 @@ export class Structured {
   /** In `rows[i]?.cost`, `rows[i]?.pos.x`: `rows[i]`; `item(k)` in `item(k)?.cost`. */
   private rowAsked(x: TS.Expression): TS.Expression | undefined {
     const { ts } = this, e = this.unwrap(x);
-    if (!ts.isPropertyAccessExpression(e) && !ts.isElementAccessExpression(e) && !ts.isCallExpression(e)) return undefined;
+    if ((!ts.isPropertyAccessExpression(e) && !ts.isElementAccessExpression(e) && !ts.isCallExpression(e)) || this.askedWhole(e)) return undefined;
     if (!ts.isCallExpression(e) && e.questionDotToken && (this.rowNamed(e.expression) || this.rowOfCall(e.expression) || this.mayGive(e.expression))) return this.unwrap(e.expression);
     return this.rowAsked(e.expression);
   }
@@ -16773,32 +16792,26 @@ export class Structured {
     // `function len({ x, y }: Point)`: taken apart when the function starts, inside its body — a called function's too.
     const patterns: (() => void)[] = [];
     /**
-     * A record made for the call — `f({ n: q })`, `f(new Boss(3))` — in its turn among the arguments, and again at each
-     * turn of a loop whose condition the call is in: its fields are parameters of the call where that is all there is to
-     * it, else it is made as the function starts, or in front of the call with what stands to its left.
+     * What a call is given is worked out in its turn, and where the call is: again at each turn of a loop whose condition it is in, and after
+     * what stands to its left in the statement. What takes no more than variables is parameters of the call. From the first that takes
+     * statements on (`f(foes.find(…)!, n++)`), they are done one after the other as the function starts.
      */
-    const madeHere = <T,>(i: number, make: () => T, acts = false): T => {
-      // (`f(q.length, q.shift()!)`: what is taken out goes as the function starts, after the other arguments, so none of them may stand after it.)
-      if (acts && !copies) {
-        let made!: T;
-        const steps = this.collect(() => { made = make(); });
-        if (given.some((x, k) => k > i && !this.evaluate(x))) this.c.error(given[i], `Give this a name first: const row = ${given[i].getText()}; and hand row. An argument after it is worked out once this is done.`);
-        patterns.push(() => { this.out.push(...steps); });
-        return made;
-      }
-      if (acts) for (const param of out.params) if (param.decl.kind === "number" && (param.init as NumExpr).kind !== "const") param.init = this.temp(param.init as NumExpr, given[i], true);
-      const others = given.some((x, k) => k !== i && this.does(x));
-      if (copies || !(others || this.inLoopCondition > 0 || ts.isObjectLiteralExpression(this.unwrap(given[i])))) return make();
-      let made!: T;
-      const all = this.collect(() => { made = make(); }), steps = all.filter((st) => st.kind !== "remark"), label = this.label(given[i]);
-      this.out.push(...all.filter((st) => st.kind === "remark"));
+    let front: Stmt[] | undefined;
+    const inTurn = (): Stmt[] => {
+      for (const { decl, init } of out.params) if (decl.kind === "number" && this.allKnown(init as NumExpr)) this.knownAtCall.add(decl.id);
+      return out.params.splice(0).map((q): Stmt => ({ kind: "declare", decl: q.decl, init: q.init, at: out.at, label: q.label }));
+    };
+    const stepsOf = (steps: Stmt[], label: string): void => {
       if (steps.every((st) => st.kind === "declare")) for (const st of steps) out.params.push({ decl: st.decl, init: st.init, label });
-      else if (!given.some((x, k) => k > i && this.does(x))) patterns.push(() => { this.out.push(...steps); });
-      else {
-        if (this.inLoopCondition > 0) this.c.error(given[i], "What this makes is made once, and a loop's condition is worked out again every turn: make it in the loop's body (or before the loop) under a name, and hand that.");
-        for (const param of out.params) if (param.decl.kind === "number" && (param.init as NumExpr).kind !== "const") { const held = this.temp(param.init as NumExpr, given[i], true); args?.forEach((a, k) => { if ("init" in a && a.init === param.init) args![k] = { ...a, init: held }; }); param.init = held; }
-        this.out.push(...steps);
-      }
+      else front = [...front ?? [], ...inTurn(), ...steps];
+    };
+    /** A record made for the call — `f({ n: q })`, `f(new Boss(3))` — or a row looked up for it. */
+    const madeHere = <T,>(i: number, make: () => T): T => {
+      if (copies) return make();
+      let made!: T;
+      const all = this.collect(() => { made = make(); });
+      this.out.push(...all.filter((st) => st.kind === "remark"));
+      stepsOf(all.filter((st) => st.kind !== "remark"), this.label(given[i]));
       return made;
     };
     const parameter = (p: TS.ParameterDeclaration, i: number): void => {
@@ -16836,6 +16849,7 @@ export class Structured {
           if (items.includes(null)) { ok = false; return; }
           from = Array.isArray(from) ? items as Binding[] : items[0]!;
         }
+        else if (!Array.isArray(from)) from = this.atOnePlace(from, arg, out.params);
         const pattern = p.name;
         patterns.push(() => { this.bindPattern(pattern, p, from, scope); });
         if (!Array.isArray(from) && (from.kind === "record" || from.kind === "array" || from.kind === "records" || from.kind === "units")) asCalled({ binding: from });
@@ -16909,7 +16923,9 @@ export class Structured {
         asCalled({ binding: b });
         return;
       }
-      let h = this.evaluate(arg);
+      // (`run([{ hp: 1 }])` of a function that changes the record: a list of the program's, made at the call.)
+      const makes = this.body.plan.madeAtCall.has(this.unwrap(arg));
+      let h = makes ? undefined : this.evaluate(arg);
       // `every(seconds(2), …)`, whose time is a number of frames or a duration: the frames it is.
       if (h && isDuration(h.value) && this.kindOf(this.c.checker.getTypeAtLocation(p.name)) === "number") h = { value: framesIn(h.value) };
       // A text that may be missing (`f(ITEMS[i].note)`): a copy of it and of whether there is one.
@@ -16987,7 +17003,7 @@ export class Structured {
         }
       }
       // `hurt(foes.find(…)!)`, `show(bag.pop()!)`: the row it gives, or what was taken out.
-      const called = this.rowOfCall(fresh), rowHanded = called ? madeHere(i, () => { const given = this.rowGiven(called, named, arg); return given && !copies ? this.atOnePlace(given, arg) : given; }, this.takesOut(called.call)) : undefined;
+      const called = this.rowOfCall(fresh), rowHanded = called ? madeHere(i, () => { const given = this.rowGiven(called, named, arg); return given && !copies ? this.atOnePlace(given, arg) : given; }) : undefined;
       if (rowHanded === null) { ok = false; return; }
       if (!rowHanded && ts.isCallExpression(fresh)) {
         const made = madeHere(i, () => this.instanceCall(fresh, named));
@@ -16996,7 +17012,20 @@ export class Structured {
         if (given) { scope.bind(p, given); asCalled({ binding: given }); return; }
       }
       // (`bump(p)`, an instance kept by reference handed to a parameter of a plain type, `{ x: number }`: the row it is.)
-      const binding = rowHanded ?? (this.refClasses(this.c.checker.getTypeAtLocation(arg)) && !this.kindOf(this.c.checker.getTypeAtLocation(p.name)) ? this.objectOf(arg) : this.listOf(arg));
+      let binding = rowHanded;
+      if (!binding && makes) {
+        const type = this.c.checker.getTypeAtLocation(p.name), why: string[] = [], shape = this.recordFields(type, why);
+        const list = shape ? madeHere(i, () => this.declareRecords(named, fresh, shape, fresh)) : null;
+        if (!shape) this.c.error(arg, why.length ? `${named} cannot be an array of records: ${why[0]}. The function changes these, so they are the program's.` : `${named} is changed in the function: give it a name first, const it = { … };, and hand that over.`);
+        if (!list) { ok = false; return; }
+        binding = list;
+      }
+      if (!binding) {
+        const steps = this.collect(() => { binding = this.refClasses(this.c.checker.getTypeAtLocation(arg)) && !this.kindOf(this.c.checker.getTypeAtLocation(p.name)) ? this.objectOf(arg) : this.listOf(arg); });
+        // (`take(grid[i])`: which row it is is worked out where the call is, as a number would be.)
+        if (!copies && steps.every((st) => st.kind === "declare")) stepsOf(steps, label);
+        else this.out.push(...steps);
+      }
       // An array reaches a function as itself, as it does in TypeScript: what the function stores, the caller sees.
       if (binding?.kind === "array" || binding?.kind === "records" || binding?.kind === "units" || binding?.kind === "keyed" || binding?.kind === "hash" || binding?.kind === "texts" || binding?.kind === "grid" || binding?.kind === "lists") {
         if (copies) this.handOver(binding, arg.getText(this.body.sf).slice(0, LABEL_LENGTH), arg, arg, out.params, handing);
@@ -17020,7 +17049,7 @@ export class Structured {
       }
       if (binding?.kind === "record") {
         if (this.assigns(body, p)) { this.c.error(p, `${p.name.text} is a record; a record parameter can have its fields assigned, not be reassigned itself.`); ok = false; return; }
-        const own = copies ? this.handOver(binding, p.name.text, arg, arg, out.params, handing) : rowHanded ?? this.atOnePlace(binding, arg);
+        const own = copies ? this.handOver(binding, p.name.text, arg, arg, out.params, handing) : rowHanded ?? this.atOnePlace(binding, arg, out.params);
         if (!own) { ok = false; return; }
         // (A row the function uses after moving the rows of its list: which row it is goes with the copy of the body.)
         const from = copies || this.keptRows.has(own) ? undefined : this.rowFrom.get(own);
@@ -17112,6 +17141,10 @@ export class Structured {
       }));
       this.out.splice(from, 0, ...holds);
     });
+    // (What stands in front of the call, where it comes to be one of a function that is called: more than what that is given.)
+    const inFront: Stmt[] = [...front ?? [], ...out.params.map((q): Stmt => ({ kind: "declare", decl: q.decl, init: q.init, at: out.at, label: q.label }))];
+    const laid = inFront.every((st) => st.kind === "declare" && args?.some((a) => "init" in a && a.init === st.init)) ? undefined : inFront;
+    if (front) { const steps = [...front, ...inTurn()]; patterns.unshift(() => { this.out.push(...steps); }); }
     // The instance a method is called on goes last: a function that is called is one copy an instance, as it is one an array.
     // By reference (B9) it is a number, its row, and the function one copy for every instance of the classes it may be.
     // A constructor stays a copy at each `new`: what it gives the fields first is the row's own.
@@ -17162,10 +17195,10 @@ export class Structured {
           for (const [b, found, d] of site.names ?? []) Scope.watch(b, found, d);
           this.through = before;
         }
-        return this.calls(out, site.fn, args);
+        return this.calls(out, site.fn, args, laid);
       }
       // Inside the attempt to make it a function that is called: the function calls itself, and this is that call.
-      if (site.making) return this.calls(out, site.making, args);
+      if (site.making) return this.calls(out, site.making, args, laid);
       // Met a second time, or met inside itself: one copy that every call runs, when the function can be one.
       if ((site.first || (site.walking ?? 0) > 0) && !site.never && !site.busy) {
         // At the top of one of the script's files it sees only that file, which is the same at every call.
@@ -17184,9 +17217,9 @@ export class Structured {
           else {
             site.fn = made;
             // (A first call from before the function that is being tried now: `made` is called from outside it.)
-            if (site.first) { this.calls(site.first.call, made, site.first.args); if (site.first.born < (this.tried.at(-1) ?? 0)) this.calledBefore.add(made); }
+            if (site.first) { this.calls(site.first.call, made, site.first.args, site.first.laid); if (site.first.born < (this.tried.at(-1) ?? 0)) this.calledBefore.add(made); }
             site.first = undefined;
-            return this.calls(out, made, args);
+            return this.calls(out, made, args, laid);
           }
         }
       }
@@ -17228,8 +17261,8 @@ export class Structured {
     }
     if (settle()) site = siteNow();
     // Made a function that is called while this copy of it was being walked — it calls itself: this call is one of that function too.
-    if (site?.fn && args) return this.calls(out, site.fn, args);
-    if (site && args && !site.first && !site.fn && !site.never) site.first = { call: out, args, born: this.nextId };
+    if (site?.fn && args) return this.calls(out, site.fn, args, laid);
+    if (site && args && !site.first && !site.fn && !site.never) site.first = { call: out, args, ...(laid ? { laid } : {}), born: this.nextId };
     return out;
   }
 
@@ -17473,13 +17506,25 @@ export class Structured {
   }
 
   /** `out` as a call of `fn`: the function's parameters, each with this call's argument. */
-  private calls(out: Call, fn: FuncDecl, args: CallArgument[]): Call {
-    out.fn = fn.id;
-    out.body = [];
-    out.params = [];
+  private calls(out: Call, fn: FuncDecl, args: CallArgument[], laid?: Stmt[]): Call {
     let k = 0;
-    for (const a of args) if ("init" in a) out.params.push({ decl: fn.params[k++], init: a.init, label: a.label });
-    return out;
+    const given = args.flatMap((a) => {
+      if (!("init" in a)) return [];
+      // (What is worked out in its turn in front of the call is handed over as it was then.)
+      const st = laid?.find((x) => x.kind === "declare" && x.init === a.init);
+      return [{ decl: fn.params[k++], init: st?.kind === "declare" ? refOf(st.decl) as typeof a.init : a.init, label: a.label }];
+    });
+    if (!laid) return Object.assign(out, { fn: fn.id, body: [], params: given });
+    // A row looked up for the call, or a record made for it, first; the call of the function last.
+    const { at, label, result } = out, call: Call = { ...out, fn: fn.id, body: [], params: given };
+    if (result) call.result = { decl: this.newVar(result.decl.name, result.kind, at, { ...result.decl }), kind: result.kind };
+    const callee = this.callees.get(out);
+    if (callee) this.callees.set(call, callee);
+    const node = this.nodes.get(out);
+    if (node) this.nodes.set(call, node);
+    if (this.ofPlayer.has(out)) this.ofPlayer.set(call, this.ofPlayer.get(out)!);
+    delete out.fn;
+    return Object.assign(out, { params: [], body: [...laid, result ? { kind: "return", value: result.kind === "text" ? { kind: "textCall", call } : { kind: "call", call }, at, label } : { kind: "call", call, at, label }] });
   }
 
   /**
@@ -17824,6 +17869,8 @@ export class Structured {
     const v = this.numOf(expr), found = v && this.knowsNobody() && this.isPlayerTyped(expr) ? this.foundBase(expr) : undefined;
     // (`t?.who` read as a number: 0 of a row that was not found, which is nobody's.)
     if (found) return { kind: "ternary", cond: boolRef(found), whenTrue: note(v!, "in"), whenFalse: note(num(0), "none"), at: this.at(expr), label: this.label(expr) };
+    // (`ORDER[i]` of a table of players the script has: past its end nobody, where 0 would be Player 1.)
+    if (v?.kind === "element" && this.knowsNobody() && this.isPlayerTyped(expr) && this.arrays.find((a) => a.id === v.array)?.values) return this.orNobody(v, expr);
     // (`m.get(k)!`, `f()!`: what says whether there is one is left behind.)
     if (v && noted(v) === undefined && this.knowsNobody() && this.maybeKind(this.c.checker.getTypeAtLocation(this.unwrap(expr)))) note(v, "bare");
     return v;
@@ -17892,9 +17939,9 @@ export class Structured {
       });
     }
     // `target?.hp ?? 0` through a reference (B9): the other value when there is no instance.
-    if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken && this.refAsked(e.left)) return this.orOther(e, "number");
+    if (!h && ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken && this.refAsked(e.left)) return this.orOther(e, "number");
     // `best ?? 0` of a number or nothing (B9); `xs.find(…) ?? 0` stays the search's own.
-    if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) {
+    if (!h && ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) {
       const left = this.unwrap(e.left);
       const b = ts.isIdentifier(left) || ts.isPropertyAccessExpression(left) || ts.isElementAccessExpression(left) ? this.bindingOf(left) : undefined;
       if (b?.kind === "maybe") {
