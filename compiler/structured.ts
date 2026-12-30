@@ -551,6 +551,25 @@ function mentionsVar(x: unknown, id: string): boolean {
   return (typeof o.kind === "string" && o.id === id) || Object.values(o).some((v) => !!v && typeof v === "object" && mentionsVar(v, id));
 }
 
+const mentionsAny = (x: unknown, ids: ReadonlySet<string>): boolean => (typeof x === "string" ? ids.has(x) : !!x && typeof x === "object" && Object.values(x).some((y) => mentionsAny(y, ids)));
+
+/** The variables and arrays some statements change, or that they may change anything (`all`): a function that is called, what is done to the game. */
+function changedIn(stmts: Stmt[], making: string | undefined): { ids: Set<string>; all: boolean } {
+  const ids = new Set<string>();
+  let all = false;
+  const look = (x: unknown): void => {
+    if (!x || typeof x !== "object") return;
+    const o = x as { kind?: string; array?: string; target?: string; fn?: string; body?: unknown };
+    if (o.kind === "store" || o.kind === "push" || o.kind === "pop" || o.kind === "setLength" || o.kind === "declareArray") ids.add(o.array!);
+    else if (o.kind === "assign" || o.kind === "assignBool" || o.kind === "assignUnit" || o.kind === "assignText") ids.add(o.target!);
+    else if (o.kind === "unitWrite" || o.kind === "unitDo" || o.kind === "action" || o.kind === "tableWrite" || o.kind === "storeText" || o.kind === "start") all = true;
+    if (typeof o.fn === "string" && Array.isArray(o.body) && o.fn !== making) all = true;
+    for (const v of Object.values(o)) if (v && typeof v === "object") look(v);
+  };
+  look(stmts);
+  return { ids, all };
+}
+
 /** What `run()` hands back: the IR, and the way back from any of its nodes to the source, for diagnostics a backend raises. */
 export interface Emitted {
   program: Program;
@@ -1037,7 +1056,7 @@ export class Structured {
         return place ? this.refRow(place, classes, e)?.fields.get(e.name.text) : undefined;
       }
       const obj = this.pinned.get(inner) ?? (ts.isCallExpression(inner) ? (isField ? this.madeByCall(inner) ?? undefined : undefined) : this.bindingOf(e.expression));
-      return obj?.kind === "record" ? this.fieldOf(obj, e.name.text, e) ?? this.leftOut(obj, e) : undefined;
+      return obj?.kind === "record" ? this.keptPart(obj, e.name.text) ?? this.fieldOf(obj, e.name.text, e) ?? this.leftOut(obj, e) : undefined;
     }
     if (ts.isElementAccessExpression(e) && ts.isStringLiteralLike(e.argumentExpression)) {
       const obj = this.bindingOf(e.expression);
@@ -4414,6 +4433,11 @@ export class Structured {
   private readonly rowFrom = new WeakMap<Binding, { of: Records; index: NumExpr }>();
   private readonly keptRows = new Map<Binding, KeptRow>();
   private readonly rowMoves: RowsMove[] = [];
+  /** Where a field of a row that has left its list is changed through one name: the other names of that row are given it too, once all of them are known. */
+  private readonly rowWrites: { place: VarDecl; block: RowsMove["block"]; node: TS.Node; body: Body }[] = [];
+  /** Below what the place of a row that left is numbered, so that two names of one record have one number: only of lists with such a change. */
+  private rowsGone: VarDecl | undefined;
+  private goneVar: VarDecl | undefined;
   private readonly followFound = new Set<TS.Node>();
   private refsForRows = false;
 
@@ -4433,7 +4457,8 @@ export class Structured {
   private rowKept(d: TS.VariableDeclaration | TS.ParameterDeclaration, of: Records, index: NumExpr, list: TS.Expression | undefined, given: { place?: VarDecl; params?: Call["params"] } = {}, at_?: TS.Expression): Instance | undefined {
     if (of.table || !of.fields.size) return undefined;
     const uses = this.moved.uses(d, list, at_);
-    if (!uses.length || (of.cls && this.rowByReference(of.cls))) return undefined;
+    // (An instance whose fields alone are read or given then is followed as a record is: kept by reference, its class would hold no more than the table of objects does.)
+    if (!uses.length || (of.cls && !uses.every(({ use }) => this.plainField(use)) && this.rowByReference(of.cls))) return undefined;
     if (!this.c.follow?.has(d)) { this.followFound.add(d); return undefined; }
     const at = this.at(d), label = this.label(d), name = d.name.getText();
     const declare = (decl: VarDecl, init: NumExpr | BoolExpr | UnitExpr | TextExpr) => {
@@ -4460,8 +4485,18 @@ export class Structured {
       }
     }));
     const row = this.rowOf(of, varRef(place)) as Instance;
-    this.keptRows.set(row, { of, place, row, own: { kind: "record", fields: own(this.rowShape(of), name) }, uses: new Set(uses.map((u) => u.use)), task: this.taskNow(), node: d });
+    this.keptRows.set(row, { of, place, row, own: { kind: "record", fields: own(this.rowShape(of), name), ...(of.cls ? { cls: of.cls } : {}) }, uses: new Set(uses.map((u) => u.use)), task: this.taskNow(), node: d });
     return row;
+  }
+
+  /** `c.x` of a name `c`: a field that is a number, a boolean, a text or a unit, and no getter. */
+  private plainField(use: TS.Node): boolean {
+    const { ts } = this, up = use.parent;
+    if (!ts.isPropertyAccessExpression(up) || up.expression !== use) return false;
+    const type = this.c.checker.getTypeAtLocation(up);
+    if (!this.kindOf(type) && !this.isTextType(type) && !this.maybeKind(type)) return false;
+    const field = this.c.checker.getSymbolAtLocation(up.name)?.declarations?.[0];
+    return !!field && (ts.isPropertyDeclaration(field) || ts.isParameter(field));
   }
 
   /** `const p = rows[i].pos`, `const u = t`: a name for a row, or for a record in one, by another way than the row's own place. */
@@ -4482,8 +4517,13 @@ export class Structured {
 
   /** What a name is where it is used: of a row that may have left its list by then, what goes on reading it as such wherever it is handed. */
   private keptUse(b: Binding, e: TS.Identifier): Binding {
+    return this.keptRows.get(b)?.uses?.has(e) ? this.keptView(b) : b;
+  }
+
+  /** What a row that may leave its list is read through from then on; itself where it is that already. */
+  private keptView(b: Binding): Binding {
     const k = this.keptRows.get(b);
-    if (!k?.uses?.has(e)) return b;
+    if (!k?.uses) return b;
     if (!k.view) {
       this.keptRows.set((k.view = { ...k.row }), { ...k, uses: undefined, view: undefined });
       const place = this.rowPlaces.get(k.row), variable = this.rowVars.get(k.row);
@@ -4491,6 +4531,20 @@ export class Structured {
       if (variable) this.rowVars.set(k.view, variable);
     }
     return k.view;
+  }
+
+  /** `move(t.pos)`, `t` a row that may have left its list: the record in it, which may have left with it. */
+  private keptPart(b: Binding, key: string): Binding | undefined {
+    const k = this.keptRows.get(b), row = k && !k.uses ? k.row.fields.get(key) : undefined, own = row && k!.own.fields.get(key);
+    if (row?.kind !== "record" || own?.kind !== "record") return undefined;
+    const part: Instance = { ...row };
+    this.keptRows.set(part, { ...k!, row, own });
+    return part;
+  }
+
+  /** A row under a name that follows it, handed to a parameter: read as one that may have left where the function uses it after the rows moved. */
+  private keptGiven(p: TS.ParameterDeclaration, b: Binding): Binding {
+    return this.keptRows.get(b)?.uses && this.moved.uses(p, undefined).length ? this.keptView(b) : b;
   }
 
   /** The fields of what is about to be copied: of a row that may have left its list, those it has now. */
@@ -4534,7 +4588,15 @@ export class Structured {
 
   /** The row a name is for leaves the list: its fields as they are now are the name's own. */
   private rowGone(k: KeptRow, e: TS.Node, b: ReturnType<Structured["irAt"]>): Stmt[] {
-    return [...this.rowInto(k.own, k.row, e), b.set(k.place, b.n(-1))];
+    // (−2 is the row in the hand of a sort.)
+    return [...this.rowInto(k.own, k.row, e), b.set(k.place, this.rowsGone ? b.sub(b.sub(b.ref(this.rowsGone), b.n(3)), b.ref(k.place)) : b.n(-1))];
+  }
+
+  /** After a change of what a row left its list with, through one name: what the other names of that row are given (`fillMoves`). */
+  private rowWritten(place: VarDecl, node: TS.Node): Stmt {
+    const block: RowsMove["block"] = { kind: "block", body: [], at: this.at(node) };
+    this.rowWrites.push({ place, block, node, body: this.body });
+    return block;
   }
 
   private fillMoves(program: Program) {
@@ -4542,15 +4604,31 @@ export class Structured {
     const first = (of: Records) => [...of.fields.values()][0].id;
     // (A walk that was taken back left names behind that nothing declares.)
     const there = new Set([program.body, ...this.functions.map((f) => f.body)].flatMap((body) => declarations(body).map((v) => v.id)));
-    const saved = this.body, named = new Set<KeptRow>();
-    for (const m of this.rowMoves) for (const k of this.keptRows.values()) {
-      if (!k.uses || k.also || first(m.of) !== first(k.of) || !there.has(k.place.id)) continue;
-      // A task's variables are its own: only what the same function of the same task moves is followed there.
-      if (k.task && (k.task !== m.task || this.functionAround(k.node) !== this.functionAround(m.node))) continue;
-      this.body = m.body;
-      m.block.body.push(...m.make(k));
-      named.add(k);
+    const saved = this.body, named = new Set<KeptRow>(), names = [...this.keptRows.values()].filter((k) => k.uses && !k.also && there.has(k.place.id));
+    // `t.hp = 0` of one that left, which another name may have been for too.
+    const twins = this.rowWrites.flatMap((w) => {
+      const k = names.find((x) => x.place === w.place);
+      return k ? names.filter((x) => x !== k && first(x.of) === first(k.of) && x.task === k.task).map((other) => ({ w, k, other })) : [];
+    });
+    for (const m of this.rowMoves) {
+      const at = this.irAt(m.node), shared = twins.some((t) => first(t.k.of) === first(m.of)), before = m.block.body.length;
+      this.rowsGone = shared ? this.goneVar ??= this.newVar("(rows gone)", "number", at.at, { temp: true }) : undefined;
+      for (const k of names) {
+        if (first(m.of) !== first(k.of)) continue;
+        // A task's variables are its own: only what the same function of the same task moves is followed there.
+        if (k.task && (k.task !== m.task || this.functionAround(k.node) !== this.functionAround(m.node))) continue;
+        this.body = m.body;
+        m.block.body.push(...m.make(k));
+        named.add(k);
+      }
+      if (this.rowsGone && m.block.body.length > before) m.block.body.push(at.set(this.rowsGone, at.sub(at.ref(this.rowsGone), { kind: "length", array: first(m.of), at: at.at })));
     }
+    for (const { w, k, other } of twins) {
+      const at = this.irAt(w.node);
+      this.body = w.body;
+      w.block.body.push(at.when(at.cmp("==", at.ref(other.place), at.ref(k.place)), this.rowInto(other.own, k.own, w.node)));
+    }
+    if (this.goneVar) program.body.unshift(this.irAt(this.rowMoves[0].node).declare(this.goneVar, num(0)));
     this.body = saved;
     // The rows may move before the name is made: it is no row's until then.
     for (const k of named) {
@@ -4569,7 +4647,7 @@ export class Structured {
   }
 
   /** `t.hp` where `t` may have left its list: the field of the row it is, and the one it left with. */
-  private keptField(x: TS.Expression): { there: BoolExpr; row: Binding; own: Binding } | undefined {
+  private keptField(x: TS.Expression): { there: BoolExpr; row: Binding; own: Binding; place: VarDecl } | undefined {
     if (!this.keptRows.size) return undefined;
     const { ts } = this, path: string[] = [];
     let e = this.unwrap(x);
@@ -4580,7 +4658,7 @@ export class Structured {
     let row: Binding | undefined = k.row, own: Binding | undefined = k.own;
     for (const key of path) { row = row?.kind === "record" ? row.fields.get(key) : undefined; own = own?.kind === "record" ? own.fields.get(key) : undefined; }
     if (!row || !own || own.kind === "record") return undefined;
-    return { there: { kind: "compare", op: ">=", left: varRef(k.place), right: num(0), at: this.at(x), label: this.label(x) }, row, own };
+    return { there: { kind: "compare", op: ">=", left: varRef(k.place), right: num(0), at: this.at(x), label: this.label(x) }, row, own, place: k.place };
   }
 
   /** What `read` makes of such a field, of the one and of the other, put together by `join`. Undefined for any other expression. */
@@ -6198,6 +6276,13 @@ export class Structured {
       }
       return ok;
     }
+    // `[t.x, t.y] = [3, 4]`, `t` a row that may have left its list: into the row it is, or into what it left with.
+    const kept = this.keptField(target);
+    if (kept && !Array.isArray(from) && from.kind !== "record") {
+      const held = from.kind === "value" ? from : this.takenCopy(from, "(taken)", target), into = (b: Binding) => this.collect(() => { this.storeInto(b, held, target); });
+      stores.push(() => { this.emit({ kind: "if", cond: kept.there, then: into(kept.row), else: [...into(kept.own), this.rowWritten(kept.place, target)], at: this.at(target), label: this.label(target) }, target); });
+      return true;
+    }
     // `[a, b] = [b, a]` of names that may hold nothing: whether there is one goes with it.
     const place = Array.isArray(from) ? undefined : this.bindingOf(target);
     if (!Array.isArray(from) && place?.kind === "maybe" && ["var", "cell", "value", "maybe"].includes(from.kind)) {
@@ -6807,7 +6892,7 @@ export class Structured {
       if (b.kind === "value" && this.assigns(fn.body, p)) { this.c.error(p, `${p.name.text} is fixed when the script is built, so it is not a variable. To change it, copy it into a let inside the function.`); ok = false; return; }
       // (`rows.forEach((t, i) => { rows.splice(i, 1); print(t.name); })`)
       const from = this.rowFrom.get(b);
-      scope.bind(p, (from && !this.keptRows.has(b) && this.rowKept(p, from.of, from.index, undefined, { params: out.params })) || b);
+      scope.bind(p, this.keptRows.has(b) ? this.keptGiven(p, b) : (from && this.rowKept(p, from.of, from.index, undefined, { params: out.params })) || b);
     });
     if (!ok) return undefined;
     if (!waits) this.inCallback++;
@@ -10381,7 +10466,7 @@ export class Structured {
     const kept = target && this.keptField(target);
     if (target && kept) {
       const place = this.unwrap(target), side = (b: Binding) => this.collect(() => { this.pinned.set(place, b); try { this.expressionStatement(expr, awaited); } finally { this.pinned.delete(place); } });
-      this.emit({ kind: "if", cond: kept.there, then: side(kept.row), else: side(kept.own), at: this.at(e), label: this.label(e) }, e);
+      this.emit({ kind: "if", cond: kept.there, then: side(kept.row), else: [...side(kept.own), this.rowWritten(kept.place, e)], at: this.at(e), label: this.label(e) }, e);
       return;
     }
     if (ts.isBinaryExpression(e)) {
@@ -15892,7 +15977,7 @@ export class Structured {
       }
       return made;
     };
-    parameters.forEach((p, i) => {
+    const parameter = (p: TS.ParameterDeclaration, i: number): void => {
       if (p.dotDotDotToken) {
         // `function sum(...ns: number[])`: the arguments of this call, in an array made here. How many there are is the call's own, so the function stays a copy a call.
         const element = this.c.checker.getIndexTypeOfType(this.c.checker.getTypeAtLocation(p.name), ts.IndexKind.Number);
@@ -16115,8 +16200,9 @@ export class Structured {
         const from = copies || this.keptRows.has(own) || this.moved.callsItself(decl) ? undefined : this.rowFrom.get(own), kept = from && this.rowKept(p, from.of, from.index, undefined, { params: out.params });
         if (kept && own.kind === "record" && own.truth) kept.truth = own.truth;
         if (kept) { scope.bind(p, kept); asCalled(`${p.name.text} is a row of ${from.of.name}, and may be another by the end`); return; }
-        scope.bind(p, own);
-        asCalled({ binding: copies ? binding : own });
+        const row = copies ? own : this.keptGiven(p, own);
+        scope.bind(p, row);
+        asCalled({ binding: copies ? binding : row });
         return;
       }
       // (`mine(u?.owner)` of a function that asks who he is: whether he is anybody goes with him, in a copy of the function's body.)
@@ -16178,6 +16264,22 @@ export class Structured {
       if (why.length) for (const what of why) this.c.error(...what);
       else this.notConstant(arg, "An argument");
       ok = false;
+    };
+    // `link(q[q.length - 1], q.pop() ?? other)`: what an argument does in front of the call, the ones to its left were read before.
+    parameters.forEach((p, i) => {
+      const from = this.out.length, before = out.params.slice();
+      parameter(p, i);
+      const changed = before.length && this.out.length > from ? changedIn(this.out.slice(from), this.pool?.make.id) : undefined;
+      if (!changed || !ok) return;
+      const late = before.filter(({ init }) => init.kind !== "const" && (changed.all || mentionsAny(init, changed.ids)));
+      const holds = this.collect(() => late.forEach((param) => {
+        const held = this.newVar("(given)", param.decl.kind, this.at(given[i] ?? call), { temp: true, ...(param.decl.kind === "text" ? { text: "made" as const } : {}), ...(param.decl.bits ? { bits: param.decl.bits } : {}), ...(param.decl.unsigned ? { unsigned: true } : {}) });
+        this.emit({ kind: "declare", decl: held, init: param.init, at: this.at(call), label: param.label }, call);
+        const init = refOf(held) as typeof param.init;
+        args?.forEach((a, k) => { if ("init" in a && a.init === param.init) args![k] = { ...a, init }; });
+        param.init = init;
+      }));
+      this.out.splice(from, 0, ...holds);
     });
     // The instance a method is called on goes last: a function that is called is one copy an instance, as it is one an array.
     // By reference (B9) it is a number, its row, and the function one copy for every instance of the classes it may be.

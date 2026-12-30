@@ -121,7 +121,7 @@ export function makePool(m: PoolMaker, at: At): ClosurePool {
     { kind: "if", cond: cmp("==", ref(s), num(0), at, label), then: [
       { kind: "if", cond: { kind: "not", expr: { kind: "var", id: warned.id } }, then: [
         { kind: "assignBool", target: warned.id, value: { kind: "const", value: true }, at, label },
-        { kind: "print", parts: [{ kind: "text", text: `\x08TrigScript: more than ${CLOSURE_CAP - 1} closures and their variables are kept at once; a new one does nothing.` }], to: 17, position: "chat", at, label },
+        { kind: "print", parts: [{ kind: "text", text: `\x08TrigScript: more than ${CLOSURE_CAP - 1} closures and instances are kept at once; a new one does nothing.` }], to: 17, position: "chat", at, label },
       ], at, label },
       { kind: "return", value: num(0), at, label },
     ], at, label },
@@ -353,6 +353,9 @@ export function countReferences(program: Pick<Program, "body">, functions: FuncD
       });
       return;
     }
+    // (What one case of a switch declares, the cases after it use.)
+    const cases = (root as { kind?: unknown }).kind === "switch" ? (root as Stmt & { kind: "switch" }).cases : [];
+    if (cases.length) { lists((root as Stmt & { kind: "switch" }).value); cases.forEach((c, i) => lists(c.body, cases.slice(i + 1).some((x) => parks(x.body)))); return; }
     for (const v of Object.values(root as Record<string, unknown>)) if (v && typeof v === "object") lists(v);
   };
   lists(program.body);
