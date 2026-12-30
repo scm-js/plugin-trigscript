@@ -108,8 +108,9 @@ applying the script until you choose **Apply** or **Append instead**. **Import t
 Triggers** (under **…**) turns the map's hand-made triggers into script. See [Triggers
 edited by hand](https://docs.scmjs.dev/trigscript/the-workspace/#triggers-edited-by-hand).
 
-If a script uses something TrigScript cannot build yet, its programs are not built.
-Problems marks the line, and the save's notice offers to save without the programs.
+If a script uses something TrigScript cannot build yet, Problems shows an error on that line
+that says what to write instead, and the script's tests do not run until it is changed. If you
+save anyway, the map is saved without its programs, and a notice says so.
 
 The script's files live in the map archive under `trigscript\` (`trigscript\main.ts`,
 `trigscript\build.json` and so on), so they travel with the `.scx`. The Save dialog lists
@@ -162,6 +163,7 @@ Each test gets `sim`, a fresh copy of the simulated world:
 | --- | --- |
 | `place(player, type, at, count?)`, `kill(unit, by?)`, `hit(unit, amount, { by })`, `remove(unit)`, `give(unit, to)`, `move(unit, to)` | Change the world. `place` returns the units it made. |
 | `frames(n)`, `seconds(n)`, `until(() => …, most?)`, `frame` | Let time pass. `until` fails the test if `most` frames (2400 by default) pass first. |
+| `setResources(player, amount, "ore")` | Give a player so much ore, or `"gas"`. Everybody starts with 0. |
 | `press(key)`, `click(button)`, `type(line)`, `moveMouse(x, y)` | Act as a player. A player may be given as the last argument. |
 | `count(player, type, at?)`, `units(filter?)`, `resources(player)`, `deaths(player, type)`, `kills(player, type)`, `switch(n)`, `location(n)` | Read the world. |
 | `program(name?, player?)` | A program's variables, by their names in the source. |
@@ -186,22 +188,31 @@ A script from an older version builds into the same map. These are the changes t
 affect one, by the version that made them.
 
 **4.9.** Most of these are mistakes put right. A script that worked around one may need a
-change.
+change. What used to compile and is an error now is in a list of its own, below.
 
 `CurrentPlayer` in a program:
 
 - `by === CurrentPlayer` and `u.owner === CurrentPlayer` are now true for the player the
   program is running for. They were never true before, so what stood behind such an `if`
   now happens, and what stood behind `!==` no longer does for that player.
-- Where there may be nobody (an empty queue, a key a table does not have, a place past the end
-  of a list), Player 1 can still get false for himself. The editor marks such a line "false for Player 1" and says
-  what to write.
+- The same goes for a player the script names (`CurrentPlayer === HOST` with
+  `const HOST = P1`), for a function that compares players (`isMe(P1)`,
+  `isHost(CurrentPlayer)`), and for `CurrentPlayer` kept in a variable, a field or a list.
+- `TEAM.includes(CurrentPlayer)`, `BONUS.get(CurrentPlayer)`, `switch (CurrentPlayer)` and a
+  record written by player, `BONUS[CurrentPlayer]` with `{ [P1]: 5, [P2]: 7 }`, find that
+  player.
 - `lives[CurrentPlayer]`, in a list the program changes, is now that player's own cell. It was
   refused. A list of texts used to give no text there; now it needs a cell for every player the
   program runs for.
+- A list at the top of the file that nothing changes still has nothing for him:
+  `START[CurrentPlayer]` is missing, and no message says so. Write a record by player,
+  `const START = { [P1]: 10, [P2]: 20 }`.
+- Where there may be nobody (an empty queue, a key a table does not have, a place past the end
+  of a list), Player 1 can still get false for himself. So can the keys of a `Map` in a
+  `for…of`. The editor marks such a line "false for Player 1" and says what to write.
 - As a number, `CurrentPlayer` is still 13: `CurrentPlayer + 1` is 14, and the editor says so
-  beside the line. A variable compared with it must be a `Player` to TypeScript, and
-  `let turn = shared(P1)` is a number. Write `let turn: Player = shared(P1)`.
+  beside the line. `let turn = shared(P1)` is a number, which is never equal to him. Write
+  `let turn: Player = shared(P1)`.
 
 `once()` and `rose()`:
 
@@ -212,59 +223,206 @@ change.
   the game, such as `countUnits()`, `deaths()`, `minerals()` or `stats()`. Of a unit, only its
   hit points, shields, type and owner are the same question for all. `rose()` follows the same
   rule. An `async` handler still has one for each of its tasks.
-- One case is not marked: after a call of a function that ends the handler with an error nobody
-  catches, for some players only, `once(…)` comes for the first player who gets past it.
+- After a call of a function that may stop the handler with an error nobody catches, it is
+  once for each player too, and the line is marked. Catch the error, and it comes once for all.
 - Behind `&&` or `||`, as in `wave === 2 && once(t >= 5)`, they are now asked only when the
   first part lets them be. Before, the game could use up the one time while `wave` was still 1,
   and the line never came.
+- In a `finally`, they now come once, however the `try` is left. They used to come once for
+  each `return`, `break` or error that left it.
+
+Conditions:
+
+- `let there = bring(…)` now keeps the answer it got. It used to be asked again at each use.
+  `const there = bring(…)` is still asked where it is used. To keep the answer in a `const`,
+  write `const there: boolean = bring(…)`.
+- `[a, b].every((c) => c)` over conditions now asks the game. It used to be true always.
+- A condition in a text shows `true` or `false`. It used to show `[object Object]`.
+- For a parameter that may be left out, `when?: Condition`, ask `when === undefined`. `!when`
+  is refused, because it could also mean that the condition does not hold.
+
+What is not there:
+
+- `u?.owner == P1` is now false when there is no unit, and so are `u?.type == units.TerranMarine`,
+  `u?.hp == 0` and `u?.cloaked === false`. They used to be true.
+- `${u?.hp}` of a unit that is not there prints `undefined`, as in JavaScript. It used to print
+  0. Write `${u?.hp ?? 0}`.
+- `switch (m.get(k))` goes to `case undefined`, or to the default, for a key that was never set.
+  It used to take `case 0`.
+- A look-up kept in a name can be asked about: with `const x = PRICE[i]`, `x ?? 9` is 9 and
+  `x === undefined` is true for an entry the table does not have. A missing number that you do
+  not ask about still counts as 0, so `x < 1` is true for it.
+
+Records and lists:
+
+- A name for a record of a list stays with that record when the list changes. After
+  `const f = foes[1]; foes.shift();`, `f` is the same foe. It used to be whatever stood at that
+  place by then. For the place, write `foes[1]` again.
+- A second name is the same record, also after the record left its list:
+
+  ```ts
+  const foes = [{ id: 1, hp: 5 }, { id: 2, hp: 9 }];
+  const boss = foes.find((f) => f.id === 2);
+  if (boss) {
+    foes.splice(foes.findIndex((f) => f.id === 2), 1);
+    const target = boss;
+    target.hp = 30;
+    print(`${boss.hp}`); // 30
+  }
+  ```
+
+  A record handed to a task is still a place in the list. When the list changes while the task
+  waits, the task can go on with another record. Hand it something that tells the record apart,
+  and look it up after each wait:
+
+  ```ts
+  program(async () => {
+    const foes = [{ id: 1, hp: 5 }, { id: 2, hp: 9 }, { id: 3, hp: 20 }];
+    async function burn(id: number) {
+      await sleep(seconds(1));
+      const f = foes.find((x) => x.id === id);
+      if (f) f.hp -= 1;
+    }
+    start(burn(2));
+    foes.shift();
+  });
+  ```
+
+- `filter()` of records gives the records themselves, and `c ? a : b` one of the two.
+  `for (const f of foes.filter((x) => x.hp < 5)) f.hp = 5` now heals the foes in the list. It
+  used to change copies. For a copy, write `{ ...f }`. A filtered list handed to a function,
+  `heal(foes.filter(…))`, can still be copies: call the function for each record in the loop.
+- `foes.forEach(…)` no longer goes on past the end when its function takes records out.
+- `list.find(…) ?? new Node(1)` now makes the new one when nothing was found.
+- `COST[mode]` reads the `mode` of that moment, also when a function or a handler changed it.
+
+Numbers:
+
+- `Math.ceil(a / b)` and `Math.round(a / b)` of whole numbers are exact: `Math.ceil(7 / 3)` is 3
+  for variables too, where it was 2.
+- `Math.floor(gold * 1.1)`, and `ceil`, `round` and `trunc` of a whole number times or over a
+  constant of up to four decimals, are exact and no longer wrong above 32,767. The constant is
+  taken as written: `Math.ceil(n * 0.07)` is 7 for 100, where JavaScript gives 8.
+- `hp / max * 100` is still 0 for 30 of 80, because the division is whole. The editor now marks
+  the line "whole division". Write `hp * 100 / max`.
 
 Events:
 
 - `on.killed()` now hears kills of units that a Medic was healing, so a script that counts
   kills may count more.
-- `on.created()` no longer hands on the turret of a Goliath or a Siege Tank as a second unit. A
-  listener that names the turret's own type still gets it.
+- `on.killed()` names the right player when a shot lands after the unit that fired it is gone.
+  The kill used to go to whoever hit the unit before, or was not heard. For a unit type whose
+  kill counts the script or the map writes itself, it still goes to the last one to hit.
+- `on.created()`, `on.order()` and `on.morphed()` no longer hand on the turret of a Goliath or a
+  Siege Tank as a second unit. A listener that names the turret's own type still gets it.
 - `on.killed()`, `on.died()` and `on.created()` could come up to 18 frames late after a unit had
   changed owner. They no longer do.
 
 Units and `stats()`:
 
+- A Goliath or a Siege Tank is one unit in `unitsOf()`, `unitsAt()`, `allUnits()`, `first()`,
+  `nearest()`, `randomUnit()` and `underMouse()`. Its turret used to be a second one, so a script
+  that counts units may count fewer. If yours halved the number or skipped the turret, take that
+  out. A filter that names the turret's type, such as `units.GoliathTurret`, still finds it.
+- `u.give()`, `u.stop()`, and writing `cooldown`, `stim`, `ensnare`, `lockdown`, `stasis`,
+  `maelstrom` or `hallucinated` now reach the turret too. A tank given away used to stop firing.
+  `u.cooldown` of one is its turret's, where it was always 0, and `u.orderTarget` and
+  `u.hasTarget` also know what the turret fires at while the unit drives.
 - `u.damage()` and `u.hp -= 1` in a loop over a player's units no longer destroy Goliaths and
-  Siege Tanks. Their turret counts as a unit with almost no hit points, and both now pass
-  it by.
+  Siege Tanks.
 - `u.shields` and `u.maxShields` are 0 for a unit type without shields. They used to read
   100.
 - `stats(units.TerranGoliath).groundWeapon`, and the same for `airWeapon` and Siege Tanks, is
   now the weapon the unit fires. Writing it used to do nothing.
 - `stats(…).sight` takes 0 to 11 tiles, because more ends the game. A larger number in the script
   is an error, and one the program works out is cut to 11.
+- `kill({ by: P1 })` and `damage(n, { by: P1 })` now count in `kills(P1, units.Men)`, and in
+  `units.Buildings`, `units.Factories` and `units.AnyUnit`.
 
 The language:
 
 - A `return` that a program reaches before its first `await` now ends the program in the game, as
   it always did in Simulate. The program used to start again on the next frame.
 - A `return` that ends a program now runs the `finally` blocks around it first.
+- An error thrown inside a `finally`, while a `return`, `break` or `continue` leaves the `try`,
+  goes on to the code around it. The `catch` of the same `try` used to take it, and the
+  `finally` ran twice.
 - After `break` or `continue` in a loop over a list written in the script, a later test could go
   by a wrong value: `if (total > 20)` held for a total of 15. In
   `for (const { n } of WAVES)` they ended the whole program. Both are right now.
+- `after(3, () => k++)` now counts in the game. A function kept for later whose body is one
+  expression used to do nothing there.
 - `xs[random(3)] += 1` reads and writes the same place. It used to draw twice.
 - `for (const v of LIST.values())` inside another loop goes through the list every time. It used
   to do so only the first time.
 - A text made longer, or a list popped, inside `if (unit)` could come out wrong in the game when
   the same block went on to read the unit. It is right now.
-- `PRICE[u.type] ?? 1`, over a table written in the script, now compiles, and gives 1 for a type the
-  table does not have.
-- `do { … } while (who === CurrentPlayer)`, where nothing in the loop changes `who` or waits, is
-  now an error. It can be true now, and would freeze the game.
 
-`sim.faults` no longer tells of `queue.shift()!`, or of a place past the end of a list, in a
-program that runs for Player 1 and compares the player it gave with `CurrentPlayer`. What the
-program does is the same.
+Errors now, where the script used to compile and did something else, or nothing:
+
+- An action, a condition or `print()` outside every `program()` and `trigger()`. Nothing ran it.
+- A name used as a yes or no: `if (switches.Door)`, `n === 1 || 2`. Write
+  `switchIs(switches.Door, "set")` and `n === 1 || n === 2`.
+- A location, a unit type or a player where a number of units goes, as when two arguments of
+  `createUnit()` are swapped.
+- A length of time, a function or an action in a text.
+- A program that changes a list, a `Map` or a `Set` made outside it. `queue.pop()` gave the same
+  value every time. Make the list inside the program. For numbers that several programs use,
+  write `shared([…])`.
+- `CurrentPlayer` compared at the top of the file, where nobody knows who that is. Compare inside
+  the program, or name the player.
+- `do { … } while (who === CurrentPlayer)`, where nothing in the loop changes `who` or waits. It
+  can be true now, and would freeze the game.
+- `isMe(by) ? "add" : "set"` as a modifier, where the function asks about `CurrentPlayer`. It
+  always took `"set"`. Write an `if` with a line for each.
+- A record with a list in it, such as `foe.log`, read after the record was taken out of its own
+  list. The list inside goes with the row. Use it before that line.
+- Two names for one record that the compiler cannot keep the same, such as `b = a` between two
+  variables when a field of `a` changes later. Copy it, `b = { ...a }`, or keep one name.
+- `[a, b].filter((c) => c)` over conditions. It kept both, whatever the game said.
+- What the map cannot hold: `wait()` in a program (write `sleep()`), a program owned by Players 9
+  to 12, a text over 217 bytes at the centre of the screen. Such a script passed its tests, and
+  the map was then saved without its programs. Anything else TrigScript cannot build is an error
+  at its line in the same way.
+- More than 100,000 statements in a program once its fixed loops and its calls are written out,
+  or more than 400,000 triggers in the map. Loop over a variable, as in
+  `let i = 0; while (i < n) { …; i++; }`, or give the task a smaller `max`.
+
+New, and a reason to take a workaround out:
+
+- Made texts can be mission objectives, leaderboard labels, transmissions, unit names and the
+  line at the centre of the screen.
+- A list can be given whole: `deck = []`, `foes = foes.filter((f) => f.hp > 0)`,
+  `foes = [...foes, { id: 4, hp: 2 }]`. `pop()`, `shift()`, `at()` and `find()` give records.
+  Instances can be compared and looked up.
+- `includes()` and `indexOf()` take a variable on a list at the top of the file, and work on
+  lists of units. `for (const [i, v] of list.entries())` works.
+- `while (queue.length)` and `while (n--)` work. A function that reads the game,
+  `const alive = () => countUnits(P1, units.Men) > 0`, can be called like any other, and
+  `until(() => bring(…))` takes a condition.
+- A variable of a number, a text, a boolean, a unit or a player needs no first value:
+  `let n: number;`. `let leader = P1` may be given another player later.
+- `every()` and `after()` take a time as `sleep()` does: `every(seconds(10), …)`.
+- `PRICE[u.type] ?? 1`, over a table written in the script, compiles, and gives 1 for a type the
+  table does not have. `rows.find(…)?.cost ?? 50` works where it stands.
+- A handler that waits makes a much smaller map, and compiles faster.
 
 Simulate and tests follow the game in more places, so a test may need another number:
-`on.created()` gets the units of one frame in the order they were made,
-`u.damage({ percent: 10 })` keeps the part of a point the game keeps, and a unit killed by
-Players 9 to 12 is nobody's kill.
+
+- `on.created()` gets the units of one frame in the order they were made. `killUnitAt()`,
+  `giveUnits()` and the like with a count take units from left to right, as the game does.
+- `u.damage({ percent: 10 })` and `modifyHitPoints()` with a percentage keep the part of a point
+  the game keeps. A unit killed by Players 9 to 12 is nobody's kill.
+- A count of units in a variable that is 0 does nothing. `countUnits()` and `bring()` take a unit
+  that touches the edge of the location, while `unitsAt()` goes by its centre.
+- `sim.program("name").speed` of a number with a fraction is that number, 0.5 and not 32768. A
+  name the program does not have is an error that lists the names it has.
+- In tests run in the game, `sim.count()`, `sim.units()` and `sim.kills()` work with
+  `units.AnyUnit`, `units.Men`, `units.Buildings` and `units.Factories`, and `sim.units()` gives
+  the oldest unit first.
+- `sim.faults` no longer tells of `queue.shift()!`, or of a place past the end of a list, in a
+  program that runs for Player 1 and compares the player it gave with `CurrentPlayer`. What the
+  program does is the same.
 
 **4.0.** Programs no longer need eudplib. TrigScript builds them itself when you save. The
 eudplib plugin is no longer required, and a map that used it keeps working.
@@ -406,8 +564,10 @@ the server.
 
 The language behind it is `language.ts`, `ScriptLanguage`: a TypeScript language service
 over the script laid out as the compiler lays it out, with the compiler's check for the
-errors. It takes TypeScript as an argument and touches no files, so anything that can hand
-it the script's files and the map's names can use it.
+errors. `check()` is quick enough to run while somebody types. `refusal()` then says whether
+the programs can be built, which can take as long again, so call it after a longer pause. It
+takes TypeScript as an argument and touches no files, so anything that can hand it the
+script's files and the map's names can use it.
 
 ## Development
 

@@ -3977,108 +3977,81 @@ the ledger is the list it can be written again from at 4.0.
   (`tests/events.test.ts`). A raw number is a second signature, the action's own.
 
 *Open:*
+- The developer experience round (built 2026-12-29, the section of that name). Nothing of it was played in Remastered, and the
+  editor's marks were not looked at in a browser. What is left is silent, or refused with what to write.
+  *Silently not JavaScript's, all as on 4.8.0:*
+  - *Copies of records.* A filtered list handed to a function that changes its records, `hit(foes.filter(…))` or `hit(weak)`, when something is pushed to `foes` (in a loop of its own it is right, and for a list nothing is pushed to; the
+    README says to call the function for each record). `filter()` of rows of numbers, a record or an array put
+    into a row or an instance (`rows.push({ at })`, `new U(xs)`), `const ys = SRC; ys.push(4)` of a list made outside.
+    A filtered list read after `splice()` moved the rows, when one was changed, reads the copy.
+  - *A task and its row.* A row given to a task (`start(burn(foes[1]))`) or named inside it is a place, and does not follow rows that move while it waits. With `const boss = foes[1]; start(burn(boss))` it follows them only
+    when the script reads `boss` after the move: `Moved.uses` looks at the uses of the name, and the task's are not among them, so a `print()` of `boss.hp` further down changes what the task does. If the record itself is taken out
+    (`foes.pop()`) the task writes past the end, with a fault in the simulator. A name the task reads from around it is right, and so are instances and an awaited call. Several tasks of one loop that name the same `q[0]` share it. This one is
+    worth doing first; until then the README says to hand over an id.
+  - *Order.* A record or an instance that a call makes is made before the whole statement, so behind `&&` too, and in a loop's test once. A list
+    written out in a larger expression comes before what stands to its left. `c[pick()]` behind `&&` calls `pick()`.
+  - *Done once in place of each time.* `xs.forEach((m, i) => { xs[i] = m + 1; })` in a loop over a list nothing is pushed to, `L.reverse()[0]` in a loop,
+    a small function over a list made outside, called twice.
+  - *`once()` in `for (const x of g())`* over a generator comes once for each `yield`: the body is written out at each.
+  - *A missing value nobody asks about* is 0, false or "" (`x < 1`, `x === 0`, and once it went through a Map or a list). To know it everywhere every number
+    would carry a second one.
+  - *Rounding* with a rate in a parameter or a field can be one too low (10 × 0.7 gives 6), and a product of fixed numbers past 32,767 wraps.
+  - *`CurrentPlayer` as a number is 13* in a `Map<number, …>`, in `n === CurrentPlayer` of a count, in a list at the top of the file, which has nothing there, and past the end of
+    a list that grows, `lives[p]` with `let p = CurrentPlayer`. `let turn = shared(P1)` is a number: `shared()` could have a signature that keeps `Player` (two hours). None of these has a hint.
+  *Refused, and could be built:* `[...foes, x]` and `foes.concat(more)` into a `const`; `const ys = xs`; a second name for a record in a `let` whose fields change; a list given
+  another list's `filter()`; a function that gives a record or null other than by `return rows.find(…)`; `R | null` as a class field; `[await f(), await g()]` of records;
+  `while ((c = q.shift()))`; `on ||= x` and `n ||= 3`; a variable that is a number or a text; `F[mode]()` and `T[mode].hp`; `(number | undefined)[]`; a Map or a Record of texts;
+  `find()` on a list of texts; `map()` to texts; `indexOf(v, from)`; `foes.indexOf(record)`; `pop()` of a record with an array in it; `COST[item]` with `item: string`; a `start` inside a task of
+  several slots; a condition list gone through by a variable. `sync()` in a block that begins with a call of a function, `xs.pop()` or a `print()` of a made text: `input.ts`
+  tells a list of statements by its first one and does not know these three.
+  *Limits:* 1,023 instances kept by reference, made in a function that is called with no wait between: the map and the simulator say so and new ones do nothing. A long loop of texts that never waits can
+  use up the 16,384 cells, which the map says on the screen.
+  *Size:* a loop over all units or over Men, and `randomUnit()` at many places, are 8 to 17% larger than before, and a small script that touches a unit's fields can be twice its size (0.04 MB for 0.02), for the walk to the
+  turret. An async handler still has its code once for each of its `max` tasks: one body for all wants their variables in arrays, days. Programs are laid out twice.
+  *Outside this repository:* scm-js's `cli/src/lsp.ts` has to call `language.refusal(own)` after a longer pause than `check()` and show what it gives, or the command line's language server says nothing of a refusal.
+  *For whoever changes this next:* a change in `outline.ts` wants a few hundred random programs with the sharing forced; `stdlib/timers.ts` has to keep its line numbers.
 - Step 2 of the powers round, combat (built 2026-12-28, *Step 2 of the powers round: combat*; the faults of 4.8.0 that stood
-  here are closed there). *Played in Remastered 2026-12-29:* the probe map that section lists. *Not played there:* the healing program above the listener,
+  here are closed there and in *The developer experience round*). *Played in Remastered 2026-12-29:* the probe map that section lists. *Not played there:* the healing program above the listener,
   `on.killed()` or `on.created()` without `on.attacked()`, two computers and the replay. *Not run anywhere:* Bunkers and
   transports, attackers owned by Players 9 to 12 (8 is Player 9 and "nobody"), a player leaving, saved games, `defineWeapon()` with a
   mod's data set in a game (compile tests only).
-  *`CurrentPlayer` is 13, as on 4.8.0,* but where the program compares it with a player or finds a place by it (*`CurrentPlayer` compared, and as a
-  place* below, which lists what stays). A reader may meet: a comparison the script's own function makes as the script is built (`const isMe = (p: Player) => p === CurrentPlayer`
-  given a player known then, as `by` is in every `on.killed()` handler, async too, and in an `on.attacked()` one that is not async, `u.owner` under a filter that names one owner, or `BOSS === CurrentPlayer` with `const BOSS = P2`) is false, while `isMe(p)` of a `let` is right;
-  `case CurrentPlayer`, `includes(CurrentPlayer)`, `indexOf()` and a Map's or a Set's key; a list the program never changes
-  (`const START = [10, 20]`), which has nothing at 13; a list that grows, where 13 is past the end; `let p = CurrentPlayer` as a place, `lives[p]`,
-  and compared with another variable, `p === q`. `who !== undefined` or `who ?? P2` of a name that a function beside it, or a pattern, set to nobody
-  (`set = () => { who = queue[0]; }`) is wrong as on 4.8.0.
   *Where Player 1 gets 4.8.0's "no" though he is the one:* a number that may be nobody's and has nothing beside it that says so is compared with 13 alone in a run for him
-  (`nobody.ts`), and the line gets a hint, "false for Player 1", with what to write. The ways known: a field that is not optional given a look-up (`{ who: queue[0] }`), a function
-  that is not copied and gives one back (`const top = (q: Player[]) => q[0]`, `ownerOf(i)`), `let [a, b] = queue`, and two places of a list exchanged through variables.
-  Each wants the `who` beside it that a `let` has; the first two are a day together. Since the check of 2026-12-29 also: a `let` or a field that may be nothing, tested and then
-  handed on (`if (boss.target !== undefined) chase(boss.target)`; a `const` or a parameter that is tested is known), anything written `x!` that was handed on, the keys of a `Map<Player, …>`
-  or a `Set` gone through (`for (const [p] of score)`), and a count of deaths read as a player. A field or a `let` could be given `there ? value : 255` where it is handed on: a day, and
-  the bytes of such calls change.
-  *Two functions that call each other:* whether a parameter of the first is asked about `CurrentPlayer` is known when its body has been walked, and the call
-  back to it stands in the second. With `even(n, p) { return n === 0 ? p === P1 : odd(n - 1, p); }` and `odd()` its mirror, `odd(1, CurrentPlayer)` in Player 1's
-  program is false when only other players were given before it. To be sure, the bodies would be walked twice: half a day.
-  Each could be asked where it is lowered, one at a time; none by going over the source (*Two fixes tried and left out*).
+  (`nobody.ts`), and the line gets a hint, "false for Player 1", with what to write. Whether he is there now goes along through rows, `pop()`, `shift()`, `at()`, `find()` and `let q: R | null`. Left are a field
+  that is not optional given a look-up (`{ who: queue[0] }`), `let [a, b] = [queue[0], queue[1]]`, two places of a list exchanged through a variable, a `let` or a field that is tested and then handed on
+  (`if (boss.target !== undefined) chase(boss.target)`), `x!` handed on, the keys of a `Map<Player, …>` gone through, and a count of deaths read as a player. A field or a `let` could be given
+  `there ? value : 255` where it is handed on: a day, and the bytes of such calls change.
   *`on.attacked()`:* a `trigger()` that gives units their points back every frame hides every hit, since triggers run before the
   pass (said in the hover; `modifyHitPoints()` in a program hides none). To hear them the pass would have to be the first trigger of
   the list, which the own build's start trigger is not: a day, and a new place for the map's own triggers. A hit whose attacker is
-  gone when it lands (a Scourge, a missile in the air, a storm of a dead High Templar) leaves no player and is not heard; the kill goes to
-  whoever hit the unit before, as in 4.8.0's `on.killed()`. The game's own count of kills does have the owner of a shot whose unit is gone (seen 2026-12-29 in the lifted game: a Vulture of
-  Player 1's removed with its grenade in the air, a Marine of Player 3's had hit before: `on.killed()` says Player 3 and the count is Player 1's; with nobody before, the count is Player 1's and
-  `on.killed()` is not raised). The byte at `+0x90` does not have him. A unit given back as much as it
+  gone when it lands (a Scourge, a missile in the air, a storm of a dead High Templar) leaves no player and is not heard; the kill is its owner's all the same. A unit given back as much as it
   lost within the frame, or more, was not hit as far as the pass sees, and regeneration can make an amount a point low.
-  *A unit a program kills* keeps its numbers in the game for the eight frames or more it is dying, and a reference kept over frames reads them;
-  the simulator reads 0 from the next frame on. `u.hp = 0` reads the old number in the game in that frame and 0 in the simulator. Both want the
-  simulator to keep the dying: half a day.
-  *Loops over units* have the guns of a Goliath or a Siege Tank as a unit of their own, as on 4.8.0: a count has the tank twice, and `u.type` is 6 (damage() and a write of `hp` leave them alone). Leaving
-  them out was built and taken back: `u.give(p)` in a loop then left the guns to the old owner and the tank never fired again, and
-  `u.cooldown`, `u.stim` and the like have to reach the guns to do anything. It needs those verbs and writes to follow a hull to its guns
-  (`+0x70`) first: two days.
-  *An async handler* has its code once for each of its `max` tasks: 100 with a long body is megabytes. A `for` that waits and whose variable only counts is one
-  loop there since the review (62.8 to 7.6 MB of map before packing, 37 to 2 s, for ten turns and `max: 100`); one whose variable is
-  read is still written out. One body for all the tasks needs their variables in arrays: days.
+  *Whose kill it was* is read from the game's own counts by type. Two units of one type dead in one frame can have their killers the wrong way round. A count that rises with no unit handed on (Spawn Broodlings) can be taken
+  for a later death. The kills of Broodlings are not heard so, and types past 227, and those whose counts the map writes, go by the last to hit. `kill({ by })` does not raise the kill score, and the simulator's `kills()` does not
+  see a `setMemory()` on the table.
   *`on.attacked()`, small:* a hit in the very frame a unit comes onto the map is not heard; half-point hits on a unit that regenerates are partly
-  missed (6 of 9 on an Overlord with armor 40, before any loss counted as a hit; since then 1 of 659 in a bombardment of Protoss units); a hallucination attacking a burning building gives events of 1 point though it
+  missed (1 of 659 in a bombardment of Protoss units); a hallucination attacking a burning building gives events of 1 point though it
   does no damage; a hit on a burning building can come out up to a point high; an attack that finishes a building with 20/256 of a point or less left is taken
-  for burning (the kill is still credited); a handler that is not async and takes `by` is eight copies, as `on.killed()`'s is. A hit by player 9 himself leaves the mark
-  that says nobody: with `on.attacked()` in the map a unit he kills is the kill of whoever hit it before, without it nobody's, as in the simulator.
-  *Four faults of 4.8.0 met in the review of 2026-12-29 and left:* `on.order()` hears the orders of a tank's or a Goliath's guns as a unit's of their own
-  type (leaving them out needs the walk of every place to read the type: half a day with its cost measured). A unit with less than one point left that `killUnit()` or
+  for burning (the kill is still credited); a handler that is not async and takes `by` is eight copies, as `on.killed()`'s is. `max` of an async one is one number for all until the handler prints to `by`, and one for each
+  player from then on (the hover says so).
+  *Left of 4.8.0's faults:* a unit with less than one point left that `killUnit()` or
   `removeUnit()` takes away is heard by `on.killed()` as the kill of whoever hit it last (the test is of whole points because a Medic heals a unit that is
   dying). The events of one frame come in the order of the game's list, which is not the order things happened in once a place in the unit table is used
-  again: the game's newest unit may be heard first (said in the hover of `on.attacked()`). `killUnitAt()` and `giveUnits()` with a count take the
-  newest units in the game and the oldest in the simulator: the simulator's list wants the game's order, a day with what else reads it.
-  *Faults of 4.8.0 met in the last look at the whole (2026-12-29) and left:* a look-up a constant record or Map has not got is 0 once it is kept in a name:
-  with `const x = PRICE[i]`, `x ?? 9` gives 0 and `x === undefined` is false, where `PRICE[i] ?? 9` in place gives 9 (the name wants the `there` beside
-  it that an optional variable has: half a day). `on.morphed()` hands on a Siege Tank's guns as a second unit, before the tank, when it sieges and
-  when it unsieges (`on.created()`'s test of the type, made there too, and `was` read of the hull). `u.give()` of a unit that is first in its old or its new owner's
+  again (said in the hover of `on.attacked()`). `u.give()` of a unit that is first in its old or its new owner's
   list writes the head of that list (`0x6283f8 + 4 × player`), which Remastered does nothing with, while the links between the units are
   written: what a player sees of it is not known, so it goes on the probe map (give away a player's newest unit, then `killUnit()` and count
-  his others), and if it shows, the game's own Give Units at a location on the unit does it. `sync()` in a block that begins with a call of a function, `xs.pop()` or a
-  `print()` of a text that was made is refused ("our build does not take this: sync()"): `input.ts` tells a list of statements by its
-  first one, and does not know these three; put another line first, or the test of `units.ts` in its place.
-  *Met in the check of the repairs (2026-12-29) and left:* an async `on.killed()` handler with `by` and several `if`s in a row before a wait ends the compiler, out of memory at
-  4 GB after half a minute (4.8.0 too): it is written out for eight players and the time grows steeply with each `if` before the wait. It wants a bound with a refusal that names the handler,
-  or no copy of what follows an `if`; not traced yet. `once()` in a handler with `by` is still each player's, with the hint, where the limit stands in a nested constant record or a list of
-  records (`once(u.hp < BOSS.phases.two)`, `PHASES[0].at`), in a variable that the program's own loop sets under a `once()` (in the handler itself it is known since), in a loop over unit types and in a function that counts for itself
-  (`function award() { total += 1; if (once(total >= 10)) … }`): a constant could be asked for first, but `ROWS[by].at` is one too in each player's copy (`goesBy`: half a day).
-  `sim.units()` gives the newest unit first in the game and the oldest in the simulator (the hover says so now), as the order of `killUnitAt()` above: one repair for the three.
-  `modifyHitPoints()` with a percentage loses the part of a point in the simulator: 5% off 17.5 reads 16 there and 15 in the game (`part()` in `world.ts`, an hour).
-  *Met in the third check (2026-12-29) and left:* `ORDER[turn] === CurrentPlayer` over a constant list of players (`const ORDER = [P1, P2, P3]`), and a field of a constant list of
-  records, is refused with TypeScript's own sentence, "This comparison appears to be unintentional", as on 4.8.0: `CurrentPlayer` is typed `Player<13>` and the list's players are
-  `Player<0>` and so on. `const ORDER: Player[] = …` compiles and is right. Typing `CurrentPlayer` as `Player` would let it through, and would have to be tried against the
-  places that tell 13 by its type. `max` of an async `on.attacked()` is one number for all until the handler prints to `by`, and one for each player from then on (the hover says so);
-  one number for the eight copies wants a task they share. `do { n++; } while (who === CurrentPlayer)` with `who` never changed in the loop is refused, where 4.8.0 took it for "no" and
+  his others), and if it shows, the game's own Give Units at a location on the unit does it. `u.give()` also leaves the game's counts of units with the old owner: `countUnits(P1, type)` without a location still has the
+  unit in the game and not in the simulator, with a location it is right.
+  *`once()` in a handler with `by`* is still each player's, with the hint, in a loop over unit types, in a function that counts for itself (`function award() { total += 1; if (once(total >= 10)) … }`) and of a variable that the
+  program's own loop sets under a `once()`. Of what a unit's hit points, shields, type and owner say it is one for all, whatever wrote them: that is meant (a boss's phase comes once), and nothing says it at the line. Everything else
+  read of the game is each player's own.
+  *`do { n++; } while (who === CurrentPlayer)`* with `who` never changed in the loop is refused, where 4.8.0 took it for "no" and
   went through once: it may be true now, and would then freeze the game.
-  *Met in the closing review (2026-12-29) and left:*
-  - `once()` after a call that throws for some players, with nothing catching it, is one for all without a word (4.8.0: each his own). `function chk(n: number) { if (n < 2) throw new Error("few"); }`, in
-    `on.killed()` `score[by] += 1; total++; chk(score[by]); if (once(total > 0)) log.push(by);`, two kills each by P1, P2 and P3: 0, where 4.8.0 gave 0 1 2. The game prints the uncaught error each time. A throw
-    that is caught is right. `waysOut` in `structured.ts` sees the throws of the function the `once()` stands in alone; a call before it of a function of the script with a `throw` outside a `try` would have to count (an hour or two).
-  - A small script can build a very large map: `let x = 0, y = 0, z = 0; on.killed((u, by) => { for (let i = 0; i < 3; i++) { z = u.type; } }); on.killed((u, by) => { y = x - z; x = z % 2; for (let i = 0; i < 4; i++) { if (y * y !== 0) x++; } });`
-    in one async program of P1's takes 256 MB of the game's memory (a file of 29 MB, 25 s to build); with `y !== 0` in place of `y * y !== 0`, 1.3 MB. On 4.8.0 its build ended in "RangeError: Maximum call stack size exceeded": lists of a hundred thousand
-    places were handed over as arguments. They are not any more (`append` in `backend/graph.ts`), and a map from 64 MB on is said to be that large (`largeNotice` in `backend/build.ts`). Left: why one variable has 209,304 places (not looked into). Probably the product, written out for each of
-    the eight copies of the handler and the four turns of the loop; one routine for products of two variables, as the digits have, would end that.
-  - `sim.faults` no longer tells of a read past a list's end in a program one of whose players is Player 1, once the player read there is compared with `CurrentPlayer`:
-    `const queue: Player[] = [P2]; while (true) { const p = queue.shift()!; if (p === CurrentPlayer) print("your turn"); await nextFrame(); }` with `{ owner: P1 }` or `[P1, P2]`; with `{ owner: P2 }` it does, as 4.8.0 did for all.
-    What the map does is the same. `orNobody` reads the cell only behind `index < length`; the simulator could record the fault on the other side of that question (two hours). The README's 4.9 notes say so.
-  - *`once()` in a handler with `by`* is one for all of what a unit's hit points, shields, type and owner say, whatever wrote them: `u.hp = s[by]`, `u.give(by)` and `stats(…).maxHp = s[by]` before the question do not make
-    it each player's. That is meant (a boss's phase comes once), and nothing says it at the line. Everything else read of the game is each player's own with the hint, also where nothing in the script writes it
-    (`once(countUnits(P8, units.ZergZergling, HERE) === 0)` comes for each player who kills one while it holds), and so is a loop that counts in its condition (`while (n++ < 3)`).
-  - `once()` in a `finally` comes once for each way out of the `try` (4.8.0 too, with or without a handler), in the simulator and in the lifted 1.16.1 game alike:
-    `let phase = 0; const step = (n: number) => { try { if (n === 1) return; phase = n; } finally { if (once(phase >= 0)) print(`once ${n}`); } };`, called with 1, 2, 3 and 4 in turn, prints "once 1" and "once 2",
-    where JavaScript's meaning is "once 1" alone. In `on.killed()`, `s[by] += 1; total++; try { if (s[by] === 1) return; x = 1; } finally { if (once(total >= 1)) print(`c${by}`); }` comes twice for a player. The block is
-    copied before every `return`, `break`, `continue` and `throw` that leaves the `try`, and `edge()` in `structured.ts` gives each copy a latch of its own. The copies of one `finally` would share one by the place of the call
-    and the turn of a loop written out around it (`edge.latch`, as `shareLatches` does for the players' copies; half a day). Until then: a variable (`if (!done && …) { done = true; … }`).
-  - A variable without the type is a number, and compared with `CurrentPlayer` it is "no" for everybody without a word (4.8.0 too): `let turn = shared(P1 as Player); program(async () => { while (true) { if (turn === CurrentPlayer) print("your turn"); await nextFrame(); } }, { owner: [P1, P2] })`
-    never prints; with `let turn: Player = shared(P1)` it does, as the hover of `shared()` and the README's 4.9 notes say now. So do `for (let p = 0; p < 3; p++) if (p === CurrentPlayer)` and `const n = (turn + 1) % 3; if (n === CurrentPlayer)`.
-    A count compared with 13 is a count, so the answer stays; `currentPlayerHints` in `compiler.ts` could say it at the line where a `number` is compared with `CurrentPlayer` ("write `as Player`"), and `shared()` could have a signature that
-    keeps `Player` (two hours, with the scripts such a signature would change looked at first).
-  - *Compiling* a handler with `by` and a `once()` in each of many stages is still slower than on 4.8.0, though no longer steeply: a `switch` of 30 stages 0.44 s against 0.22, of 60 1.1 against 0.3, of 100 2.2 against 0.4 (it was 29 s at 100). Each `once()` asks about every
-    condition around every place its variables are given a number, and again in each of the eight copies. What is left is mostly TypeScript's look-up of names (`declarationOf`, `libraryName` in `hoist.ts`), which could be kept for each name of the script.
-  *The simulator:* `stats()` of what the host does not give (cooldown, minimum range, factor, upgrade, sight, size, supply) reads 0, and says so.
-  *`u?.owner == P1`* is true when there is no unit. `for (const t of [A, B] as const)` over constants of the script is refused ("A is not a
-  variable of the program"); without `as const` it works. `entries()` over a list of the program's own is refused.
+  *`sim.faults`* no longer tells of a read past a list's end in a program one of whose players is Player 1, once the player read there is compared with `CurrentPlayer`
+  (`const p = queue.shift()!; if (p === CurrentPlayer) …`). What the map does is the same. `orNobody` reads the cell only behind `index < length`; the simulator could record the fault on the other side of that question (two hours).
+  *The simulator:* `stats()` of what the host does not give (cooldown, minimum range, factor, upgrade, sight, size, supply), the countdown, the scores, the opponents and the most and least of something read 0 or false, and say so. A unit a program kills keeps its
+  numbers for 8 frames there and for 13 to 27 in the game. After deaths a loop can meet the units in another order than the game's. `sim.program()` does not show a field that is one unit, nor what a started or an async function
+  declares.
+  *The tools:* `ownWalk` does not know the conditions 2, 3 and 4 and the actions 12, 26 and 44; `scripts/test-game.mts` gives the units placed on the map 1 hit point in the simulator.
   *A two-player test* stops at "blocks of digest do not fit" when the map and its payload come to about 4 MB or more: `SLOT` in scm-sim's
   `src/exact/copies.ts`, 64 KB a copy, is to be 1 MB. *The ledger's test* needs about 900 scripts at 0.8 s each in one worker against a limit
   of 600 s: to be split as the random scripts are.
@@ -4775,9 +4748,9 @@ is laid out once, its address set at the program's start.
   stands, and may be a loop's test.
   Left open, the same in the simulator: a field or a Map read by a text (`cost[pick()]`) is worked out before what stands to its
   left and on a side that is not taken, which shows when the key is a call that counts; a text past the end kept in a
-  variable first (`const c = s[i]; c ?? "x"`) is an empty text, not undefined.
+  variable first (`const c = s[i]; c ?? "x"`) was an empty text, not undefined (right since 2026-12-29).
   *Older faults found on the way, silent and the same on main, open:*
-  - **A boolean or nothing is a boolean:** `seen?: boolean` holds no more than true or false, undefined being false, so
+  - **A boolean or nothing is a boolean** (done 2026-12-29, *The developer experience round*): `seen?: boolean` holds no more than true or false, undefined being false, so
     `r.seen === false` is true of one left out and `r.seen === undefined` of a false one (`kindOf` answers before
     `maybeKind` is asked). To hold it as a number or nothing is held takes `heldMaybe` for variables and fields, and then
     what gives one as a value: `q && x`, a function's `boolean | undefined`, a parameter `on?: boolean`.
@@ -7501,7 +7474,8 @@ Found by the reviews of that day's four fixes, in code that was there before; `t
 - **The simulator** kept a unit's most hit points and shields as they were when `stats(t).maxHp` was written.
 - **A very large program** could overflow the compiler's stack where empty triggers are dropped (every trigger spread
   into one call's arguments); they are put back one at a time.
-- *Open:* a script the own build refuses is only a warning in Problems, and its `test()`s, run in the simulator, still pass.
+- *Open:* a script the own build refuses is only a warning in Problems, and its `test()`s, run in the simulator, still pass. (Since 2026-12-29 an
+  error, and its tests do not run.)
 
 ### What a task is handed is its own (2026-12-26)
 
@@ -7626,7 +7600,7 @@ JavaScript; all but the first two silently wrong on main too, in the build, the 
 - *A row handed over beside a call that moves the index* (`show(us[turn], roll())`) is the one after the call, on main too.
 - *A started task that slices a row's list*, `gr[k] = [gr[k].length, ...gr[1 - k]].slice(0, 6)`, stops the simulator
   ("read before it was declared"), on main too.
-- *`switch (m.get(k))`* takes `case 0` for a key that was never set, and a loop's test that calls a function giving an
+- *`switch (m.get(k))`* (right since 2026-12-29) takes `case 0` for a key that was never set, and a loop's test that calls a function giving an
   instance, `while (i < pick(1).l.length)`, calls it once, both on main too.
 - *`this` handed on in a constructor* (`this.s = new S(this)`) gives S a copy: what is written through it is lost,
   silently, on main too. `w.s.w = w` after the `new` is right.
@@ -7634,7 +7608,7 @@ JavaScript; all but the first two silently wrong on main too, in the build, the 
   made from is not seen, silently, on main too.
 - *Order, silent and older:* the values of a spread list written out come before the arguments to its left (`f(q, ...[q, nx()])`);
   an instance made inside a larger expression is made before the whole statement (`mk(3).up().v`).
-- *`??` after a function that gives `string | undefined`,* or after `s[i]?.toUpperCase()`, gives an empty text, not the
+- *`??` after a function that gives `string | undefined`* (right since 2026-12-29), or after `s[i]?.toUpperCase()`, gives an empty text, not the
   other one; `const x = c() ? xs.find(…) : …` searches before `c()` is asked; `unshift` and `splice` of a row whose field is
   `m.get(k)` are refused in words that say nothing.
 - *Not played in Remastered.*
@@ -7826,7 +7800,7 @@ What the scripts of the reviews showed is in `tests/script-tables.test.ts`, `tes
   that were not asked for. On main too. Take it into a `const` under an `if`.
 - *A list written out inside a larger expression* (`` `${g()} ${[k, 5].join("/")}` ``) is worked out before what is to its left, on
   main too.
-- *A text of a row `find()` gives, kept in a `const`* (`const n = t?.n`), is the empty text for a row not found, and so is
+- *A text of a row `find()` gives, kept in a `const`* (`const n = t?.n`; told apart since 2026-12-29), is the empty text for a row not found, and so is
   one that is empty.
 - *A callback that asks for a unit, handed to a generic function of the script's,* is refused with "This function does not
   return a number"; `[1, 2].reduce((out, k) => [...out, displayText("w")], [createUnit(…)])` with "No overload matches" (write
@@ -7888,8 +7862,8 @@ Reviewed twice (2026-12-27), each finding run on main, on the branch and on the 
 - *In a test*, `sim.program("a").score` is the program's own `score` first, and of two files' the one the game's side gives.
 
 **Open:**
-- `for (const [i, v] of list.entries())` and `list = [3, 4]` of a list of the program are refused, for a shared one as for
-  any other.
+- `for (const [i, v] of list.entries())` and `list = [3, 4]` of a list of the program were refused; both are taken since
+  2026-12-29.
 - `ready = false; await sleep(…); if (ready === true)` is TypeScript's own error (it has `ready` false there): `if (ready)`.
 - A function that uses a shared variable is not called through a namespace import (`state.up()`): it is refused, by name.
 - *For the release notes:* `shared(n)` with a value of the program, and `push()` to a shared list, are refused; a shared
@@ -7898,7 +7872,7 @@ Reviewed twice (2026-12-27), each finding run on main, on the branch and on the 
 
 ### `CurrentPlayer` compared, and as a place (2026-12-28)
 
-`CurrentPlayer` is 13 in a program, as it always was, and its type is `Player<13>`. Two things are added, both where the value is lowered
+`CurrentPlayer` is 13 in a program, as it always was, and its type was `Player<13>` (`Player` since 2026-12-29). Two things are added, both where the value is lowered
 (`structured.ts`, *CurrentPlayer in a program*). `tests/current-player.test.ts` holds them, `probes/game-current-player.ts` plays them.
 
 - *Compared:* `==`, `===`, `!=` or `!==` between a player of the program and a constant 13 that is a player by its type asks whether he is 13 or the player
@@ -8206,6 +8180,51 @@ a Vulture taken away while its shot is in the air, and `damage(1)` to a sieged t
 - *The next game has its own damage table again* (second recording, 11.37.32): the map left at stop 9 with 300 percent on small units, then a melee game in
   the same session. An SCV hit by another stood at 50 of 60, two hits of 5; with the map's table a hit takes 15.
 - *Not seen:* the replay.
+
+What is left is in the Open list (*The ledger* → *Open*).
+
+## The developer experience round (2026-12-29)
+
+*Status: built, on branch `dx-join2`.* Four authors wrote the scripts a map maker would write, each a different kind, against the compiler as it was after step 2. They came back with 43 findings: scripts that were
+right in TypeScript and did something else in the map, and refusals that did not say what to write. Seven items of the Open list went in with them: `once()` after a call that throws, a handler of 100 stages compiled slowly, the kill of a shot whose
+shooter is gone, the turrets of tanks and Goliaths, a missing entry kept in a name, `once()` in a `finally`, and the compiler out of memory. Four rounds of repairs followed, each reviewed, and a last mend of what the
+last review found (49 findings).
+
+The rule in all of it: a script means what it means in JavaScript, or it is refused at its line with what to write instead. A wrong answer without a word is the worst of the three.
+
+- *Refused scripts are errors.* A script the build did not take was a warning, its tests passed, and the map was saved without its programs. `compileScript` now asks the build, and `refusals.ts` puts the build's reason as a sentence
+  that says what to write. That takes about as long as the compile, so the editor shows the compiler's own errors first and asks after a pause of 400 ms in the typing. `ScriptLanguage` has it as two calls for the same reason, `check()` and `refusal()`.
+- *First scripts* (`slips.ts`). An action outside every program, `if (switches.Door)`, `n === 1 || 2`, a function or a length of time in a text, a list made outside and changed by a program: TypeScript lets each of them pass, and none did what it says. They are errors
+  now. `hp / max * 100` is right as whole numbers go, so it gets a hint.
+- *`CurrentPlayer`.* He is asked about wherever the program looks for a player: `includes()`, `indexOf()`, the keys of a Map, a Set and a record, `switch`, a function that compares. Before, such a question was worked out for 13 when the script was
+  built. Players in tables are typed `Player` without a number, so `ORDER[turn] === CurrentPlayer` is no longer an error of TypeScript's. At the top of the file nobody knows who he is, and it is refused there.
+- *What is missing* (`missing.ts`). `const x = PRICE[i]` has the type `number` and may be undefined. A name that is asked about (`??`, `=== undefined`) and may be missing is kept with whether it is there beside it; one nobody asks about stays the number alone, which
+  costs nothing. Fields and texts have it too, a text as a value of its own (`NO_TEXT`), so "" is told from none.
+- *Records* (`moved.ts`). A name for a row was a place, and after `shift()` or `splice()` it was another record. The uses of a name after its rows moved are found, and only a name that has any is made to follow, so the usual loop with a
+  `splice()` at its end costs what it did. `filter()` keeps which rows it took, and so writes to the records themselves (not yet through a function: Open). Instances go by reference and are given back when nothing holds them.
+- *`once()` and `finally`.* A `finally` is copied before every way out of its `try`. The copies share what a `once()` remembers (`sameLatches`), and an error thrown in one no longer comes to its own `catch`. A call that may throw uncaught makes the `once()`
+  after it each player's own, with the hint.
+- *Rounding* (`rounding.ts`). A quotient of whole numbers, or a whole number and a constant of up to four decimals, is rounded without a fixed number in between, which held 1.1 a little too small and nothing above 32,767.
+- *Kills.* The byte with the last attacker does not know a shooter who is gone. The game's own counts of kills do (`0x5878A4`), so `on.killed()` goes by the count that rose (`credited` in `units.ts`), and by the last attacker only for a type whose
+  counts the map writes itself.
+- *Turrets.* A tank or a Goliath is one unit in every loop and pick. Leaving the turret out was built in step 2 and taken back, since `u.give()` then left it to the old owner. The writes and `give()` follow the hull to its turret (`+0x70`) now. `give()` is a
+  function of its own for that: 40 of them take 2.05 MB, and 3.65 written out.
+- *Memory* (`outline.ts`). What a handler with many waits repeats is written once and called. A program has a bound of 100,000 statements once written out, and a map one of 400,000 triggers, each with a refusal in place of a compiler that ends. (30,000 statements was tried
+  first, and refused `probes/unit-pixels.ts`, which has 33,639.)
+- *Made texts* go into objectives, leaderboard labels, transmissions, unit names and the centre line, each in a block of 256 bytes.
+- *The simulator* has resources, takes units from left to right for a count, counts one that touches a location's edge, and gives fractions as fractions.
+
+| | now | after step 2 | 4.8.0 |
+| --- | --- | --- | --- |
+| 100 stages with `once()` in a handler with `by`, compiled | 0.9 s | 2.5 s | 0.75 s |
+| async `on.killed()` that keeps a unit from one kill to the next, in the game's memory | 4.5 MB | 24.5 MB | 25.0 MB |
+| the same, compiled and built | 0.9 s | 21 s | 21 s |
+| async `on.killed()` with three waits and `centerLocation()` | 3.6 MB | 30.2 MB | 30.7 MB |
+| the smallest map with `on.killed()` | 1.20 MB | 1.11 MB | 1.62 MB |
+| a loop that writes `u.cooldown` | 0.04 MB | 0.02 MB | 0.02 MB |
+
+*Checked:* 3,331 scripts against the compiler after step 2: none that it built is refused, 2,181 build where 2,176 did, and their maps are 962 MB together, from 1,005. About 1,260 random programs in the last mend. For these notes about 200 small scripts went through JavaScript, the
+simulator and the walked map, most of them on 4.8.0 too, and the probes `game-guns`, `game-attacked`, `game-made-texts`, `game-shared-steps`, `game-current-player` and `game-once` passed in the lifted 1.16.1 game. Nothing was played in Remastered.
 
 What is left is in the Open list (*The ledger* → *Open*).
 
