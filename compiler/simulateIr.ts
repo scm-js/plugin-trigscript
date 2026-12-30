@@ -42,7 +42,7 @@ import { fixedAtan2, fixedDiv, fixedMul, fixedSin, fixedSqrt, fixedText, fixedVa
 import { ActionType, Comparison, ConditionType, SWITCH_COUNT, SwitchAction, SwitchState, type ActionRecord, type ConditionRecord } from "../vendor/triggers";
 import { emptyAction } from "../vendor/triggers";
 import { CAST_ORDERS, GATHER_ORDERS, GATHER_WORKERS, ORDER_OF_VERB, STOP_ORDER } from "./orders";
-import { ATTACK_BY, BUILD_BYTES, ERROR_CODES, FIELD_AMONG, innerDeclarations, isAmong, HEAP_CELLS, HEAP_SMALLEST, MORPH_ORDERS, NO_UNIT_TYPE, STACK_DEPTH, STACK_OVERFLOW_MESSAGE, NO_TEXT, asksForText, wholeText, TEXT_BYTES, TEXT_FIELD_BYTES, CENTRE_TEXT_BYTES, UNIT_FLAGS, eachStart, heapCells, isNumExpr, isUnitExpr, isTextExpr, programDeclarations, stackDepth, variableNamesOf } from "./ir";
+import { ATTACK_BY, BUILD_BYTES, ERROR_CODES, FIELD_AMONG, innerDeclarations, rowsOfColumns, isAmong, HEAP_CELLS, HEAP_SMALLEST, MORPH_ORDERS, NO_UNIT_TYPE, STACK_DEPTH, STACK_OVERFLOW_MESSAGE, NO_TEXT, asksForText, wholeText, TEXT_BYTES, TEXT_FIELD_BYTES, CENTRE_TEXT_BYTES, UNIT_FLAGS, eachStart, heapCells, isNumExpr, isUnitExpr, isTextExpr, programDeclarations, stackDepth, variableNamesOf } from "./ir";
 import type { ActionVariable, TextExpr, ArrayDecl, At, BoolExpr, Call, EventSource, KnownFilter, NumExpr, Program, ReadSource, Stmt, TableCell, TextPart, UnitAsk, UnitExpr, UnitFilter, UnitNumField, UnitVerb, VarDecl } from "./ir";
 import { cellMax, UNIT_DIMENSIONS } from "./tables";
 import { inputsOf, keyName, matchChat, parseChatPattern, type ChatPattern, type InputSource, type MouseButton } from "./input";
@@ -502,7 +502,8 @@ class ProgramRun {
     }
     const length = a.decl.dynamic ? a.cells.length : a.decl.length;
     if (i >= 0 && i < length) return { ...a, i };
-    if (what) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a.decl.name.replace(/ \((?:has|there)\)$/, "")}[${i}] is past the end of the array (its length is ${length}): ${what}.` });
+    // (Whether a Map has a key is what `(has)` is asked for: one it has not got is no mistake.)
+    if (what && !a.decl.name.endsWith(" (has)")) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a.decl.name.replace(/ \(there\)$/, "")}[${i}] is past the end of the array (its length is ${length}): ${what}.` });
     return undefined;
   }
 
@@ -1533,9 +1534,8 @@ class ProgramRun {
     for (const [id, v] of this.everyVar()) { const f = field(id); if (f && !f.includes(" (")) record[f] = plain(id, v); }
     for (const [id, v] of [...this.textVars, ...this.common.textVars]) { const f = field(id); if (f) record[f] = wholeText(v.s); }
     if (Object.keys(record).length) return record;
-    const rows: Record<string, unknown>[] = [];
-    for (const [id, a] of this.arrays) { const f = field(id); if (f) a.cells.forEach((cell, i) => { (rows[i] ??= {})[f] = plain(id, cell); }); }
-    return rows.length ? rows : undefined;
+    // (A text's cell is the number it is kept under, a unit's its place in the world's list and one more: `textAt`, `unitAt`.)
+    return rowsOfColumns(name, [...this.arrays].map(([id, a]) => ({ id, cells: a.cells.map((c) => plain(id, c)) })), (key) => wholeText(this.cellTexts.get(key)?.s ?? ""), (ptr, uid) => { const u = ptr >= 1 ? this.sim.game.at(ptr - 1, uid) : null; return u?.alive ? u : null; });
   }
 
   private fixed?: ReadonlySet<string>;

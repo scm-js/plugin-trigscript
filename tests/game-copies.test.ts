@@ -159,3 +159,14 @@ describe("a unit's order target, read from the game", () => {
     expect(theScv.moveTarget).toBeUndefined();
   });
 });
+
+describe("the units a test asks for", () => {
+  it("are without the build's own, which carry the players' input", () => {
+    const UNITS = 0x59cca8, FIRST = 0x628430, { game } = copyOf([0, 1], 0), carrier = 58;
+    const put = (slot: number, type: number, flags: number) => { const at = UNITS + 336 * slot; game.m.setUint32(at + 0x4, game.m.getUint32(FIRST, true), true); game.m.setUint32(FIRST, at, true); game.m.setUint32(at + 0xc, 1, true); game.m.setUint8(at + 0x4d, 1); game.m.setUint16(at + 0x64, type, true); game.m.setUint32(at + 0xdc, flags, true); };
+    put(1, 0, 0); put(2, carrier, 0xa00000); put(3, carrier, 0);
+    const units = (variables: VariableMap) => new GameSim(game, { variables }).units().map((u) => u.type);
+    expect(units({ heap: null, strings: 0, programs: [], carrier })).toEqual([carrier, 0]);
+    expect(units({ heap: null, strings: 0, programs: [] })).toEqual([carrier, carrier, 0]);
+  });
+});

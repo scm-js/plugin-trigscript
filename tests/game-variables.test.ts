@@ -107,6 +107,15 @@ describe("a program's variables read out of the game", () => {
     expect(readVariableMap([head, ...programs])?.cells).toBe(CELLS);
   });
 
+  it("a list with nothing in it is empty, and records are read by their fields", () => {
+    const g = filled(), [kinds] = MAP.programs, grown = { kind: "number" as const, unsigned: false, length: 0, rowed: false, dynamic: true };
+    g.m.setUint32(0x320, 0, true); g.m.setUint32(0x324, 0, true);
+    const none = ["mobs.hp#2", "names.(text).addr#3", "names.(text).block#4", "names.(text).chars#5", "squad (ptr)#6", "squad (epd)#7", "squad (uid)#8"].map((id) => ({ id, ...grown, ptr: 0x320, len: 0x324 }));
+    const k = programVariables(g, { ...MAP, programs: [{ ...kinds, arrays: [...none, { id: "at.x#9", kind: "number", unsigned: false, length: 2, rowed: false, at: 0x200 }] }] }, "kinds");
+    expect([k.mobs, k.names, k.squad]).toEqual([[], [], []]);
+    expect((k.at as { x: number }[]).map((r) => Object.keys(r))).toEqual([["x"], ["x"]]);
+  });
+
   it("a unit that is gone is null; nothing held is null", () => {
     const g = filled();
     g.m.setUint32(0x124, 0x0600, true);

@@ -1207,6 +1207,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
   collect(plan.root);
   // A `const` list the body stores into — `const hp = [0, 0, 0]; hp[i] = 5`, which TypeScript allows — is an array of the
   // program like a `let` one; a list that is only read stays a value of the script, which a program may still look up in.
+  // (`xs.sort();` and `xs.reverse();` on a line of their own too: as a value, `for (const x of xs.sort())`, one the script has is sorted as it is built.)
   const ARRAY_WRITERS = new Set(["push", "pop", "fill", "shift", "unshift", "splice"]);
   // And the methods that give a list's own records.
   const ROW_GIVERS = new Set(["find", "findLast", "at", "filter"]);
@@ -1228,7 +1229,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     }
     if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) target = node.left;
     else if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) && (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) target = node.operand;
-    else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && ARRAY_WRITERS.has(node.expression.name.text)) target = node.expression;
+    else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && (ARRAY_WRITERS.has(node.expression.name.text) || (/^(sort|reverse)$/.test(node.expression.name.text) && ts.isExpressionStatement(node.parent)))) target = node.expression;
     while (target && (ts.isParenthesizedExpression(target) || ts.isNonNullExpression(target))) target = target.expression;
     store(target);
     // `deck = []`, `foes = foes.filter(…)`: a list given whole may be of another length.
@@ -1854,41 +1855,97 @@ const CHANGES_AGAIN: ReadonlySet<string> = new Set(["push", "pop", "shift", "uns
  * when the script was built, and is changed then, once, however often the program comes by: the loop had the first of
  * the queue for ever. As a statement nothing would be left of it. Not one inside something else worked out whole when
  * the script is built (`ITEMS.map((x) => { seen.push(x); … })`), and not one whose value is used where the program
- * comes by once, which is right as it stands.
+ * comes by once, which is right as it stands. The same through a function of the script's that does it (`next()`,
+ * `log("a")`, `bag.add(3)`), whose call is worked out when the script is built.
  */
 function changedOutside(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan): { node: TS.Node; message: string }[] {
-  const found: { node: TS.Node; message: string }[] = [], hoisted = new Set<TS.Node>([...plan.hoisted, ...plan.constList.flatMap((d) => (d.initializer ? [d.initializer] : []))]);
   const strip = (e: TS.Expression): TS.Expression => { while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e)) e = e.expression; return e; };
-  const inside = (d: TS.Node): boolean => { for (let n: TS.Node | undefined = d; n; n = n.parent) if (n === plan.root) return true; return false; };
+  const found: { node: TS.Node; message: string }[] = [], hoisted = new Set<TS.Node>([...plan.hoisted, ...plan.constList.flatMap((d) => (d.initializer ? [d.initializer] : []))]);
+  const within = (d: TS.Node, of: TS.Node): boolean => { for (let n: TS.Node | undefined = d; n; n = n.parent) if (n === of) return true; return false; };
   const listener = ts.isExpressionStatement(plan.root), heard = ts.isExpressionStatement(plan.root) && ts.isCallExpression(plan.root.expression) ? plan.root.expression.expression : undefined, on = heard && ts.isPropertyAccessExpression(heard) ? `on.${heard.name.text}` : "on";
-  /** `again`: the program may come by here more than once, or not at all. */
-  const look = (n: TS.Node, built: boolean, again: boolean): void => {
+  /** What a place is of: `bag` of `bag.items[0]`, or `this`. */
+  const rootOf = (e: TS.Expression): TS.Expression => { e = strip(e); while (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) e = strip(e.expression); return e; };
+  /** The list, Map or Set a call changes by a method of its own, and the variable outside the program it is of (or is). */
+  type Change = { list: TS.Expression; of: TS.Expression; how: string; decl?: TS.VariableDeclaration };
+  const changed = (n: TS.Node): Change | undefined => {
+    if (!ts.isCallExpression(n) || !ts.isPropertyAccessExpression(n.expression) || !CHANGES.has(n.expression.name.text)) return undefined;
+    if (!checker.getResolvedSignature(n)?.declaration?.getSourceFile().isDeclarationFile || libraryCallName(ts, checker, n)) return undefined;
+    const list = strip(n.expression.expression), of = rootOf(list), decl = made(of);
+    return { list, of, how: n.expression.name.text, ...(decl ? { decl } : {}) };
+  };
+  const made = (of: TS.Expression): TS.VariableDeclaration | undefined => {
+    const decl = ts.isIdentifier(of) ? declarationOf(ts, checker, of) : undefined;
+    return decl && ts.isVariableDeclaration(decl) && !decl.getSourceFile().isDeclarationFile && !within(decl, plan.root) && !isTopShared(ts, checker, decl) ? decl : undefined;
+  };
+  /** The function of the script a call runs. */
+  const ran = (n: TS.CallExpression): TS.FunctionLikeDeclaration | undefined => {
+    const fn = checker.getResolvedSignature(n)?.declaration;
+    return fn && ts.isFunctionLike(fn) && (fn as TS.FunctionLikeDeclaration).body && !fn.getSourceFile().isDeclarationFile ? fn as TS.FunctionLikeDeclaration : undefined;
+  };
+  /**
+   * A cache: a function that looks in the list before it puts something there, and gives back what is kept, is as good
+   * the second time. Not one that says whether it was there, nor one that puts back what it read (`gold.set(p, gold.get(p) + 5)`).
+   */
+  const LOOKS = /^(has|get|indexOf|includes|find|findIndex)$/;
+  const isCache = (fn: TS.FunctionLikeDeclaration, call: TS.CallExpression, list: TS.Expression): boolean => {
+    const looks = (x: TS.Node): boolean => (ts.isCallExpression(x) && ts.isPropertyAccessExpression(x.expression) && LOOKS.test(x.expression.name.text) && strip(x.expression.expression).getText() === list.getText()) || !!ts.forEachChild(x, (c) => looks(c) || undefined);
+    const signature = checker.getSignatureFromDeclaration(fn as TS.SignatureDeclaration), gives = signature && checker.getReturnTypeOfSignature(signature);
+    return !!gives && !(gives.flags & (ts.TypeFlags.Void | ts.TypeFlags.Undefined | ts.TypeFlags.BooleanLike)) && looks(fn.body!) && !call.arguments.some(looks);
+  };
+  /** What a call of a function of the script's changes outside the program, itself or through another it calls: `self`, what `this` is there. */
+  const through = (call: TS.CallExpression, self?: TS.VariableDeclaration, seen = new Set<TS.Node>()): Change & { decl: TS.VariableDeclaration } | undefined => {
+    const fn = ran(call);
+    if (!fn || seen.has(fn)) return undefined;
+    seen.add(fn);
+    const on = ts.isPropertyAccessExpression(call.expression) ? rootOf(call.expression.expression) : undefined, own = on && (on.kind === ts.SyntaxKind.ThisKeyword ? self : made(on));
+    const look = (n: TS.Node): Change & { decl: TS.VariableDeclaration } | undefined => {
+      const c = changed(n), decl = c && (c.of.kind === ts.SyntaxKind.ThisKeyword ? own : c.decl);
+      if (c && decl && !within(decl, fn) && !isCache(fn, n as TS.CallExpression, c.list)) return { ...c, decl };
+      return (ts.isCallExpression(n) ? through(n, own, seen) : undefined) ?? ts.forEachChild(n, look);
+    };
+    return look(fn.body!);
+  };
+  /** Whether the program, or a function, uses one of these anywhere but in `here`. */
+  const usedElsewhere = (decls: readonly TS.Node[], here: readonly TS.Node[]): boolean => {
+    const look = (n: TS.Node, runs: boolean): boolean => {
+      if (here.includes(n) || ts.isTypeNode(n)) return false;
+      if (runs && ts.isIdentifier(n) && !decls.includes(n.parent)) { const d = declarationOf(ts, checker, n); return !!d && decls.includes(d); }
+      const inner = runs || ts.isFunctionLike(n);
+      return !!ts.forEachChild(n, (c) => look(c, inner) || undefined);
+    };
+    return [...new Set([plan.root.getSourceFile(), ...decls.map((d) => d.getSourceFile())])].some((f) => look(f, false));
+  };
+  const say = (node: TS.CallExpression, c: Change & { decl: TS.VariableDeclaration }, by?: TS.FunctionLikeDeclaration): void => {
+    const name = c.of.kind === ts.SyntaxKind.ThisKeyword ? c.decl.name.getText() : c.list.getText(), whole = c.of.kind === ts.SyntaxKind.ThisKeyword || c.list === c.of;
+    const kind = checker.getTypeAtLocation(whole ? c.decl.name : c.list).symbol?.name, it = c.of.kind === ts.SyntaxKind.ThisKeyword ? name : kind === "Map" || kind === "Set" ? `the ${kind}` : "the list";
+    const start = c.decl.initializer && whole ? `const ${name}${c.decl.type ? `: ${c.decl.type.getText()}` : ""} = ${c.decl.initializer.getText()};`.replace(/\s+/g, " ") : "";
+    // (A function of the file's sees nothing of a program's: it goes in with the list. A method is told by its object.)
+    const mover = by && !ts.isMethodDeclaration(by) && !ts.isMethodDeclaration(ran(node) ?? by) ? node.expression.getText() : undefined;
+    found.push({ node, message: `${name} was made when the script was built, and a program cannot change it while the map is played: ${by ? `what ${node.expression.getText()}() does to it is done once, then, and not in the game.` : `${c.how}() here is not done in the game.`} ${listener ? `Write a program with ${it} in it, and this ${on}() inside it.` : `Make ${it}${mover ? ` and ${mover}()` : ""} inside the program${start && start.length <= 60 ? `: ${start}` : "."}`}` });
+  };
+  /** `again`: the program may come by here more than once; `maybe`: or not at all. */
+  const look = (n: TS.Node, built: boolean, again: boolean, maybe: boolean): void => {
     if (hoisted.has(n)) built = true;
     if (ts.isFunctionLike(n)) { if (built) return; again = true; }
-    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && CHANGES.has(n.expression.name.text)) {
-      let of = strip(n.expression.expression);
-      const list = of;
-      while (ts.isPropertyAccessExpression(of) || ts.isElementAccessExpression(of)) of = strip(of.expression);
-      const decl = ts.isIdentifier(of) ? declarationOf(ts, checker, of) : undefined;
-      const method = checker.getResolvedSignature(n)?.declaration?.getSourceFile().isDeclarationFile;
-      if (decl && method && ts.isVariableDeclaration(decl) && !decl.getSourceFile().isDeclarationFile && !inside(decl) && !isTopShared(ts, checker, decl) && !libraryCallName(ts, checker, n)) {
-        const name = list.getText(), how = n.expression.name.text, statement = ts.isExpressionStatement(n.parent) || ts.isVoidExpression(n.parent);
-        // (clear() gives nothing back, so that one on its own line stood, and is right where the program comes by once.)
-        if ((statement && how !== "clear") || (again && CHANGES_AGAIN.has(how))) {
-          const kind = checker.getTypeAtLocation(list).symbol?.name, it = kind === "Map" || kind === "Set" ? `the ${kind}` : "the list";
-          const start = decl.initializer && list === of ? decl.initializer.getText().replace(/\s+/g, " ") : "";
-          found.push({ node: n, message: `${name} was made when the script was built, and a program cannot change it while the map is played: ${how}() here is not done in the game. ${listener ? `Write a program with ${it} in it, and this ${on}() inside it.` : `Make ${it} inside the program${start && start.length <= 40 ? `: const ${name} = ${start};` : "."}`}` });
-        }
-      }
+    const c = changed(n);
+    if (c?.decl) {
+      const call = n as TS.CallExpression, statement = ts.isExpressionStatement(n.parent) || ts.isVoidExpression(n.parent);
+      // (clear() gives nothing back, so that one on its own line stood, and is right where the program comes by once.)
+      if ((statement && c.how !== "clear") || (CHANGES_AGAIN.has(c.how) && (again || (maybe && usedElsewhere([c.decl], [n]))))) say(call, { ...c, decl: c.decl });
+    } else if (built && (again || maybe) && ts.isCallExpression(n)) {
+      const fn = ran(n), t = fn && through(n);
+      if (t && CHANGES_AGAIN.has(t.how) && (again || usedElsewhere([t.decl, ts.isVariableDeclaration(fn.parent) ? fn.parent : fn], [n, fn]))) say(n, t, fn);
     }
     if (ts.isIfStatement(n) || ts.isConditionalExpression(n)) {
-      ts.forEachChild(n, (c) => look(c, built, again || c !== (ts.isIfStatement(n) ? n.expression : n.condition)));
+      ts.forEachChild(n, (x) => look(x, built, again, maybe || x !== (ts.isIfStatement(n) ? n.expression : n.condition)));
       return;
     }
-    const loop = ts.isWhileStatement(n) || ts.isDoStatement(n) || ts.isForStatement(n) || ts.isForOfStatement(n) || ts.isForInStatement(n) || ts.isSwitchStatement(n) || ts.isTryStatement(n);
-    ts.forEachChild(n, (c) => look(c, built, again || (loop && !((ts.isForOfStatement(n) || ts.isForInStatement(n)) && c === n.expression))));
+    if (ts.isSwitchStatement(n)) { look(n.expression, built, again, maybe); look(n.caseBlock, built, again, true); return; }
+    if (ts.isCatchClause(n)) maybe = true;
+    const loop = ts.isWhileStatement(n) || ts.isDoStatement(n) || ts.isForStatement(n) || ts.isForOfStatement(n) || ts.isForInStatement(n);
+    ts.forEachChild(n, (x) => look(x, built, again || (loop && !((ts.isForOfStatement(n) || ts.isForInStatement(n)) && x === n.expression)), maybe));
   };
-  look(listener ? plan.root : plan.body, false, listener);
+  look(listener ? plan.root : plan.body, false, listener, false);
   return found;
 }
 

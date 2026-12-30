@@ -2047,7 +2047,7 @@ export class Structured {
     // (A name of its own: not `if (p === p)`.)
     const free = (name: string, or: string) => (new RegExp(`\\b${name}\\b`).test(written) ? or : name);
     if (kind === "player") { const p = free("p", "who"); return ` Write the line for each player it may be, with ${p} in the place of ${written}: for (const ${p} of [P1, P2]) if (${p} === ${written}) …`; }
-    if (kind !== "location" && kind !== "unit") return numbers && checker.getTypeAtLocation(e).flags & ts.TypeFlags.NumberLike ? ` Write the line once for each value it may be, each in an if: if (${written} === 1) …` : "";
+    if (kind !== "location" && kind !== "unit") return numbers && !ts.isCallExpression(this.unwrap(e)) && checker.getTypeAtLocation(e).flags & ts.TypeFlags.NumberLike ? ` Write the line once for each value it may be, each in an if: if (${written} === 1) …` : "";
     // `PATH[i]`, a list of the script's: gone through with a counter.
     const one = kind === "location" ? free("at", "place") : free("type", "kind");
     if (ts.isElementAccessExpression(e) && this.evaluate(e.expression)) {
@@ -5295,6 +5295,8 @@ export class Structured {
     if (typeof value !== "number" || !Number.isInteger(value)) { this.c.error(at, `${b.name}'s keys are ${what}; got ${describe(value)}.`); return null; }
     if (b.key === "player" && value === PlayerGroup.CurrentPlayer && b.as === "record") { this.c.error(at, `${b.name} cannot start with a cell for CurrentPlayer: which player that is differs in each player's run. Write ${b.name}[CurrentPlayer] = … on a line after it.`); return null; }
     if (b.key === "player" && value === PlayerGroup.CurrentPlayer) { this.c.error(at, `CurrentPlayer is not a key of ${b.name}: it would be one cell for everybody. In a program of every player a plain variable is already one per player.`); return null; }
+    // (Of a Map or a Set the script has: a key it has not got.)
+    if ((value < 0 || value >= b.domain) && b.present?.values) return b.domain;
     if (value < 0 || value >= b.domain) { this.c.error(at, `${b.name}'s keys are ${what} (0 … ${b.domain - 1}); got ${value}.`); return null; }
     return value;
   }
@@ -6102,7 +6104,7 @@ export class Structured {
     }
     const b = this.bindingOf(expr);
     if (b?.kind === "record") return this.heldNow(this.atOnePlace(b, expr) as Instance, expr).fields;
-    const h = b ? undefined : this.evaluate(expr);
+    const h = b && b.kind !== "value" ? undefined : this.evaluate(expr);
     if (h && typeof h.value === "object" && h.value !== null) return new Map(Object.entries(h.value as Record<string, unknown>).map(([k, value]) => [k, { kind: "value", value } as Binding]));
     this.c.error(expr, "... inside { } spreads a record.");
     return null;
@@ -6979,8 +6981,7 @@ export class Structured {
   private predicate(arg: TS.Expression | undefined, method: string, bound: Binding[], e: TS.CallExpression): BoolExpr | null {
     const call = this.callback(arg, method, bound, "any", e);
     if (!call) return null;
-    if (call.result?.kind === "boolean") return this.mark<BoolExpr>({ kind: "call", call }, e);
-    if (call.result?.kind === "number") return this.mark<BoolExpr>({ kind: "test", expr: this.mark<NumExpr>({ kind: "call", call }, e), at: this.at(e), label: this.label(e) }, e);
+    if (call.result?.kind === "boolean" || call.result?.kind === "number") return this.callTest(call, e);
     this.c.error(arg ?? e, `${method}()'s function answers true or false.`);
     return null;
   }
@@ -7723,7 +7724,7 @@ export class Structured {
     let kind = element ? this.kindOf(element) : null;
     // `let xs = []` says nothing of what it holds, and TypeScript works it out from the pushes; a program wants it said.
     if (element && !kind && element.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never) && ts.isArrayLiteralExpression(this.unwrap(initializer)) && (this.unwrap(initializer) as TS.ArrayLiteralExpression).elements.length === 0) {
-      this.c.error(at, `An empty array needs a type: let ${name}: number[] = [] (or boolean[]).`);
+      this.c.error(at, `An empty array needs a type: let ${name}: number[] = [] (or string[], boolean[], Unit[], or of a record, { x: number }[]).`);
       return null;
     }
     // `new Array(12).fill(0)` is an any[] to TypeScript: what it is filled with says what it holds.
@@ -9115,6 +9116,23 @@ export class Structured {
       return whenTrue && whenFalse && this.mark<TextExpr>({ kind: "textTernary", cond, whenTrue, whenFalse, ...where }, e);
     }
     const row = known ? undefined : this.rowAsked(left);
+    // `rows[i]?.name ?? "none"`: the row's own text where it is, with no copy of it.
+    const named = row && !this.rowOfCall(row) && !this.does(row) ? this.rowNamed(row) : undefined;
+    if (row && named && ts.isPropertyAccessExpression(left)) {
+      let instead: TextExpr | null = null;
+      const before = this.collect(() => { instead = other(); });
+      if (!instead) return null;
+      if (!before.length) {
+        const index = this.rowIndex(named.of, named.at);
+        if (!index) return null;
+        const [first, again] = this.twice(index, row);
+        this.pinned.set(row, this.rowOf(named.of, again));
+        let text: TextExpr | null;
+        try { text = this.text(left); } finally { this.pinned.delete(row); }
+        if (!text) return null;
+        if (this.readAgain(text)) return this.mark<TextExpr>({ kind: "textTernary", cond: { kind: "and", items: [this.isPlace([...named.of.fields.values()][0], first, again, row), this.givenText(text, e)] }, whenTrue: text, whenFalse: instead, ...where }, e);
+      }
+    }
     if (row) return this.ownCall("(or)", "text", e, () => this.atRow(row, (is) => {
       let instead: TextExpr | null = null;
       const before = this.collect(() => { instead = other(); });
@@ -9184,8 +9202,12 @@ export class Structured {
     let instead: TextExpr | null = null;
     const before = this.collect(() => { instead = other(); });
     if (!instead) return null;
-    const twice = text.kind === "textVar" || ((text.kind === "textAt" || text.kind === "textOf") && !isOnce(text.index));
+    const twice = this.readAgain(text);
     if (twice && !before.length) return either(text, instead);
+    // (`row?.name`: the text of a row that is there, else none. The two are asked in one, and nothing is copied.)
+    if (!before.length && text.kind === "textTernary" && text.whenFalse.kind === "text" && text.whenFalse.text === NO_TEXT && this.readAgain(text.whenTrue)) {
+      return this.mark<TextExpr>({ kind: "textTernary", cond: { kind: "and", items: [text.cond, this.givenText(text.whenTrue, e)] }, whenTrue: text.whenTrue, whenFalse: instead, ...where }, e);
+    }
     return this.ownCall("(or)", "text", e, () => {
       let held = text;
       if (!twice) {
@@ -9197,6 +9219,11 @@ export class Structured {
       this.emit({ kind: "if", cond: this.givenText(held, e, "=="), then: [...before, { kind: "return", value: instead!, ...where }], ...where }, e);
       return held;
     });
+  }
+
+  /** Whether a text is kept where it may be read twice: a variable, or a cell whose place does nothing as it is worked out. */
+  private readAgain(t: TextExpr): boolean {
+    return t.kind === "textVar" || ((t.kind === "textAt" || t.kind === "textOf") && !isOnce(t.index));
   }
 
   /** `NAMES[i]` of `{ 0: "a", 7: "b" }`, `NAMES.get(k)` of a Map of texts, both the script's: the texts as a table, 0 its first key, and the key. */
@@ -14641,7 +14668,8 @@ export class Structured {
     const { ts } = this;
     if (ts.isObjectLiteralExpression(e)) return this.declareRecord("(value)", e, this.writtenAs(e), e) as Instance | null;
     if (ts.isNewExpression(e) && this.classOf(e.expression) && !this.isRefClass(this.classOf(e.expression))) return this.instantiate(e, "(value)");
-    const made = ts.isCallExpression(e) ? this.instanceCall(e, "(value)") : this.bindingOf(e) ?? this.knownRecord(e);
+    const held = ts.isCallExpression(e) ? undefined : this.bindingOf(e);
+    const made = ts.isCallExpression(e) ? this.instanceCall(e, "(value)") : held?.kind === "value" ? this.knownRecord(e) : held ?? this.knownRecord(e);
     // What a call gives may be its own `this`, or what it was handed — the very fields being given a value: copied first.
     if (made?.kind === "record") return this.recordCopy(made, "(value)", e);
     if (made !== null) this.c.error(e, "A record is given a record: one written out ({ x: 1, y: 2 }), one made (new Vec(…)), what a call gives, or another record.");
@@ -15215,6 +15243,9 @@ export class Structured {
     }
     if (ts.isBinaryExpression(e)) return ![k.QuestionQuestionToken, k.BarBarToken, k.CommaToken, k.EqualsToken].includes(e.operatorToken.kind) || this.maySay(e.right);
     if (!(ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) || e.flags & ts.NodeFlags.OptionalChain || !this.missing.may(e) || this.evaluate(e)) return true;
+    // (By what it is declared as: `a === undefined ? 0 : a ?? 4` has narrowed it.)
+    const named = ts.isIdentifier(e) ? this.c.checker.getSymbolAtLocation(e) : undefined, written = named?.valueDeclaration;
+    if (written && this.nullable(this.c.checker.getTypeOfSymbolAtLocation(named!, written))) return true;
     const type = this.c.checker.getTypeAtLocation(e), name = e.getText(this.body.sf), kind = this.c.checker.typeToString(this.c.checker.getBaseTypeOfLiteralType(type));
     if (this.nullable(type) || this.isTextType(type)) return true;
     const zero = kind === "boolean" ? "false" : "0";
@@ -17364,6 +17395,13 @@ export class Structured {
       }
       return this.orOther(e, "number");
     }
+    // `n || 3`: the other number where this one is 0.
+    if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.BarBarToken && this.kindOf(this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(e.left))) === "number") {
+      const left = this.num(e.left), other = left && this.num(e.right);
+      if (!left || !other) return null;
+      const at = this.at(e), label = this.label(e), [first, again] = this.twice(left, e);
+      return this.mark<NumExpr>({ kind: "ternary", cond: { kind: "test", expr: first, at, label }, whenTrue: again, whenFalse: other, at, label }, e);
+    }
     if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.AsteriskAsteriskToken) return this.power(e.left, e.right, e);
     if (ts.isBinaryExpression(e)) {
       const op = arithOp(ts, e.operatorToken.kind);
@@ -18323,7 +18361,7 @@ export class Structured {
       const got = ts.isCallExpression(e) ? this.methodCall(e) : this.getterCall(e);
       if (got !== undefined) {
         if (got && !kind) this.c.error(e, `${got.name ?? "This"} gives nothing to test; test a variable it sets instead.`);
-        return got?.result ? this.mark<BoolExpr>({ kind: "call", call: got }, e) : FALSE;
+        return got ? this.callTest(got, e) : FALSE;
       }
     }
     const ofTexts = this.textCondition(e);
@@ -18382,7 +18420,8 @@ export class Structured {
       const el = this.elementOf(e);
       if (el === null) return FALSE;
       if (el) {
-        const cell = { kind: "element" as const, array: el.a.id, index: el.index, at: this.at(e) };
+        // (Nothing there is no: past the end is no mistake.)
+        const cell = { kind: "element" as const, array: el.a.id, index: el.index, at: this.at(e), asked: true as const };
         return el.a.kind === "boolean" ? this.mark<BoolExpr>(cell, e) : this.mark<BoolExpr>({ kind: "test", expr: cell, at: this.at(e), label: this.label(e) }, e);
       }
     }
@@ -18450,6 +18489,7 @@ export class Structured {
         const numeric = e.expression.name.text === "get" && made.values?.kind === "number";
         const out = this.keyedCall(e, made, e.expression.name.text, numeric ? "number" : "boolean");
         if (!out || out === true) return FALSE;
+        if (out.kind === "element") out.asked = true;
         return numeric ? this.mark<BoolExpr>({ kind: "test", expr: out as NumExpr, at: this.at(e), label: this.label(e) }, e) : (out as BoolExpr);
       }
     }
@@ -18481,10 +18521,16 @@ export class Structured {
           this.c.error(e, `${callee.ident}()'s ${kind === "unit" ? "unit type" : kind} must be known when the script is built, but ${v} is a variable of the program.${this.instead(part)}${look}`);
           return FALSE;
         }
+        if (v && callee.ident === "switchIs" && part === this.unwrap(e.arguments[0])) {
+          this.c.error(e, `switchIs()'s switch must be known when the script is built, but ${v} is a variable of the program. Write an if for each switch it may be: if (${part.getText()} === switches.… && switchIs(switches.…, "set")) …`);
+          return FALSE;
+        }
         this.c.error(e, `A condition's amount is known when the script is built. To compare with a variable of the program, read the value and compare it yourself: ${callee.ident}(…) >= x, without the comparison and the amount inside the call.`);
         return FALSE;
       }
       if (isBuilder(callee)) { this.c.error(e, "This is an action, not a condition."); return FALSE; }
+      // `if (Math.max(0, n - 9))`.
+      if (this.kindOf(this.c.checker.getTypeAtLocation(e)) === "number") return this.numberTest(e);
       this.notConstant(e, "A condition's arguments");
       return FALSE;
     }
@@ -18497,6 +18543,7 @@ export class Structured {
   /** A number as a truth value: whether it is not 0. */
   private numberTest(e: TS.Expression): BoolExpr {
     const value = this.num(e);
+    if (value?.kind === "element") value.asked = true;
     return value ? this.mark<BoolExpr>({ kind: "test", expr: value, at: this.at(e), label: this.label(e) }, e) : FALSE;
   }
 
@@ -18505,7 +18552,14 @@ export class Structured {
     const kind = this.kindOf(this.c.checker.getTypeAtLocation(e));
     if (!kind) { this.c.error(e, "This function returns nothing to test; test a variable it sets instead."); return FALSE; }
     const call = run();
-    return call?.result ? this.mark<BoolExpr>({ kind: "call", call }, e) : FALSE;
+    return call ? this.callTest(call, e) : FALSE;
+  }
+
+  /** What a call gave, tested: its yes or no, or whether its number is not 0. */
+  private callTest(call: Call, e: TS.Expression): BoolExpr {
+    if (!call.result) return FALSE;
+    if (call.result.kind !== "number") return this.mark<BoolExpr>({ kind: "call", call }, e);
+    return this.mark<BoolExpr>({ kind: "test", expr: this.mark<NumExpr>({ kind: "call", call }, e), at: this.at(e), label: this.label(e) }, e);
   }
 
   /**

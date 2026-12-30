@@ -223,7 +223,11 @@ ${kw}interface Unit {
   readonly inTransport: boolean;
   /** Send the unit somewhere, as the Order action does, this unit alone. */
   order(order: "move" | "patrol" | "attack", target: Location): void;
-  /** Hand the unit to another player. */
+  /**
+   * Hand the unit to another player. The game's own count of a player's units, which countUnits() and command() ask when
+   * they are given no location, does not change with it, and is one too few once the unit dies: after a give(), count with a
+   * location, countUnits(P2, units.TerranMarine, locations.Anywhere).
+   */
   give(player: Player): void;
   /**
    * Kill the unit. With \`by\` it is that player's kill: on.killed() hears of it, and the game's tables of kills and deaths

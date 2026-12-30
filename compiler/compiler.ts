@@ -19,7 +19,7 @@ import type * as TS from "typescript";
 import type { TriggerRecord } from "../vendor/triggers";
 import { weaponProgram, weaponWarnings } from "./weapons";
 import { MODULE_NAME } from "./api";
-import { isTestFile, listTests, runTests, TestRegistry, TESTING_NAMES, type TestReport, type TestRunOptions } from "./testing";
+import { isTestFile, listTests, runTests, TestRegistry, TESTING_NAMES, type TestReport, type TestRunOptions, type TestWorld } from "./testing";
 import { DECLARATIONS_FILE, generateDeclarations } from "./declarations";
 import { declarationOf, asksCurrent, asksInGame, asksOfCurrent, isConditionAsBoolean, isConditionType, isOnCall, isScriptClass, isScriptFunction, scriptArrow, scriptSources, sharedField, brandOfType, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
 import { leftOut, namesAsBooleans, NAME_NOT_FOUND, nobodyRuns, plainFault, valuesInTexts } from "./slips";
@@ -986,7 +986,11 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     programs.push({ name: defining.name, owner: 0, owners: [0], perPlayer: false, always: true, unlisted: true, source: collector.weapons[0].at ?? { file: ENTRY_FILE, line: 1 } });
   }
   for (const h of inTexts) if (!hints.some((x) => x.file === h.file && x.line === h.line && x.label.endsWith(IS_13))) hints.push(h);
-  for (const name of fileNames) if (!ran.has(name) && written(name) && !isTestFile(name)) { const h = leftOut(ts, checker, program.getSourceFile(name)!, entry); if (h) hints.push(h); }
+  const importsIt = (from: string, name: string): boolean => program.getSourceFile(from)!.statements.some((st) => (ts.isImportDeclaration(st) || ts.isExportDeclaration(st)) && !!st.moduleSpecifier && ts.isStringLiteralLike(st.moduleSpecifier) && resolveModule(new Set(fileNames), from, st.moduleSpecifier.text) === name);
+  for (const name of fileNames) if (!ran.has(name) && written(name) && !isTestFile(name)) {
+    const by = fileNames.filter((f) => importsIt(f, name)), h = leftOut(ts, checker, program.getSourceFile(name)!, entry, { ran: by.find((f) => ran.has(f)), idle: by.length > 0 });
+    if (h) hints.push(h);
+  }
   const input: InputPlan | null = inputPlan(ir, names.units);
   // Whether a map of our own takes the programs: before the tests, which say nothing of a script that cannot be built.
   const ownRefusal = options.own !== false && diagnostics.length === 0 ? refusalOf({ ir, triggers, strings: collector.strings, input }, options.own) : undefined;
@@ -994,8 +998,10 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
   // The tests: listed whatever else, run when the caller gave them a world and the script is whole.
   let tests: TestReport | null = null;
   if (!registry.empty) {
+    // (A unit's name typed in chat: the names the map goes by, unless the caller's world has its own.)
+    const world: TestWorld = { ...(input?.unitNames ? { unitNames: Object.fromEntries(input.unitNames) } : {}), ...options.tests?.world };
     tests = options.tests && diagnostics.length === 0
-      ? runTests(registry, { triggers, sources, ir, strings: collector.strings, locate: where }, options.tests)
+      ? runTests(registry, { triggers, sources, ir, strings: collector.strings, locate: where }, { ...options.tests, world })
       : { list: listTests(registry).list, results: [], only: [], ms: 0 };
   }
   return result({ ir, input, triggers, sources, strings: collector.strings, sounds: [...collector.sounds.values()], variables, programs, buildTime, hints, tests, ...(registry.empty ? {} : { modules: [...linked] }), ...(ownRefusal !== undefined ? { ownRefusal } : {}) });
@@ -1115,6 +1121,12 @@ function checkValuesAsBooleans(ts: typeof TS, checker: TS.TypeChecker, sf: TS.So
     return isConditionType(ts, checker, t) && !checker.isArrayLikeType(t) ? "condition" : isLibraryType(t, "OneAction") && !(isLibraryType(t, "Unit") && inFunction(e)) ? "action" : null;
   };
   const inFunction = (e: TS.Node): boolean => { for (let p = e.parent; p; p = p.parent) if (ts.isFunctionLike(p)) return true; return false; };
+  /** Whether a name holds a condition or none: undefined, null or false. */
+  const mayBeNone = (e: TS.Expression): boolean => {
+    const t = checker.getTypeAtLocation(e);
+    return (ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) && t.isUnion()
+      && t.types.some((x) => (x.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)) !== 0 || (x.flags & ts.TypeFlags.BooleanLiteral && checker.typeToString(x) === "false"));
+  };
   const short = (e: TS.Expression) => {
     const text = e.getText(sf).replace(/\s+/g, " ");
     const paren = text.indexOf("(");
@@ -1126,6 +1138,8 @@ function checkValuesAsBooleans(ts: typeof TS, checker: TS.TypeChecker, sf: TS.So
       // (A function only programs call is the game's: `if (bring(p, …))` is asked there.)
       const fn = namedAround(ts, e);
       if (fn && !ranWhenBuilt(fn)) return;
+      // (`(when?: Condition) => when ? [when] : []`, `conds.filter((c) => !!c)`: whether there is one.)
+      if (mayBeNone(e)) return;
     }
     if (kind === "condition") error(e, `${short(e)} is a condition — a value the game tests, not a boolean. Put it in a trigger's conditions list (several conditions there must all hold), or test it in an if inside program().`);
     else if (kind === "action") error(e, `${short(e)} is an action, not a boolean: nothing happens until a trigger runs it. Put it in a trigger's actions list, or write it as a statement inside program().`);

@@ -876,11 +876,36 @@ export function bodiesOf(program: Pick<Program, "body" | "functions">): Stmt[][]
   return [program.body, ...(program.functions ?? []).map((f) => f.body)];
 }
 
-/** The names in the source of what has these ids, a record's once: `pos` of `pos.x#5`. What the compiler made for itself has no such name. */
+/** The names in the source of what has these ids, a record's once: `pos` of `pos.x#5`, `squad` of a list of units' `squad (ptr)#7`. What the compiler made for itself has no such name. */
 export function variableNamesOf(ids: Iterable<{ id: string }>): string[] {
   const out = new Set<string>();
-  for (const { id } of ids) { const name = /^[\p{L}_$][\p{L}\p{N}_$]*(?=$|[.#])/u.exec(id)?.[0]; if (name) out.add(name); }
+  for (const { id } of ids) { const name = /^[\p{L}_$][\p{L}\p{N}_$]*(?=$|[.#]| \(ptr\)#)/u.exec(id)?.[0]; if (name) out.add(name); }
   return [...out];
+}
+
+/**
+ * A list of records, of texts or of units as a test reads it (`sim.program()`), out of the arrays it is kept in, a column
+ * a field: `rows.hp#1`; three for a text (`rows.t.addr#2`, `names.(text).addr#3`) and three for a unit (`rows.u.ptr#4`,
+ * `squad (ptr)#5`), which `text` and `unit` read. Undefined when the name has no column, and [] of an empty list.
+ */
+export function rowsOfColumns(name: string, columns: Iterable<{ id: string; cells: readonly unknown[] }>, text: (addr: number, chars: number) => string, unit: (ptr: number, uid: number) => unknown): unknown[] | undefined {
+  const of = new Map<string, readonly unknown[]>();
+  for (const { id, cells } of columns) {
+    const unitPart = id.startsWith(`${name} (`) ? /^ \((ptr|epd|uid)\)#/.exec(id.slice(name.length)) : null;
+    const field = id.startsWith(`${name}.`) ? id.slice(name.length + 1) : unitPart ? `(unit).${unitPart[1]}` : undefined;
+    if (field !== undefined) of.set(field.split("#")[0], cells);
+  }
+  if (!of.size) return undefined;
+  const parts = (field: string, names: string[]) => { const base = names.reduce((b, n) => (field.endsWith(`.${n}`) ? field.slice(0, -n.length - 1) : b), ""); return base && names.every((n) => of.has(`${base}.${n}`)) ? base : undefined; };
+  const rows: Record<string, unknown>[] = [];
+  for (const [field, cells] of of) {
+    const said = parts(field, ["addr", "block", "chars"]), held = parts(field, ["ptr", "epd", "uid"]), first = said ? `${said}.addr` : held ? `${held}.ptr` : field;
+    // (Read once, where its first column is.)
+    if (first !== field) continue;
+    const other = said ? of.get(`${said}.chars`)! : held ? of.get(`${held}.uid`)! : cells;
+    cells.forEach((cell, i) => { (rows[i] ??= {})[said ?? held ?? field] = said ? text(cell as number, other[i] as number) : held ? unit(cell as number, other[i] as number) : cell; });
+  }
+  return of.has("(text).addr") ? rows.map((r) => r["(text)"]) : of.has("(unit).ptr") ? rows.map((r) => r["(unit)"]) : rows;
 }
 
 /** Every declaration of a program: its body's, and each called function's parameters, result and body. */

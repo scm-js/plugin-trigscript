@@ -83,6 +83,17 @@ describe("the language service", () => {
     expect(l.check().diagnostics.filter((x) => x.file === "texts.ts")).toEqual([]);
   });
 
+  it("does not ask the build at a check, and says what the build refuses when it is asked", () => {
+    const l = new ScriptLanguage(ts, { lib: LIB });
+    l.setFile("main.ts", 'program(() => {\n  while (true) { print("x", { to: P9 }); sleep(frames(1)); }\n});');
+    expect(l.check()).toMatchObject({ ok: true, diagnostics: [] });
+    const r = l.refusal({ players: { slots: [0], forces: [0, 0, 0, 0, 0, 0, 0, 0] }, humans: [0], width: 2048, height: 2048 });
+    expect(r.ok).toBe(false);
+    expect(r.diagnostics).toMatchObject([{ file: "main.ts", source: "compiler" }]);
+    // The next check is of the script alone again.
+    expect(l.check().diagnostics).toEqual([]);
+  });
+
   it("completes the map's locations after locations.", () => {
     const l = language();
     l.setFile("main.ts", MAIN.replace("locations.Spawn", "locations."));

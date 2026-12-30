@@ -9,6 +9,7 @@ import { defaultScriptNames } from "../compiler/names";
 import { buildOwnMap, isRefused } from "../compiler/backend/build";
 import { simulatePrograms } from "../compiler/simulateIr";
 import { defaultLib } from "../bundle/lib.mjs";
+import { agree } from "./allThree";
 import { OWN } from "./randomRun";
 import { scenario } from "./ownScenario";
 import { walkBuiltMap } from "./ownWalk";
@@ -708,5 +709,52 @@ describe("a value that may be missing, looked for in a list", () => {
 describe("a text that is missing, shown in parentheses", () => {
   it("is the word for it, as without them", async () => {
     await same("program(() => { const xs = [\"a\"]; xs.push(\"b\"); for (let i = 1; i < 3; i++) { const s: string | undefined = xs[i]; print(`${(s?.trim())}|${((xs[i]?.toUpperCase()))}|${s?.trim()}`); print(\"m \" + (s?.trim())); } });");
+  });
+});
+
+describe("a number asked for a yes or no", () => {
+  it("of a function, a getter or a method through a ?:", async () => {
+    await agree('const h = new Hero(); let kills = 2; if (bonus(kills)) print("bonus"); else print("none"); if (h.rage) print("rage"); if (h.left(1)) print("left"); if (!bonus(kills) && bonus(12)) print("12");', ["none", "12"],
+      "class Hero { stacks = 1; get rage() { return this.stacks > 3 ? this.stacks : 0; } left(n: number) { return this.stacks > n ? 5 : 0; } }\nfunction bonus(kills: number) { return kills >= 10 ? 50 : 0; }");
+  });
+  it("of Math's", async () => {
+    await agree('let k = 1; k++; if (Math.max(0, k - 9)) print("a"); else print("b"); while (Math.floor(k / 2)) { k--; print("w"); } if (!Math.min(k, 0)) print("z");', ["b", "w", "z"]);
+  });
+  it("of a table or a list that has nothing there, which is no mistake", async () => {
+    await agree('const a = [5]; a.push(6); let k = 1; k++; if (a[k]) print("y"); if (V[k]) print("v"); if (M.get(k)) print("m"); print(`${M.get(k) ?? 0}`); if (V[k - 1]) print("one");', ["0", "one"],
+      "const V: Partial<Record<number, number>> = { 0: 5, 1: 4 };\nconst M = new Map<number, number>([[0, 5]]);");
+  });
+});
+
+describe("another number for none", () => {
+  it("n || 3", async () => {
+    await agree("let n = 0; print(`${n || 3}`); n = 5; print(`${n || 3}`);", ["3", "5"]);
+    await agree("let n = 1, c = 0; const f = () => { c++; return c; }; const xs = [4, 0]; xs.push(7); const a = n || f(); print(`${a} ${c}`); n = 0; print(`${n || (f() - 1 || xs.pop() || 3)} ${xs.length}`);", ["1 0", "7 2"]);
+  });
+  it("for a key a Map of the script's has not got, written out", async () => {
+    await agree("let k = 1; k++; for (const p of [0, 1, 2]) print(`${of(p)} ${B.get(p) ?? k}`); print(`${of(7)}`);", ["5 5", "0 0", "9 2", "9"], "const B = new Map<number, number>([[0, 5], [1, 0]]);\nconst of = (p: number) => B.get(p) ?? 9;");
+  });
+  it("where the script has asked already", async () => {
+    await agree("let k = 1; k++; const f = (n: number, a?: number) => a === undefined ? n : n + (a ?? 4); print(`${f(k, k)} ${f(k)}`);", ["4 2"]);
+  });
+});
+
+describe("a text of a row given to an instance's field", () => {
+  it("whose place is a variable", async () => {
+    await agree("let k = 0; k++; const s = new S(); s.w = ROWS[k].w; print(s.w); s.set(k - 1); print(s.w);", ["hard", "easy"], 'const ROWS = [{ w: "easy" }, { w: "hard" }];\nclass S { w = ""; set(k: number) { this.w = ROWS[k].w; } }');
+  });
+});
+
+describe("a row of a list that never changes, kept", () => {
+  it("under a name that may be none", async () => {
+    await agree("const xs = [{ id: 1, hp: 4 }, { id: 2, hp: 8 }]; let best: { id: number; hp: number } | null = null; for (const x of xs) if (best === null || x.hp > best.hp) best = x; print(`${best!.id}`);", ["2"]);
+    await agree("const xs = [{ id: 1, hp: 4 }, { id: 2, hp: 8 }]; let best: { id: number; hp: number } | null = null; for (const x of xs) if (best === null || x.hp > best.hp) best = { ...x }; print(`${best!.id}`);", ["2"]);
+  });
+});
+
+describe("a list nothing is put in", () => {
+  it("is taken from, records with a text and texts", async () => {
+    await agree("const rows: { k: number; t: string }[] = []; let n = 0; n++; if (rows.length > 1) rows.shift(); print(`${rows.length} ${n}`);", ["0 1"]);
+    await agree("const names: string[] = []; let n = 0; n++; names.shift(); names.pop(); names.length = 0; print(`${names.length} ${n}`);", ["0 1"]);
   });
 });
