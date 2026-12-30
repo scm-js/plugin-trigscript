@@ -415,26 +415,46 @@ export const TEXT_FIELD_BYTES = 255;
 export const CENTRE_TEXT_BYTES = 217;
 
 /**
+ * No text at all: what JavaScript has as undefined where a text could be (`xs[i]` past the end, `let s: string | undefined;`). It is a text of
+ * its own, below every other, that no script can write, and reads as the empty one wherever a text is shown, measured or put in another. A
+ * cell of a list that was never given a text (0) and a place past its end are it too.
+ */
+export const NO_TEXT = "\u0000no text\u0000";
+/** A text as it is shown, measured and put in another: none is the empty one. */
+export const wholeText = (s: string): string => (s === NO_TEXT ? "" : s);
+/**
+ * Whether any of a map's programs asks if there is a text (a comparison with `NO_TEXT`, or of one that may be none). Where none does, none and the empty text are one thing,
+ * as they were before they were told apart, and nothing is spent on it.
+ */
+export function asksForText(x: unknown, seen = new Set<unknown>()): boolean {
+  if (!x || typeof x !== "object" || seen.has(x)) return false;
+  seen.add(x);
+  const o = x as { kind?: string; told?: true; none?: true; left?: { text?: unknown }; right?: { text?: unknown } };
+  if (o.told || (o.kind === "textCompare" && (o.none || o.left?.text === NO_TEXT || o.right?.text === NO_TEXT))) return true;
+  return Object.values(o).some((v) => asksForText(v, seen));
+}
+
+/**
  * A text. `text` is one known when the script was built; a variable is one of the two ways `VarDecl.text` says; `textOf`
  * is a cell of a list of texts the script has. Those, and a `ternary` between them, are texts of the built map's table,
  * which have an id. Everything else is made while the map is played, into a block of the heap that the value owns
  * until something takes it (a variable, which keeps it) or has used it (a comparison, a `print`, which give it back).
  */
 export type TextExpr =
-  | { kind: "text"; text: string }
+  | { kind: "text"; text: string; /** `NO_TEXT` the script itself gives (undefined): told from the empty text. */ told?: true }
   | { kind: "textVar"; id: string }
-  | { kind: "textOf"; array: string; index: NumExpr; at: At }
+  | { kind: "textOf"; array: string; index: NumExpr; /** The script asks whether there is one: past the end is no mistake. */ asked?: true; at: At }
   /**
    * A text kept in cell `index` of three arrays — where it is, the block of the heap it owns (0 for a text of the map's
    * table, which owns none), its length in characters: a row's (`waves[i].name`). Looked at, as a variable's is. Cells
-   * that were never given a text are 0, which is the empty text.
+   * that were never given a text are 0, which is no text (`NO_TEXT`).
    */
-  | { kind: "textAt"; addr: string; block: string; chars: string; index: NumExpr; at: At }
+  | { kind: "textAt"; addr: string; block: string; chars: string; index: NumExpr; asked?: true; at: At }
   /** A template, texts joined with `+`, `String(n)`: the parts one after another. */
   | { kind: "template"; parts: TextPart[]; at: At; label: string }
   | { kind: "textTernary"; cond: BoolExpr; whenTrue: TextExpr; whenFalse: TextExpr; at: At; label: string }
-  /** The characters from `start` (0 when absent) up to `end` (the text's end when absent), both already inside 0 … length: `slice`, `substring`, `s[i]`, `at`, `charAt`. */
-  | { kind: "textSlice"; of: TextExpr; start?: NumExpr; end?: NumExpr; at: At; label: string }
+  /** The characters from `start` (0 when absent) up to `end` (the text's end when absent), both already inside 0 … length: `slice`, `substring`, `s[i]`, `at`, `charAt`. `one`: a character by its place, which is no text past either end (`s[i]`, `at`). */
+  | { kind: "textSlice"; of: TextExpr; start?: NumExpr; end?: NumExpr; one?: true; at: At; label: string }
   /** `padStart` / `padEnd`: `with` over and over on that side until the text is `width` characters; unchanged when it is that long already or `with` is empty. */
   | { kind: "textPad"; of: TextExpr; side: "start" | "end"; width: NumExpr; with: TextExpr; at: At; label: string }
   /** `s.repeat(n)`; nothing when n is below 1. */
@@ -530,8 +550,8 @@ export type BoolExpr =
   /** `rose(c)` / `once(c)`: an edge on a condition, with a latch of its own, or the one all with the same `latch` share: the copies of a handler, one a player, and those of a `finally`, one a way out. (A map of our own gives each slot of a task its own.) */
   | { kind: "edge"; edge: "rose" | "once"; cond: BoolExpr; latch?: number | string; at: At; label: string }
   | { kind: "ternary"; cond: BoolExpr; whenTrue: BoolExpr; whenFalse: BoolExpr; at: At; label: string }
-  /** Two texts compared: the same characters, or the order of their characters' numbers (which is JavaScript's for every character the game draws). */
-  | { kind: "textCompare"; op: CompareOp; left: TextExpr; right: TextExpr; at: At; label: string }
+  /** Two texts compared: the same characters, or the order of their characters' numbers (which is JavaScript's for every character the game draws). With `NO_TEXT`: whether there is one. */
+  | { kind: "textCompare"; op: CompareOp; left: TextExpr; right: TextExpr; /** One of them may be none, which the empty text is not. */ none?: true; at: At; label: string }
   /** `s.startsWith(find)`, `s.endsWith(find)`, `s.includes(find)`. */
   | { kind: "textTest"; test: "startsWith" | "endsWith" | "includes"; of: TextExpr; find: TextExpr; at: At; label: string }
   /** A call inlined here whose boolean result is tested. */

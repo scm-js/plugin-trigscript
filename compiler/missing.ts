@@ -37,8 +37,11 @@ export class Missing {
   /** Whether this is about names whose type says that they are there, and which are asked about under such a name (`says`). */
   private readonly bare: boolean;
   private readonly bares: Missing;
+  /** Whether a field is only what its own type or class has under the name (`itself`). */
+  private readonly own: boolean;
+  private readonly owns: Missing;
 
-  constructor(ts: typeof TS, checker: TS.TypeChecker, files: readonly TS.SourceFile[], put = false, bare = false) {
+  constructor(ts: typeof TS, checker: TS.TypeChecker, files: readonly TS.SourceFile[], put = false, bare = false, own = false) {
     this.ts = ts;
     this.checker = checker;
     this.files = files;
@@ -46,6 +49,8 @@ export class Missing {
     this.bare = bare;
     this.puts = put || bare ? this : new Missing(ts, checker, files, true);
     this.bares = put || bare ? this : new Missing(ts, checker, files, false, true);
+    this.own = own;
+    this.owns = put || bare || own ? this : new Missing(ts, checker, files, false, false, true);
   }
 
   /** `x`, `(x)`, `x!`, `x as T`: the wrappers that change nothing of what is there. */
@@ -194,7 +199,33 @@ export class Missing {
   /** Whether the script asks, anywhere, if what this name holds is there. */
   asks(d: TS.Node): boolean {
     if (this.bare && this.typedSo((d as { name?: TS.Node }).name ?? d)) return false;
-    return this.find(this.asked, d, () => this.uses(d).some((id) => this.askedAt(this.whole(id))));
+    return this.find(this.asked, d, () => this.uses(d).some((id) => this.askedAt(this.whole(id))) || this.taken(d).some((el) => !!el.initializer || this.asks(el))
+      || (this.fromAsked(d) && this.uses(d).some((id) => this.equalled(this.whole(id)))));
+  }
+
+  /** Whether a name was given what another says of itself (`a ??= 0; const b = a`) or a `??` whose both sides may be missing: `b === 0` of one that is missing is false. */
+  private fromAsked(d: TS.Node): boolean {
+    const { ts } = this;
+    if (this.bare || !ts.isVariableDeclaration(d) || !d.initializer) return false;
+    const e = this.unwrap(d.initializer), of = ts.isIdentifier(e) ? declarationOf(ts, this.checker, e) : undefined;
+    return (of ? of !== d && this.asks(of) : ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) && this.may(e);
+  }
+
+  /** `x === 0`, `switch (x)`. */
+  private equalled(e: TS.Node): boolean {
+    const { ts } = this, k = ts.SyntaxKind, p = e.parent;
+    if (ts.isParenthesizedExpression(p)) return this.equalled(p);
+    return (ts.isSwitchStatement(p) && p.expression === e) || (ts.isBinaryExpression(p) && [k.EqualsEqualsToken, k.EqualsEqualsEqualsToken, k.ExclamationEqualsToken, k.ExclamationEqualsEqualsToken].includes(p.operatorToken.kind));
+  }
+
+  /** The names a field is taken out under: `{ cost }`, `{ cost: c = 5 }`. */
+  private taken(d: TS.Node): TS.BindingElement[] {
+    const { ts } = this, name = (d as { name?: TS.Node }).name;
+    if (!name || !ts.isIdentifier(name) || !(ts.isPropertySignature(d) || ts.isPropertyDeclaration(d) || ts.isPropertyAssignment(d) || ts.isShorthandPropertyAssignment(d))) return [];
+    return this.named(name.text).flatMap((id) => {
+      const el = id.parent;
+      return ts.isBindingElement(el) && (el.propertyName ?? el.name) === id && ts.isObjectBindingPattern(el.parent) && this.checker.getTypeAtLocation(el.parent).getProperty(name.text)?.valueDeclaration === d ? [el] : [];
+    });
   }
 
   /**
@@ -221,7 +252,24 @@ export class Missing {
   /** Whether what a call of this function gives is asked about, at any of them. */
   asksResult(fn: TS.Node): boolean {
     if (this.bare && this.givesSo(fn as Fn)) return false;
-    return this.find(this.asked, fn, () => this.calls(fn as Fn).calls.some((c) => this.askedAt(c)));
+    if (this.ts.isGetAccessorDeclaration(fn)) return this.asks(fn);
+    return this.find(this.asked, fn, () => this.calls(fn as Fn).calls.some((c) => {
+      const loop = c.parent;
+      if ((fn as TS.FunctionDeclaration).asteriskToken) return this.ts.isForOfStatement(loop) && loop.expression === c && this.ts.isVariableDeclarationList(loop.initializer) && this.asks(loop.initializer.declarations[0]);
+      return this.askedAt(c);
+    }));
+  }
+
+  /** `${r.note}`, `"note: " + r.note`: a text whose type says there may be none, shown in another, where JavaScript writes the word for none. */
+  shown(e: TS.Node): boolean {
+    const { ts } = this, p = e.parent;
+    if (ts.isParenthesizedExpression(p)) return this.shown(p);
+    // (`r.note = undefined;` and then `${r.note}`: nothing, as TypeScript sees it here, and a text by what the name is declared as.)
+    const now = this.checker.getNonNullableType(this.checker.getTypeAtLocation(e)), named = now.flags & ts.TypeFlags.Never ? this.checker.getSymbolAtLocation(ts.isPropertyAccessExpression(e) ? e.name : e) : undefined;
+    const some = named ? this.checker.getNonNullableType(this.checker.getTypeOfSymbol(named)) : now;
+    return (ts.isTemplateSpan(p) || (ts.isBinaryExpression(p) && (p.operatorToken.kind === ts.SyntaxKind.PlusToken || (p.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken && p.right === e)))
+      || (ts.isCallExpression(p) && ts.isIdentifier(p.expression) && p.expression.text === "String" && p.arguments[0] === e))
+      && (this.typedSo(e) || (e.flags & ts.NodeFlags.OptionalChain) !== 0) && !(some.flags & ts.TypeFlags.Never) && (some.isUnion() ? some.types : [some]).every((t) => (t.flags & ts.TypeFlags.StringLike) !== 0);
   }
 
   /** Whether an expression is asked about where it stands, or by what it is given to. */
@@ -229,6 +277,7 @@ export class Missing {
     const { ts } = this, p = e.parent;
     if (!p) return false;
     if (ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isTypeAssertionExpression(p) || ts.isNonNullExpression(p) || ts.isSatisfiesExpression(p) || ts.isAwaitExpression(p)) return this.askedAt(p);
+    if (this.shown(e)) return true;
     if (ts.isBinaryExpression(p)) {
       const k = ts.SyntaxKind, op = p.operatorToken.kind, left = p.left === e;
       if (op === k.QuestionQuestionToken) return left || this.askedAt(p);
@@ -250,18 +299,30 @@ export class Missing {
       return !!fn && this.asksResult(fn);
     }
     if ((ts.isCallExpression(p) || ts.isNewExpression(p)) && p.arguments?.includes(e as TS.Expression)) {
-      const to = this.runs(p)?.parameters[p.arguments.indexOf(e as TS.Expression)];
-      return !!to && !to.dotDotDotToken && ((!this.bare && (!!to.initializer || !!to.questionToken || this.typedSo(to.name))) || this.asks(to));
+      // (Of a method, any of its name: which one a call runs goes by the object.)
+      const fn = this.gives(p), at = p.arguments.indexOf(e as TS.Expression), name = fn && this.isMethod(fn) ? (fn as { name?: TS.Node }).name : undefined;
+      const to = !fn ? [] : name && ts.isIdentifier(name) ? [fn, ...this.methods(name.text)] : [fn];
+      return to.some((f) => { const x = f.parameters[at]; return !!x && !x.dotDotDotToken && ((!this.bare && (!!x.initializer || !!x.questionToken || this.typedSo(x.name))) || this.asks(x)); });
+    }
+    // `yield PRICE[i]`: where a loop walks what the generator gives.
+    if (ts.isYieldExpression(p) && !p.asteriskToken) {
+      const fn = this.functionOf(p);
+      return !!fn && this.asksResult(fn);
     }
     if (ts.isPropertyAssignment(p) && p.initializer === e) return this.asks(p) || this.asksField(p.name);
     if (ts.isShorthandPropertyAssignment(p) && p.name === e) return this.asks(p) || this.asksField(p.name);
     return ts.isSwitchStatement(p) && ((!this.bare && this.typedSo(e)) || p.caseBlock.clauses.some((c) => ts.isCaseClause(c) && this.nullish(this.checker.getTypeAtLocation(c.expression))));
   }
 
-  /** Whether `o.x` is a getter of a class of the script. */
-  isGetter(e: TS.PropertyAccessExpression): boolean {
+  /** The getter of a class of the script that `o.x` runs. */
+  getterOf(e: TS.PropertyAccessExpression): Fn | undefined {
     const d = this.ts.isIdentifier(e.name) ? declarationOf(this.ts, this.checker, e.name) : undefined;
-    return !!d && this.ts.isGetAccessorDeclaration(d);
+    return d && this.ts.isGetAccessorDeclaration(d) ? d : undefined;
+  }
+
+  /** `may` of what is written in the script about this very name: not what another type or class has under the same one. */
+  itself(e: TS.Node): boolean {
+    return this.owns.may(e);
   }
 
   /** The same of a field of a record or an instance, by its name where it is written. */
@@ -331,7 +392,7 @@ export class Missing {
   private given(d: TS.Node): boolean {
     const { ts } = this, name = (d as { name?: TS.Node }).name;
     if (ts.isFunctionDeclaration(d) || ts.isClassDeclaration(d) || ts.isEnumDeclaration(d) || ts.isEnumMember(d) || ts.isModuleDeclaration(d)) return false;
-    if (ts.isPropertyAssignment(d) || ts.isShorthandPropertyAssignment(d) || ts.isPropertyDeclaration(d) || ts.isPropertySignature(d) || this.isMethod(d)) return !name || !ts.isIdentifier(name) || this.fieldGiven(name.text);
+    if (ts.isPropertyAssignment(d) || ts.isShorthandPropertyAssignment(d) || ts.isPropertyDeclaration(d) || ts.isPropertySignature(d) || this.isMethod(d)) return !name || !ts.isIdentifier(name) || this.typedBoolean(name) || this.fieldGiven(name.text, d);
     if (!name || !ts.isIdentifier(name)) return true;
     if (this.nullish(this.checker.getTypeAtLocation(name))) return true;
     if (ts.isParameter(d)) {
@@ -341,10 +402,16 @@ export class Missing {
       if (d.initializer ? this.may(d.initializer) : this.elementGiven(d)) return true;
     } else if (ts.isVariableDeclaration(d)) {
       const loop = d.parent.parent;
-      if (ts.isForOfStatement(loop) ? this.holds(loop.expression) : !ts.isForInStatement(loop) && (!d.initializer || this.may(d.initializer))) return true;
+      if (ts.isForOfStatement(loop) ? this.yields(loop.expression) ?? this.holds(loop.expression) : !ts.isForInStatement(loop) && (!d.initializer || this.may(d.initializer))) return true;
       if (d.parent.flags & ts.NodeFlags.Const) return false;
     } else return true;
     return this.assigned(this.uses(d));
+  }
+
+  /** Whether a generator of the script's may yield what is missing; undefined of anything else a loop walks. */
+  private yields(x: TS.Expression): boolean | undefined {
+    const e = this.unwrap(x), fn = this.ts.isCallExpression(e) ? this.runs(e) : undefined;
+    return fn && (fn as TS.FunctionDeclaration).asteriskToken ? this.returns(fn, true).some((y) => this.may(y)) : undefined;
   }
 
   /** Whether one of these uses gives the name what may be missing. */
@@ -366,10 +433,11 @@ export class Missing {
   }
 
   /** What a field of this name is given, in any record or class: where it is written, assigned, or a parameter of a constructor; a getter, what it gives. */
-  private fieldGiven(name: string): boolean {
+  private fieldGiven(name: string, d: TS.Node): boolean {
     const { ts } = this;
     return this.named(name).some((id) => {
       const p = id.parent;
+      if (this.own && !this.sameField(id, d)) return false;
       if (ts.isPropertyAssignment(p) && p.name === id) return !this.inPattern(p.initializer) && this.may(p.initializer);
       if (ts.isShorthandPropertyAssignment(p) && p.name === id) {
         const d = this.checker.getShorthandAssignmentValueSymbol(p)?.valueDeclaration;
@@ -380,6 +448,21 @@ export class Missing {
       if (ts.isGetAccessorDeclaration(p) && p.name === id) return this.returns(p).some((r) => this.may(r));
       return ts.isPropertyAccessExpression(p) && p.name === id && this.assigned([id]);
     });
+  }
+
+  /** Whether a field is typed `boolean | undefined`: left out of a record, it is not there. (A number typed so is always kept with whether it is.) */
+  private typedBoolean(name: TS.Node): boolean {
+    const type = this.checker.getTypeAtLocation(name);
+    return this.nullish(type) && type.isUnion() && type.types.some((t) => (t.flags & this.ts.TypeFlags.BooleanLike) !== 0);
+  }
+
+  /** Whether a field written here is the one `d` declares, or may be: one of a class that extends or implements another type is taken to be. */
+  private sameField(id: TS.Identifier, d: TS.Node): boolean {
+    const { ts } = this, p = id.parent;
+    const literal = (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) && p.name === id ? p.parent : undefined;
+    const of = literal ? this.checker.getContextualType(literal)?.getProperty(id.text)?.valueDeclaration ?? p : ts.isPropertyAccessExpression(p) ? declarationOf(ts, this.checker, id) : p;
+    const cls = (x: TS.Node | undefined) => (x && ts.isClassLike(x.parent) ? x.parent : x && ts.isParameter(x) && ts.isClassLike(x.parent.parent) ? x.parent.parent : undefined);
+    return !of || of === d || !!cls(of)?.heritageClauses?.length || !!cls(d)?.heritageClauses?.length;
   }
 
   /** What a parameter is given, at every call: its default where that is missing. */
@@ -445,6 +528,7 @@ export class Missing {
 
   /** Whether a name is to be kept with whether it is there: it may not be, and the script asks. */
   lost(d: TS.Node): boolean {
-    return this.asks(d) && this.mayHold(d);
+    const { ts } = this;
+    return (this.asks(d) || ((ts.isPropertyAssignment(d) || ts.isShorthandPropertyAssignment(d)) && this.asksField(d.name))) && this.mayHold(d);
   }
 }

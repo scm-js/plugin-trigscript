@@ -614,11 +614,11 @@ A text is a value, kept one of two ways, a variable at a time (`VarDecl.text`):
 TextExpr =
   | { kind: "text", text }                              one written in the script
   | { kind: "textVar", id }
-  | { kind: "textOf", array, index, at }                a cell of an ArrayDecl with `texts`
-  | { kind: "textAt", addr, block, chars, index, at }   a made text kept in cell `index` of three arrays
+  | { kind: "textOf", array, index, asked?, at }        a cell of an ArrayDecl with `texts`
+  | { kind: "textAt", addr, block, chars, index, asked?, at }   a made text kept in cell `index` of three arrays
   | { kind: "template", parts, at, label }              made: the parts one after another
   | { kind: "textTernary", cond, whenTrue, whenFalse, at, label }
-  | { kind: "textSlice", of, start?, end?, at, label }  characters start … end − 1
+  | { kind: "textSlice", of, start?, end?, one?, at, label }  characters start … end − 1; `one`: the one there, no text where there is none (`s[i]`)
   | { kind: "textPad", of, side: "start" | "end", width, with, at, label }
   | { kind: "textRepeat", of, count, at, label }
   | { kind: "textCall", call }                          a call whose result is a text
@@ -655,6 +655,16 @@ where a row is copied (`filter`) it zeroes the copy's three cells and `storeText
 original's `textAt` into them, which makes the copy a block of its own. In the simulator
 the number in the cells is a key to the text, so that what moves the numbers moves it.
 
+**No text at all** (`undefined`, `null`) is a value of its own, the constant `NO_TEXT` in a `text`. It is what a
+`textAt` gives of a cell that was never given a text or is past the end, a `textOf` past the end, and a `one` past the
+text. A `textCompare` with it asks whether there is a text: it equals itself alone and comes before every other, the
+empty text too, so `> ""` is "there are characters in it". Shown, measured or put in another text it is the empty one.
+Whether the two are told apart is one thing for the whole map (`asksForText`): only where some program compares with
+`NO_TEXT`, compares a text whose type says that it may be none (`none` on the `textCompare`), or gives undefined
+itself (`told`). In any other map none is the empty text and nothing is spent on it. In the build a made text that is
+none has no bytes and −1 for its characters. `asked` on a `textOf` or a `textAt` says that the script asks whether
+there is one: a place past the end is no mistake then.
+
 Every operand is worked out before anything is written, in the order written. A variable's
 text used as an operand is copied when a later operand holds a call, which may give that
 variable another text.
@@ -668,7 +678,7 @@ variable another text.
 | `textLength` | `of` | a number: characters (code points), not bytes |
 | `textIndexOf` | `of`, `find`, `from?` | a number: the place in characters of the first match at or after `from`, −1 for none; an empty `find` is found at `from`, or at the end when `from` is past it |
 | `textCode` | `of`, `index` | a number: the character's code point, −1 past either end |
-| `textCompare` | `op`, `left`, `right` | a condition: by the bytes, which is by code point; two ids compare as numbers under `==` and `!=` |
+| `textCompare` | `op`, `left`, `right`, `none?` | a condition: by the bytes, which is by code point; two ids compare as numbers under `==` and `!=` |
 | `textTest` | `test: startsWith | endsWith | includes`, `of`, `find` | a condition |
 
 A `print`'s and a `template`'s parts gain `{ kind: "value", text }`. An `action` may carry

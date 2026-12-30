@@ -146,8 +146,8 @@ export const hasTextMark = (text: string): boolean => text.includes(MARK_OPEN);
 const textMark = (letter: "n" | "c", player: number): string => `${MARK_OPEN}${letter}${player}${MARK_CLOSE}`;
 
 /** What JavaScript writes for a record, and what a script whose text has it is told. */
-export const NO_TEXT = "[object Object]";
-export const NO_TEXT_SAID = "This text would show \"[object Object]\": what is put in it is a record, a condition or something else that has no text of its own. Show one of its fields, or a number.";
+export const TEXTLESS = "[object Object]";
+export const TEXTLESS_SAID = "This text would show \"[object Object]\": what is put in it is a record, a condition or something else that has no text of its own. Show one of its fields, or a number.";
 
 /** A text as the parts a `print` has: written text, and the names and colours marked in it. */
 export function textParts(text: string): TextPart[] {
@@ -450,7 +450,7 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
     t.actions = items(actions, isAction, "trigger: actions", isCondition, "conditions").map((a) => ({ ...a.record }));
     for (const a of t.actions) {
       const s = a.text > 0 ? collector.strings[a.text - 1] : undefined;
-      if (s && "text" in s && s.text.includes(NO_TEXT)) throw new ScriptError(NO_TEXT_SAID);
+      if (s && "text" in s && s.text.includes(TEXTLESS)) throw new ScriptError(TEXTLESS_SAID);
       if (s && "text" in s && hasTextMark(s.text)) throw new ScriptError("name() and color() are filled in by a program while the game runs; a trigger's text is fixed when the script is built. Show this text from inside program().");
     }
     if (t.conditions.length > MAX_CONDITIONS) throw new ScriptError(`A trigger holds at most ${MAX_CONDITIONS} conditions (got ${t.conditions.length}).`);

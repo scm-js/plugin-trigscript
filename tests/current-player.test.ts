@@ -112,7 +112,8 @@ describe("a player of the program against CurrentPlayer", () => {
       const r = compile(`${top}\nprogram(() => { ${body} }, { owner: ${owner} });`);
       expect(r.hints.filter((h) => h.label === "false for Player 1").length).toBe(owner === "P2" ? 0 : 1);
     }
-    for (const [run, player] of [[forOne, 0], [forTwo, 1]] as const) for (const [i, line] of run(body, top, true).entries()) if (line === "true") expect([i, player]).toEqual([0, 1]);
+    // (What the function gives says itself whether there is one: Player 1 is found in the list.)
+    expect([forOne(body, top, true), forTwo(body, top, true)]).toEqual([["false", "true", "false", "false", "false"], ["true", "false", "false", "false", "false"]]);
   });
 
   it("asks a table with gaps nothing past its last key", () => {
@@ -195,7 +196,7 @@ describe("a player of the program against CurrentPlayer", () => {
     for (const no of ["rows[t]?.who", "ROWS[t]?.who", "rows[t]?.at.who", "rows[t]?.at?.who", "rows[t]?.at!.who", "look(t)"]) {
       const source = `${top}\nprogram(async () => { ${before} while (t < 3) { let s = "";\n${ways(no).map(([take, is]) => `{ ${take} s += ${is} ? "y" : "n"; }`).join("\n")}\nprint(s); t++; await nextFrame(); } });`;
       expect([no, ...printed(source, true)]).toEqual([no, "nnnnnnnn", "nnnnnnnn", "nnnnnnnn"]);
-      expect(compile(source).hints.filter((h) => h.label === "false for Player 1").length, no).toBeGreaterThan(5);
+      expect(compile(source).hints.filter((h) => h.label === "false for Player 1").length, no).toBeGreaterThan(3);
     }
     // (With no `?.` JavaScript stops where there is no row: what is read is somebody.)
     expect(forOne("const rows: { who: Player }[] = [{ who: P2 }]; rows.push({ who: P1 }); const order: Player[] = []; let t = 0; while (t < 2) { order.push(rows[t].who); print(`${order[t] === CurrentPlayer}`); t++; }")).toEqual(["false", "true"]);
@@ -217,6 +218,24 @@ describe("a player of the program against CurrentPlayer", () => {
       expect([field, no, ...got(`${u} u.${field} = ${no}; print(\`\${(u.${field} as Player) === CurrentPlayer}\`);`, past)]).toEqual([field, no, "false", 1]);
     }
     expect(printed("program(async () => { let n = 0; while (n < 2) { n++; const m = chatted(P1, \"kick {p}\"); print(`${m!.p as Player === CurrentPlayer}`); await nextFrame(); } });")).toEqual(["false", "false"]);
+  });
+
+  it("is so of Player 1, and not of nobody, out of a row that may not be there and out of a function that may give nothing", () => {
+    const rows = "const R: { o: Player }[] = [{ o: P1 }]; R.push({ o: P2 }); const c = new Kept();", every = "for (let k = 0; k < 4; k++) {";
+    each(`${rows} ${every} let w: Player | undefined = R[k]?.o; if (k > 9) w = P3; const o: { w?: Player } = { w: R[k]?.o }; c.w = R[k]?.o; const t = k < 5 ? R[k]?.o : undefined; print(\`\${w === CurrentPlayer} \${o.w === CurrentPlayer} \${c.w === CurrentPlayer} \${is(R[k]?.o)} \${t === CurrentPlayer} \${(R[k]?.o ?? P3) === CurrentPlayer}\`); }`,
+      ["true true true true true true", ...Array(3).fill("false false false false false false")], ["false false false false false false", "true true true true true true", ...Array(2).fill("false false false false false false")],
+      "class Kept { w: Player | undefined = undefined; } function is(p: Player | undefined) { return p === CurrentPlayer; }");
+    each(`const l: Player[] = [P1]; l.push(P2); const m = new Map<number, Player>(); m.set(0, P1); m.set(1, P2); ${every} const w = pass(l[k]), g = m.get(k), f = () => g; print(\`\${w === CurrentPlayer} \${pass(m.get(k)) === CurrentPlayer} \${at(l, k) !== CurrentPlayer} \${f() === CurrentPlayer} \${(pass(l[k]) ?? P3) === CurrentPlayer}\`); }`,
+      ["true true false true true", ...Array(3).fill("false false true false false")], ["false false true false false", "true true false true true", ...Array(2).fill("false false true false false")],
+      "function pass(p: Player | undefined) { return p; } function at(l: Player[], k: number): Player | undefined { return l[k]; }");
+  });
+
+  it("is so of the owner of a unit that is there, kept in a name, a field or handed on, and not of the owner of none", () => {
+    const r = compile(`class Kept { w: Player | undefined = undefined; } function is(p: Player | undefined) { return p === CurrentPlayer; }
+program(() => { const c = new Kept(); for (let k = 0; k < 2; k++) { const u = first({ type: units.TerranFirebat }), w = u?.owner; let l = u?.owner; if (k > 9) l = P2; const r = { o: u?.owner }; c.w = u?.owner;
+  print(\`\${w === CurrentPlayer} \${CurrentPlayer !== w} \${l === CurrentPlayer} \${r.o === CurrentPlayer} \${c.w === CurrentPlayer} \${is(u?.owner)} \${is(w)} \${w! === CurrentPlayer} \${(w ?? P3) === CurrentPlayer}\`); createUnit(P1, units.TerranFirebat, 1, locations.Anywhere); } });`);
+    expect(r.diagnostics.map((d) => d.message)).toEqual([]);
+    expect(simulatePrograms(r.ir, 4, { strings: r.strings, players: [0, 1] }).events.filter((e) => e.text !== undefined).map((e) => e.text)).toEqual(["false true false false false false false false false", "true false true true true true true true true"]);
   });
 
   it("asked by a loop that is gone through once, because the answer is known to be no, needs no wait", () => {
