@@ -21,7 +21,7 @@ import { weaponProgram, weaponWarnings } from "./weapons";
 import { MODULE_NAME } from "./api";
 import { isTestFile, listTests, runTests, TestRegistry, TESTING_NAMES, type TestReport, type TestRunOptions } from "./testing";
 import { DECLARATIONS_FILE, generateDeclarations } from "./declarations";
-import { declarationOf, isConditionAsBoolean, isConditionType, isOnCall, isScriptClass, isScriptFunction, scriptArrow, scriptSources, sharedField, brandOfType, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
+import { declarationOf, asksCurrent, asksInGame, asksOfCurrent, isConditionAsBoolean, isConditionType, isOnCall, isScriptClass, isScriptFunction, scriptArrow, scriptSources, sharedField, brandOfType, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
 import { leftOut, namesAsBooleans, NAME_NOT_FOUND, nobodyRuns, plainFault, valuesInTexts } from "./slips";
 import { locate, resolveModule, runModules, STDLIB_DIR, type LinkedFile } from "./link";
 import { isMediaFile, mediaValue } from "./media";
@@ -1130,8 +1130,15 @@ function checkValuesAsBooleans(ts: typeof TS, checker: TS.TypeChecker, sf: TS.So
     if (kind === "condition") error(e, `${short(e)} is a condition — a value the game tests, not a boolean. Put it in a trigger's conditions list (several conditions there must all hold), or test it in an if inside program().`);
     else if (kind === "action") error(e, `${short(e)} is an action, not a boolean: nothing happens until a trigger runs it. Put it in a trigger's actions list, or write it as a statement inside program().`);
   };
+  /** The function something is in, but for one handed to a list's method, which runs it (`TEAM.filter((p) => p !== CurrentPlayer)`). */
+  const functionAround = (n: TS.Node): boolean => {
+    for (let p = n.parent; p; p = p.parent) if (ts.isFunctionLike(p) && !(ts.isArrowFunction(p) && ts.isCallExpression(p.parent) && ts.isPropertyAccessExpression(p.parent.expression) && checker.isArrayLikeType(checker.getTypeAtLocation(p.parent.expression.expression)))) return true;
+    return false;
+  };
   const visit = (node: TS.Node) => {
     if (programs.has(node)) return;
+    // (In a function of its own, one a program may call, it is asked there.)
+    if ((asksCurrent(ts, checker, node) || (ts.isCallExpression(node) && asksOfCurrent(ts, checker, node) && !asksInGame(ts, checker, checker.getResolvedSignature(node)!.declaration!))) && !functionAround(node)) error(node, "Which player it runs for is known only in the game, so CurrentPlayer cannot be asked about here, where things are worked out when the script is built: move this into the program().");
     if (ts.isIfStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node)) test(node.expression);
     else if (ts.isForStatement(node)) test(node.condition);
     else if (ts.isConditionalExpression(node)) test(node.condition);

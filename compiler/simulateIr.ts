@@ -1288,7 +1288,7 @@ class ProgramRun {
       }
       case "switch": {
         const v = yield* this.num(s.value);
-        let from = s.cases.findIndex((c) => c.value !== null && (c.value | 0) === v);
+        let from = s.cases.findIndex((c) => c.value !== null && !Number.isNaN(c.value) && (c.value | 0) === v);
         if (from < 0) from = s.cases.findIndex((c) => c.value === null);
         if (from < 0) return "next";
         for (let i = from; i < s.cases.length; i++) {
