@@ -7,6 +7,10 @@ import { compileScript } from "../compiler/compiler";
 import { defaultScriptNames } from "../compiler/names";
 import { simulatePrograms } from "../compiler/simulateIr";
 import { defaultLib } from "../bundle/lib.mjs";
+import { buildOwnMap, isRefused } from "../compiler/backend/build";
+import { compiled } from "./allThree";
+import { scenario } from "./ownScenario";
+import { walkBuiltMap } from "./ownWalk";
 
 const LIB = defaultLib();
 const compile = (body: string) => compileScript(ts, { "main.ts": `import { program, deaths, units, P8, displayText } from "trigscript";\nprogram(() => {\n  const zero = deaths(P8, units.TerranMarine);\n${body}\n});` }, defaultScriptNames(), { lib: LIB });
@@ -53,5 +57,21 @@ describe("a store that adds to its own variable", () => {
     expect(r.diagnostics).toEqual([]);
     const sim = simulatePrograms(r.ir, 1, { strings: r.strings });
     expect(sim.events.filter((e) => e.text).map((e) => e.text)).toEqual(["-2147483648 -2 4"]);
+  });
+});
+
+describe("a row's text, or another where there is no row", () => {
+  it("costs about what asking for the row first does", () => {
+    const work = (text: string) => {
+      const r = compiled(`class N { t = "z"; constructor(public v: number) {} }
+program(async () => { const q: N[] = [new N(50)]; let n = 0; q.push(new N(n + 1)); let i = 0; while (i < 100) { const z = q[i & 1]; n += (${text}).length; i++; } print(\`\${n}\`); });`);
+      expect(r.diagnostics).toEqual([]);
+      const built = buildOwnMap({ chk: scenario(), compiled: r });
+      if (isRefused(built)) throw new Error(built.refused);
+      const out = walkBuiltMap(built.chk, built.stats.players, built.stats.entries, 4);
+      expect(out.printed.map((p) => p.text)).toEqual(["100"]);
+      return out.work.reduce((a, x) => a + x, 0);
+    };
+    expect(work('z?.t ?? "no"')).toBeLessThan(1.3 * work('z ? z.t : "no"'));
   });
 });

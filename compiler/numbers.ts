@@ -287,7 +287,8 @@ export function typeNumbers(program: Program, hints: LineHint[] = []): ProgramDi
         const [right, rt] = num(e.right);
         // `hp / max * 100`: the quotient has lost its fraction before it is multiplied.
         if (e.op === "*") for (const [q, by] of [[e.left, right], [e.right, left]] as const) {
-          if (quotient(q) && q.right.kind !== "const" && by.kind === "const") lost(e.at, `Whole numbers divide as whole numbers, so the fraction is gone before the product: 30 / 80 * 100 is 0. Multiply first, a * 100 / b, or divide as a fraction, fixed(a) / b * 100.`);
+          // (`x / 32 * 32` is meant: the place a tile starts at.)
+          if (quotient(q) && by.kind === "const" && !(q.right.kind === "const" && q.right.value === by.value)) lost(e.at, `Whole numbers divide as whole numbers, so the fraction is gone before the product: 30 / 80 * 100 is 0. Multiply first, a * 100 / b, or divide as a fraction, fixed(a) / b * 100.`);
         }
         e.left = left;
         e.right = right;

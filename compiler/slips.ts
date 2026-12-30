@@ -128,6 +128,12 @@ export function namesAsBooleans(ts: typeof TS, checker: TS.TypeChecker, sf: TS.S
   const say = (e: TS.Expression, before?: TS.Expression): void => {
     const x = bare(ts, e);
     if (said.has(x)) return;
+    // `if (level = 2)`: always so, and level is 2 from then on.
+    if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.EqualsToken && (ts.isNumericLiteral(e.right) || ts.isStringLiteral(e.right) || e.right.kind === K.TrueKeyword || e.right.kind === K.FalseKeyword)) {
+      said.add(x);
+      error(e, `= gives ${short(e.left)} the value ${e.right.getText()}; to compare, write ${short(e.left)} === ${e.right.getText()}.`);
+      return;
+    }
     const kind = namedNumber(ts, checker, x), was = before && asked(before), name = x.getText();
     // `level === 1 || 2`: the same slip with a number or a word.
     if (!kind) {
@@ -145,7 +151,7 @@ export function namesAsBooleans(ts: typeof TS, checker: TS.TypeChecker, sf: TS.S
   /** An expression that is asked for a yes or no. */
   const test = (x: TS.Expression, before?: TS.Expression): void => {
     const e = bare(ts, x);
-    if (either(e)) { test(e.left, before); test(e.right, e.left); } else say(e, before);
+    if (either(e)) { test(e.left, before); test(e.right, e.left); } else say(x, before);
   };
   const visit = (n: TS.Node): void => {
     if (ts.isIfStatement(n) || ts.isWhileStatement(n) || ts.isDoStatement(n)) test(n.expression);
@@ -252,8 +258,8 @@ export function valuesInTexts(ts: typeof TS, checker: TS.TypeChecker, sf: TS.Sou
 
 /* ── What nothing imports ── */
 
-/** A file of the script's that was never run, having something for the map at its top: where, and what it holds. */
-export function leftOut(ts: typeof TS, checker: TS.TypeChecker, sf: TS.SourceFile, entry: string): LineHint | undefined {
+/** A file of the script's that was never run, having something for the map at its top: where, and what it holds. `by`: a file that ran and imports it, for its types alone, and whether any does. */
+export function leftOut(ts: typeof TS, checker: TS.TypeChecker, sf: TS.SourceFile, entry: string, by: { ran?: string; idle: boolean }): LineHint | undefined {
   const found = new Map<string, number>();
   let first: TS.Node | undefined;
   const look = (n: TS.Node): void => {
@@ -272,7 +278,8 @@ export function leftOut(ts: typeof TS, checker: TS.TypeChecker, sf: TS.SourceFil
   const path = `./${sf.fileName.replace(/\.tsx?$/, "")}`;
   return {
     file: sf.fileName, line: sf.getLineAndCharacterOfPosition(first.getStart(sf)).line + 1, label: "not in the map",
-    note: `Nothing imports ${sf.fileName}, so its ${what} ${many ? "are" : "is"} not in the map. Write import "${path}"; at the top of ${entry}.`,
+    note: by.ran ? `${by.ran} uses only types from ${sf.fileName}, which does not run it, so its ${what} ${many ? "are" : "is"} not in the map: write import "${path}"; at the top of ${entry} too.`
+      : `Nothing ${by.idle ? "that runs " : ""}imports ${sf.fileName}, so its ${what} ${many ? "are" : "is"} not in the map. Write import "${path}"; at the top of ${entry}.`,
   };
 }
 
@@ -368,6 +375,8 @@ export interface FaultContext { ts: typeof TS; checker: TS.TypeChecker; names: S
 export function plainFault(d: TS.Diagnostic, c: FaultContext): string | undefined {
   const { ts, checker } = c, sf = d.file;
   if (!sf || d.start === undefined) return undefined;
+  // `await sleep(24);` at the top of a file.
+  if (d.code === 1378 || d.code === 1375) return "Nothing waits at the top of a file, which runs when the map is built. Write it inside program(async () => { … }).";
   const node = nodeAt(ts, sf, d.start, d.length ?? 0);
   if (!node) return undefined;
   if (NAME_NOT_FOUND.has(d.code)) return nameNotFound(node, c);

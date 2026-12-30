@@ -336,3 +336,19 @@ test("Center View", (sim) => {
     expect(r.tests!.results[0].printed).toEqual(["middle 704, 784; mouse 100, 50", "corner 1400, 1560", "origin 0, 0"]);
   });
 });
+
+describe("a chat command with a unit type in it", () => {
+  it("is heard with the type's name, and an emptied list is read as empty", () => {
+    const r = run(`import { test, expect, program, on, print, sleep, frames } from "trigscript";
+program(async () => {
+  const mobs: { hp: number }[] = []; mobs.push({ hp: 5 }); mobs.pop();
+  const names: string[] = []; names.push("a"); let k = 0; k++; names.push(\`b\${k}\`);
+  on.chat("-one {what:unit}", (p, { what }) => print(\`made \${what}\`));
+  while (true) await sleep(frames(5));
+}, { name: "p" });
+test("chat", (sim) => { sim.frames(3).type("-one Terran Marine").frames(8); expect(sim.printed()).toContain("made 0"); });
+test("lists", (sim) => { sim.frames(3); expect(sim.program("p").mobs).toEqual([]); expect(sim.program("p").names).toEqual(["a", "b1"]); });`);
+    expect(r.diagnostics.map((d) => d.message)).toEqual([]);
+    expect(outcome(r)).toEqual({ chat: "passed", lists: "passed" });
+  });
+});

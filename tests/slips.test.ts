@@ -170,6 +170,13 @@ describe("a file nothing imports", () => {
     expect(r.hints).toEqual([{ file: "waves.ts", line: 1, label: "not in the map", note: 'Nothing imports waves.ts, so its trigger() and program() are not in the map. Write import "./waves"; at the top of main.ts.' }]);
   });
 
+  it("is said not to run where another file has only its types, or does not run itself", () => {
+    const waves = 'export interface Wave { n: number }\nprogram(() => { print("wave"); });', notes = (source: Record<string, string>) => { const r = compile(source); expect(r.diagnostics).toEqual([]); return r.hints.map((h) => h.note); };
+    expect(notes({ "main.ts": 'import type { Wave } from "./waves";\nconst w: Wave = { n: 1 };\nprogram(() => { print(`${w.n}`); });', "waves.ts": waves }))
+      .toEqual(['main.ts uses only types from waves.ts, which does not run it, so its program() is not in the map: write import "./waves"; at the top of main.ts too.']);
+    expect(notes({ "main.ts": files["main.ts"], "waves.ts": waves, "boss.ts": 'import "./waves";' })).toEqual(['Nothing that runs imports waves.ts, so its program() is not in the map. Write import "./waves"; at the top of main.ts.']);
+  });
+
   it("is let be when it is imported, holds nothing for the map, or is a test", () => {
     expect(compile({ ...files, "main.ts": `import "./waves";\n${files["main.ts"]}` }).hints).toEqual([]);
     expect(compile({ "main.ts": files["main.ts"], "util.ts": "export const add = (a: number, b: number) => a + b;", "main.test.ts": 'import { test } from "trigscript";\ntest("x", (sim) => { sim.frames(1); });' }).hints).toEqual([]);
@@ -277,5 +284,44 @@ describe("the marks in the editor", () => {
     };
     expect(marks(program("let n = 3; n++; print(n);"))).toEqual([["print() takes a text: write `${n}`.", "2345"]]);
     expect(marks("program(() => { print(; });")).toEqual([]);
+  });
+});
+
+describe("= where === is meant", () => {
+  it("is told in a condition, of a value written out", () => {
+    told([
+      [program('let level = 1; if (level = 2) print("x");'), "= gives level the value 2; to compare, write level === 2."],
+      [program('let open = false; while (open = true) { print("x"); await nextFrame(); }'), "= gives open the value true; to compare, write open === true."],
+      [program('let s = "a"; if (s = "b") print("x");'), '= gives s the value "b"; to compare, write s === "b".'],
+    ]);
+  });
+  it("is let be in parentheses of its own", () => {
+    expect(printed(program('let level = 1; if ((level = 2)) print(`${level}`); if ((level = 3) > 2) print("y");'))).toEqual(["2", "y"]);
+  });
+});
+
+describe("a condition that may be none", () => {
+  const built = (source: string) => { const r = compile(source); expect(r.diagnostics.map((d) => d.message), source).toEqual([]); return r.triggers.map((t) => t.conditions.filter((c) => c.type !== 0).length); };
+  it("is asked whether there is one", () => {
+    expect(built('const rule = (when?: Condition) => trigger(P1, when ? [when] : [], [displayText("a")]);\nrule(); rule(switchIs(switches.Door, "set"));')).toEqual([0, 1]);
+    expect(built('const all = (conds: (Condition | false)[]) => trigger(P1, conds.filter((c) => !!c), [displayText("a")]);\nall([switchIs(switches.Door, "set"), false]);')).toEqual([1]);
+    expect(built('const when = undefined as Condition | undefined;\ntrigger(P1, [when || switchIs(switches.Door, "set")], [displayText("a")]);')).toEqual([1]);
+  });
+  it("is still no boolean where it is one", () => {
+    const not = /is a condition — a value the game tests, not a boolean\./;
+    told([
+      ['if (switchIs(switches.Door, "set")) trigger(P1, [always()], [displayText("a")]);', not],
+      ['const HARD: boolean = true;\nif (HARD && switchIs(switches.Door, "set")) trigger(P1, [always()], [displayText("a")]);', not],
+    ]);
+  });
+});
+
+describe("what waits, and which switch", () => {
+  it("each told in its own words", () => {
+    told([
+      ['await sleep(seconds(1));\nprogram(() => { print("x"); });', "Nothing waits at the top of a file, which runs when the map is built. Write it inside program(async () => { … })."],
+      [program('let d: Switch = switches.Door; if (random(1) === 0) d = switches.Switch2; if (switchIs(d, "set")) print("x");'),
+        'switchIs()\'s switch must be known when the script is built, but d is a variable of the program. Write an if for each switch it may be: if (d === switches.… && switchIs(switches.…, "set")) …'],
+    ]);
   });
 });

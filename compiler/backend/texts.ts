@@ -1787,7 +1787,8 @@ export function knownTexts(program: Program, pool: TextPool, base: number): Prog
             store(a.block, V(at), k(0)), store(a.chars, V(at), k(0)),
           ])];
         }
-        if (a) return [];
+        // (Of an array nothing puts a text in or reads one from: there is none to give back.)
+        if (a || !arrayById.get(s.block)?.across) return [];
         break;
       }
       case "buildText": {

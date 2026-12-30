@@ -248,3 +248,13 @@ describe("a value that may be missing", () => {
     await same(`${T}program(() => { let k = 1; for (let i = 0; i < 3; i++) { const found = T.find((t) => t.id === k); print(\`\${found?.xp ?? 1}\`); k++; } });`);
   });
 });
+
+describe("a quotient times a constant", () => {
+  it("is told of where the divisor is a constant too, and in a helper", () => {
+    expect(hinted("const MAX_HP = 80;\nprogram(() => { let hp = 30;\nprint(`${Math.floor(hp / MAX_HP * 100)}%`); });")).toEqual([3]);
+    expect(hinted("const pct = (a: number, b: number) => a / b * 100;\nprogram(() => { let hp = 30; print(`${pct(hp, 80)}`); });")).toEqual([1]);
+  });
+  it("is let be where a tile's place is meant, or it was rounded by the script", () => {
+    expect(hinted("program(() => { let x = 70; print(`${x / 32 * 32} ${Math.floor(x / 32) * 8} ${Math.trunc(x / 32) * 8} ${x * 100 / 80}`); });")).toEqual([]);
+  });
+});
