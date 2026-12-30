@@ -22,7 +22,7 @@ import { MODULE_NAME } from "./api";
 import { isTestFile, listTests, runTests, TestRegistry, TESTING_NAMES, type TestReport, type TestRunOptions, type TestWorld } from "./testing";
 import { DECLARATIONS_FILE, generateDeclarations } from "./declarations";
 import { declarationOf, isConditionAsBoolean, isConditionType, isOnCall, isScriptClass, isScriptFunction, scriptArrow, scriptSources, sharedField, brandOfType, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
-import { leftOut, namesAsBooleans, NAME_NOT_FOUND, nobodyRuns, plainFault, valuesInTexts } from "./slips";
+import { leftOut, namesAsBooleans, NAME_NOT_FOUND, nobodyRuns, nodeAt, plainFault, valuesInTexts } from "./slips";
 import { locate, resolveModule, runModules, STDLIB_DIR, type LinkedFile } from "./link";
 import { isMediaFile, mediaValue } from "./media";
 import { STDLIB, stdlibImports, stdlibPath } from "./stdlib";
@@ -667,6 +667,7 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     const said = ts.flattenDiagnosticMessageText(d.messageText, "\n");
     if (isListOfUnitsGivenAnAction(said)) continue;
     const sf = d.file;
+    if (sf && d.code === NOT_SPREAD && spreadsCondition(ts, checker, nodeAt(ts, sf, d.start ?? 0, d.length ?? 0))) continue;
     if (unheard.some((x) => x.sf === sf && d.start !== undefined && d.start >= x.from && d.start < x.to && (!x.only || x.only.includes(d.code)))) continue;
     const pos = sf && d.start !== undefined ? position(sf, d.start, d.start + (d.length ?? 0)) : { line: 1, column: 1, endLine: 1, endColumn: 1 };
     const file = sf ? sf.fileName : ENTRY_FILE;
@@ -1078,6 +1079,12 @@ function inSource(program: Program): VarDecl[] {
  * errors on every boolean position — `if`, `while`, `for`, `?:`, `!`, `&&`, `||`.
  */
 const isListOfUnitsGivenAnAction = (message: string): boolean => /is not assignable to (parameter of )?type '[^']*OneAction & Unit/.test(message) && /Type 'OneAction' is (missing the following properties from|not assignable to) type '(OneAction & )?Unit'/.test(message);
+/** `{ ...c }` of a condition, which is a boolean to TypeScript and a record when the script is built. */
+const NOT_SPREAD = 2698;
+const spreadsCondition = (ts: typeof TS, checker: TS.TypeChecker, n: TS.Node | undefined): boolean => {
+  const e = n && (ts.isSpreadAssignment(n) ? n.expression : ts.isExpression(n) && ts.isSpreadAssignment(n.parent) ? n : undefined);
+  return !!e && isConditionType(ts, checker, checker.getTypeAtLocation(e));
+};
 
 /** The function or class at the top of a file, called by its name, that a place is in. */
 function namedAround(ts: typeof TS, e: TS.Node): TS.Node | undefined {
@@ -1115,10 +1122,27 @@ function checkValuesAsBooleans(ts: typeof TS, checker: TS.TypeChecker, sf: TS.So
     const decl = t.symbol?.declarations?.[0];
     return t.symbol?.name === name && !!decl && decl.getSourceFile().fileName === DECLARATIONS_FILE;
   };
+  /** `when` where `typeof when === "boolean"` was asked of it: the script's own true or false, not the condition it may be. */
+  const isPlain = (e: TS.Expression): boolean => {
+    const text = e.getText(sf);
+    const says = (c: TS.Expression): boolean => ts.isParenthesizedExpression(c) ? says(c.expression) : ts.isBinaryExpression(c) && (c.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ? says(c.left) || says(c.right)
+      : (c.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken || c.operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken) && ts.isTypeOfExpression(c.left) && c.left.expression.getText(sf) === text && ts.isStringLiteralLike(c.right) && c.right.text === "boolean");
+    for (let n: TS.Node = e, up = n.parent; up && !ts.isFunctionLike(up); n = up, up = up.parent) {
+      if ((ts.isConditionalExpression(up) && up.whenTrue === n && says(up.condition)) || (ts.isIfStatement(up) && up.thenStatement === n && says(up.expression)) || (ts.isBinaryExpression(up) && up.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && up.right === n && says(up.left))) return true;
+    }
+    return false;
+  };
+  /** Whether what a name may be is a condition, or a true or false the script itself says (`when: Condition | false`): compared with that word, it is asked which. */
+  const orWord = (e: TS.Expression): boolean => {
+    const own = (t: TS.Type | undefined): boolean => !!t?.isUnion() && t.types.some((x) => (x.flags & ts.TypeFlags.BooleanLiteral) !== 0);
+    const of = checker.getSymbolAtLocation(ts.isPropertyAccessExpression(e) ? e.name : e);
+    return own(checker.getTypeAtLocation(e)) || (!!of && own(checker.getTypeOfSymbol(of)));
+  };
+  const isWord = (e: TS.Expression): boolean => ts.isParenthesizedExpression(e) ? isWord(e.expression) : e.kind === ts.SyntaxKind.TrueKeyword || e.kind === ts.SyntaxKind.FalseKeyword;
   const kindOf = (e: TS.Expression): "condition" | "action" | null => {
     const t = checker.getTypeAtLocation(e);
     // (createUnit()'s is a unit too, or null: a function a program calls asks whether it was made.)
-    return isConditionType(ts, checker, t) && !checker.isArrayLikeType(t) ? "condition" : isLibraryType(t, "OneAction") && !(isLibraryType(t, "Unit") && inFunction(e)) ? "action" : null;
+    return isConditionType(ts, checker, t) && !checker.isArrayLikeType(t) ? (isPlain(e) ? null : "condition") : isLibraryType(t, "OneAction") && !(isLibraryType(t, "Unit") && inFunction(e)) ? "action" : null;
   };
   const inFunction = (e: TS.Node): boolean => { for (let p = e.parent; p; p = p.parent) if (ts.isFunctionLike(p)) return true; return false; };
   /** Whether a name is of a condition that may be left out (`when?: Condition`), or, in `filter((c) => !!c)`, of an item that may be none. */
@@ -1170,7 +1194,7 @@ function checkValuesAsBooleans(ts: typeof TS, checker: TS.TypeChecker, sf: TS.So
       if (ts.isExpressionStatement(node.parent)) test(node.right);
     } else if (ts.isBinaryExpression(node) && [node.left, node.right].some((x) => (checker.getTypeAtLocation(x).flags & ts.TypeFlags.BooleanLike) !== 0) && [ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken].includes(node.operatorToken.kind)) {
       // (`switchIs(…) === true`.)
-      for (const x of [node.left, node.right]) if (kindOf(x) === "condition") test(x);
+      for (const [x, to] of [[node.left, node.right], [node.right, node.left]]) if (kindOf(x) === "condition" && !(isWord(to) && orWord(x))) test(x);
     }
     else if ((ts.isCallExpression(node) || ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) && isConditionAsBoolean(ts, checker, node)) test(node, "condition");
     ts.forEachChild(node, visit);

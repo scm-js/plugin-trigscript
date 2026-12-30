@@ -127,6 +127,14 @@ export class Moved {
     return d && this.ts.isFunctionLike(d) && !!(d as Fn).body && !d.getSourceFile().isDeclarationFile ? d as Fn : undefined;
   }
 
+  /** The function a name is for: declared, or a const's. */
+  private functionNamed(x: TS.Identifier): Fn | undefined {
+    const { ts } = this, d = declarationOf(ts, this.checker, x);
+    if (d && ts.isFunctionDeclaration(d)) return d;
+    const init = d && ts.isVariableDeclaration(d) && d.initializer && d.parent.flags & ts.NodeFlags.Const ? this.unwrap(d.initializer) : undefined;
+    return init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) ? init : undefined;
+  }
+
   /** The list an assignment gives other rows: `rows = …`, `rows.length = n`, `rows[i] = …`. */
   private assigned(left: TS.Expression): { list: TS.Expression; how: string } | undefined {
     const { ts } = this, x = this.unwrap(left);
@@ -174,6 +182,7 @@ export class Moved {
       return !!el && this.like(el, type);
     };
     const out = new Map<TS.Node, MovedUse>();
+    const asked = new Map<Fn, boolean>();
     const names = (n: TS.Node): boolean => (isUse(n) && !method) || !!ts.forEachChild(n, (c) => names(c) || undefined);
     const mark = (s: ReadonlyMap<TS.Node, Move>, node: TS.Node, how: string, via: TS.Node | undefined) => new Map([...s, [node, { node, via: via ?? node, how }]]);
     const anywhere = tasks ? this.files.flatMap((f) => this.movesIn({ body: f } as unknown as Fn, same)) : [];
@@ -190,7 +199,7 @@ export class Moved {
         const callee = ts.isCallExpression(n) ? this.unwrap(n.expression) : undefined;
         return callee && ts.isPropertyAccessExpression(callee) && MOVES.has(callee.name.text) && !this.fresh(callee.expression) && same(callee.expression) ? mark(s, n, callee.name.text, via) : s;
       },
-      asks: (fn) => this.moves(fn) || names(fn.body!),
+      asks: (fn) => { let is = asked.get(fn); if (is === undefined) asked.set(fn, is = this.moves(fn) || names(fn.body!) || this.calls(fn.body!).some((to) => names(to.body!))); return is; },
       later: (s) => new Map([...anywhere.map((m): [TS.Node, Move] => [m.node, { ...m, via: m.node, later: true }]), ...s]),
     });
     return done ? [...out.values()] : [];
@@ -301,12 +310,17 @@ export class Moved {
         const callee = this.unwrap(n.expression);
         s = visit(ts.isPropertyAccessExpression(callee) ? callee.expression : callee, s);
         const lib = isOnCall(ts, checker, n) ? "on" : libraryCallName(ts, checker, n), given: Fn[] = [], tasks: TS.CallExpression[] = [];
+        const sorts = ts.isPropertyAccessExpression(callee) && callee.name.text === "sort";
         for (const a of n.arguments) {
           const x = this.unwrap(a);
+          const by = sorts && ts.isIdentifier(x) ? this.functionNamed(x) : undefined;
           if (ts.isArrowFunction(x) || ts.isFunctionExpression(x)) given.push(x);
+          else if (by) given.push(by);
           else if (lib === "start" && at.later && ts.isCallExpression(x) && this.runs(x)) { s = all([x.expression, ...x.arguments], s); tasks.push(x); }
           else s = visit(a, s);
         }
+        // (A sort's function is asked while the rows move.)
+        if (sorts && s && given.length) s = moved(s, at.after(n, s, via));
         for (const fn of given) { if (lib) beside(fn, s, n); else s = loop(s, (x) => run(fn, x, n)); }
         for (const x of tasks) beside(this.runs(x), s, x);
         const fn = this.runs(n);
@@ -419,6 +433,17 @@ export class Moved {
       return !!ts.forEachChild(n, (c) => look(c) || undefined);
     };
     return !!(fn as Fn).body && look((fn as Fn).body!);
+  }
+
+  /** Whether a function calls itself, and hands on in each such call the very record its parameter `p` is. */
+  handsOn(fn: TS.Node, p: TS.ParameterDeclaration): boolean {
+    if (!this.callsItself(fn)) return false;
+    const { ts } = this, i = (fn as Fn).parameters.indexOf(p);
+    const look = (n: TS.Node): boolean => {
+      if (ts.isCallExpression(n) && this.runs(n) === fn) { const a = n.arguments[i] && this.unwrap(n.arguments[i]), d = a && ts.isIdentifier(a) ? declarationOf(ts, this.checker, a) : undefined; if (!d || !ts.isParameter(d)) return false; }
+      return !ts.forEachChild(n, (c) => !look(c) || undefined);
+    };
+    return [fn as Fn, ...this.calls((fn as Fn).body!)].every((f) => look(f.body!));
   }
 
   /** Whether a list keeps its rows where they are all through `region`, the functions it calls and what runs beside it while it waits. */

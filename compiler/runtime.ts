@@ -797,21 +797,23 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
   rt.__class = (_cls: unknown, d: { at: [number, number]; pos: number; hoisted: () => HoistedThunks }) => { collector.classes.set(`${d.at[0]}:${d.pos}`, { hoisted: d.hoisted }); };
   /**
    * A comparison of players, or a list, a Map, a Set, a Record or a switch asked for one, that runs when the script is built (hoist.ts#asksPlayer):
-   * CurrentPlayer is 13 there, and no player's equal. For a program it is asked of the player it runs for; at the top of a script nobody can say.
+   * CurrentPlayer is 13 there, and no player's equal; P9 to P12 play nothing, and are never him. For a program it is asked of the player it runs for; at the top of a script nobody can say.
    */
-  const player = (x: unknown): x is number => typeof x === "number" && x < PLAYER_SLOTS;
+  const player = (x: unknown): x is number => typeof x === "number" && x < 8;
   /** What is to be looked for among `all` in place of `x`: the one of them that is CurrentPlayer, where `x` is him, or 13 where they have him and `x` is that player. */
   const him = (x: unknown, all: readonly unknown[], strict: boolean): unknown => {
     const has = all.includes(PlayerGroup.CurrentPlayer);
     if (x === PlayerGroup.CurrentPlayer ? has || !all.some(player) : !has || !player(x) || all.includes(x)) return x;
     running.asked++;
     if (running.isSelf) return x === PlayerGroup.CurrentPlayer ? all.find((p) => player(p) && running.isSelf!(p)) ?? x : running.isSelf(x as number) ? PlayerGroup.CurrentPlayer : x;
-    if (strict && x === PlayerGroup.CurrentPlayer) throw new ScriptError("Which player it runs for is known only in the game, so CurrentPlayer cannot be asked about here, where things are worked out when the script is built: ask it inside the program(), or name the player himself, P1, in place of CurrentPlayer.");
+    if (strict && x === PlayerGroup.CurrentPlayer) throw new ScriptError("Which player it runs for is known only in the game, so CurrentPlayer cannot be asked about here, where things are worked out when the script is built: ask it inside a program(), or name the player himself, P1, in place of CurrentPlayer. For a trigger() of several players, make one for each: for (const p of [P1, P2]) trigger(p, …).");
     return x;
   };
   rt.__player = (how: string, strict: boolean, x: unknown, of: unknown): unknown => {
     if (how === "asked") return running.asked;
-    if (how === "is") return x === PlayerGroup.CurrentPlayer ? him(x, [of], strict) === of : him(of, [x], strict) === x;
+    // (`a == b`: null and undefined are one there.)
+    if (how === "==" && ((x ?? null) === null || (of ?? null) === null)) return (x ?? null) === (of ?? null);
+    if (how === "is" || how === "==") return x === PlayerGroup.CurrentPlayer ? him(x, [of], strict) === of : him(of, [x], strict) === x;
     if (how === "case") return him(x, of as unknown[], strict);
     if (how === "[]") return of === null || of === undefined ? (of as unknown as Record<string, unknown>)[x as number] : (of as Record<string, unknown>)[him(x, Object.keys(of as object).map(Number), strict) as number];
     const list = of as { [m: string]: (x: unknown) => unknown } & Iterable<unknown>;

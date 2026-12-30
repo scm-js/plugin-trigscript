@@ -357,7 +357,7 @@ function moduleOf(name: string): string | undefined {
 }
 
 /** The node a fault of TypeScript's is at: the largest that covers what it underlines and no more. */
-function nodeAt(ts: typeof TS, sf: TS.SourceFile, start: number, length: number): TS.Node | undefined {
+export function nodeAt(ts: typeof TS, sf: TS.SourceFile, start: number, length: number): TS.Node | undefined {
   let found: TS.Node | undefined;
   const look = (n: TS.Node): void => {
     const at = n.getStart(sf);
