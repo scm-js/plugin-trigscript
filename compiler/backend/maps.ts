@@ -100,12 +100,12 @@ export function ownMaps(own: Own, laid: OwnMap, ir: readonly Program[], stringsB
     }
     return { index: run.program, name: program.name ?? null, perPlayer: !!program.perPlayer, owners: [run.player], vars, arrays };
   });
-  const variables: VariableMap = { heap: null, cells: heapRegion === undefined ? null : heapRegion + CELL_VALUE, strings: STRINGS, programs };
+  const variables: VariableMap = { heap: null, cells: heapRegion === undefined ? null : heapRegion + CELL_VALUE, strings: STRINGS, programs, ...(own.input ? { carrier: own.input.carrier } : {}) };
 
   const lines = [
     "TRIGSCRIPT-MAP " + JSON.stringify({ payload: triggers.payload, count: rows.length }),
     ...chunks(rows, 400).map((part) => "TRIGSCRIPT-ROWS " + JSON.stringify(part)),
-    "TRIGSCRIPT-VARS " + JSON.stringify({ programs: programs.length, heap: variables.heap, cells: variables.cells, strings: variables.strings }),
+    "TRIGSCRIPT-VARS " + JSON.stringify({ programs: programs.length, heap: variables.heap, cells: variables.cells, strings: variables.strings, carrier: variables.carrier }),
     ...programs.map((p) => "TRIGSCRIPT-PROGRAM " + JSON.stringify(p)),
   ];
   return { triggers, variables, lines };

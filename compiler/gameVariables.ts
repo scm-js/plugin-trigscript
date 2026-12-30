@@ -10,7 +10,7 @@
  */
 import { fixedValue } from "./fixedMath";
 import { readByName } from "./testing";
-import { variableNamesOf } from "./ir";
+import { rowsOfColumns, variableNamesOf } from "./ir";
 import type { SimUnit } from "./world";
 
 export interface GameVariable {
@@ -79,6 +79,8 @@ export interface VariableMap {
   /** Where the map's strings are: a text of the table is read through it. */
   strings: number;
   programs: GameProgramPlaces[];
+  /** The type of the hidden units that carry the players' keys, clicks and chat (`backend/input.ts`), when the map has them: no test's. */
+  carrier?: number;
 }
 
 const HEAD = "TRIGSCRIPT-VARS ", PROGRAM = "TRIGSCRIPT-PROGRAM ";
@@ -88,14 +90,14 @@ export const isMachineLine = (line: string): boolean => /^TRIGSCRIPT-[A-Z]+ /.te
 
 /** The variable map in a build's log; null when the build did not say one (or said it cut short). */
 export function readVariableMap(lines: Iterable<string>): VariableMap | null {
-  let head: { programs: number; heap: number | null; cells?: number | null; strings: number } | null = null;
+  let head: { programs: number; heap: number | null; cells?: number | null; strings: number; carrier?: number } | null = null;
   const programs: GameProgramPlaces[] = [];
   for (const line of lines) {
     if (line.startsWith(HEAD)) head = JSON.parse(line.slice(HEAD.length));
     else if (line.startsWith(PROGRAM)) programs.push(JSON.parse(line.slice(PROGRAM.length)));
   }
   if (!head || programs.length !== head.programs) return null;
-  return { heap: head.heap, ...(head.cells != null ? { cells: head.cells } : {}), strings: head.strings, programs: programs.sort((a, b) => a.index - b.index) };
+  return { heap: head.heap, ...(head.cells != null ? { cells: head.cells } : {}), strings: head.strings, ...(head.carrier !== undefined ? { carrier: head.carrier } : {}), programs: programs.sort((a, b) => a.index - b.index) };
 }
 
 /** Where cell `i` of a growing array's block (`ptr`, its place among the cells) keeps its value; null when nothing grows. */
@@ -171,9 +173,8 @@ export function programVariables(game: VariableReader, map: VariableMap, name: s
     const record: Record<string, unknown> = {};
     for (const v of vars) { const f = field(v.id); if (f && v.kind !== "unit" && !(v.kind !== "text" && f.includes(" ("))) record[f] = value(v); }
     if (Object.keys(record).length) return record;
-    const rows: Record<string, unknown>[] = [];
-    for (const arr of p.arrays) { const f = field(arr.id); if (f) cells(arr).forEach((cell, i) => { (rows[i] ??= {})[f] = cell; }); }
-    return rows.length ? rows : undefined;
+    // (Where a text is and which unit are kept as EPDs, as a variable's are; no text is nowhere.)
+    return rowsOfColumns(n, p.arrays.filter((arr) => arr.id.startsWith(n)).map((arr) => ({ id: arr.id, cells: cells(arr) })), (addr) => (addr ? cString((DEATHS + 4 * addr) >>> 0) : ""), (ptr, uid) => (ptr ? game.unitAt((DEATHS + 4 * ptr) >>> 0, uid << 8) : null));
   };
   return readByName(name, lookup, (theirs) => variableNamesOf([...p.vars.filter((v) => theirs || !v.inner), ...p.arrays]));
 }

@@ -134,6 +134,8 @@ const SHIELDED = 0x6647b0;
 /** The routine a hit goes through, a weapon that ignores armour (Psionic Storm), and that damage type's row of the table by size. */
 const HIT = 0x479930, IGNORES_ARMOUR = 84, DAMAGE_ROW = 0x515b88 + 4 * 20, UNIT_SIZE = 0x662180;
 const BUTTON_BITS = { left: 2, right: 8, middle: 32 } as const;
+/** The two flags of a unit (+0xDC) the build gives those that carry the players' input: they stack, and never collide. */
+const PASSES_ALL = 0xa00000;
 const FRAMES_PER_SECOND = 24, UNTIL_FRAMES = 2400;
 
 /** The frame from which the game's own locations are the map's (a build through eudplib kept them scrambled until its start put them right; a map of our own has them right from the start, and the frame is kept). */
@@ -564,9 +566,11 @@ export class GameSim implements TestWorldLike {
   }
   units(filter: { owner?: number; type?: number; at?: number } = {}): SimUnit[] {
     const owners = filter.owner === undefined ? null : this.owners(filter.owner);
+    const { carrier } = this.variables ?? {};
     // The oldest first, as the simulator has them and a program's loop goes: place 0, then from the last place down, until a place is used again.
+    // (Without the build's own, which carry the players' input: `backend/input.ts`.)
     return [...this.slots()].sort((a, b) => (a === 0 ? -1 : b === 0 ? 1 : b - a)).map((s) => this.unit(s))
-      .filter((u) => (owners === null || owners.includes(u.owner)) && this.typed(u.type, filter.type) && (filter.at === undefined || this.within(u, filter.at)));
+      .filter((u) => !(u.type === carrier && (this.game.m.getUint32(UNITS + UNIT_BYTES * u.slot + 0xdc, true) & PASSES_ALL) === PASSES_ALL) && (owners === null || owners.includes(u.owner)) && this.typed(u.type, filter.type) && (filter.at === undefined || this.within(u, filter.at)));
   }
   count(player: number, type: number, at?: number): number { return this.units({ owner: player, type, at }).length; }
   resources(player: number): { ore: number; gas: number } {
