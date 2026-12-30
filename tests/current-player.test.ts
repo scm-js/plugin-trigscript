@@ -398,3 +398,36 @@ describe("a known player against CurrentPlayer, in a program for several", () =>
     expect(errors("const SEATS: Player[] = [P1, P2];\nprogram(() => { for (const p of SEATS) { const how = p === CurrentPlayer ? \"add\" : \"set\"; setResources(p, how, 5, \"gold\"); } }, { owner: [P1, P2] });")).toEqual([expect.stringContaining("gold")]);
   });
 });
+
+describe("a player of a record that is taken out, looked up or found", () => {
+  const R = "type R = { id: number; who: Player; opt?: Player };";
+  const rows = "const rs: R[] = [{ id: 0, who: P1, opt: P1 }]; rs.push({ id: 1, who: P2 }); rs.push({ id: 2, who: P1, opt: P2 });";
+  /** Of the first player's rows (0 and 2) the first is his too in `opt`; of the second's the last is. */
+  const read = (r: string) => `print(\`\${${r}?.who === CurrentPlayer} \${${r}?.opt === CurrentPlayer}\`);`;
+  const mine = ["true true", "false false", "true false", "false false"], his = ["false false", "true false", "false true", "false false"];
+  const back = (x: string[]) => [...x.slice(0, 3).reverse(), x[3]];
+
+  it("by its place, at(), find() and a filtered list, one past the end being nobody's", () => {
+    for (const r of ["rs[k]", "rs.at(k)", "rs.find((x) => x.id === k)", "rs.findLast((x) => x.id === k)", "rs.filter((x) => x.id >= 0).at(k)"]) each(`${rows} for (let k = 0; k < 4; k++) { const r = ${r}; ${read("r")} }`, mine, his, R, true);
+  });
+  it("by shift() and pop(), worked out where it stands", () => {
+    each(`${rows} for (let k = 0; k < 4; k++) { const r = rs.shift(); ${read("r")} }`, mine, his, R);
+    each(`${rows} for (let k = 0; k < 4; k++) { const r = rs.pop(); ${read("r")} }`, back(mine), back(his), R);
+    each(`${rows} for (let k = 0; k < 4; k++) print(\`\${k < 3 && rs.shift()?.who === CurrentPlayer} \${rs.length}\`);`, ["true 2", "false 1", "true 0", "false 0"], ["false 2", "true 1", "false 0", "false 0"], R);
+  });
+  it("in a name that may hold no record, and in one taken off it", () => {
+    each(`${rows} let q: R | null = null; for (let k = 0; k < 4; k++) { q = rs.find((x) => x.id === k) ?? null; ${read("q")} }`, mine, his, R);
+    each(`${rows} let q: R | null = null; for (let k = 0; k < 4; k++) { q = rs.shift() ?? null; const w = q?.who, o = q?.opt; print(\`\${w === CurrentPlayer} \${o === CurrentPlayer} \${w === undefined} \${is(o)}\`); }`,
+      ["true true false true", "false false false false", "true false false false", "false false true false"], ["false false false false", "true false false false", "false true false true", "false false true false"], `${R} const is = (p: Player | undefined) => p === CurrentPlayer;`);
+  });
+  it("of a name of a row that has moved since", () => {
+    each(`${rows} const r = rs[0]; rs.shift(); print(\`\${r.who === CurrentPlayer} \${rs[0].who === CurrentPlayer} \${r.opt === CurrentPlayer}\`);`, ["true false true"], ["false true false"], R);
+  });
+  it("of an instance, kept by reference or not", () => {
+    for (const next of ["", "next: B | null = null; "]) {
+      const top = `class B { ${next}constructor(public id: number, public who: Player, public opt?: Player) {} }`, made = "const rs: B[] = []; rs.push(new B(0, P1, P1)); rs.push(new B(1, P2)); rs.push(new B(2, P1, P2));";
+      for (const r of ["rs.at(k)", "rs.find((x) => x.id === k)"]) each(`${made} for (let k = 0; k < 4; k++) { const r = ${r}; ${read("r")} const w = r?.who; print(\`\${w === CurrentPlayer} \${w === undefined}\`); }`,
+        ["true true", "true false", "false false", "false false", "true false", "true false", "false false", "false true"], ["false false", "false false", "true false", "true false", "false true", "false false", "false false", "false true"], top, true);
+    }
+  });
+});

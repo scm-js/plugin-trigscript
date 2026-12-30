@@ -40,6 +40,15 @@ describe("a field that may be left out", () => {
   it("a text shown without a word for none is JavaScript's word", async () => {
     await agree("let k = 0; k++; const r: R = { a: k }; if (k > 1) r.note = \"x\"; const n: { t: string | null } = { t: null }; if (k > 1) n.t = \"y\"; print(`${r.note} ${n.t}`); print(\"note: \" + r.note);", ["undefined null", "note: undefined"], R);
   });
+  it("a text of a record taken out, looked up or found is missing where it was left out, and where there is no record", async () => {
+    const rows = "const rs: R[] = [{ a: 0 }]; rs.push({ a: 1, note: \"\" }); rs.push({ a: 2, note: \"xy\" });", R = "type R = { a: number; note?: string };";
+    const say = "print(`${r?.note === undefined} ${r?.note === \"\"} ${r?.note ?? \"-\"} ${r?.note?.length ?? 9} ${r?.note === rs[0]?.note}`);";
+    const all = ["true false - 9 true", "false true  0 false", "false false xy 2 false", "true false - 9 true"];
+    for (const r of ["rs[k]", "rs.at(k)", "rs.find((x) => x.a === k)", "rs.filter((x) => x.a >= 0).at(k)"]) await agree(`${rows} for (let k = 0; k < 4; k++) { const r: R | undefined = ${r}; ${say} }`, all, R);
+    await agree(`${rows} let r: R | null = null; for (let k = 0; k < 4; k++) { r = rs.find((x) => x.a === k) ?? null; ${say} }`, all, R);
+    await agree(`${rows} for (let k = 0; k < 4; k++) { const r = rs.pop(); print(\`\${r?.note === undefined} \${r?.note ?? "-"}\`); }`, ["false xy", "false ", "true -", "true -"], R);
+    await agree(`${rows} for (let k = 0; k < 4; k++) print(\`\${rs.shift()?.note ?? "-"} \${rs.length}\`);`, ["- 2", " 1", "xy 0", "- 0"], R);
+  });
   it("a record that needs what it starts with is still said to", () => {
     expect(messages(`${R}program(() => { let r: R; let k = 0; k++; r = { a: k }; print(\`\${r.a}\`); });`).join()).toMatch(/r needs what it starts with/);
   });

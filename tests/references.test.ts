@@ -36,6 +36,16 @@ describe("an instance a list and a name both hold", () => {
 });
 
 describe("a reference that may be none", () => {
+  it("what is read through ?. of none is missing, and what gives the instance is worked out once", () => {
+    const top = "class B { next: B | null = null; constructor(public id: number, public tag: string, public opt?: number) {} hit(n: number) { return this.id + n; } }";
+    const made = "const bs: B[] = []; bs.push(new B(0, \"a\")); bs.push(new B(1, \"\", 0)); let calls = 0; const get = (k: number): B | null => { calls++; return k < 2 ? bs[k] : null; };";
+    for (const use of ["get(k)?.id ?? 9", "get(k)?.id === undefined", "get(k)?.id === 0", "get(k)?.tag ?? \"none\"", "get(k)?.opt === 0", "get(k)?.opt ?? 9", "get(k)?.hit(3) ?? 9"]) same(`${top} ${made} for (let k = 0; k < 3; k++) print(\`\${${use}} \${calls}\`);`);
+    same(`${top} ${made} let b: B | null = null; for (let k = 0; k < 3; k++) { b = get(k); const id = b?.id, opt = b?.opt; print(\`\${id === undefined} \${id === 0} \${id ?? 9} \${opt === undefined} \${b?.tag ?? "none"}\`); }`);
+  });
+  it("one taken out of a list on the line is one", () => {
+    const sim = run("const bs: Node[] = []; for (let i = 0; i < 4; i++) bs.push(new Node(i)); print(`${bs.shift()?.v ?? 9} ${bs.length}`); print(`${bs.pop()?.v ?? 9} ${bs.length}`); const v = bs.pop()?.v; print(`${v ?? 9} ${bs.length}`);", 1, NODE);
+    expect(shown(sim)).toEqual(["0 3", "3 2", "2 1"]);
+  });
   it("a linked list: made, linked, walked", () => {
     same(`${NODE} let n = 3; let head: Node | null = null; while (n > 0) { const x = new Node(n); x.next = head; head = x; n--; } let s = ""; let c = head; while (c) { s += c.v; c = c.next; } print(s);`);
   });
