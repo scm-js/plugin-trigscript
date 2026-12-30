@@ -262,13 +262,16 @@ export class Missing {
 
   /** `${r.note}`, `"note: " + r.note`: a text whose type says there may be none, shown in another, where JavaScript writes the word for none. */
   shown(e: TS.Node): boolean {
-    const { ts } = this, p = e.parent;
-    if (ts.isParenthesizedExpression(p)) return this.shown(p);
+    const { ts } = this;
+    let on = e;
+    while (ts.isParenthesizedExpression(e)) e = e.expression;
+    while (ts.isParenthesizedExpression(on.parent)) on = on.parent;
+    const p = on.parent;
     // (`r.note = undefined;` and then `${r.note}`: nothing, as TypeScript sees it here, and a text by what the name is declared as.)
     const now = this.checker.getNonNullableType(this.checker.getTypeAtLocation(e)), named = now.flags & ts.TypeFlags.Never ? this.checker.getSymbolAtLocation(ts.isPropertyAccessExpression(e) ? e.name : e) : undefined;
     const some = named ? this.checker.getNonNullableType(this.checker.getTypeOfSymbol(named)) : now;
-    return (ts.isTemplateSpan(p) || (ts.isBinaryExpression(p) && (p.operatorToken.kind === ts.SyntaxKind.PlusToken || (p.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken && p.right === e)))
-      || (ts.isCallExpression(p) && ts.isIdentifier(p.expression) && p.expression.text === "String" && p.arguments[0] === e))
+    return (ts.isTemplateSpan(p) || (ts.isBinaryExpression(p) && (p.operatorToken.kind === ts.SyntaxKind.PlusToken || (p.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken && p.right === on)))
+      || (ts.isCallExpression(p) && ts.isIdentifier(p.expression) && p.expression.text === "String" && p.arguments[0] === on))
       && (this.typedSo(e) || (e.flags & ts.NodeFlags.OptionalChain) !== 0) && !(some.flags & ts.TypeFlags.Never) && (some.isUnion() ? some.types : [some]).every((t) => (t.flags & ts.TypeFlags.StringLike) !== 0);
   }
 

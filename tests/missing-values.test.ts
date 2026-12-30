@@ -704,3 +704,9 @@ describe("a value that may be missing, looked for in a list", () => {
     await same(`${top} program(() => { const c = new C(), ns = [4], bs = [true]; ns.push(0); bs.push(false); ${each(use)} });`);
   });
 });
+
+describe("a text that is missing, shown in parentheses", () => {
+  it("is the word for it, as without them", async () => {
+    await same("program(() => { const xs = [\"a\"]; xs.push(\"b\"); for (let i = 1; i < 3; i++) { const s: string | undefined = xs[i]; print(`${(s?.trim())}|${((xs[i]?.toUpperCase()))}|${s?.trim()}`); print(\"m \" + (s?.trim())); } });");
+  });
+});
