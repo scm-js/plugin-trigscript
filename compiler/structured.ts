@@ -3325,11 +3325,11 @@ export class Structured {
         const type = this.c.checker.getTypeAtLocation(d.name);
         const cls = this.classOfType(type);
         if ((this.plainRecordType(type) || (cls && !this.refClasses(type) && this.isValueClass(cls))) && !this.kindOf(type)) {
-          // `const m = c ? rows[0] : rows[1]`, changed later: which row of the list it is.
-          const one = (list.flags & ts.NodeFlags.Const) ? this.eitherPlace(init, d) : undefined;
+          // `const m = c ? rows[0] : rows[1]`: which row of the list it is.
+          const one = (list.flags & ts.NodeFlags.Const) || !this.assigns(this.body.plan.body, d) ? this.eitherPlace(init, d) : undefined;
           if (one) { this.scope.bind(d, one); continue; }
           const record = this.zeroRecord(d.name.text, type, d, cls);
-          if (record) { if (!this.wouldDrift(d, d.name, init)) this.assignWhole(record, init, d); this.scope.bind(d, record); }
+          if (record) { if (!this.wouldDrift(d, d.name, init) && !this.copyChanged(d, init)) this.assignWhole(record, init, d); this.scope.bind(d, record); }
           continue;
         }
       }
@@ -3551,10 +3551,10 @@ export class Structured {
     return null;
   }
 
-  /** `c ? rows[0] : rows[i]`, two rows of one list under a name a field is changed through: the row at the one place or the other. */
+  /** `c ? rows[0] : rows[i]`, two rows of one list under a name: the row at the one place or the other. */
   private eitherPlace(e: TS.ConditionalExpression, d: TS.VariableDeclaration): Binding | undefined {
     const { ts } = this, a = this.unwrap(e.whenTrue), b = this.unwrap(e.whenFalse);
-    if (!ts.isElementAccessExpression(a) || !ts.isElementAccessExpression(b) || !(this.changesGiven(d, [a, b]) || this.moved.drift(d, d, [a, b]))) return undefined;
+    if (!ts.isElementAccessExpression(a) || !ts.isElementAccessExpression(b) ) return undefined;
     const of = this.bindingOf(a.expression);
     if (of?.kind !== "records" || of.table || this.bindingOf(b.expression) !== of) return undefined;
     const cond = this.bool(e.condition), first = this.rowIndex(of, a.argumentExpression), second = first && this.rowIndex(of, b.argumentExpression);
@@ -3576,6 +3576,36 @@ export class Structured {
       return ts.isVariableDeclaration(d) && ts.isForOfStatement(d.parent.parent) && given(d.parent.parent.expression);
     };
     return from.some(given) && this.fieldsWritten(to);
+  }
+
+  /** `const m = c ? a : b; heal(m);` where the two are not rows of one list: a copy would be changed. */
+  private copyChanged(d: TS.VariableDeclaration, given: TS.Expression): boolean {
+    const { ts } = this, held = (e: TS.Expression): boolean => { const x = this.unwrap(e); return ts.isConditionalExpression(x) ? held(x.whenTrue) || held(x.whenFalse) : ts.isIdentifier(x) || ts.isElementAccessExpression(x) || ts.isPropertyAccessExpression(x) || (ts.isCallExpression(x) && !this.givesNew(x)); };
+    if (!held(given) || !this.changedByCall(d)) return false;
+    this.c.error(d, `${d.name.getText()} is a copy of one or the other here, and the record itself in TypeScript: a function it is handed to changes a field of it, and would change the copy alone. Hand over each in an if and an else, or keep a place in the list (const i = c ? 0 : 1;) and hand over rows[i].`);
+    return true;
+  }
+
+  /** Whether a function a record is handed to changes a field of it: `heal(m)`, by whatever names it has there. */
+  private changedByCall(d: TS.Node, seen = new Set<TS.Node>(), direct = false): boolean {
+    const { ts } = this;
+    if (seen.has(d)) return false;
+    seen.add(d);
+    let home: TS.Node = d;
+    while (home.parent && !ts.isBlock(home) && !ts.isFunctionLike(home) && !ts.isSourceFile(home)) home = home.parent;
+    const isIt = (e: TS.Expression): boolean => { const x = this.unwrap(e); return ts.isIdentifier(x) && declarationOf(ts, this.c.checker, x) === d; };
+    const look = (n: TS.Node): boolean => {
+      const t = ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment ? n.left
+        : (ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken) ? n.operand : undefined;
+      let root = t && this.unwrap(t);
+      while (root && (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root))) root = this.unwrap(root.expression);
+      if (direct && root && root !== this.unwrap(t!) && isIt(root)) return true;
+      if (ts.isVariableDeclaration(n) && n.initializer && isIt(n.initializer) && this.changedByCall(n, seen, direct)) return true;
+      const fn = ts.isCallExpression(n) ? ownFunction(ts, this.c.checker, n) : undefined;
+      if (fn && (n as TS.CallExpression).arguments.some((a, i) => isIt(a) && !!fn.parameters[i] && this.changedByCall(fn.parameters[i], seen, true))) return true;
+      return !!ts.forEachChild(n, (c) => look(c) || undefined);
+    };
+    return look(home);
   }
 
   /** `let best: Foe | undefined; for (const f of foes) if (…) best = f; return best!;`: a record of the function's own, and the records or lists another was copied into it from. */
@@ -14825,6 +14855,14 @@ export class Structured {
     return !!ts.forEachChild(e, (c) => this.doesSomething(c) || undefined);
   }
 
+  /** What is said of an argument that is nothing a function can take; of a record chosen on the way, `heal(c ? foes[0] : foes[1])`, `heal(foes.find(…) ?? foes[0])`, how to choose it first. */
+  private notHandedOver(arg: TS.Expression) {
+    const { ts } = this, given = this.unwrap(arg), type = this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(arg));
+    if (this.plainRecordType(type) && ts.isConditionalExpression(given)) this.c.error(arg, `A record chosen between two needs a name first: const it = ${given.getText()}; and then hand over it.`);
+    else if (this.plainRecordType(type) && ts.isBinaryExpression(given) && given.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) this.c.error(arg, `A record, or another where there is none, has to be asked for first: const it = ${given.left.getText()}; if (it) … with it, else … with ${given.right.getText()}.`);
+    else this.notConstant(arg, "An argument");
+  }
+
   /** An argument handed to a task, worked out at the start into a parameter of the task's; undefined for one the script knows, or a function; null with a diagnostic. */
   private takenArg(arg: TS.Expression, params: Call["params"]): Binding | null | undefined {
     const h = this.evaluate(arg);
@@ -14840,7 +14878,7 @@ export class Structured {
       const b = this.listOf(arg);
       if (b?.kind === "maybe") return this.asParams(b, name, arg, params);
       if (b) return this.handOver(b, name, arg, arg, params, this.handing);
-      this.notConstant(arg, "An argument");
+      this.notHandedOver(arg);
       return null;
     }
     const init = kind === "text" ? this.text(arg) : kind === "number" ? this.num(arg) : kind === "unit" ? this.unitExpr(arg) : this.boolValue(arg);
@@ -17053,7 +17091,7 @@ export class Structured {
       const number = this.kindOf(this.c.checker.getTypeAtLocation(arg)) === "number", within = (n: TS.Node) => n.getSourceFile() === arg.getSourceFile() && n.pos >= arg.pos && n.end <= arg.end;
       const why = said.filter(([node]) => number || !within(node));
       if (why.length) for (const what of why) this.c.error(...what);
-      else this.notConstant(arg, "An argument");
+      else this.notHandedOver(arg);
       ok = false;
     };
     // `link(q[q.length - 1], q.pop() ?? other)`: what an argument does in front of the call, the ones to its left were read before.
