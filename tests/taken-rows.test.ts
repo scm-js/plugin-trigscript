@@ -37,7 +37,7 @@ describe("a record that may not be there", () => {
   it("a second name that would drift apart is refused, and says what to write", () => {
     expect(said("const foes = [{ hp: 3 }, { hp: 9 }]; foes.push({ hp: 5 }); let best: { hp: number } | null = null; for (const f of foes) if (!best || f.hp > best.hp) best = f; best!.hp = 0; print(`${foes[1].hp}`);")).toMatch(/best would be a second name for the same record as f.*Keep which one it is instead/);
     expect(said("const mk = (n: number): { x: number } | null => { if (n > 2) return { x: n }; return null; }; let k = 1; k++; let j: { x: number } | null = mk(k); print(j ? \"y\" : \"n\");")).toMatch(/mk\(\) gives a record or nothing/);
-    expect(said("const q: { n: number; xs: number[] }[] = []; q.push({ n: 1, xs: [1, 2] }); const a = q.shift()!; print(`${a.n} ${a.xs.length}`);")).toMatch(/has an array in it \(xs\).*Read the row first — const a = q\[0\]/);
+    expect(said("const q: { n: number; xs: number[] }[] = []; q.push({ n: 1, xs: [1, 2] }); const a = q.shift()!; print(`${a.n} ${a.xs.length}`);")).toMatch(/has an array in it \(xs\).*Use the row while it is in the list — const a = q\[0\]/);
   });
   it("an instance goes by reference", async () => {
     await agree("const us: U[] = []; us.push(new U(1)); us.push(new U(2)); const u = us.pop()!; u.hit(); print(`${u.hp} ${us.length} ${us.at(-1)!.n}`); us.push(u); u.hit(); print(`${us[1].hp}`); print(`${us.pop()!.hp}`); const v = us.find((x) => x.n === 1); print(`${v?.hp ?? 0}`);", ["4 1 1", "3", "3", "5"], "class U { hp = 5; constructor(public n: number) {} hit() { this.hp--; return this.hp; } }");
