@@ -8704,8 +8704,8 @@ export class Structured {
     return on && !this.pinned.has(this.unwrap(on)) && !this.evaluate(on) ? this.unwrap(on) : undefined;
   }
 
-  /** The instance `on` as `pinned` reads it from here on, worked out once, and whether there is one. */
-  private heldRef(on: TS.Expression, e: TS.Node): BoolExpr | null {
+  /** The instance `on` that `e` asks about, as `pinned` reads it from here on, worked out once, and whether there is one. */
+  private heldRef(on: TS.Expression, e: TS.Expression): BoolExpr | null {
     // (What a call gives may have been worked out for this statement already.)
     const made = this.madeHere.get(on), given = made?.kind === "record" && made.ref ? made.ref.place : this.num(on);
     // (No mistake where the list has none there: `bosses.at(3)?.hp`.)
@@ -8715,8 +8715,8 @@ export class Structured {
       else if (v.kind === "call" && !v.call.fn) for (const r of returnsOf(v.call)) asked(r.value as NumExpr);
     };
     if (given) asked(given);
-    const place = given && this.temp(given, e, true);
-    const row = place && this.refRow(place, this.refClasses(this.c.checker.getTypeAtLocation(on))!, e);
+    // (The type as it is written: `(head as Link | null)?.v`.)
+    const place = given && this.temp(given, e, true), row = place && this.refRow(place, this.refClasses(this.c.checker.getTypeAtLocation(this.optionalBase(e)!))!, e);
     if (!row) return null;
     this.pinned.set(on, row);
     return this.mark<BoolExpr>({ kind: "compare", op: "!=", left: place, right: num(0), at: this.at(e), label: this.label(e) }, e);
