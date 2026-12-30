@@ -100,6 +100,8 @@ export interface Body {
   values: HoistedThunks;
   memo: Map<number, Outcome>;
   constMemo: Map<number, Outcome>;
+  /** Puts back what a walk of the program did to the records of lists outside it, ahead of the next. */
+  back?: (() => void)[];
   /** The function's name, for labels; unset for a program. */
   name?: string;
 }
@@ -822,6 +824,7 @@ export class Structured {
     const program: Program = { ...(this.body.name ? { name: this.body.name } : {}), owner: this.c.owner, owners: [...this.c.owners], perPlayer: this.c.perPlayer, arrays: this.arrays, body: [], at };
     this.nodes.set(program, this.body.plan.body);
     this.out = program.body;
+    for (const back of this.body.back?.splice(0).reverse() ?? []) back();
     const hooks = { boxer: Scope.boxer, resolver: Scope.resolver, created: Scope.created };
     if (this.boxed.size) {
       Scope.boxer = (scope, decl, b) => this.boxBinding(scope, decl, b);
@@ -1277,7 +1280,7 @@ export class Structured {
     let e = expr;
     for (;;) {
       const k = this.body.plan.index.get(e);
-      if (k !== undefined) { this.keepHoisted(k, e); return { value: this.hoistedValue(k, e) }; }
+      if (k !== undefined) return { value: this.hoistedValue(k, e) };
       if (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isTypeAssertionExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e)) e = e.expression;
       else break;
     }
@@ -1387,14 +1390,13 @@ export class Structured {
           const [a, b] = ts.isBinaryExpression(over) && over.operatorToken.kind === ts.SyntaxKind.SlashToken && wholeQuotient(ts, this.c.checker, over) ? [sub(over.left)?.value, sub(over.right)?.value] : [];
           if (Number.isInteger(a) && Number.isInteger(b) && b !== 0) args[0] = (a as number) / (b as number);
         }
-        // (`heal(ms[0], 5)` of a list the script has: done once, however often the line is walked, but in the turns of a loop.)
-        const built = this.body.plan.built.get(e);
-        if (built === "once" && this.rowsDone.has(e)) return { value: this.rowsDone.get(e) };
-        if (built) this.keepRows([self, ...args]);
+        // (`heal(ms[i], 5)` of a list whose rows change as the map is built: once where it stands, however often it is asked of.)
+        const calls = this.rowLists.size && ownFunction(ts, this.c.checker, e) ? this.callsHere.get(e) ?? [] : undefined, given = [self, ...args], done = calls?.find((x) => x.given.length === given.length && x.given.every((v, i) => Object.is(v, given[i])));
+        if (done) return { value: done.value };
         const before = made.n, value = this.asSelf(() => (callee.value as (...a: unknown[]) => unknown).apply(self, args));
         if (value === undefined && made.n > before && runsUnseen(this.ts, this.c.checker, e)) throw new LowerError(LOST);
         // (Math.abs of a whole number is the game's: 32 bits, so abs(−2 147 483 648) is −2 147 483 648, as `| 0` has it.)
-        if (built === "once") { this.rowsDone.set(e, value); this.rowsKept.push(() => { this.rowsDone.delete(e); }); }
+        if (calls) this.callsHere.set(e, [...calls, { given, value }]);
         return { value: callee.value === Math.abs && typeof value === "number" && Number.isInteger(value) && this.brandOf(e.arguments[0]) !== "fixed" ? value | 0 : value };
       } catch (err) {
         throw new LowerError(err instanceof Error ? err.message : String(err));
@@ -1975,7 +1977,11 @@ export class Structured {
 
   /** A hoisted expression's value: its thunk, called the first time the walk reaches it. */
   private hoistedValue(k: number, at: TS.Node): unknown {
-    return this.force(this.body.memo, k, this.body.values.h[k], at);
+    const { memo, plan } = this.body;
+    // (What goes by a list whose rows change as the map is built is what it is here.)
+    const here = plan.anew.has(plan.hoisted[k]) ? this.valuesHere.get(memo) ?? new Map<number, Outcome>() : memo;
+    if (here !== memo) this.valuesHere.set(memo, here);
+    return this.force(here, k, this.body.values.h[k], at);
   }
 
   /** A build-time constant of the body, computed now if nothing needed it before. */
@@ -2148,51 +2154,53 @@ export class Structured {
   /** Whether the statement just walked always leaves: a return, a throw, a break or a continue, or an if settled when the script is built whose side that runs ends in one. */
   private gone = false;
 
-  /** What the calls that change rows of the script's own lists as the map is built (`plan.built`) gave, and how the rows are put back as they were before each: statements built once for each side of an if start from the same rows. */
-  private readonly rowsDone = new Map<TS.Node, unknown>();
-  private readonly rowsKept: (() => void)[] = [];
-  private keepRows(from: readonly unknown[]): void {
-    const seen = new Set<object>(), take = (v: unknown, depth: number): void => {
-      if (typeof v !== "object" || v === null || seen.has(v) || depth > 4) return;
+  /** What was worked out in the statement being walked of what goes by a list whose rows change as the map is built (`plan.anew`), and what the calls that may change them gave. */
+  private valuesHere = new Map<Map<number, Outcome>, Map<number, Outcome>>();
+  private callsHere = new Map<TS.Node, { given: unknown[]; value: unknown }[]>();
+  /** Runs what stands at a place of its own, where such things are worked out anew: a statement, a function that is one expression. */
+  private atItsPlace<T>(run: () => T): T {
+    const { valuesHere, callsHere } = this;
+    this.valuesHere = new Map();
+    this.callsHere = new Map();
+    try { return run(); } finally { this.valuesHere = valuesHere; this.callsHere = callsHere; }
+  }
+  /** Those lists, as they are now. */
+  private readonly rowLists = new Map<TS.Node, unknown>();
+  /** A constant that goes by such a list, or is one: made again each time the program comes to it. */
+  private madeAnew(d: TS.VariableDeclaration): void {
+    const { plan, constMemo, values } = this.body, i = plan.consts.get(d)!;
+    if (!plan.anew.has(d)) { this.constValue(d); return; }
+    constMemo.delete(i);
+    const own = this.outcomes.get(constMemo);
+    for (const mine of [...own?.keys() ?? []]) if (mine.endsWith(`:${i}`)) own!.delete(mine);
+    values.c[i].anew?.();
+    const value = this.constValue(d), of = plan.builtLists.get(d);
+    if (!of) return;
+    this.rowLists.set(d, value);
+    // (Records of a list outside, which is there for the next walk of the program too.)
+    if (of === "outside") (this.c.body.back ??= []).push(this.rowsNow());
+  }
+  /** Puts the rows of those lists back as they are now: for statements that are built once for each side of an if, and an attempt that came to nothing. */
+  private rowsNow(): () => void {
+    const seen = new Set<unknown>(), back: (() => void)[] = [];
+    const keep = (v: unknown, depth: number): void => {
+      if (typeof v !== "object" || v === null || seen.has(v) || depth > 6 || Object.isFrozen(v)) return;
       seen.add(v);
-      const as = Array.isArray(v) ? [...(v as unknown[])] : { ...v };
-      this.rowsKept.push(() => { if (Array.isArray(v)) v.splice(0, v.length, ...as as unknown[]); else Object.assign(v, as); });
-      for (const x of Object.values(v)) take(x, depth + 1);
+      const was = Object.entries(v);
+      back.push(() => { for (const [key, x] of was) if (!Object.is((v as Record<string, unknown>)[key], x)) (v as Record<string, unknown>)[key] = x; });
+      for (const [, x] of was) keep(x, depth + 1);
     };
-    for (const v of from) take(v, 0);
-  }
-  /** A list the program makes again, in a function called twice or walked twice: its rows are as they were made, and what changes them is done again. */
-  private readonly rowsFirst = new Map<TS.Node, (() => void)[]>();
-  private rowsAnew(d: TS.VariableDeclaration, value: unknown): void {
-    const writes = this.body.plan.builtLists.get(d), first = this.rowsFirst.get(d);
-    if (!writes) return;
-    if (first) { for (const back of first) back(); for (const w of writes) this.rowsDone.delete(w); this.body.plan.hoisted.forEach((e, k) => { if (writes.some((w) => w.pos >= e.pos && w.end <= e.end)) this.unremember(k, this.body); }); return; }
-    const from = this.rowsKept.length;
-    this.keepRows([value]);
-    this.rowsFirst.set(d, this.rowsKept.slice(from));
-  }
-  /** The same for one that is worked out whole (`ms.forEach((m) => { m.hp += 1; })`), which is done once and remembered. */
-  private keepHoisted(k: number, e: TS.Expression): void {
-    const { body } = this, { plan, memo } = body;
-    if (!plan.builtLists.size || memo.has(k) || this.outcomes.get(memo)?.has(`${this.selves().join()}:${k}`)) return;
-    for (const [list, writes] of plan.builtLists) if (writes.some((w) => w.pos >= e.pos && w.end <= e.end)) { this.keepRows([this.constValue(list as TS.VariableDeclaration)]); this.rowsKept.push(() => this.unremember(k, body)); }
-  }
-  private unremember(k: number, { memo }: Body): void {
-    memo.delete(k);
-    const own = this.outcomes.get(memo);
-    if (own) for (const mine of [...own.keys()]) if (mine.endsWith(`:${k}`)) own.delete(mine);
-  }
-  private rowsBack(to: number): void {
-    for (const back of this.rowsKept.splice(to).reverse()) back();
+    for (const v of this.rowLists.values()) keep(v, 0);
+    return () => { for (const f of back) f(); };
   }
 
   /** The statements of a block, one after another in the scope that is now. */
   private inTurn(statements: readonly TS.Statement[], ctx: Ctx) {
     // For which players each statement asked whether the program runs for him, where the answer is not the same for all it may run for.
-    const several = this.selves().length > 1, asked: { players: Set<number>; out: number; names: number; walked: number; rows: number }[] = [], before = this.unsettled;
+    const several = this.selves().length > 1, asked: { players: Set<number>; out: number; names: number; walked: number; rows: () => void }[] = [], before = this.unsettled;
     for (const [i, s] of statements.entries()) {
       if (this.statementsWalked >= MAX_STATEMENTS) throw new WrittenOut(s);
-      asked.push({ players: this.unsettled = new Set(), out: this.out.length, names: this.scope.size, walked: this.statementsWalked++, rows: this.rowsKept.length });
+      asked.push({ players: this.unsettled = new Set(), out: this.out.length, names: this.scope.size, walked: this.statementsWalked++, rows: several && this.rowLists.size ? this.rowsNow() : () => {} });
       const said: Parameters<StructuredContext["error"]>[] = [], { error } = this.c;
       if (several) this.hold((...what) => { said.push(what); });
       try {
@@ -2233,7 +2241,7 @@ export class Structured {
    * players: what has to be known then is known on either side of asking whether the program runs for him. The statements `from` … `to` of the
    * block (all the rest where one of them names something) are built once for each, in an if. Where that does not do nothing is changed: what was wrong with it, or undefined where it was not tried.
    */
-  private eachWay(statements: readonly TS.Statement[], from: number, to: number, player: number, was: { out: number; names: number; walked: number; rows: number }, ctx: Ctx): "rest" | true | Parameters<StructuredContext["error"]>[] | undefined {
+  private eachWay(statements: readonly TS.Statement[], from: number, to: number, player: number, was: { out: number; names: number; walked: number; rows: () => void }, ctx: Ctx): "rest" | true | Parameters<StructuredContext["error"]>[] | undefined {
     const { ts } = this, node = statements[from];
     const rest = statements.slice(from, to + 1).some((s) => !ts.isExpressionStatement(s) && !ts.isBlock(s) && !ts.isIfStatement(s) && !ts.isIterationStatement(s, false));
     // (Counted within one statement: one inside another is what doubles, and three hundred lines, one after the other, are three hundred.)
@@ -2248,7 +2256,7 @@ export class Structured {
     this.hold((...what) => { wrong.push(what); });
     const way = (players: readonly number[]) => this.collect(() => {
       this.runsFor = players;
-      this.rowsBack(was.rows);
+      was.rows();
       this.scope = new Scope(scope);
       if (!wrong.length) this.inTurn(part, ctx);
     });
@@ -2278,7 +2286,7 @@ export class Structured {
     const made = this.madeHere;
     this.ctxNow = ctx;
     this.madeHere = new Map();
-    try { this.statementIn(s, ctx); this.afterLabelledJumps(s, ctx); } finally { this.ctxNow = was; this.madeHere = made; }
+    try { this.atItsPlace(() => { this.statementIn(s, ctx); this.afterLabelledJumps(s, ctx); }); } finally { this.ctxNow = was; this.madeHere = made; }
   }
 
   /** What a call that gives an instance or a record gave, in the statement being walked: `v.rotate(a).x` and `.y` of the same call make it once. */
@@ -3221,7 +3229,7 @@ export class Structured {
     const { ts } = this;
     for (const d of list.declarations) {
       // Computed when the script is built — now, so a helper it calls runs where the source has it — and its uses are hoisted expressions.
-      if (this.body.plan.consts.has(d)) { this.rowsAnew(d, this.constValue(d)); continue; }
+      if (this.body.plan.consts.has(d)) { this.madeAnew(d); continue; }
       if (!ts.isIdentifier(d.name)) {
         // `const { x, y } = mouse(P1)`, `const [a, b] = pair`: every name a variable of its own.
         if (!d.initializer) { this.c.error(d, "A destructuring pattern needs a value to take apart, for example const { x, y } = p."); continue; }
@@ -12717,14 +12725,14 @@ export class Structured {
   /** The statements `fill` makes, or null when what it walks is no program: nothing is said then, for the caller to do it another way. */
   private attempt(fill: () => void): Stmt[] | null {
     const { error } = this.c;
-    const placed = this.placedKnown, functions = this.functions.length, { statementsWalked } = this;
+    const placed = this.placedKnown, functions = this.functions.length, { statementsWalked } = this, rows = this.rowLists.size ? this.rowsNow() : undefined;
     let failed = false;
     (this.c as { error: StructuredContext["error"] }).error = () => { failed = true; };
     this.attempts++;
     this.tried.push(this.nextId);
     try {
       const out = this.collect(fill);
-      if (failed) { this.forget(this.functions.slice(functions)); this.statementsWalked = statementsWalked; }
+      if (failed) { this.forget(this.functions.slice(functions)); this.statementsWalked = statementsWalked; rows?.(); }
       return failed ? null : out;
     } finally {
       this.placedKnown = placed;
@@ -16635,6 +16643,7 @@ export class Structured {
     };
     settle();
     let site = siteNow();
+    if (site && !site.never && this.body.plan.copied.has(decl)) site.never = "it changes a list the script has as the map is built, or reads one before that is done";
     // Where its own copy has a list with no cell for a player the program is for, which the function's own test may keep it from
     // (`p < 3 && lives[p] > 0`): the copy the other calls share, if there is one, where the parameter is a number like any other.
     const mine = asShared as CallArgument[] | undefined, sharedSite = mine && args ? this.siteOf(decl, mine, as.closure ?? undefined, siteKey()) : undefined;
@@ -16809,7 +16818,7 @@ export class Structured {
     this.inlineDepth++;
     const fn: Ctx["fn"] = { kind, ...(instance ? { instance } : {}), ...(none !== undefined ? { none } : {}) };
     try {
-      return this.collect(() => {
+      return this.collect(() => this.atItsPlace(() => {
         // Its parameters a kept function uses, into the environment of this run.
         this.flushBoxes();
         // What the function does before its first statement: its parameters taken apart.
@@ -16840,7 +16849,7 @@ export class Structured {
             else this.c.error(body, err.message);
           }
         }
-      });
+      }));
     } finally {
       this.inlineDepth--;
       this.scope = outerScope;

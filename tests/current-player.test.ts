@@ -617,3 +617,28 @@ describe("a condition, or a yes or no", () => {
   });
   it("is the same condition when it is copied", () => { expect(count("const c = deaths(CurrentPlayer, units.Men, \">=\", 1); const c2 = { ...c }; trigger(P1, [c2], [victory()]);")).toEqual(["15 -> 1"]); });
 });
+
+describe("CurrentPlayer beside a player the script has in a list or a record, where he is not among them", () => {
+  it.each<[string, string]>([
+    ["a field of a record", "const CFG = { host: P1, n: 5 }; trigger([P1, P2], [always()], [displayText(CFG.host === CurrentPlayer ? \"You are the host\" : \"You are a guest\")]);"],
+    ["a place of a list", "const SEATS = [P1, P2]; trigger([P1, P2], [always()], [displayText(SEATS[0] === CurrentPlayer ? \"You are the host\" : \"You are a guest\")]);"],
+    ["each player of a loop", "for (const p of [P1, P2]) trigger([P1, P2], [always()], [setResources(CurrentPlayer, \"add\", p === CurrentPlayer ? 100 : 1, \"ore\")]);"],
+    ["each with his place", "for (const [i, p] of [P1, P2].entries()) trigger([P1, P2], [always()], [setResources(CurrentPlayer, \"add\", p === CurrentPlayer ? 100 : i, \"ore\")]);"],
+    ["a row found by who it is of", "const ROWS = [{ who: P7, n: 1 }, { who: P2, n: 2 }]; const n = (p: Player) => ROWS.find((r) => r.who === p)?.n ?? 5; trigger([P1, P2], [always()], [setResources(CurrentPlayer, \"add\", n(CurrentPlayer), \"ore\")]);"],
+    ["some() of a list", "const TEAM = [P7, P2]; const n = (p: Player) => TEAM.some((x) => x === p) ? 1 : 5; trigger([P1, P2], [always()], [setResources(CurrentPlayer, \"add\", n(CurrentPlayer), \"ore\")]);"],
+    ["a Set that players were put in", "const TEAM = new Set<Player>(); TEAM.add(P1); TEAM.add(P2); const n = (p: Player) => TEAM.has(p) ? 1 : 5; trigger([P1, P2], [always()], [setResources(CurrentPlayer, \"add\", n(CurrentPlayer), \"ore\")]);"],
+    ["a field, in a function he is given to", "const CFG = { host: P1, n: 5 }; const n = (p: Player) => CFG.host === p ? 1 : 5; trigger([P1, P2], [always()], [setResources(CurrentPlayer, \"add\", n(CurrentPlayer), \"ore\")]);"],
+    ["a loop in one", "const n = (p: Player) => { for (const x of [P1, P2]) if (x === p) return 1; return 5; }; trigger([P1, P2], [always()], [setResources(CurrentPlayer, \"add\", n(CurrentPlayer), \"ore\")]);"],
+  ])("%s: refused, for nobody can say who he is", (_, source) => { expect(errors(source)).toEqual([expect.stringContaining("Which player it runs for is known only in the game")]); });
+});
+
+describe("a list of the script's own whose rows are changed for one player, or have a unit type in them", () => {
+  it.each<[string, string, string[]]>([
+    ["with a unit type in them", "interface M { hp: number; type: UnitType } const heal = (m: M, n: number) => { m.hp += n; }; program(() => { const ms: M[] = [{ hp: 1, type: units.TerranMarine }, { hp: 2, type: units.TerranGhost }]; if (CurrentPlayer === P1) heal(ms[0], 5); print(`${ms[0].hp}`); }, { owner: [P1, P2] });", ["6", "1"]],
+    ["through entries()", "interface M { hp: number; type: UnitType } const heal = (m: M, n: number) => { m.hp += n; }; program(() => { const ms: M[] = [{ hp: 1, type: units.TerranMarine }, { hp: 2, type: units.TerranGhost }]; if (CurrentPlayer === P2) for (const [i, m] of ms.entries()) heal(m, i + 1); print(`${ms[0].hp} ${ms[1].hp}`); }, { owner: [P1, P2] });", ["1 2", "2 4"]],
+    ["of numbers alone, through entries()", "interface M { hp: number; type: number } const heal = (m: M, n: number) => { m.hp += n; }; program(() => { const ms: M[] = [{ hp: 1, type: 1 }, { hp: 2, type: 2 }]; if (CurrentPlayer === P2) for (const [i, m] of ms.entries()) heal(m, i + 1); print(`${ms[0].hp} ${ms[1].hp}`); }, { owner: [P1, P2] });", ["1 2", "2 4"]],
+    ["in every turn of a loop", "interface M { hp: number; type: UnitType } const heal = (m: M, n: number) => { m.hp += n; }; program(() => { const ms: M[] = [{ hp: 1, type: units.TerranMarine }, { hp: 2, type: units.TerranGhost }]; for (let i = 0; i < 3; i++) heal(ms[0], 1); print(`${ms[0].hp}`); });", ["4"]],
+    ["where the program does not come by", "interface M { hp: number; type: UnitType } const heal = (m: M, n: number) => { m.hp += n; }; program(() => { const ms: M[] = [{ hp: 1, type: units.TerranMarine }, { hp: 2, type: units.TerranGhost }]; let k = 0; if (k > 3) heal(ms[0], 5); print(`${ms[0].hp}`); });", ["1"]],
+    ["where it does", "interface M { hp: number; type: UnitType } const heal = (m: M, n: number) => { m.hp += n; }; program(() => { const ms: M[] = [{ hp: 1, type: units.TerranMarine }, { hp: 2, type: units.TerranGhost }]; heal(ms[0], 5); print(`${ms[0].hp} ${ms[0].type === units.TerranMarine}`); });", ["6 true"]],
+  ])("%s", (_, source, want) => { expect(printed(source)).toEqual(want); });
+});
