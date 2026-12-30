@@ -157,6 +157,15 @@ class ValueError extends LowerError {
   }
 }
 
+/** Thrown where a program comes to more than `MAX_STATEMENTS`, and caught by `run` alone: a try whose errors are kept quiet does not keep this one. */
+class WrittenOut extends Error {
+  readonly node: TS.Node;
+  constructor(node: TS.Node) {
+    super(WRITTEN_OUT);
+    this.node = node;
+  }
+}
+
 interface Ctx {
   /** Inside a loop (or, for `break`, a switch): what the jump statements may do here. */
   canBreak?: boolean;
@@ -227,7 +236,7 @@ const LABEL_LENGTH = 48;
 /** The most iterations a `for` is unrolled to. */
 export const MAX_UNROLL = 256;
 /** The most statements a program has with every turn of a loop that is written out, and every call that is a copy, counted: loops in loops come to millions. */
-export const MAX_STATEMENTS = 30_000;
+export const MAX_STATEMENTS = 100_000;
 const WRITTEN_OUT = `The program is more than ${MAX_STATEMENTS.toLocaleString("en-US")} statements once its loops and calls are written out. A loop over a list, or with a bound known when the script is built, is a copy of its body for each turn, a call of a function that waits is a copy of the function, and those inside one another multiply. Loop over a variable instead — let i = 0; while (i < n) { …; i++ } — or call such a function in fewer places.`;
 /** Actions whose unit count may be a variable: doing them with n is doing them bit by bit. */
 /** The actions whose text may be one made while the map is played: played 2026-09-19, each shows a string written over just before it runs. */
@@ -801,6 +810,10 @@ export class Structured {
     }
     try {
       return this.runBody(program, statements, at);
+    } catch (err) {
+      if (!(err instanceof WrittenOut)) throw err;
+      this.c.error(err.node, err.message);
+      return { program: { ...program, body: [] }, unsure: new Set(), nodeOf: (node) => this.nodes.get(node) };
     } finally {
       Scope.boxer = hooks.boxer;
       Scope.resolver = hooks.resolver;
@@ -2009,7 +2022,7 @@ export class Structured {
     this.scope = outer;
   }
 
-  /** The statements walked so far, one in a loop written out or a function inlined once for each copy. */
+  /** The statements walked so far, one in a loop written out or a function inlined once for each copy: those of a try that came to nothing do not count. */
   private statementsWalked = 0;
 
   /** Whether the statement just walked always leaves: a return, a throw, a break or a continue, or an if settled when the script is built whose side that runs ends in one. */
@@ -2018,13 +2031,10 @@ export class Structured {
   /** The statements of a block, one after another in the scope that is now. */
   private inTurn(statements: readonly TS.Statement[], ctx: Ctx) {
     // For which players each statement asked whether the program runs for him, where the answer is not the same for all it may run for.
-    const several = this.selves().length > 1, asked: { players: Set<number>; out: number; names: number }[] = [], before = this.unsettled;
+    const several = this.selves().length > 1, asked: { players: Set<number>; out: number; names: number; walked: number }[] = [], before = this.unsettled;
     for (const [i, s] of statements.entries()) {
-      if (this.statementsWalked++ >= MAX_STATEMENTS) {
-        if (this.statementsWalked === MAX_STATEMENTS + 1) this.c.error(s, WRITTEN_OUT);
-        return;
-      }
-      asked.push({ players: this.unsettled = new Set(), out: this.out.length, names: this.scope.size });
+      if (this.statementsWalked >= MAX_STATEMENTS) throw new WrittenOut(s);
+      asked.push({ players: this.unsettled = new Set(), out: this.out.length, names: this.scope.size, walked: this.statementsWalked++ });
       const said: Parameters<StructuredContext["error"]>[] = [], { error } = this.c;
       if (several) this.hold((...what) => { said.push(what); });
       try {
@@ -2065,7 +2075,7 @@ export class Structured {
    * players: what has to be known then is known on either side of asking whether the program runs for him. The statements `from` … `to` of the
    * block (all the rest where one of them names something) are built once for each, in an if. Where that does not do nothing is changed: what was wrong with it, or undefined where it was not tried.
    */
-  private eachWay(statements: readonly TS.Statement[], from: number, to: number, player: number, was: { out: number; names: number }, ctx: Ctx): "rest" | true | Parameters<StructuredContext["error"]>[] | undefined {
+  private eachWay(statements: readonly TS.Statement[], from: number, to: number, player: number, was: { out: number; names: number; walked: number }, ctx: Ctx): "rest" | true | Parameters<StructuredContext["error"]>[] | undefined {
     const { ts } = this, node = statements[from];
     const rest = statements.slice(from, to + 1).some((s) => !ts.isExpressionStatement(s) && !ts.isBlock(s) && !ts.isIfStatement(s) && !ts.isIterationStatement(s, false));
     // (Counted within one statement: one inside another is what doubles, and three hundred lines, one after the other, are three hundred.)
@@ -2073,7 +2083,8 @@ export class Structured {
     if (this.waysTried >= MAX_WAYS || (rest && (this.boxed.size || statements.some((s) => ts.isFunctionDeclaration(s))))) return undefined;
     this.waysTried++;
     const part = statements.slice(from, rest ? undefined : to + 1), scope = this.scope, { error } = this.c, all = this.selves(), were = this.runsFor;
-    const first = this.out.splice(was.out);
+    const first = this.out.splice(was.out), { statementsWalked } = this;
+    this.statementsWalked = was.walked;
     scope.cut(was.names);
     const wrong: Parameters<StructuredContext["error"]>[] = [];
     this.hold((...what) => { wrong.push(what); });
@@ -2087,7 +2098,7 @@ export class Structured {
       const mine = way([player]), theirs = way(all.filter((p) => p !== player));
       if (!wrong.length) this.emit({ kind: "if", cond: is, then: mine, else: theirs, at, label }, node);
     } finally { this.scope = scope; this.runsFor = were; (this.c as { error: StructuredContext["error"] }).error = error; }
-    if (wrong.length) { this.out.push(...first); return wrong; }
+    if (wrong.length) { this.out.push(...first); this.statementsWalked = statementsWalked; return wrong; }
     return rest ? "rest" : true;
   }
   /** The players `inTurn` is told of (`knownOfPlayer`), who the program runs for on the side of an if that is being built, and how many such ifs were tried. */
@@ -12202,14 +12213,14 @@ export class Structured {
   /** The statements `fill` makes, or null when what it walks is no program: nothing is said then, for the caller to do it another way. */
   private attempt(fill: () => void): Stmt[] | null {
     const { error } = this.c;
-    const placed = this.placedKnown, functions = this.functions.length;
+    const placed = this.placedKnown, functions = this.functions.length, { statementsWalked } = this;
     let failed = false;
     (this.c as { error: StructuredContext["error"] }).error = () => { failed = true; };
     this.attempts++;
     this.tried.push(this.nextId);
     try {
       const out = this.collect(fill);
-      if (failed) this.forget(this.functions.slice(functions));
+      if (failed) { this.forget(this.functions.slice(functions)); this.statementsWalked = statementsWalked; }
       return failed ? null : out;
     } finally {
       this.placedKnown = placed;
@@ -16052,13 +16063,13 @@ export class Structured {
     const shares = !!sharedSite && !!site && !site.fn && !site.first && !sharedSite.never && !!(sharedSite.fn || sharedSite.first || sharedSite.making);
     if (shares && site!.short === undefined) {
       site!.short = false; // (Until it is known: it may call itself, by way of another.)
-      const { error } = this.c, short = this.shortPlaces;
+      const { error } = this.c, short = this.shortPlaces, { statementsWalked } = this;
       (this.c as { error: StructuredContext["error"] }).error = () => {};
       this.attempts++;
       const outer = this.out;
       this.out = [];
       site!.walking = (site!.walking ?? 0) + 1;
-      try { this.walkFunction(body, kind, target, scope, () => { patterns.forEach((take) => take()); as.first?.(scope); }, as.instance); } finally { this.out = outer; this.attempts--; site!.walking--; (this.c as { error: StructuredContext["error"] }).error = error; }
+      try { this.walkFunction(body, kind, target, scope, () => { patterns.forEach((take) => take()); as.first?.(scope); }, as.instance); } finally { this.out = outer; this.attempts--; site!.walking--; this.statementsWalked = statementsWalked; (this.c as { error: StructuredContext["error"] }).error = error; }
       site!.short = this.shortPlaces > short;
     }
     if (shares && site!.short) { args = mine!; current.length = 0; site = sharedSite; }
@@ -16084,11 +16095,11 @@ export class Structured {
         else if (ts.isClassDeclaration(decl.parent) && !topClass && (closure === null || decl.parent.parent !== this.c.body.plan.body)) site.never = "its class is declared inside a block or a function, whose variables it may use";
         else {
           site.busy = true;
-          const open = this.attempting.get(decl) ?? 0;
+          const open = this.attempting.get(decl) ?? 0, { statementsWalked } = this;
           this.attempting.set(decl, open + 1);
           let made: FuncDecl | string;
           try { made = open >= 2 ? "it is called from inside itself, by way of a function that cannot be one that is called" : this.callable(parameters, body, target, name ?? "function", decl, kind, args, closure, at, site); } finally { this.attempting.set(decl, open); site.busy = false; site.making = undefined; }
-          if (typeof made === "string") site.never = made;
+          if (typeof made === "string") { site.never = made; this.statementsWalked = statementsWalked; }
           else if (settle()) { site.fn = made; site = siteNow()!; }
           else {
             site.fn = made;

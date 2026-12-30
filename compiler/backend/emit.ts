@@ -1123,6 +1123,8 @@ const SCALED_BITS = 8;
  * (`Emitter.swamped`).
  */
 const FILLS_MOST = 2 ** 21, ACT_BYTES = 40, FILL_BYTES = 250;
+/** What reading a routed variable where it is used costs, in actions: `graph` weighs it against an action for each place a routine's answer goes into. */
+const REFRESH = 5;
 /** How many bits a number of this range has, read from 0 up: 32 when it may be below zero. */
 const width = (r?: Range) => (r && r[0] >= 0 ? (r[1] <= 0 ? 0 : 32 - Math.clz32(r[1])) : 32);
 /** Something a value reads first, into a variable of the emitter's own: a cell, a shift, a product or a quotient. */
@@ -1276,8 +1278,6 @@ class Emitter {
   pins = new Map<string, string>();
   /** The variables a function's result goes into: their cells take it, and a copy fills their other places. */
   results = new Set<string>();
-  /** The variables of the emitter's own that are kept in their cell alone, and read where they are used. */
-  cells = new Set<string>();
   /** The emitter's own variables that are a function's parameter: their one place is its cell. */
   /** The table targets whose places outgrew a trigger, for the emitter to try again with them copied. */
   crowded = new Set<string>();
@@ -2502,9 +2502,6 @@ class Emitter {
       this.itoa = { signed: this.label("itoa"), unsigned: this.label("itoau"), exit: this.label("itoax"), v: v("of"), r: v("left"), neg: v("minus"), out: [v("0"), v("1"), v("2")] };
       this.own.add(this.itoa.r);
       this.own.add(this.itoa.neg);
-      // (The number handed in is kept in its cell alone, which the routine reads: written into the routine's fields by
-      // each print, its negation among them, it took up to 32 triggers a print.)
-      this.cells.add(this.itoa.v);
     }
     return this.itoa;
   }
@@ -4105,7 +4102,7 @@ class Emitter {
   plan(pinned = new Set<string>()): { copied: Set<string>; order: string[] } {
     const readers = new Map<string, Set<string>>(); // v → the targets whose writes read v
     const readIn = new Map<string, Map<string, { w: Write; terms: Write["value"]["terms"] }[]>>(); // v → by target, its writes that read v, with where
-    const copied = new Set<string>([...this.forced, ...this.cells, ...this.results, ...[...this.scope.decls.values()].filter((d) => d.routed).map((d) => d.id)]);
+    const copied = new Set<string>([...this.forced, ...this.results, ...[...this.scope.decls.values()].filter((d) => d.routed).map((d) => d.id)]);
     for (const [target, ws] of this.writes) for (const w of ws) {
       const self = w.value.terms.filter((t) => t.id === target);
       if (self.length && self[0].k !== 1) copied.add(target);
@@ -4228,7 +4225,10 @@ class Emitter {
         // (Only when every read is outside the deepest loop it is written in, as a sum's is: one written and read in the
         // same loop pays a refresh at each turn for each write it saves.)
         const deepestWrite = (this.writes.get(v) ?? []).reduce((most, w) => Math.max(most, writesAt.get(w) ?? 1), 0);
-        if (deepestRead < deepestWrite && read < (weight.get(v) ?? 0) * (n - 1)) copied.add(v);
+        // (A write that reads another variable takes an action a place there too: each is a place of that one. A task's argument, written
+        // for each of its slots at one start(), cost every place in all of them.)
+        const wrote = (this.writes.get(v) ?? []).reduce((sum, w) => sum + (writesAt.get(w) ?? 0) * (1 + w.value.terms.filter((t) => t.id !== v).length), 0);
+        if (deepestRead < deepestWrite && read < wrote * (n - 1)) copied.add(v);
       }
     }
     return { copied, order: out };
@@ -4347,19 +4347,16 @@ class Emitter {
     for (const p of this.protos) for (const it of p.items) {
       if ("copy" in it && copied.has(it.copy)) wrote(it.copy, weight(p));
     }
-    // (A value a routine works out goes into each place too. Counted where those come to many: `k *= n + 1` on 300 lines.)
-    const filled = new Map<string, { times: number; by: number }>();
-    for (const p of this.protos) for (const it of p.items) if ("fill" in it && copied.has(it.fill.target)) {
-      const f = filled.get(it.fill.target);
-      filled.set(it.fill.target, { times: (f?.times ?? 0) + 1, by: (f?.by ?? 0) + weight(p) });
-    }
-    for (const [id, f] of filled) if (f.times * ACT_BYTES * (this.places.get(id)?.length ?? 1) > FILLS_MOST) wrote(id, f.by);
+    // (A value a routine works out goes into each place too, in the triggers that work it out: an action a place, which is weighed
+    // against what a refresh costs. `n = n + 1 & 7` in each of eight copies of a handler filled 833 places.)
+    const filled = new Map<string, number>();
+    for (const p of this.protos) for (const it of p.items) if ("fill" in it && copied.has(it.fill.target)) filled.set(it.fill.target, (filled.get(it.fill.target) ?? 0) + weight(p));
     const routed = new Set<string>();
     /** What the triggers testing each dword of the graph's data weigh. */
     const dataWeight = new Map<string, number>();
     for (const q of this.protos) for (const name of new Set(q.conds.flatMap((c) => ("data" in c.dword ? [c.dword.data] : [])))) dataWeight.set(name, (dataWeight.get(name) ?? 0) + weight(q));
-    for (const [id, w] of written) {
-      const ps = this.places.get(id) ?? [];
+    for (const id of new Set([...written.keys(), ...filled.keys()])) {
+      const ps = this.places.get(id) ?? [], w = written.get(id) ?? 0, f = filled.get(id) ?? 0;
       if (ps.length <= 1 || pinned.has(id) || ps.some((p) => p.synced)) continue;
       let read = 0;
       for (const p of ps.slice(1)) {
@@ -4367,10 +4364,8 @@ class Emitter {
         else if (p.dword && "at" in p.dword) read += weight(protoBy.get(p.dword.at));
         else if (p.dword && "data" in p.dword) read += dataWeight.get(p.dword.data) ?? 0;
       }
-      if (read < w * (ps.length - 1) || this.scope.decls.get(id)?.routed) routed.add(id);
+      if (read < w * (ps.length - 1) || REFRESH * read < (w + f) * (ps.length - 1) || this.scope.decls.get(id)?.routed) routed.add(id);
     }
-    // (One the emitter keeps in its cell alone.)
-    for (const id of this.cells) if (this.places.has(id)) routed.add(id);
     // (A routed variable this run never writes — the map's events count, written by the run that lays the pass out —
     // is refreshed from its cell all the same: its places are filled by no write of this graph.)
     for (const [id, ps] of this.places) if (ps.length > 1 && !written.has(id) && this.scope.decls.get(id)?.routed) routed.add(id);
@@ -6287,13 +6282,14 @@ export function emitBody(body: Stmt[], decls: Map<string, VarDecl>, key: string,
 }
 
 /** Why a program is too large: the task most of it is, when it is one laid out many times over. */
-function tooLarge(body: Stmt[]): string {
+export function tooLarge(body: Stmt[]): string {
   const most = TRIGGERS_MOST.toLocaleString("en-US"), at = new Map<string, { line: At; copies: number; size: number }>(), seen = new Set<Stmt>();
   const visit = (x: unknown, looped: boolean): void => {
     if (!x || typeof x !== "object") return;
     if (Array.isArray(x)) { for (const y of x) visit(y, looped); return; }
     const s = x as Stmt & { kind?: string };
-    if (s.kind === "start" && s.call && !seen.has(s)) {
+    // (Not the task that listens for an event: its line is the handler's too, which it starts.)
+    if (s.kind === "start" && s.call && !s.listen && !seen.has(s)) {
       seen.add(s);
       const id = `${s.at.file}:${s.at.line}:${s.at.column}`, of = at.get(id) ?? { line: s.at, copies: 0, size: 0 }, n = looped ? s.max : 1;
       at.set(id, { line: s.at, copies: of.copies + n, size: of.size + n * sizeOf(s.call.body) });

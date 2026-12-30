@@ -52,6 +52,15 @@ function declared(x: unknown, into: Map<string, VarDecl>): Map<string, VarDecl> 
   return into;
 }
 
+/** The blocks of a task's texts, each slot's its own: `block` of every `textBlock` whose variable is the task's. */
+function blocksOf(x: unknown, task: number, into = new Set<string>()): Set<string> {
+  if (!x || typeof x !== "object") return into;
+  const o = x as { kind?: string; decl?: VarDecl; block?: string };
+  if (o.kind === "textBlock" && o.decl?.task === task) into.add(o.block!);
+  for (const v of Object.values(x)) blocksOf(v, task, into);
+  return into;
+}
+
 /** The starts that may run in several slots (`planTasks`'s own rule: in a loop, or met twice; it takes none inside one of those). */
 function manyStarts(body: Stmt[]): StartStmt[] {
   const seen = new Map<StartStmt, number>(), many = new Set<StartStmt>();
@@ -74,11 +83,30 @@ function manyStarts(body: Stmt[]): StartStmt[] {
   return [...many].filter((s) => s.max > 1);
 }
 
+/** The functions an error may come out of: one with a `throw` outside its own `try`s, one that may run out of stack, or a call of such a one (as the emitter's `mayThrow`). */
+function throwers(functions: FuncDecl[]): Set<string> {
+  const out = new Set<string>();
+  const escapes = (x: unknown): boolean => {
+    if (!x || typeof x !== "object") return false;
+    if (Array.isArray(x)) return x.some(escapes);
+    const o = x as Record<string, unknown>;
+    if (o.kind === "throw" || o.saves || (typeof o.fn === "string" && out.has(o.fn))) return true;
+    if (o.kind === "try") return escapes(o.catch);
+    return Object.values(o).some(escapes);
+  };
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const f of functions) if (!out.has(f.id) && escapes(f.body)) { out.add(f.id); grew = true; }
+  }
+  return out;
+}
+
 /** The program with what its tasks' slots can share in functions of its own; the same program when that is not worth it. */
 export function outlined(program: Program): Program {
   const many = manyStarts(program.body);
   if (many.reduce((n, s) => n + s.max * sizeOf(s.call.body), 0) < TASKS_LARGE) return program;
   const functions = new Map((program.functions ?? []).map((f) => [f.id, f])), arrays = new Map(program.arrays.map((a) => [a.id, a]));
+  const throwing = throwers(program.functions ?? []);
   const made: FuncDecl[] = [], bodies = new Map<StartStmt, Stmt[]>();
   // How often each name stands in the program, a task's body apart: a name of a run that stands nowhere else is the run's.
   const mentions = new Map<string, number>();
@@ -103,6 +131,9 @@ export function outlined(program: Program): Program {
     // (Those of the task's variables. One declared in it without the task's number is worked out and used up in one step, and
     // has one cell for all: a list's scratch numbers.)
     const mine = new Map([...all.values()].filter((d) => d.task === s.task).map((d) => [d.id, d]));
+    // (A text's block is named where it is written and printed, and cannot be handed over: a function that names one is laid
+    // out for each slot after all, `planTasks`.)
+    const blocks = blocksOf(program.body, s.task);
     // (A name with no declaration that the rewriters keep between parts of one expression: `planTasks`.)
     const kept = (id: string) => /^@t.+\.\d+$/.test(id) && !all.has(id);
     /** A run as a call of a function of its own; null when it cannot be one, or is not worth it. */
@@ -138,8 +169,9 @@ export function outlined(program: Program): Program {
       if (hands.length > HANDS_MOST || size < RUN_LEAST + HAND_OVER * (hands.length + writes.size)) return null;
       if (hands.some((id) => { const d = mine.get(id)!; return d.kind !== "number" && d.kind !== "boolean"; })) return null;
       for (const id of here.keys()) {
+        if (blocks.has(id)) return null;
         const f = functions.get(id), a = arrays.get(id);
-        if (f && [...reach(id)].some((n) => mine.has(n) || kept(n))) return null;
+        if (f && [...reach(id)].some((n) => mine.has(n) || kept(n) || blocks.has(n))) return null;
         if (a && [...strings(a, new Set())].some((n) => mine.has(n) && !inside.has(n))) return null;
       }
       const at = (run.find((x) => "at" in x) as { at: FuncDecl["at"] }).at, id = `@shared.${s.task}.${made.length}`;
@@ -170,7 +202,8 @@ export function outlined(program: Program): Program {
       if (!x || typeof x !== "object") return true;
       if (Array.isArray(x)) return x.every((y) => whole(y, brk, cont, called));
       const o = x as Record<string, unknown>, kind = typeof o.kind === "string" ? o.kind : "";
-      if (NEVER.has(kind) || typeof o.slotOf === "number" || o.saves) return false;
+      // (An error out of a function leaves for the task's `catch` past what hands the slot its variables back.)
+      if (NEVER.has(kind) || typeof o.slotOf === "number" || o.saves || (typeof o.fn === "string" && throwing.has(o.fn))) return false;
       if ((kind === "break" && !brk) || (kind === "continue" && !cont) || (kind === "return" && !called)) return false;
       // (An inlined call's body: a return in it leaves the call, a break none of the loops around the call.)
       if (Array.isArray(o.params) && Array.isArray(o.body)) return whole(o.params, false, false, called) && whole(o.body, false, false, true);

@@ -26,6 +26,8 @@ export interface Walked {
   byte(address: number): number;
   /** What the map's string of that number says at the end: a leaderboard's label, a unit type's name as the game draws them. */
   string(index: number): string;
+  /** How many conditions were tested and actions done in each frame, the first at 0: what a frame costs, about. */
+  work: number[];
   /** `programVariables`' view of the memory. */
   memory: { m: DataView; u8: Uint8Array };
 }
@@ -64,9 +66,10 @@ export function walkBuiltMap(chk: Uint8Array, players: number[], entries: number
     for (let a = start; inside(a) && byte(a) !== 0; a++) out.push(byte(a));
     return new TextDecoder().decode(new Uint8Array(out)).replace(/\r/g, "");
   };
-  const printed: { frame: number; text: string }[] = [];
+  const printed: { frame: number; text: string }[] = [], work: number[] = [];
   for (let frame = 1; frame <= frames; frame++) {
     game.set(GAME_TICK, frame);
+    let done = 0;
     before?.(frame, { read: rd, write: wr });
     entries.forEach((start, w) => {
       wr(CURRENT_PLAYER, players[w]);
@@ -79,6 +82,7 @@ export function walkBuiltMap(chk: Uint8Array, players: number[], entries: number
           const o = pc + 8 + 20 * k, kind = byte(o + 15);
           if (byte(o + 17) & 2) continue;
           if (kind === 0) break;
+          done++;
           if (kind === 22) continue;
           if (kind === 23) { holds = false; continue; }
           if (kind === 11) {
@@ -96,6 +100,7 @@ export function walkBuiltMap(chk: Uint8Array, players: number[], entries: number
           const o = pc + 328 + 32 * k, kind = byte(o + 26);
           if (byte(o + 28) & 2) continue;
           if (kind === 0) break;
+          done++;
           if (kind === 9) { printed.push({ frame, text: stringAt(rd(o + 4)) }); continue; }
           if (kind === 13) {
             const [addr, bit] = switchAt(rd(o + 20)), modifier = byte(o + 27);
@@ -121,6 +126,7 @@ export function walkBuiltMap(chk: Uint8Array, players: number[], entries: number
         pc = rd(pc + 4);
       }
     });
+    work.push(done);
   }
   // A memory for `programVariables`: the section where it is, everything else from the game's dwords.
   const m = {
@@ -134,5 +140,5 @@ export function walkBuiltMap(chk: Uint8Array, players: number[], entries: number
       return typeof key === "string" && /^\d+$/.test(key) ? byte(Number(key)) : undefined;
     },
   }) as Uint8Array;
-  return { printed, read: rd, byte, string: stringAt, memory: { m, u8 } };
+  return { printed, work, read: rd, byte, string: stringAt, memory: { m, u8 } };
 }
