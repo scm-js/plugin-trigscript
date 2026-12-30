@@ -696,3 +696,11 @@ describe("two values that may both be missing", () => {
     expect(sim.events.map((e) => e.text)).toEqual(["false false true false true true true false true"]);
   });
 });
+
+describe("a value that may be missing, looked for in a list", () => {
+  it("is in none, and at no place", async () => {
+    const top = "class C { n: number | undefined = undefined; b: boolean | undefined = undefined; }", each = (use: string) => `show(); c.n = 0; c.b = false; show(); c.n = 9; show(); c.n = 4; show();`.replaceAll("show();", use);
+    const use = "print(`${[0, 4].includes(c.n!)} ${[4, 0].indexOf(c.n!)} ${[0, 4, 0].lastIndexOf(c.n!)} ${[false, true].includes(c.b!)} ${ns.includes(c.n!)} ${ns.indexOf(c.n!)} ${bs.includes(c.b!)}`); if (!ns.includes(c.n!)) print(\"out\");";
+    await same(`${top} program(() => { const c = new C(), ns = [4], bs = [true]; ns.push(0); bs.push(false); ${each(use)} });`);
+  });
+});

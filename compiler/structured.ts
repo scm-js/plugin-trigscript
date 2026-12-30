@@ -5363,7 +5363,7 @@ export class Structured {
    * a number or a boolean — and what comes back is the expression (true for a statement), or null with a diagnostic.
    * `includes` and `indexOf` are a function of the compiler's own, inlined as any function is: a loop over the cells.
    */
-  private arrayCall(e: TS.CallExpression, a: ArrayDecl, method: string, as: "statement" | "number" | "boolean"): NumExpr | BoolExpr | true | null {
+  private arrayCall(e: TS.CallExpression, a: ArrayDecl, method: string, as: "statement" | "number" | "boolean", sought?: NumExpr | BoolExpr): NumExpr | BoolExpr | true | null {
     const at = this.at(e);
     const label = this.label(e);
     const one = (x: TS.Expression): NumExpr | BoolExpr | null => (a.kind === "number" ? this.num(x) : this.boolValue(x));
@@ -5411,7 +5411,9 @@ export class Structured {
         if (e.arguments.length !== 1) return wrong(`${method}() takes the value to look for.`);
         if (as === "statement") return wrong(`${a.name}.${method}(…) is a value: use it in an if or store it.`);
         if ((method === "includes") !== (as === "boolean")) return wrong(method === "includes" ? `${a.name}.includes(…) is true or false.` : `${a.name}.indexOf(…) is a number: the place of the value, or -1.`);
-        const wanted = one(e.arguments[0]);
+        const there = sought ? undefined : this.soughtThere(e, a.kind, (v) => this.arrayCall(e, a, method, as, v) as NumExpr | BoolExpr | null);
+        if (there !== undefined) return there;
+        const wanted = sought ?? one(e.arguments[0]);
         if (!wanted) return null;
         const w = this.newVar(`(${method} of ${a.name})`, a.kind, at, { temp: true });
         const i = this.newVar(`(index of ${a.name})`, "number", at, { temp: true });
@@ -6390,7 +6392,7 @@ export class Structured {
    * `TEAM.includes(u.owner)`, `PRICES.indexOf(cost)` of a list the script has, and `squad.includes(u)` of an array of units: what is
    * looked for worked out once, then held against each item. Undefined when the call is neither.
    */
-  private lookedFor(e: TS.CallExpression, as: "number" | "boolean"): NumExpr | BoolExpr | null | undefined {
+  private lookedFor(e: TS.CallExpression, as: "number" | "boolean", sought?: NumExpr | BoolExpr): NumExpr | BoolExpr | null | undefined {
     const { ts } = this;
     if (!ts.isPropertyAccessExpression(e.expression) || !LOOKS_FOR.has(e.expression.name.text)) return undefined;
     const method = e.expression.name.text, list = e.expression.expression, over = this.overOf(list);
@@ -6407,7 +6409,9 @@ export class Structured {
     const at = this.at(e), label = this.label(e), x = e.arguments[0];
     // (`TEAM.includes(CurrentPlayer)`: the player the program runs for.)
     this.asksOf(x);
-    const wanted = this.isCurrent(x) ? this.self(e) : holds === "unit" ? this.unitExpr(x) : holds === "text" ? this.text(x) : holds === "number" ? this.num(x) : this.boolValue(x);
+    const there = sought || holds === "unit" || holds === "text" ? undefined : this.soughtThere(e, holds, (v) => this.lookedFor(e, as, v) ?? null);
+    if (there !== undefined) return there;
+    const wanted = sought ?? (this.isCurrent(x) ? this.self(e) : holds === "unit" ? this.unitExpr(x) : holds === "text" ? this.text(x) : holds === "number" ? this.num(x) : this.boolValue(x));
     if (!wanted) return null;
     const w = this.newVar(`(${method} of ${name})`, holds, at, { temp: true, ...(holds === "text" ? { text: "made" as const } : holds === "number" ? this.widthOf(this.c.checker.getTypeAtLocation(x)) : {}) });
     const same = (item: Binding, value: unknown): BoolExpr | null => {
@@ -6431,6 +6435,22 @@ export class Structured {
     const kind = method === "includes" ? "boolean" as const : "number" as const;
     const call: Call = { name: what, at, label, params: [{ decl: w, init: wanted, label }], result: { decl: this.newVar(`(${what} result)`, kind, at, { temp: true }), kind }, body };
     return this.mark<NumExpr | BoolExpr>({ kind: "call", call }, e);
+  }
+
+  /** `[P1, P2].includes(u?.owner as Player)`: what is looked for by `look` where there is one; what is missing is in no list of numbers. Undefined where its type says that it is there. */
+  private soughtThere(e: TS.CallExpression, kind: "number" | "boolean", look: (v: NumExpr | BoolExpr) => NumExpr | BoolExpr | null): NumExpr | BoolExpr | null | undefined {
+    const x = this.unwrap(e.arguments[0]), at = this.at(e), label = this.label(e);
+    if (!this.maybeKind(this.c.checker.getTypeAtLocation(x)) || this.evaluate(x) || !this.missing.may(x)) return undefined;
+    const made = (): NumExpr | BoolExpr | null => {
+      const given = this.maybeValue(x, kind);
+      if (!given) return null;
+      const v = this.newVar("(value)", kind, at, { temp: true, ...(kind === "number" ? this.widthOf(this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(x))) : {}) });
+      this.emit({ kind: "declare", decl: v, init: given.value, at, label }, e);
+      this.emit({ kind: "if", cond: { kind: "not", expr: given.there }, then: [{ kind: "return", value: includes ? FALSE : num(-1), at, label }], at, label }, e);
+      return look(kind === "number" ? note(varRef(v), "set") : boolRef(v));
+    };
+    const includes = (e.expression as TS.PropertyAccessExpression).name.text === "includes";
+    return includes ? this.ownCall("(there)", "boolean", e, made as () => BoolExpr | null) : this.ownCall("(there)", "number", e, made as () => NumExpr | null);
   }
 
   /** The keys or the values of a Map or a Set over any number, as an array of their own: in the order they went in. */

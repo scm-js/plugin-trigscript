@@ -113,6 +113,10 @@ describe("units: in the simulated game", () => {
     expect(sim.value("n")).toBe(2);
     expect(sim.units.map((u) => u.hp)).toEqual([20, 25, 17, 35, 1500]);
   });
+  it("an arrow function gives a unit, or none, as a function does; the owner of none is in no list", () => {
+    const sim = run("const f = (p: Player) => first({ owner: p }), u = f(P2), none = f(P5); print(`${u?.hp ?? -1} ${f(P2)?.type === units.ZergZergling} ${none === null} ${f(P5)?.hp ?? -1}`); if (f(P2)) print(\"there\"); print(`${[P1, P2].includes(none?.owner as Player)} ${[P1, P2].includes(u?.owner as Player)}`);");
+    expect(sim.events.map((e) => e.text)).toEqual(["35 true true -1", "there", "false true"]);
+  });
   it("filters: owner, type, the trigger classes, the current player", () => {
     expect(run(`let n = 0; for (const u of unitsOf(P1, { type: units.Men })) n++;`).value("n")).toBe(2);
     expect(run(`let n = 0; for (const u of allUnits({ type: units.Buildings })) n++;`).value("n")).toBe(1);
