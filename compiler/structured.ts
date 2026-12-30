@@ -1031,6 +1031,8 @@ export class Structured {
       if (classes && !ts.isCallExpression(inner)) {
         const self = inner.kind === ts.SyntaxKind.ThisKeyword ? this.scope.lookup(THIS) : undefined;
         if (self?.kind === "record") return self.fields.get(e.name.text);
+        // (Made here, `new Node(++id).v`, or one of two: once.)
+        if (ts.isNewExpression(inner) || ts.isBinaryExpression(inner) || ts.isConditionalExpression(inner)) { const one = this.objectOf(e.expression); return one?.kind === "record" ? one.fields.get(e.name.text) : undefined; }
         const place = this.num(inner);
         return place ? this.refRow(place, classes, e)?.fields.get(e.name.text) : undefined;
       }
@@ -6298,7 +6300,8 @@ export class Structured {
     const rows = this.spreadRows(e);
     if (rows) return this.allRows(e, rows, undefined, e) ?? undefined;
     if (ts.isCallExpression(e) && this.copiesList(e)) return this.copiedList(e, undefined, e) ?? { kind: "array", a: this.newArray("(not made)", "number", 1, this.sourceOf(e)) };
-    if (ts.isCallExpression(e) && !this.body.plan.index.has(e)) {
+    // (An instance kept by reference is no list, and asking for it here would make the call twice: `link(queue.shift()!, b)`.)
+    if (ts.isCallExpression(e) && !this.body.plan.index.has(e) && !this.refClasses(this.c.checker.getTypeAtLocation(e))) {
       const made = this.madeByCall(e);
       if (made && Structured.LIST_KINDS.has(made.kind)) return made;
     }
@@ -8728,18 +8731,23 @@ export class Structured {
   private heldRef(on: TS.Expression, e: TS.Expression): BoolExpr | null {
     // (What a call gives may have been worked out for this statement already.)
     const made = this.madeHere.get(on), given = made?.kind === "record" && made.ref ? made.ref.place : this.num(on);
-    // (No mistake where the list has none there: `bosses.at(3)?.hp`.)
-    const asked = (v: NumExpr): void => {
-      if (v.kind === "element") v.asked = true;
-      else if (v.kind === "ternary") { asked(v.whenTrue); asked(v.whenFalse); }
-      else if (v.kind === "call" && !v.call.fn) for (const r of returnsOf(v.call)) asked(r.value as NumExpr);
-    };
-    if (given) asked(given);
+    if (given) this.mayBeNone(given);
     // (The type as it is written: `(head as Link | null)?.v`.)
     const place = given && this.temp(given, e, true), row = place && this.refRow(place, this.refClasses(this.c.checker.getTypeAtLocation(this.optionalBase(e)!))!, e);
     if (!row) return null;
     this.pinned.set(on, row);
     return this.mark<BoolExpr>({ kind: "compare", op: "!=", left: place, right: num(0), at: this.at(e), label: this.label(e) }, e);
+  }
+
+  /** A reference that is asked about: no mistake where the list has none there (`bosses.at(3)?.hp`, `bosses[3] ?? first`). */
+  private mayBeNone(v: NumExpr): void {
+    if (v.kind === "element") v.asked = true;
+    else if (v.kind === "ternary") { this.mayBeNone(v.whenTrue); this.mayBeNone(v.whenFalse); }
+    else if (v.kind === "call" && !v.call.fn) {
+      for (const r of returnsOf(v.call)) this.mayBeNone(r.value as NumExpr);
+      // (`shift()` reads the first one before it moves the rest.)
+      for (const s of v.call.body) if (s.kind === "declare" && returnsOf(v.call).some((r) => (r.value as NumExpr).kind === "var" && (r.value as { id: string }).id === s.decl.id)) this.mayBeNone(s.init as NumExpr);
+    }
   }
 
   /** Whether there is a text (`NO_TEXT`), as a condition. */
@@ -13968,12 +13976,13 @@ export class Structured {
     // The type as written (`x as Node | null`), not what the checker narrowed the bare name to.
     const classes = this.refClasses(this.c.checker.getTypeAtLocation(expr));
     if (!classes) return ts.isCallExpression(e) ? undefined : this.bindingOf(e);
-    if (ts.isCallExpression(e) && this.madeHere.has(e)) return this.madeHere.get(e) ?? undefined;
+    const once = ts.isCallExpression(e) || ts.isNewExpression(e) || ts.isBinaryExpression(e) || ts.isConditionalExpression(e);
+    if (once && this.madeHere.has(e)) return this.madeHere.get(e) ?? undefined;
     const place = this.num(e);
     const row = place ? this.refRow(this.temp(place, e, place.kind !== "const" && !(place.kind === "var" && this.isTemp(place.id))), classes, e) : undefined;
     const typeArgs = classes.length === 1 && this.typeArgsOf(classes[0], this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(expr)));
     if (row && typeArgs) row.typeArgs = typeArgs;
-    if (ts.isCallExpression(e)) this.madeHere.set(e, row ?? null);
+    if (once) this.madeHere.set(e, row ?? null);
     return row;
   }
 
@@ -16931,6 +16940,16 @@ export class Structured {
     // No function: `let f: (() => void) | undefined = undefined`; no instance (B9): `let next: Node | null = null`.
     if (h && (h.value === undefined || h.value === null) && this.noFunction(expr)) return num(0);
     if (!h) { const updated = this.updateValue(e); if (updated !== undefined) return updated; }
+    // `list.find(…) ?? other`, `node.next || first` of instances kept by reference: the other one where there is none, which is 0.
+    if (!h && ts.isBinaryExpression(e) && (e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || e.operatorToken.kind === ts.SyntaxKind.BarBarToken) && this.refClasses(this.c.checker.getTypeAtLocation(e.left))) {
+      return this.oneInstance(e, () => {
+        const at = this.at(e), label = this.label(e), one = this.num(e.left);
+        if (!one) return null;
+        this.mayBeNone(one);
+        const v = this.temp(one, e, true);
+        return { cond: { kind: "compare", op: "!=", left: v, right: num(0), at, label }, whenTrue: () => v, whenFalse: () => this.num(e.right) };
+      });
+    }
     // `target?.hp ?? 0` through a reference (B9): the other value when there is no instance.
     if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken && this.refAsked(e.left)) return this.orOther(e, "number");
     // `best ?? 0` of a number or nothing (B9); `xs.find(…) ?? 0` stays the search's own.
@@ -17124,6 +17143,7 @@ export class Structured {
     if (ts.isConditionalExpression(e)) {
       const known = this.knownCondition(e.condition);
       if (known !== undefined) return this.num(known ? e.whenTrue : e.whenFalse);
+      if (this.refClasses(this.c.checker.getTypeAtLocation(e))) return this.oneInstance(e, () => ({ cond: this.bool(e.condition), whenTrue: () => this.num(e.whenTrue), whenFalse: () => this.num(e.whenFalse) }));
       const cond = this.bool(e.condition);
       const whenTrue = this.num(e.whenTrue);
       const whenFalse = this.num(e.whenFalse);
@@ -17133,6 +17153,28 @@ export class Structured {
     if (ts.isCallExpression(e)) return this.callValue(e);
     this.c.error(e, "Expected a number: a value, a variable, or arithmetic over them.");
     return null;
+  }
+
+  /**
+   * One of two instances kept by reference, each worked out only where it is the one. Where one of them is made there
+   * (`list.find(…) ?? new Node(1)`), ahead of the statement, in the order of whatever else it makes.
+   */
+  private oneInstance(e: TS.Expression, ask: () => { cond: BoolExpr; whenTrue: () => NumExpr | null; whenFalse: () => NumExpr | null } | null): NumExpr | null {
+    const { ts } = this, at = this.at(e), label = this.label(e);
+    const makes = (n: TS.Node): boolean => !ts.isFunctionLike(n) && (ts.isNewExpression(n) || !!ts.forEachChild(n, (c) => makes(c) || undefined));
+    const made = (): NumExpr | null => {
+      const of = ask();
+      if (!of) return null;
+      const v = this.newVar("(one of two)", "number", at, { temp: true });
+      let failed = false;
+      const side = (x: () => NumExpr | null): Stmt[] => this.collect(() => { const value = x(); if (value) this.emit({ kind: "assign", target: v.id, value, at, label }, e); else failed = true; });
+      const then = side(of.whenTrue), otherwise = side(of.whenFalse);
+      if (failed) return null;
+      this.emit({ kind: "declare", decl: v, init: num(0), at, label }, e);
+      this.emit({ kind: "if", cond: of.cond, then, else: otherwise, at, label }, e);
+      return varRef(v);
+    };
+    return makes(e) ? made() : this.ownCall("(one of two)", "number", e, made);
   }
 
   /** A read as a number of the program; one that is a boolean of its own (`isHuman`) counts 1 or 0. */

@@ -167,6 +167,58 @@ function release(pool: ClosurePool, x: NumExpr, at: At, label: string, m?: PoolM
 
 const isCall = (o: Record<string, unknown>): boolean => Array.isArray(o.params) && Array.isArray(o.body) && typeof o.label === "string" && "at" in o && !("kind" in o);
 
+/** A loop of no more turns than this, known when built, makes few enough. */
+const FEW_TURNS = 16;
+
+/**
+ * A loop that makes instances and never waits (`while (turn < 300) { const lines = …; lines.push(new Line(turn)); }`) would keep
+ * every one of them until the program's next wait, and run out of rows. So each of its turns starts with what a wait does for
+ * them: what nothing holds is given back. Put there as a wait of no length, so that what lives across it is counted as across
+ * any other, and taken out again as the sweep is written. (Not of a loop inside a function that is called, nor inside
+ * an expression: what those who called it hold is not counted.)
+ */
+function restsOf(program: Pick<Program, "body">, functions: FuncDecl[], pool: ClosurePool, parks: (x: unknown) => boolean): Set<Stmt> {
+  const rests = new Set<Stmt>();
+  if (!pool.objects.size) return rests;
+  const making = new Set([pool.make.id]);
+  const makes = (x: unknown): boolean => !!x && typeof x === "object" && (making.has((x as Call).fn!) || Object.values(x).some(makes));
+  for (let n = 0; n !== making.size;) { n = making.size; for (const f of functions) if (!making.has(f.id) && f.id !== pool.drop.id && f.id !== pool.sweep.id && makes(f.body)) making.add(f.id); }
+  const few = (s: Stmt): boolean => s.kind === "for" && s.cond?.kind === "compare" && (s.cond.op === "<" || s.cond.op === "<=") && s.cond.right.kind === "const" && s.cond.right.value <= FEW_TURNS;
+  const restBefore = (body: Stmt[], at: At): void => {
+    const rest: Stmt = { kind: "sleep", at, label: "(closures)" };
+    rests.add(rest);
+    body.unshift(rest);
+  };
+  const walk = (list: Stmt[]): void => {
+    for (const s of list) {
+      switch (s.kind) {
+        case "if": walk(s.then); if (s.else) walk(s.else); break;
+        case "while": case "do": case "for": case "unitLoop": {
+          const body = s.body;
+          const needs = !few(s) && !parks(body) && makes(s);
+          walk(body);
+          if (!needs) break;
+          restBefore(body, s.at);
+          break;
+        }
+        case "unrolled": {
+          const needs = s.iterations.length > FEW_TURNS && !parks(s.iterations) && makes(s.iterations);
+          s.iterations.forEach((turn, i) => { walk(turn); if (needs && i > 0 && i % FEW_TURNS === 0) restBefore(turn, s.at); });
+          break;
+        }
+        case "switch": for (const c of s.cases) walk(c.body); break;
+        case "parallel": s.branches.forEach(walk); break;
+        case "block": walk(s.body); break;
+        case "try": walk(s.body); walk(s.catch); break;
+        case "call": case "start": if (!s.call.fn) walk(s.call.body); break;
+        default: break;
+      }
+    }
+  };
+  walk(program.body);
+  return rests;
+}
+
 /**
  * The counting, once the program is walked: which variables and arrays may hold a reference (what a `make` gave, and
  * whatever was given one of those, to a fixed point), then every place that stores into one holds the new reference
@@ -282,6 +334,7 @@ export function countReferences(program: Pick<Program, "body">, functions: FuncD
     }
     for (const v of Object.values(o)) if (v && typeof v === "object") settle(v);
   };
+  const rests = restsOf(program, functions, pool, parks);
   settle(program.body);
   // (A variable of the front end's own — the row a method that waits was called on — only when it is read on both sides of a wait.)
   const crossing = acrossWaitsIn(program.body);
@@ -347,7 +400,7 @@ export function countReferences(program: Pick<Program, "body">, functions: FuncD
         for (const a of pops) {
           const k = (seen.get(a) ?? 0) + 1;
           seen.set(a, k);
-          out.push(...release(pool, { kind: "element", array: a, index: minus(lengthOf(a, at), num(k), at, label), at }, at, label, m));
+          out.push(...release(pool, { kind: "element", array: a, index: minus(lengthOf(a, at), num(k), at, label), at, asked: true }, at, label, m));
         }
       }
       switch (s.kind) {
@@ -381,7 +434,7 @@ export function countReferences(program: Pick<Program, "body">, functions: FuncD
         }
         case "pop": {
           if (!arrays.has(s.array)) break;
-          out.push(...release(pool, { kind: "element", array: s.array, index: minus(lengthOf(s.array, at), num(1), at, label), at }, at, label, m), s);
+          out.push(...release(pool, { kind: "element", array: s.array, index: minus(lengthOf(s.array, at), num(1), at, label), at, asked: true }, at, label, m), s);
           continue;
         }
         case "setLength": {
@@ -416,7 +469,7 @@ export function countReferences(program: Pick<Program, "body">, functions: FuncD
           out.push({ kind: "if", cond: cmp(">", { kind: "var", id: s.handle }, num(0), at, label), then, at, label });
           continue;
         }
-        case "sleep": if (waits) out.push(sweepCall(at, label)); break;
+        case "sleep": if (rests.has(s)) { out.push(sweepCall(at, label)); continue; } if (waits) out.push(sweepCall(at, label)); break;
         default: break;
       }
       out.push(s);

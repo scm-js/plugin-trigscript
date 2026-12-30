@@ -1088,7 +1088,8 @@ class ProgramRun {
   }
 
   private *stmt(s: Stmt, ctx: Ctx): Exec {
-    this.step();
+    // (What keeps and lets go of instances and closures is not the script's own.)
+    if ((s as { label?: string }).label !== "(closures)") this.step();
     this.line = s.at;
     switch (s.kind) {
       case "declare": {
