@@ -100,8 +100,6 @@ export interface Body {
   values: HoistedThunks;
   memo: Map<number, Outcome>;
   constMemo: Map<number, Outcome>;
-  /** Puts back what a walk of the program did to the records of lists outside it, ahead of the next. */
-  back?: (() => void)[];
   /** The function's name, for labels; unset for a program. */
   name?: string;
 }
@@ -824,7 +822,6 @@ export class Structured {
     const program: Program = { ...(this.body.name ? { name: this.body.name } : {}), owner: this.c.owner, owners: [...this.c.owners], perPlayer: this.c.perPlayer, arrays: this.arrays, body: [], at };
     this.nodes.set(program, this.body.plan.body);
     this.out = program.body;
-    for (const back of this.body.back?.splice(0).reverse() ?? []) back();
     const hooks = { boxer: Scope.boxer, resolver: Scope.resolver, created: Scope.created };
     if (this.boxed.size) {
       Scope.boxer = (scope, decl, b) => this.boxBinding(scope, decl, b);
@@ -1089,7 +1086,7 @@ export class Structured {
       // `waves[i]` of an array of records: a record whose fields are the cells at i.
       const inner = this.unwrap(e.expression);
       const obj = this.bindingOf(inner) ?? (this.listInPlace(inner) && !this.rowOfCall(e) ? this.listOf(inner) ?? undefined : undefined);
-      if (!obj) return this.tableAt(e);
+      if (!obj || obj.kind === "value") return this.tableAt(e);
       // `grid[y]`: a row of it, which costs nothing until something needs it as an array.
       if (obj?.kind === "texts") {
         const at = this.evaluate(e.argumentExpression);
@@ -2185,11 +2182,8 @@ export class Structured {
     const own = this.outcomes.get(constMemo);
     for (const mine of [...own?.keys() ?? []]) if (mine.endsWith(`:${i}`)) own!.delete(mine);
     values.c[i].anew?.();
-    const value = this.constValue(d), of = plan.builtLists.get(d);
-    if (!of) return;
-    this.rowLists.set(d, value);
-    // (Records of a list outside, which is there for the next walk of the program too.)
-    if (of === "outside") (this.c.body.back ??= []).push(this.rowsNow());
+    const value = this.constValue(d);
+    if (plan.builtLists.has(d)) this.rowLists.set(d, value);
   }
   /** Puts the rows of those lists back as they are now: for statements that are built once for each side of an if, and an attempt that came to nothing. */
   private rowsNow(): () => void {
@@ -2488,6 +2482,8 @@ export class Structured {
         if (fn.instance.made && fn.instance.made !== made && made.cls && this.needRef(this.instanceClasses(this.c.checker.getTypeAtLocation(s.expression)) ?? [made.cls])) { this.c.error(s, "This function gives one instance or another: their class is kept by reference."); return; }
         if (fn.instance.made && fn.instance.made !== made) { this.c.error(s, "Every return of this function must give the same instance, because which one a call returns is decided when the script is built. Return the index of a row in an array instead, and let the caller read the row."); return; }
         fn.instance.made = made;
+        const call = this.giving.at(-1), of = call && this.copiedFrom(made, given), kept = of?.length ? this.usedAsRow(call!, of) : undefined;
+        if (call && kept) { this.c.error(call, `${call.expression.getText()}() gives a copy of the record here, and the record itself in TypeScript: ${kept}. Give its place instead: let at = -1; for (let i = 0; i < foes.length; i++) if (…) at = i; return at; and then foes[at].`); return; }
       }
       this.emit({ kind: "return", at: this.at(s), label: this.label(s) }, s);
       return;
@@ -3314,7 +3310,15 @@ export class Structured {
       const calls = ts.isAwaitExpression(init) ? this.unwrap(init.expression) : init;
       if (ts.isCallExpression(calls) && (calls === init || this.givesRecord(calls))) {
         const given = this.instanceCall(calls, d.name.text);
-        if (given !== undefined) { if (given) this.scope.bind(d, this.givenUnder(d, given)); continue; }
+        if (given !== undefined) {
+          if (!given) continue;
+          // `let top = best(); … top = foes[i]`: given another later, the name is that, and the row stays what it is.
+          const later = given.kind === "record" && !given.ref && !(list.flags & ts.NodeFlags.Const) && this.assigns(this.body.plan.body, d), from = later ? this.rowFrom.get(given) ?? this.rowPlaces.get(given) : undefined;
+          if (from && given.kind === "record" && given.truth) { this.c.error(d, `${d.name.text} is given another record later, and ${calls.expression.getText()}() may give none: keep its place in the list, let at = foes.findIndex(…), and then foes[at].`); continue; }
+          if (later && !from && this.fieldsWritten(d) && !this.givesNew(calls)) { this.c.error(d, `${d.name.text} would be a second name for the record ${calls.expression.getText()}() gives, and a field is changed through it: here it is a copy, so the two would drift apart. Copy the fields where a copy is meant ({ ...${calls.getText()} }), or keep one name.`); continue; }
+          this.scope.bind(d, from ? this.rowVariable(d, from.of, "index" in from ? from.index : from.place, undefined) : later ? this.recordCopy(given, d.name.text, d) : this.givenUnder(d, given));
+          continue;
+        }
       }
       // `const r = c ? { x: 1 } : { x: 2 }`, `const v = c ? a.add(b) : a` (B9): a record made empty, and one or the other copied in.
       if (ts.isConditionalExpression(init)) {
@@ -3438,13 +3442,7 @@ export class Structured {
           const index = this.rowIndex(of, init.argumentExpression);
           if (!index) continue;
           if (!(list.flags & ts.NodeFlags.Const) && this.assigns(this.body.plan.body, d)) {
-            // `let cur = waves[0]; … cur = waves[i]`: which row it is is a variable, and giving it another row of the array sets that.
-            const place = this.newVar(`${d.name.text} (row of ${of.name})`, "number", this.sourceOf(d.name));
-            this.emit({ kind: "declare", decl: place, init: index, at: this.at(d), label: this.label(d) }, d);
-            const row = this.rowKept(d, of, varRef(place), init.expression, { place }) ?? this.rowOf(of, varRef(place)), truth = this.rowTruth(of, varRef(place), d);
-            if (truth && row.kind === "record") row.truth = truth;
-            this.rowVars.set(row, { of, place });
-            this.scope.bind(d, row);
+            this.scope.bind(d, this.rowVariable(d, of, index, init.expression));
             continue;
           }
           const kept = this.rowKept(d, of, index, init.expression), place = kept ? this.rowFrom.get(kept)!.index : this.temp(index, d, true), row = kept ?? this.rowOf(of, place), truth = this.rowTruth(of, place, d);
@@ -3556,7 +3554,7 @@ export class Structured {
   /** `c ? rows[0] : rows[i]`, two rows of one list under a name a field is changed through: the row at the one place or the other. */
   private eitherPlace(e: TS.ConditionalExpression, d: TS.VariableDeclaration): Binding | undefined {
     const { ts } = this, a = this.unwrap(e.whenTrue), b = this.unwrap(e.whenFalse);
-    if (!ts.isElementAccessExpression(a) || !ts.isElementAccessExpression(b) || !this.moved.drift(d, d, [a, b])) return undefined;
+    if (!ts.isElementAccessExpression(a) || !ts.isElementAccessExpression(b) || !(this.changesGiven(d, [a, b]) || this.moved.drift(d, d, [a, b]))) return undefined;
     const of = this.bindingOf(a.expression);
     if (of?.kind !== "records" || of.table || this.bindingOf(b.expression) !== of) return undefined;
     const cond = this.bool(e.condition), first = this.rowIndex(of, a.argumentExpression), second = first && this.rowIndex(of, b.argumentExpression);
@@ -3567,16 +3565,97 @@ export class Structured {
     return row;
   }
 
+  /** Whether a field is written by a name for a record, or a row, that the function was handed: whoever called it reads that after, wherever he does. */
+  private changesGiven(to: TS.Node, from: readonly TS.Expression[]): boolean {
+    const { ts } = this, given = (e: TS.Expression): boolean => {
+      let x = this.unwrap(e);
+      while (ts.isElementAccessExpression(x) || ts.isPropertyAccessExpression(x)) x = this.unwrap(x.expression);
+      const d = ts.isIdentifier(x) ? declarationOf(ts, this.c.checker, x) : undefined;
+      if (!d) return false;
+      if (ts.isParameter(d)) return !this.kindOf(this.c.checker.getTypeAtLocation(e));
+      return ts.isVariableDeclaration(d) && ts.isForOfStatement(d.parent.parent) && given(d.parent.parent.expression);
+    };
+    return from.some(given) && this.fieldsWritten(to);
+  }
+
+  /** `let best: Foe | undefined; for (const f of foes) if (…) best = f; return best!;`: a record of the function's own, and the records or lists another was copied into it from. */
+  private copiedFrom(made: Binding, given: TS.Expression): TS.Expression[] {
+    const { ts } = this, d = ts.isIdentifier(given) ? declarationOf(ts, this.c.checker, given) : undefined;
+    if (made.kind !== "record" || made.ref || made.cls || this.rowFrom.has(made) || this.rowPlaces.has(made) || !d || !ts.isVariableDeclaration(d) || d.parent.flags & ts.NodeFlags.Const) return [];
+    const from: TS.Expression[] = [];
+    const look = (n: TS.Node): void => {
+      const x = ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(n.left) && declarationOf(ts, this.c.checker, n.left) === d ? this.unwrap(n.right) : undefined;
+      const of = x && ts.isIdentifier(x) ? declarationOf(ts, this.c.checker, x) : undefined;
+      if (of) from.push(ts.isVariableDeclaration(of) && ts.isForOfStatement(of.parent.parent) ? of.parent.parent.expression : x!);
+      else if (x && ts.isElementAccessExpression(x)) from.push(x.expression);
+      else if (x && ts.isPropertyAccessExpression(x)) from.push(x);
+      ts.forEachChild(n, look);
+    };
+    look(d.parent.parent.parent);
+    return from;
+  }
+  /** How the record a call gives is used, where a copy would show: anything but asking for its fields, before the list it is of changes. */
+  private usedAsRow(call: TS.CallExpression, of: readonly TS.Expression[]): string | undefined {
+    const { ts } = this;
+    let at: TS.Expression = call;
+    while (ts.isParenthesizedExpression(at.parent) || ts.isNonNullExpression(at.parent) || ts.isAsExpression(at.parent)) at = at.parent;
+    const asks = (e: TS.Expression): boolean => {
+      let x: TS.Node = e;
+      if (!ts.isPropertyAccessExpression(x.parent) || x.parent.expression !== x) return false;
+      while (ts.isPropertyAccessExpression(x.parent) || ts.isElementAccessExpression(x.parent) || ts.isParenthesizedExpression(x.parent) || ts.isNonNullExpression(x.parent)) x = x.parent;
+      const p = x.parent;
+      return !(ts.isBinaryExpression(p) && p.left === x && p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && p.operatorToken.kind <= ts.SyntaxKind.LastAssignment)
+        && !((ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) && (p.operator === ts.SyntaxKind.PlusPlusToken || p.operator === ts.SyntaxKind.MinusMinusToken));
+    };
+    if (asks(at)) return undefined;
+    const d = at.parent;
+    if (!ts.isVariableDeclaration(d) || !ts.isIdentifier(d.name) || !(d.parent.flags & ts.NodeFlags.Const)) return "it is changed, or handed on, in this statement";
+    let other: TS.Node | undefined;
+    const look = (n: TS.Node): void => { if (ts.isIdentifier(n) && n !== d.name && declarationOf(ts, this.c.checker, n) === d && !asks(n)) other ??= n; ts.forEachChild(n, look); };
+    look(d.parent.parent.parent);
+    if (other) return `${d.name.text} is changed, or handed on, in line ${this.at(other).line}`;
+    const apart = this.moved.drift(d, d, [...call.arguments, ...of], true);
+    return apart && `${apart.write.getText()} (line ${this.at(apart.write).line}) changes the record, and ${d.name.text} is asked after`;
+  }
+
   /** `b = a`, `const m = c ? a : rows[0]`: a copy here and one record in TypeScript, said where that shows. */
   private wouldDrift(at: TS.Node, name: TS.Node, given: TS.Expression, to: TS.Node | undefined = at): boolean {
     const { ts } = this, from: TS.Expression[] = [];
     const sides = (e: TS.Expression): void => { const x = this.unwrap(e); if (ts.isConditionalExpression(x)) { sides(x.whenTrue); sides(x.whenFalse); } else if (ts.isIdentifier(x) || ts.isElementAccessExpression(x)) from.push(x); };
     sides(given);
+    if (to && this.changesGiven(to, from)) {
+      this.c.error(at, `${name.getText()} would be a second name for the same record as ${from.map((x) => x.getText()).join(" or ")}, which the function was handed, and here it is a copy: a field changed through it would change the copy alone. Keep which one it is instead, as a place in the list (const i = c ? 0 : 1; rows[i].hp = 4;), or change the fields in an if and an else.`);
+      return true;
+    }
     const apart = to && from.length ? this.moved.drift(at, to, from) : undefined;
     if (!apart) return false;
     const one = from.length === 1 ? from[0].getText() : undefined;
     this.c.error(at, `${name.getText()} would be a second name for the same record as ${from.map((x) => x.getText()).join(" or ")}, and here it is a copy: ${apart.write.getText()} (line ${this.at(apart.write).line}) changes one of them, and the other is read after (line ${this.at(apart.read).line}), so the two would drift apart. ${one ? `Copy the fields where a copy is meant ({ ...${one} }), or keep one name.` : "Keep which one it is instead, as a place in a list (const i = c ? 0 : 1; rows[i].hp = 5), or change each by its own name."}`);
     return true;
+  }
+
+  /** Whether each way out of the function a call names gives a record written out there, made there, or what another such function gives. */
+  private givesNew(call: TS.CallExpression, seen = new Set<TS.Node>()): boolean {
+    const { ts } = this, fn = ownFunction(ts, this.c.checker, call);
+    if (!fn || seen.has(fn)) return !!fn;
+    seen.add(fn);
+    const fresh = (x: TS.Expression): boolean => { const e = this.unwrap(x); return ts.isObjectLiteralExpression(e) || ts.isNewExpression(e) || (ts.isConditionalExpression(e) && fresh(e.whenTrue) && fresh(e.whenFalse)) || (ts.isCallExpression(e) && this.givesNew(e, seen)) || (ts.isIdentifier(e) && ((d) => !!d && ts.isVariableDeclaration(d) && within(d, fn) && !!d.initializer && fresh(d.initializer))(declarationOf(ts, this.c.checker, e))); };
+    const within = (n: TS.Node, of: TS.Node): boolean => { for (let p: TS.Node | undefined = n; p; p = p.parent) if (p === of) return true; return false; };
+    if (!ts.isBlock(fn.body)) return fresh(fn.body as TS.Expression);
+    let all = true;
+    const look = (n: TS.Node): void => { if (ts.isReturnStatement(n)) { if (!n.expression || !fresh(n.expression)) all = false; } else if (!ts.isFunctionLike(n)) ts.forEachChild(n, look); };
+    look(fn.body);
+    return all;
+  }
+
+  /** `let cur = waves[0]; … cur = waves[i]`: which row it is is a variable, and giving it another row of the array sets that. */
+  private rowVariable(d: TS.VariableDeclaration & { name: TS.BindingName }, of: Records, index: NumExpr, list: TS.Expression | undefined): Binding {
+    const place = this.newVar(`${d.name.getText()} (row of ${of.name})`, "number", this.sourceOf(d.name));
+    this.emit({ kind: "declare", decl: place, init: index, at: this.at(d), label: this.label(d) }, d);
+    const row = this.rowKept(d, of, varRef(place), list, { place }) ?? this.rowOf(of, varRef(place)), truth = this.rowTruth(of, varRef(place), d);
+    if (truth && row.kind === "record") row.truth = truth;
+    this.rowVars.set(row, { of, place });
+    return row;
   }
 
   /** A row a call gives (`const f = target(2)`, whose function returns what find() finds), under a name used after the rows moved. */
@@ -6683,7 +6762,7 @@ export class Structured {
     if (method === "from" && ts.isIdentifier(receiver) && receiver.text === "Array" && e.arguments.length === 1) { const b = this.peek(e.arguments[0]); return !!b; }
     if (!Structured.COPIERS.has(method)) return false;
     const b = this.peek(receiver);
-    if (method === "keys" || method === "values") return b === "hash";
+    if (method === "keys" || method === "values") return b === "hash" || (method === "keys" && (b === "records" || b === "array" || b === "texts"));
     if (b === "records") { const of = this.bindingOf(receiver) as Records | undefined; return method !== "concat" && (!of?.table || !!of.kept); }
     return b === "array" || b === "units";
   }
@@ -6910,6 +6989,16 @@ export class Structured {
     const source = method === "from" ? e.arguments[0] : e.expression.expression;
     const held = this.bindingOf(source);
     if (held?.kind === "hash") return this.hashList(held, method === "values" ? "values" : "keys", name, where);
+    if (method === "keys") {
+      // `[...ms.keys()]`: the places there are.
+      const over = held?.kind === "texts" ? held.rows : this.overOf(source);
+      if (!over) return null;
+      const a = this.newArray(name ?? "(keys)", "number", 0, this.sourceOf(where)), at = this.at(e), label = this.label(e);
+      a.dynamic = true;
+      this.emit({ kind: "declareArray", array: a.id, init: [], at, label }, where);
+      this.loopOf(over, e, "(item)", (_, index) => { if (index?.kind === "var") this.emit({ kind: "push", array: a.id, value: varRef(index.v), at, label }, e); });
+      return { kind: "array", a };
+    }
     // `Array.from(m.keys())`, `Array.from(xs.slice(1))`: what is inside makes the array already, under the name.
     const inner = this.unwrap(source);
     if (method === "from" && ts.isCallExpression(inner) && (this.copiesList(inner) || this.makesList(inner))) return this.copiesList(inner) ? this.copiedList(inner, name, where) : this.madeList(inner, name, where);
@@ -8541,6 +8630,9 @@ export class Structured {
     if (Array.isArray(v) && v.length > 0 && v.every(isAction)) { for (const a of v) this.emitAction(a.record, expr); return; }
     if (Array.isArray(v) && v.length === 0) return;
     if (isCondition(v)) { this.c.error(expr, "This is a condition; test it in an if or a while."); return; }
+    // (`healed(ms[0], 2);`, `const healed = (…) => { …; return m; }`: what it does was done as the map is built, and what it gives goes nowhere.)
+    const call = this.unwrap(expr);
+    if (typeof v === "object" && this.ts.isCallExpression(call) && ownFunction(this.ts, this.c.checker, call)) return;
     this.c.error(expr, `This statement produces ${describe(v)}, which does nothing in the game. A statement here is an action, an assignment or a call.`);
   }
 
@@ -11073,11 +11165,13 @@ export class Structured {
         if (rowVar) {
           // Another row of the same array: the class of an instance is settled when the script is built, and so is the array a row is of.
           const given = this.unwrap(e.right);
-          const from = ts.isElementAccessExpression(given) && (this.bindingOf(given.expression) ?? this.recordTable(given.expression)) === rowVar.of ? this.rowIndex(rowVar.of, given.argumentExpression) : (() => { const other = this.bindingOf(given); const r = other ? this.rowVars.get(other) : undefined; if (r?.of === rowVar.of) return varRef(r.place); const held = other ? this.rowPlaces.get(other) : undefined, turn = other ? this.rowFrom.get(other) : undefined; return held?.of === rowVar.of ? held.place : turn?.of === rowVar.of ? turn.index : this.knownRow(rowVar.of, e.right); })();
+          // (`top = best()`, a function that gives one of them: made once, here.)
+          const byCall = op === ts.SyntaxKind.EqualsToken && ts.isCallExpression(given) && !!ownFunction(ts, this.c.checker, given), called = byCall ? this.instanceCall(given as TS.CallExpression, "(row)") ?? undefined : undefined;
+          const from = ts.isElementAccessExpression(given) && (this.bindingOf(given.expression) ?? this.recordTable(given.expression)) === rowVar.of ? this.rowIndex(rowVar.of, given.argumentExpression) : (() => { const other = byCall ? called?.kind === "record" && !called.truth ? called : undefined : this.bindingOf(given); const r = other ? this.rowVars.get(other) : undefined; if (r?.of === rowVar.of) return varRef(r.place); const held = other ? this.rowPlaces.get(other) : undefined, turn = other ? this.rowFrom.get(other) : undefined; return held?.of === rowVar.of ? held.place : turn?.of === rowVar.of ? turn.index : this.knownRow(rowVar.of, e.right); })();
           if (op !== ts.SyntaxKind.EqualsToken || from === undefined) { this.c.error(e, `This is a row of ${rowVar.of.name}, and can be given another row of it: = ${rowVar.of.name}[i]. Which array a row is of, and which class an instance is, are settled when the script is built.`); return; }
           if (!from) return;
           // (A row that may be none is none under this name too.)
-          const own = this.bindingOf(e.left), other = this.bindingOf(given), theirs = other?.kind === "record" && ts.isIdentifier(given) ? other.truth : undefined;
+          const own = this.bindingOf(e.left), other = byCall ? called : this.bindingOf(given), theirs = other?.kind === "record" && ts.isIdentifier(given) ? other.truth : undefined;
           this.emit({ kind: "assign", target: rowVar.place.id, value: from, at: this.at(e), label: this.label(e) }, e);
           // (One that left its list is given with the fields it left with.)
           const left = own && this.keptRows.get(own), gone = other && this.keptRows.get(other);
@@ -11680,17 +11774,26 @@ export class Structured {
     return look(body, true, true);
   }
 
-  /** `for (const [i, v] of xs.entries())` of a list of the program's: the place and what is there, a turn after the other. False for anything else. */
-  private entriesLoop(s: TS.ForOfStatement, pattern: TS.BindingPattern, ctx: Ctx): boolean {
-    const { ts } = this, call = this.unwrap(s.expression);
-    if (!ts.isArrayBindingPattern(pattern) || !ts.isCallExpression(call) || !ts.isPropertyAccessExpression(call.expression) || call.expression.name.text !== "entries" || call.arguments.length || this.evaluate(s.expression)) return false;
+  /** `for (const [i, v] of xs.entries())`, `for (const i of xs.keys())` of a list of the program's: the place, and what is there, a turn after the other. False for anything else. */
+  private entriesLoop(s: TS.ForOfStatement, decl: TS.VariableDeclaration, ctx: Ctx): boolean {
+    const { ts } = this, call = this.unwrap(s.expression), pattern = decl.name;
+    if (ts.isObjectBindingPattern(pattern) || !ts.isCallExpression(call) || !ts.isPropertyAccessExpression(call.expression) || call.expression.name.text !== (ts.isIdentifier(pattern) ? "keys" : "entries") || call.arguments.length || this.evaluate(s.expression)) return false;
     // (Not a Map, nor a class of the script's with an entries() of its own.)
     const type = this.c.checker.getTypeAtLocation(call.expression.expression);
     if (!this.c.checker.isArrayType(type) && !this.c.checker.isTupleType(type)) return false;
     const scope = new Scope(this.scope), turn = (item: Binding, index: Binding | undefined) => {
       const outer = this.scope;
       this.scope = scope;
-      try { if (index && this.bindPattern(pattern, s, [index, item], scope)) this.block([s.statement], { fn: ctx.fn, canBreak: true, canContinue: true }, new Scope(scope)); } finally { this.scope = outer; }
+      try {
+        if (!index) return;
+        if (ts.isIdentifier(pattern)) {
+          // (A variable of the turn's own, as any number a for…of goes over is.)
+          const v = this.newVar(pattern.text, "number", this.sourceOf(pattern)), place = index.kind === "var" ? varRef(index.v) : num(0);
+          this.emit({ kind: "declare", decl: v, init: place, at: this.at(s), label: this.label(s) }, s);
+          scope.bind(decl, { kind: "var", v });
+        } else if (!this.bindPattern(pattern, s, [index, item], scope)) return;
+        this.block([s.statement], { fn: ctx.fn, canBreak: true, canContinue: true }, new Scope(scope));
+      } finally { this.scope = outer; }
     };
     const texts = this.bindingOf(call.expression.expression);
     if (texts?.kind === "texts") { this.textsLoop(texts, s, (item, i) => turn(item, { kind: "var", v: i }), true); return true; }
@@ -11710,7 +11813,7 @@ export class Structured {
     if (!ts.isIdentifier(decl.name)) {
       // `for (const { count, delay } of waves)`: the loop forEach would be, the item taken apart at the top of each turn.
       const pattern = decl.name;
-      if (this.entriesLoop(s, pattern, ctx)) return;
+      if (this.entriesLoop(s, decl, ctx)) return;
       const list = this.overOf(s.expression) ?? this.goneThrough(s.expression);
       if (!list) { this.notConstant(s.expression, "What a for…of loop runs over"); return; }
       const scope = new Scope(this.scope);
@@ -11735,6 +11838,7 @@ export class Structured {
       this.emit({ kind: "textLoop", decl: v, of, body, at: this.at(s), label: this.label(s) }, s);
       return;
     }
+    if (this.entriesLoop(s, decl, ctx)) return;
     const over = this.listOf(s.expression);
     if (over?.kind === "texts") {
       // `for (const t of names)`: the text at each place, as it is when the turn reads it.
@@ -16995,7 +17099,6 @@ export class Structured {
     };
     settle();
     let site = siteNow();
-    if (site && !site.never && this.body.plan.copied.has(decl)) site.never = "it changes a list the script has as the map is built, or reads one before that is done";
     // Where its own copy has a list with no cell for a player the program is for, which the function's own test may keep it from
     // (`p < 3 && lives[p] > 0`): the copy the other calls share, if there is one, where the parameter is a number like any other.
     const mine = asShared as CallArgument[] | undefined, sharedSite = mine && args ? this.siteOf(decl, mine, as.closure ?? undefined, siteKey()) : undefined;

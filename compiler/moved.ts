@@ -349,19 +349,19 @@ export class Moved {
    * the first change of a field through one of them that is then read through the other (`write`, `read`), with neither
    * given another record in between. `to` is what is given it, `from` what it is given. Only where that is sure.
    */
-  drift(at: TS.Node, to: TS.Node, from: readonly TS.Expression[]): { write: TS.Node; read: TS.Node } | undefined {
+  drift(at: TS.Node, to: TS.Node, from: readonly TS.Expression[], lists = false): { write: TS.Node; read: TS.Node } | undefined {
     const { ts, checker } = this;
     let start: TS.Node | undefined;
     for (let n = at.parent; n; n = n.parent) if (ts.isFunctionLike(n)) start = (n as Fn).body;
     start ??= at.getSourceFile();
     // What each side is reached by: a name, and of a list which row (`any`: one a loop is at).
-    interface Side { decl: TS.Node; to: boolean; row?: TS.Expression | "any" }
+    interface Side { decl: TS.Node; to: boolean; row?: TS.Expression | "any" | "each" }
     const sides: Side[] = [{ decl: to, to: true }];
     for (const e of from) {
       const x = this.unwrap(e), list = ts.isElementAccessExpression(x) ? this.unwrap(x.expression) : x;
       const decl = ts.isIdentifier(list) ? declarationOf(ts, checker, list) : undefined;
       if (!decl || decl === to) continue;
-      sides.push({ decl, to: false, ...(ts.isElementAccessExpression(x) ? { row: x.argumentExpression } : {}) });
+      sides.push({ decl, to: false, ...(ts.isElementAccessExpression(x) ? { row: x.argumentExpression } : lists && checker.isArrayType(checker.getTypeAtLocation(x)) ? { row: "each" as const } : {}) });
       const loop = ts.isVariableDeclaration(decl) && ts.isForOfStatement(decl.parent.parent) ? this.unwrap(decl.parent.parent.expression) : undefined, over = loop && ts.isIdentifier(loop) ? declarationOf(ts, checker, loop) : undefined;
       if (over) sides.push({ decl: over, to: false, row: "any" });
     }
@@ -376,7 +376,7 @@ export class Moved {
         const up: TS.Node = whole.parent;
         if (ts.isParenthesizedExpression(up) || ts.isNonNullExpression(up) || ts.isAsExpression(up)) { whole = up; continue; }
         if (ts.isElementAccessExpression(up) && up.expression === whole) {
-          if (!row) { if (side.row === "any" || !sameRow(up.argumentExpression, side.row!)) return undefined; row = true; }
+          if (!row) { if (side.row === "any" || (side.row !== "each" && !sameRow(up.argumentExpression, side.row as TS.Expression))) return undefined; row = true; }
           whole = up;
           continue;
         }
