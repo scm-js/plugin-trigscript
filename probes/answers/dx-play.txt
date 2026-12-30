@@ -1,0 +1,120 @@
+TrigScript DX play: eight stops in one map
+==========================================
+
+The map: "TrigScript DX play" in the lobby (built from probes/dx-play.tsx). In Remastered, play it alone, game type Use Map
+Settings: you are Player 1, leave the computers as Players 2 and 3 (3 is your ally). Speed Fastest, sound on.
+
+What it is for: the changes since TrigScript 4.8.0 that only the game itself can answer. All of it works in the old game
+(1.16.1), run on this computer. Whether Remastered does the same, only playing shows.
+
+How long: about five minutes. The stops run by themselves, two and a half minutes together. You press N to go on. Only
+stop 5 needs your eyes and the menu.
+
+What to send: a recording of the whole screen, from before you start the map to the end, and a sentence on what it
+cannot show. That is enough. The questions below say what to look at; answer here only if you like.
+
+Keys: N next stop, B the stop before, R this stop again. The map waits on its first page until you press N.
+Wait for "Done, N goes on" in the last line of the text before the next N. If it has not come after a minute, press N
+all the same and tell me which stop it was.
+
+What the screen says:
+  works      green. The number beside it could only come from the feature.
+  WRONG      red. The game did something else. Leave it on the screen for a few seconds, for the recording.
+  not clear  yellow. Neither: press R once, and tell me if it says so again.
+A line says "expect" and the number of the 1.16.1 game, then the number found.
+
+IF THE GAME ENDS BY ITSELF ("EUD ERROR", or any message): write down its code, all of it, it names the address:
+  -> at stop ......  code ....................
+(The map takes 18.6 MB of the game's memory, more than the combat map. If it does not load, or takes long to, that is an
+answer too: say so and stop there.)
+Then start the map again, press N, and keep pressing N, about once a second, until you are past that stop. A stop does
+nothing in its first two seconds. If the game ends at once, before the first page, send the code and stop there.
+
+STOP 1: a tank, a sieged tank and a Goliath given away (about 25 s)
+Three units of yours at the top shoot at three targets below them. After five seconds a script takes each and gives it to
+Player 3. They change colour and have to go on shooting, now for him. Then the tank on the left sieges, and has to shoot
+as a sieged tank, 70 a hit.
+In the 1.16.1 game: 4, 1 and 6 hits for you, then 3, 2 and 5 for Player 3, then 2 or 3 hits of 70. One more or less is fine.
+1a. Any line that does not say works, with its numbers:
+  ->
+1b. Does a turret stand still, point the wrong way or keep your colour after the change?
+  ->
+
+STOP 2: effects reach the guns (about 18 s)
+A tank and two Goliaths shoot, five seconds as they are. Then the tank is under Lockdown (no shot), the Goliath in the
+middle under Stim Pack (nearly twice as many shots), and the one on the right is told to wait 250 frames (no shot). Then all
+that is taken away, and they shoot as before. The numbers come at the end, all at once.
+In the 1.16.1 game: 3, 0, 3 and 5, 10, 5 and 5, 0, 5.
+2. Any line that does not say works, with its numbers:
+  ->
+
+STOP 3: whose kill is a shot in the air (about 20 s)
+On the left a Marine of Player 3's hits the target first and is taken away. Then your Vulture shoots, and is gone before
+its grenade lands: the kill has to be yours. On the right the same the other way round.
+Then 10 Vultures of yours and 10 of Player 3's against 20 of the computer's, where many shots outlive their Vulture. The
+kills the script heard, for each player, have to be the ones the game counted. The numbers differ each time, only the two
+lines have to be the same (once in the 1.16.1 game: 9, 18, 8 and 9, 18, 8).
+3. Any line that does not say works, with its numbers:
+  ->
+
+STOP 4: kills a script counts (about 8 s)
+Two Zerglings, a Supply Depot and a Barracks are killed by the script in your name. The game's totals (men, buildings,
+factories, any unit) have to count them. No map of ours wrote these totals before. Then your Marine shoots one more, and
+the game has to count on from there. A leaderboard, "Killed by", comes up.
+4a. Any line that does not say works, with its numbers:
+  ->
+4b. The last line gives a number. Is it the one beside your name at the leaderboard?
+  ->
+
+STOP 5: texts made in the game (about 30 s, then the menu)
+The panel of lines goes away for this stop. Korean and English are mixed in every text. What says "bytes" is long: numbers
+in it (20, 40, 60 ...) say how far it goes, and it ends with "한글 끝 END 1". If the end is missing, the last number you
+can read is the answer. The number is 1 the first time and 2 when you press R.
+5a. At the centre, first: "가운데 Centre no. 1". Is it there, the Korean too?
+  ->
+5b. At the centre, five seconds later, the long line: does it end with "한글 끝 END 1"? Does it run off the screen, or go on in
+    a second line?
+  ->
+5c. Two transmissions, among the lines of text: "통신 Transmission no. 1", and seven seconds later the long one, which ends
+    with "한글 끝 END 1". Are both whole?
+  ->
+Then the panel comes back and says what is left:
+5d. The leaderboard's title: "킬 Kills no. 1".
+  ->
+5e. The Civilian is selected. Its name in the panel at the bottom: "시민 Civilian no. 1". (If it is not selected, click it: it
+    stands beside the Marine.)
+  ->
+5f. Press F10 and open the mission objectives, wait two seconds, close them. Three parts: "목표 Objectives no. 1", then the
+    numbers from 20 to 180, then "한글 끝 END 1". The game stands still while they are open, that is fine.
+  ->
+5g. In any of them: boxes, question marks, letters that do not belong there, or a wide empty stretch after the end?
+  ->
+
+STOP 6: 60 kills at once (about 8 s)
+Sixty units fall in half a second, half to you and half to Player 3. For each a task of the script waits a second and puts a
+Marine where it fell, yours or Player 3's, side by side in turn: the block of units has to come back as Marines, with no gap.
+6a. Any line that does not say works, with its numbers:
+  ->
+6b. Does the game stutter when they fall or come back? The longest frame, in milliseconds (about 42 is right):
+  ->
+
+STOP 7: every second (about 12 s)
+A script counts ten seconds. At Fastest a second is 24 frames, 1008 milliseconds.
+7. The two numbers (240 or 241 frames, about 10080 ms). If the milliseconds say "not clear", was the speed Fastest?
+  ->
+
+STOP 8: your newest unit given away (about 12 s). The last one on purpose.
+Four Marines of yours and three of Player 3's in a row, and one more of yours above them, made last. The script gives that
+one to Player 3. Then one of yours is killed, then all of yours, then all of his.
+Expect 4 and 4, then 3 and 4, then 0 and 4, then 0 and 0.
+This is the stop most likely to say WRONG. To give a unit away the script writes the game's list of each player's units, and
+Remastered is thought to drop one of those writes. With that write dropped, the 1.16.1 game says 3, 4 at the third line and
+3, 0 at the last: your three Marines do not die when they should.
+8a. The four lines, and which Marines are left standing at the end:
+  ->
+8b. Did the game stop, freeze or close here?
+  ->
+Leave the map after this stop. If a line said WRONG, do not go round again with N: what follows may not be right any more.
+
+Anything else that looked wrong, anywhere:
+  ->
