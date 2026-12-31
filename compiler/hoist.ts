@@ -2000,6 +2000,8 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     while (ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p)) p = p.parent;
     return ts.isVariableDeclaration(p) && ts.isIdentifier(p.name) && p.parent.flags & ts.NodeFlags.Const ? p : undefined;
   };
+  /** Whether what a call of a function does is worked out as the script is built, all of it. */
+  function runsWhole(fn: TS.Node): boolean { const d = named(fn); return !usesGame(ts, checker, fn) && !actsInGame(ts, checker, fn) && (!within(fn, plan.root) || (!!d && ts.isVariableDeclaration(d) && !plan.game.has(d) && hoistable(d.initializer!))); }
   /** Where a name is used in the body, but for where it is declared. */
   const usesOf = new Map<TS.Node, TS.Identifier[]>();
   const uses = (d: TS.Node): TS.Identifier[] => {
@@ -2030,7 +2032,6 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     // (One that is made and read in a function that runs whole when the script is built is JavaScript's own.)
     for (let p: TS.Node = home; p !== plan.root && p.parent; p = p.parent) if (functionWritten(p) && named(p) && runsWhole(p) && uses(named(p)!).every((u) => !!called(u)?.arguments.every(sure))) return true;
     /** Whether a function of the body's is run whole when the script is built, where it is called: it names nothing of the program's. */
-    function runsWhole(fn: TS.Node): boolean { const d = named(fn); return !usesGame(ts, checker, fn) && !actsInGame(ts, checker, fn) && (!within(fn, plan.root) || (!!d && ts.isVariableDeclaration(d) && !plan.game.has(d) && hoistable(d.initializer!))); }
     /**
      * The one call of a function that also does something in the game, a line of its own (`attack();`) that the program comes to once:
      * its body is walked there, as if it stood in place of the call. (In a loop that is written out the turns may share one body.)
@@ -2385,27 +2386,97 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
   };
   /**
    * Whether the program comes to a call every time, and once: a line of its own, or of a loop over what the script knows, that nothing leaves
-   * the way to it before. A test the script knows says itself whether.
+   * the way to it before. A test the script knows says itself whether. A function is come to where it is called, each time its own.
    */
   const idsIn = (e: TS.Node): TS.Node[] => { const out: TS.Node[] = [], look = (n: TS.Node): void => { if (ts.isIdentifier(n)) out.push(n); ts.forEachChild(n, look); }; look(e); return out; };
-  const comesOnce = (n: TS.Node, seen = new Set<TS.Node>()): boolean => {
+  /** The variables a piece of the script reads that hold a record, a list or the like, by whatever names and functions. */
+  const objectsIn = (n: TS.Node, seen = new Set<TS.Node>()): Set<TS.Node> => {
+    const out = new Set<TS.Node>();
+    for (const x of idsIn(n)) {
+      const d = nameOf(x), of = d && owningDeclaration(ts, d as TS.Declaration), next = of && (ts.isVariableDeclaration(of) ? of.initializer : ts.isFunctionDeclaration(of) ? of.body : undefined);
+      if (!of || !next || seen.has(of) || of.getSourceFile().isDeclarationFile) continue;
+      seen.add(of);
+      if (ts.isVariableDeclaration(of) && !functionWritten(next) && checker.getTypeAtLocation(x).flags & ts.TypeFlags.Object) out.add(of);
+      for (const y of objectsIn(next, seen)) out.add(y);
+    }
+    return out;
+  };
+  /** Whether an expression is the variable of a loop over what the script knows, `for (const w of ["a", "b"])`. */
+  const turnOf = (e: TS.Node): boolean => { const d = ts.isIdentifier(e) ? nameOf(e) : undefined; return !!d && ts.isVariableDeclaration(d) && ts.isForOfStatement(d.parent.parent) && hoistable(d.parent.parent.expression); };
+  /** Whether what an expression is made of is known as the script is built, what a function is handed at each of its calls too. */
+  const handedKnown = (e: TS.Node, seen = new Set<TS.Node>()): boolean => (!ts.isExpression(e) || hoistable(e) || turnOf(e) || (ts.isCallExpression(e) && e.arguments.every((a) => hoistable(a) || turnOf(a)))) && idsIn(e).every((x) => {
+    const d = nameOf(x), of = d && owningDeclaration(ts, d as TS.Declaration), fn = of && ts.isParameter(of) ? of.parent : undefined;
+    if (!of || within(of, e) || seen.has(of)) return true;
+    seen.add(of);
+    if (ts.isVariableDeclaration(of)) return isTop(of) || !of.initializer || ts.isForOfStatement(of.parent.parent) || !!functionWritten(of.initializer) || (!!(of.parent.flags & ts.NodeFlags.Const) && handedKnown(of.initializer, seen));
+    const by = fn && named(fn), i = fn ? fn.parameters.indexOf(of as TS.ParameterDeclaration) : -1;
+    return !by || usedAt(by).every((u) => !ts.isCallExpression(u.parent) || !u.parent.arguments[i] || handedKnown(u.parent.arguments[i], seen));
+  });
+  /** Whether a function, or a loop, reads one of those in the same way at every call or turn: that is asked for once, whichever it is. */
+  const readsSame = (fn: TS.FunctionLikeDeclaration | TS.ForOfStatement, held: ReadonlySet<TS.Node>): boolean => {
+    const look = (x: TS.Node): boolean => (ts.isIdentifier(x) && functionNamed(x) ? false : ts.isExpression(x) && hoistable(x) && (ts.isIdentifier(x) || handedKnown(x)) ? [...objectsIn(x)].some((d) => held.has(d)) && !idsIn(x).some((id) => { const d = nameOf(id); return !!d && within(d, fn) && !within(d, x); }) : !!ts.forEachChild(x, (c) => look(c) || undefined));
+    const body = ts.isForOfStatement(fn) ? fn.statement : fn.body;
+    return !!body && look(body);
+  };
+  /** Whether a function that is called several times would read what one of these calls changes as it was at the first. (Not one called after all of them.) */
+  const readBetween = (calls: readonly TS.Node[], held: ReadonlySet<TS.Node>): boolean => {
+    const around = (x: TS.Node): TS.Node | undefined => { let p = x.parent; while (p && !ts.isFunctionLike(p)) p = p.parent; return p; };
+    const turns = (x: TS.Node): boolean => { for (let p = x.parent; p && !ts.isFunctionLike(p); p = p.parent) if (ts.isIterationStatement(p, false)) return true; return false; };
+    const calledAgain = (fn: TS.Node, seen = new Set<TS.Node>()): boolean => {
+      const by = named(fn), at = by && !seen.has(fn) ? usedAt(by) : [];
+      seen.add(fn);
+      return at.length > 1 || at.some((v) => { const home = around(v); return !!home && home !== plan.root.parent && calledAgain(home, seen); });
+    };
+    const look = (x: TS.Node): boolean => {
+      const fn = ts.isFunctionDeclaration(x) || functionWritten(x) === x ? x as TS.FunctionLikeDeclaration : undefined, by = fn && named(fn), at = by ? usedAt(by) : [];
+      if (fn && calledAgain(fn) && !(runsWhole(fn) && at.every((v) => ts.isCallExpression(v.parent) && handedKnown(v.parent))) && at.some((v) => turns(v) || calls.some((u) => u.end > v.pos || around(u) !== around(v))) && readsSame(fn, held)) return true;
+      if (ts.isForOfStatement(x) && calls.some((u) => within(u, x) && around(u) === around(x)) && readsSame(x, held)) return true;
+      return !!ts.forEachChild(x, (c) => look(c) || undefined);
+    };
+    return (scriptSources.get(checker) ?? [plan.root.getSourceFile()]).some(look);
+  };
+  const comesOnce = (n: TS.Node, seen = new Set<TS.Node>(), needs: readonly (TS.Node | undefined)[] = [n], held: ReadonlySet<TS.Node> = objectsIn(n), line = true): boolean => {
+    const call = n, inWhole = (x: TS.Node): boolean => { for (let q = x.parent; q && q !== plan.root; q = q.parent) if (ts.isFunctionLike(q)) return runsWhole(q); return false; };
+    let straight = line, own = false;
     const leaves = (x: TS.Node): boolean => ts.isReturnStatement(x) || ts.isThrowStatement(x) || ts.isBreakOrContinueStatement(x) || (!ts.isFunctionLike(x) && !!ts.forEachChild(x, (c) => leaves(c) || undefined));
     // (In a function outside, what it is given and makes is not the script's to say.)
-    const known = (e: TS.Expression): boolean => hoistable(e) && (within(e, plan.root) || !idsIn(e).some((x) => { const d = nameOf(x); return !!d && !isTop(d) && !within(d, e); }));
+    const known = (e: TS.Expression): boolean => (ts.isParenthesizedExpression(e) ? known(e.expression) : ts.isPrefixUnaryExpression(e) && e.operator === ts.SyntaxKind.ExclamationToken ? known(e.operand) : hoistable(e)) && (within(e, plan.root) || !idsIn(e).some((x) => { const d = nameOf(x); return !!d && !isTop(d) && !within(d, e); }));
+    // (`if (EASY) return;`, of a test the script knows: it leaves there always, or never.)
+    const perhaps = (x: TS.Node): boolean => (ts.isIfStatement(x) && known(x.expression) ? perhaps(x.thenStatement) || (!!x.elseStatement && perhaps(x.elseStatement)) : ts.isBlock(x) ? x.statements.some(perhaps) : !ts.isReturnStatement(x) && goes(x, false));
+    // (A break of a loop or a switch before it goes no further than that.)
+    const goes = (x: TS.Node, inner: boolean): boolean => (ts.isBreakOrContinueStatement(x) ? !inner || !!x.label : ts.isReturnStatement(x) || ts.isThrowStatement(x) || (!ts.isFunctionLike(x) && !!ts.forEachChild(x, (c) => goes(c, inner || ts.isIterationStatement(x, false) || ts.isSwitchStatement(x)) || undefined)));
     for (let p = n.parent; p && n !== plan.root; n = p, p = p.parent) {
-      if (ts.isBlock(p) && p.statements.slice(0, p.statements.indexOf(n as TS.Statement)).some(leaves)) return false;
+      if ((ts.isBlock(p) || ts.isCaseOrDefaultClause(p)) && p.statements.slice(0, p.statements.indexOf(n as TS.Statement)).some((x) => { if (leaves(x)) straight = false; return perhaps(x); })) return false;
+      // (Of a number: a text is asked for in the game.)
+      if (ts.isCaseOrDefaultClause(p) || ts.isCaseBlock(p)) { straight = false; continue; }
+      if (ts.isSwitchStatement(p) && (n === p.expression || (known(p.expression) && !!(checker.getTypeAtLocation(p.expression).flags & ts.TypeFlags.NumberLike) && !p.caseBlock.clauses.some((c) => c.statements.some((x, i) => perhaps(x) && !(ts.isBreakStatement(x) && !x.label && i === c.statements.length - 1)))))) continue;
+      if (ts.isConditionalExpression(p) && (n === p.condition || known(p.condition))) { straight = false; continue; }
       if (ts.isBlock(p) || ts.isExpressionStatement(p) || ts.isVariableStatement(p) || ts.isVariableDeclarationList(p) || ts.isVariableDeclaration(p)) continue;
-      if (ts.isForOfStatement(p) && (n === p.expression || (known(p.expression) && !leaves(p.statement)))) continue;
+      // (A turn is a line of its own where it needs what the turn is of, or what the function around it is handed; else it is done once for all of them.)
+      if (ts.isForOfStatement(p)) {
+        if (n === p.expression) continue;
+        own ||= inWhole(p) || needs.some((x) => x && idsIn(x).some((id) => { const d = nameOf(id); return !!d && (within(d, p.initializer) || (!within(p, plan.root) && !isTop(d) && !within(d, x))); }));
+        if (!own || !known(p.expression) || leaves(p.statement)) return false;
+        continue;
+      }
       if (ts.isIfStatement(p) && (n === p.expression || known(p.expression))) continue;
       if (ts.isFunctionLike(p)) {
-        const fn = functionWritten(p) && ts.isCallExpression(p.parent) ? undefined : named(p), at = fn ? usedAt(fn) : [], call = at.length === 1 ? at[0].parent : undefined;
-        return !fn || seen.has(p) ? hoistable(p.parent) && comesOnce(p.parent, seen) : !!call && ts.isCallExpression(call) && call.expression === at[0] && comesOnce(call, seen.add(p));
+        const fn = functionWritten(p) && ts.isCallExpression(p.parent) ? undefined : named(p), at = fn ? usedAt(fn) : [];
+        if (!fn) { let up = p.parent; while (ts.isParenthesizedExpression(up)) up = up.parent; return (ts.isCallExpression(up) || !functionWritten(p)) && hoistable(p.parent) && comesOnce(p.parent, seen); }
+        // (What the game runs too is one place for all its calls, but where the change needs what this one is handed.)
+        const whole = runsWhole(p), handed = (p as TS.FunctionLikeDeclaration).parameters.flatMap((y, i) => (needs.some((x) => x && idsIn(x).some((id) => { const d = nameOf(id); return !!d && within(d, y); })) ? [i] : []));
+        const objects = new Set([...held, ...at.flatMap((u) => [...objectsIn(u.parent)])]);
+        if (at.length > 1 && ((!whole && !handed.length) || readBetween(at, objects))) return false;
+        const around = new Set(seen).add(p);
+        return !seen.has(p) && at.every((u) => ts.isCallExpression(u.parent) && u.parent.expression === u && comesOnce(u.parent, around, whole ? [u.parent] : handed.map((i) => (u.parent as TS.CallExpression).arguments[i]), objects, straight && at.length === 1));
       }
+      if (ts.isBinaryExpression(p) && n === p.right && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken].includes(p.operatorToken.kind) && known(p.left)) { straight = false; continue; }
       if (ts.isExpression(p) && !ts.isConditionalExpression(p) && !(ts.isBinaryExpression(p) && n === p.right && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(p.operatorToken.kind))) continue;
       if (ts.isReturnStatement(p) || ts.isTemplateSpan(p) || ts.isPropertyAssignment(p) || ts.isAwaitExpression(p)) continue;
       return false;
     }
-    return true;
+    // (What was looked at more closely than that is held to more, too.)
+    return straight || !readBetween([call], held);
   };
   /** Whether what an expression gives is made there, by a function of the script's or written out: no other sees it changed. */
   const madeThere = (e: TS.Expression): boolean => {

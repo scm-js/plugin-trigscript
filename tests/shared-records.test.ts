@@ -810,3 +810,33 @@ describe("a spread of a record that holds a record, a list or a pair", () => {
     await prints(`${start(type, at)}const c = fs.map((f) => ({ ...f })); for (const f of c) move(f); print(\`\${fs[0].hp} \${c[0].hp} \${c[1].pos.x}\`); });`, ["2 1 4"]);
   });
 });
+
+describe("a helper called several times on what was made outside", () => {
+  const top = "const heal = (h: { hp: number }, n: number) => { h.hp += n; }; const T = { a: { hp: 10 }, b: { hp: 1 } }; const M = new Map([[\"a\", { hp: 10 }], [\"b\", { hp: 1 }]]); const L = [{ hp: 10 }, { hp: 1 }]; const EASY: boolean = false, HARD: boolean = true, LV: number = 2; class U { constructor(public hp: number) {} } const u = new U(5); const raise = (x: U) => { x.hp += 3; };\n";
+  const no = /was made when the script was built, and a program cannot change it while the map is played: what heal\(\) does to it is done once/;
+  const both = "print(`${T.a.hp} ${T.b.hp}`);";
+  for (const [name, helpers, does, want] of [
+    ["by a key", "const give = (who: string, n: number) => { heal(M.get(who)!, n); };", "give(\"a\", 2); give(\"b\", 3); print(`${M.get(\"a\")!.hp} ${M.get(\"b\")!.hp}`);", ["12 4"]],
+    ["the same one, asked in between", "const give = (who: string, n: number) => { heal(M.get(who)!, n); };", "give(\"a\", 2); print(`${M.get(\"a\")!.hp}`); give(\"a\", 2); print(`${M.get(\"a\")!.hp}`);", ["12", "14"]],
+    ["with nothing handed over", "const go = () => heal(T.a, 2);", `go(); go(); ${both}`, ["14 1"]],
+    ["a row of a list", "const go = (i: number) => heal(L[i], 2);", "go(0); go(1); go(0); print(`${L[0].hp} ${L[1].hp}`);", ["14 3"]],
+    ["an instance", "const go = () => { raise(u); };", "go(); go(); print(`${u.hp}`);", ["11"]],
+    ["all of a record's", "const go = (n: number) => { for (const t of Object.values(T)) heal(t, n); };", `go(1); go(2); ${both}`, ["13 4"]],
+    ["two helpers deep", "const go = (n: number) => { heal(T.a, n); }; const all = (n: number) => { go(n); heal(T.b, n); };", `all(2); all(3); go(5); ${both}`, ["20 6"]],
+    ["in a loop over what the script knows", "const go = (n: number) => { heal(T.a, n); };", `for (const n of [1, 2]) go(n); go(4); ${both}`, ["17 1"]],
+    ["one that prints too", "const go = (n: number) => { heal(T.a, n); print(\"x\"); };", `go(1); go(2); ${both}`, ["x", "x", "13 1"]],
+    ["after a return the script knows", "const go = (n: number) => { if (EASY) return; heal(T.a, n); };", `go(1); go(2); ${both}`, ["13 1"]],
+    ["after one that is always come to", "const go = (n: number) => { if (!EASY) return; heal(T.a, n); };", `go(1); go(2); ${both}`, ["10 1"]],
+    ["in a switch the script knows", "const go = () => { switch (LV) { case 1: heal(T.a, 1); break; case 2: heal(T.a, 20); break; default: heal(T.b, 5); } };", `go(); go(); ${both}`, ["50 1"]],
+    ["on a side of a ?: the script knows", "const go = () => { HARD ? heal(T.a, 5) : heal(T.b, 7); };", `go(); go(); ${both}`, ["20 1"]],
+  ] as const) it(`is right: ${name}`, () => prints(`${top}${helpers}\nprogram(() => { ${does} });`, [...want]));
+  for (const [name, helpers, does] of [
+    ["perhaps not", "const go = (n: number) => { heal(T.a, n); };", "let k = 0; go(1); if (k > 0) go(2);"],
+    ["in a loop of the game", "const go = (n: number) => { heal(T.a, n); };", "go(1); for (let i = 0; i < 2; i++) go(2);"],
+    ["after a return the game knows", "", "let k = 0; const go = (n: number) => { if (k > 0) return; k++; heal(T.a, n); }; go(1); go(2);"],
+    ["one place for both calls", "const go = () => { heal(T.a, 2); print(\"x\"); };", "go(); go();"],
+    ["one that needs nothing of what is handed over", "const go = (n: number) => { heal(T.a, 2); print(`${n}`); };", "go(1); go(2);"],
+    ["asked for by a helper in between", "const go = (n: number) => { heal(T.a, n); }; const show = () => { print(`${T.a.hp}`); };", "go(1); show(); go(1); show();"],
+    ["a turn that needs nothing of the loop", "const go = (n: number) => { heal(T.a, n); };", "go(1); for (const _ of [1, 2]) go(3);"],
+  ] as const) it(`is refused: ${name}`, () => expect(messages(`${top}${helpers}\nprogram(() => { ${does} ${both} });`)[0]).toMatch(no));
+});
