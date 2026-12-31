@@ -355,3 +355,31 @@ describe("and with other lists beside it:", () => {
     "program(() => { const st = { rows: [[1, 5], [2, 7]], n: 0 }; let k = 1; st.rows[0][1] += k; const l = st.rows.filter((p) => p[0] >= k); l[0][1] += 3; print(`${st.rows[0][1]} ${l[0][1]}`); });",
   ].join("\n"))[0]).toMatch(/^filter\(\) holds the rows of st\.rows themselves/));
 });
+
+describe("a helper that goes over [a, b], hands each on and does something in the game too", () => {
+  const top = (does: string) => `interface F { hp: number; id: number } const heal = (f: F, n: number) => { f.hp += n; }; const each = (l: F[], g: (f: F) => void) => { ${does} };\n`;
+  const start = "const a: F = { hp: 6, id: 5 }, b: F = { hp: 4, id: 6 };", end = "print(`${a.hp} ${b.hp}`);";
+  for (const [name, does, call, want] of [
+    ["prints after", "for (const f of l) g(f); print(\"e\");", "each([a, b], (f) => { heal(f, 3); });", ["e", "9 7"]],
+    ["prints before", "print(\"e\"); for (const f of l) g(f);", "each([a, b], (f) => heal(f, 3));", ["e", "9 7"]],
+    ["asks each", "for (const f of l) { g(f); print(`${f.hp}`); }", "each([a, b], (f) => { heal(f, 3); });", ["9", "7", "9 7"]],
+    ["by forEach()", "l.forEach((f) => g(f)); print(`${l.length}`);", "each([a, b], (f) => { heal(f, 3); });", ["2", "9 7"]],
+    ["by a count", "for (let i = 0; i < l.length; i++) g(l[i]); print(\"e\");", "each([a, b], (f) => { heal(f, 3); });", ["e", "9 7"]],
+    ["called twice", "for (const f of l) g(f); print(\"e\");", "each([a, b], (f) => { heal(f, 3); }); print(`${a.hp}`); each([b, a], (f) => { heal(f, 1); });", ["e", "9", "e", "10 8"]],
+    ["what it is handed prints", "for (const f of l) g(f);", "each([a, b], (f) => { heal(f, 3); print(`${f.hp}`); });", ["9", "7", "9 7"]],
+  ] as const) it(`is right: ${name}`, async () => {
+    expect(await three(`${top(does)}program(() => { ${start} ${call} ${end} });`)).toEqual({ js: [...want], sim: [...want], map: [...want], faults: [] });
+  });
+  it("pairs, out of filter()", async () => {
+    const src = "type P2 = [number, number]; const bump = (r: P2, n: number) => { r[1] += n; }; const each = (l: P2[], g: (r: P2) => void) => { for (const r of l) g(r); print(\"e\"); };\n"
+      + "program(() => { const P: P2[] = [[7, 0], [1, 8], [6, 7]]; const c = P.filter((r) => r[0] > 2); each(c, (r) => bump(r, 5)); print(`${P.map((r) => r[1]).join()}`); });";
+    expect(await three(src)).toEqual({ js: ["e", "5,8,12"], sim: ["e", "5,8,12"], map: ["e", "5,8,12"], faults: [] });
+  });
+  it("is refused where it perhaps does not come to it", () => {
+    expect(messages(`${top("for (const f of l) g(f); print(\"e\");")}program(() => { let k = 0; ${start} k++; if (k > 3) each([a, b], (f) => { heal(f, 3); }); ${end} });`)).not.toEqual([]);
+    expect(messages(`${top("if (l.length > 1) return; for (const f of l) g(f); print(\"e\");")}program(() => { ${start} each([a, b], (f) => { heal(f, 3); }); ${end} });`)).not.toEqual([]);
+  });
+  it("goes on as it did where the function writes the field itself, of rows in a list", async () => {
+    expect(await three(`${top("for (const f of l) g(f); print(\"e\");")}program(() => { const fs: F[] = [{ hp: 6, id: 5 }, { hp: 4, id: 6 }]; const a = fs[0], b = fs[1]; each([a, b], (f) => { f.hp += 3; }); ${end} });`)).toEqual({ js: ["e", "9 7"], sim: ["e", "9 7"], map: ["e", "9 7"], faults: [] });
+  });
+});

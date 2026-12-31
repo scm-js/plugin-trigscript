@@ -2268,6 +2268,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
         }
         if (ts.isCallExpression(p) && p.expression !== e) {
           const fn = functionOf(p), at = p.arguments.indexOf(e as TS.Expression);
+          if (writes.includes(p) && handsOn(p)) return sure(e);
           if (fn && !runsWhole(fn) && once(fn) === p && at >= 0 && ts.isIdentifier(fn.parameters[at]?.name)) return sure(e) && readAll(fn.parameters[at]);
           if (!(fn ? plainly(fn) && runsWhole(fn) : sure(p))) return false;
           if (ts.isExpressionStatement(p.parent)) return sure(p);
@@ -2289,10 +2290,86 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
         return (ts.isIfStatement(p) || ts.isPrefixUnaryExpression(p) || ts.isExpressionStatement(p) || ts.isConditionalExpression(p) || ts.isTemplateSpan(p)) && sure(e);
       }
     };
+    /**
+     * `each([a, b], (f) => heal(f, 3))`, of an each() that goes over what it is given, hands every one on and does something in the game too: it is
+     * walked at each call, and what it hands on is worked out there. Only of one that goes the same way every time, and asks no more of the rows
+     * than that and a field where it stands.
+     */
+    function handsOn(w: TS.CallExpression): boolean {
+      const fn = functionOf(w), body = fn?.body;
+      if (!fn || !body || !ts.isBlock(body) || fn.asteriskToken || (runsWhole(fn) && w.arguments.every((a) => { const f = functionNamed(a); return !f || plainly(f); })) || ts.isMethodDeclaration(fn) || fn.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) return false;
+      if (w.arguments.length !== fn.parameters.length || holds(body, (n) => ts.isReturnStatement(n) && n !== body.statements[body.statements.length - 1])) return false;
+      const does = new Set<TS.Node>(), rows = new Set<TS.Node>(), turns = new Set<TS.Node>(), counts = new Set<TS.Node>();
+      for (const [i, p] of fn.parameters.entries()) {
+        if (!ts.isIdentifier(p.name) || p.initializer || p.dotDotDotToken || setIn(fn, p)) return false;
+        const f = functionNamed(w.arguments[i]);
+        if (f) { if (!carries(f)) return false; does.add(p); }
+        else if (checker.getTypeAtLocation(p.name).flags & ts.TypeFlags.Object) { if (!rowWritesIn(fn, p, () => false, () => false)) return false; rows.add(p); }
+      }
+      if (!does.size || !rows.size) return false;
+      const of = (e: TS.Node, all: ReadonlySet<TS.Node>): boolean => ts.isIdentifier(e) && all.has(nameOf(e)!);
+      /** Whether a loop is over all of the list, each in its turn; and what it goes by. */
+      const goesOver = (p: TS.Node): boolean => {
+        if (ts.isForOfStatement(p)) { const d = ts.isVariableDeclarationList(p.initializer) ? p.initializer.declarations[0] : undefined; if (!d || !of(p.expression, rows) || !toItsEnd(p.statement, true)) return false; turns.add(d); return true; }
+        if (ts.isForStatement(p)) {
+          const d = p.initializer && ts.isVariableDeclarationList(p.initializer) && p.initializer.declarations.length === 1 ? p.initializer.declarations[0] : undefined, c = p.condition;
+          if (!d?.initializer || !ts.isNumericLiteral(d.initializer) || !c || !ts.isBinaryExpression(c) || c.operatorToken.kind !== ts.SyntaxKind.LessThanToken || !of(c.left, new Set([d])) || !ts.isPropertyAccessExpression(c.right) || c.right.name.text !== "length" || !of(c.right.expression, rows)) return false;
+          if (!p.incrementor || !ts.isPostfixUnaryExpression(p.incrementor) || p.incrementor.operator !== ts.SyntaxKind.PlusPlusToken || setIn(p.statement, d) || !toItsEnd(p.statement, true)) return false;
+          counts.add(d);
+          return true;
+        }
+        const call = isCallback(p) ? p.parent as TS.CallExpression : undefined, on = call && ts.isPropertyAccessExpression(call.expression) ? call.expression.expression : undefined, d = call && (p as TS.ArrowFunction).parameters[0];
+        if (!call || !on || !d || methodOf(call) !== "forEach" || !of(on, rows) || holds((p as TS.ArrowFunction).body, ts.isReturnStatement)) return false;
+        turns.add(d);
+        return true;
+      };
+      /** Whether the function comes to a line every time. */
+      const always = (n: TS.Node): boolean => { for (let p = n.parent; p !== body; p = p.parent) if (!ts.isBlock(p) && !ts.isExpressionStatement(p) && !goesOver(p) && !(ts.isIfStatement(p) && !holds(p.expression, asksElse, () => false) && !asksElse(p.expression)) && !(ts.isForStatement(p) && counted(p) && toItsEnd(p.statement, true)) && !(ts.isCallExpression(p) && ts.isPropertyAccessExpression(p.expression) && methodOf(p) === "forEach")) return false; return true; };
+      const asksElse = (x: TS.Node): boolean => { const d = ts.isIdentifier(x) && !(ts.isPropertyAccessExpression(x.parent) && x.parent.name === x) ? nameOf(x) : undefined; return !!d && !rows.has(d) && !turns.has(d) && !sure(x); };
+      const row = (e: TS.Node): boolean => of(e, turns) || (ts.isElementAccessExpression(e) && of(e.expression, rows) && (ts.isNumericLiteral(e.argumentExpression) || of(e.argumentExpression, counts)));
+      const fine = (n: TS.Node): boolean => {
+        const d = ts.isIdentifier(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) ? nameOf(n) : undefined, p = n.parent;
+        if (d && does.has(d)) {
+          if (ts.isCallExpression(p) && p.expression !== n) return methodOf(p) === "forEach" && of((p.expression as TS.PropertyAccessExpression).expression, rows) && ts.isExpressionStatement(p.parent) && always(p);
+          return ts.isCallExpression(p) && (ts.isExpressionStatement(p.parent) || (ts.isArrowFunction(p.parent) && p.parent.body === p)) && always(p) && p.arguments.every(row);
+        }
+        if (d && (rows.has(d) || turns.has(d)) && !((ts.isVariableDeclaration(p) || ts.isParameter(p)) && p.name === n)) {
+          const e = ts.isElementAccessExpression(p) && p.expression === n ? p : n, up = e.parent;
+          if (rows.has(d) && e === n) return (ts.isPropertyAccessExpression(p) && (p.name.text === "length" || (p.name.text === "forEach" && ts.isCallExpression(p.parent)))) || (ts.isForOfStatement(p) && p.expression === n && goesOver(p));
+          if (!row(e)) return turns.has(d) && ts.isElementAccessExpression(e) && ts.isNumericLiteral(e.argumentExpression);
+          return ts.isPropertyAccessExpression(up) || (ts.isElementAccessExpression(up) && up.expression === e && ts.isNumericLiteral(up.argumentExpression)) || (ts.isCallExpression(up) && of(up.expression, does));
+        }
+        return !ts.forEachChild(n, (c) => !fine(c) || undefined);
+      };
+      // (Its loops first, which say what goes by.)
+      const loops = (n: TS.Node): void => { goesOver(n); ts.forEachChild(n, loops); };
+      loops(body);
+      return fine(body);
+    }
+    /** Whether what such a function is handed changes the rows it gets by lines of its own that call helpers, `(f) => { heal(f, 3); print("x"); }`, each come to every time. */
+    function carries(f: TS.FunctionLikeDeclaration & { body: TS.Node }): boolean {
+      if (f.asteriskToken || f.modifiers?.length || !f.parameters.length || !f.parameters.every((p) => ts.isIdentifier(p.name) && !p.initializer && !p.dotDotDotToken && !setIn(f, p) && rowWritesIn(f, p, () => false, () => true))) return false;
+      const handed = (e: TS.Node): boolean => ts.isIdentifier(e) && f.parameters.some((p) => p === nameOf(e));
+      const asksElse = (x: TS.Node): boolean => { const d = ts.isIdentifier(x) && !(ts.isPropertyAccessExpression(x.parent) && x.parent.name === x) ? nameOf(x) : undefined; return !!d && !handed(x) && !sure(x); };
+      const change = (n: TS.CallExpression): boolean => {
+        const fn = functionOf(n);
+        if (!fn || !plainly(fn) || !runsWhole(fn) || !n.arguments.every((a) => handed(a) || (ts.isPropertyAccessExpression(a) && handed(a.expression)) || sure(a)) || (n.parent !== f && !ts.isExpressionStatement(n.parent))) return false;
+        for (let p: TS.Node = n.parent; p !== f; p = p.parent) if (!ts.isBlock(p) && !ts.isExpressionStatement(p) && !(ts.isIfStatement(p) && !asksElse(p.expression) && !holds(p.expression, asksElse, () => false))) return false;
+        return true;
+      };
+      const fine = (n: TS.Node): boolean => {
+        if (ts.isReturnStatement(n) || ts.isAwaitExpression(n) || ts.isFunctionLike(n) || ts.isThrowStatement(n)) return false;
+        if (ts.isCallExpression(n)) { let hands = false; handedRows(n, () => { hands = true; }); if (hands || n.arguments.some(handed)) return change(n); }
+        if (handed(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.expression === n) && !(ts.isElementAccessExpression(n.parent) && n.parent.expression === n && ts.isNumericLiteral(n.parent.argumentExpression))) return false;
+        return !ts.forEachChild(n, (c) => !fine(c) || undefined);
+      };
+      return fine(f.body);
+    }
     if (!sure(list.initializer!) || !uses(list).every(reads)) return false;
     /** Whether a call that changes rows can be made, whole, as the script is built. */
     return writes.every((w) => {
       const [given] = w.arguments, fn = functionOf(w), hands = !fn && given ? functionNamed(given) : undefined, does = hands ?? fn;
+      if (!hands && handsOn(w)) return w.arguments.every((a) => !!functionNamed(a) || sure(a));
       if (!does || !plainly(does) || !w.arguments.every((a) => (functionNamed(a) ? plainly(functionNamed(a)!) : sure(a)))) return false;
       return hands ? (!within(given, plan.root) || hoistable(given)) && sure((w.expression as TS.PropertyAccessExpression).expression) : runsWhole(does) && calledOn(w);
     });
