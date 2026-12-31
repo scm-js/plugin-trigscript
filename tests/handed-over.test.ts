@@ -185,7 +185,8 @@ describe("a list of records inside a record, which the program changes", () => {
 describe("a list of pairs worked out in the argument", () => {
   const P = "const P: [number, number][] = [[1, 5], [2, 7], [3, 9]]; ";
   it("is handed to a function as the script is built", () => prints(`${P}const place = (ps: readonly (readonly [number, number])[], at: number) => ps.map(([x, v]) => [at + x, v] as [number, number]); const Q = place(P.filter(([x]) => x > 1), 10); program(() => { for (const [x, v] of Q) print(\`\${x} \${v}\`); });`, ["12 7", "13 9"]));
-  it("is handed to one that changes it, under an if that does not hold", () => prints("const up = (ps: [number, number][]) => { for (const p of ps) p[1] += 3; return ps.length; }; program(() => { const P: [number, number][] = [[1, 5], [2, 7]]; let k = 0; if (k > 3) up(P.filter((p) => p[0] > 1)); print(`${P[1][1]}`); });", ["7"]));
+  it("is handed to one that changes it, under an if that does not hold", () => prints("const up = (ps: [number, number][]) => { for (const p of ps) p[1] += 3; return ps.length; }; program(() => { const P: [number, number][] = [[1, 5], [2, 7]]; let k = 0; if (k > 3) up(P.filter((p) => p[0] > 1)); print(`${P.length} ${k}`); });", ["2 0"]));
+  it("and refused where the list is asked for what that one changes: it has copies", () => expect(messages("const up = (ps: [number, number][]) => { for (const p of ps) p[1] += 3; return ps.length; }; program(() => { const P: [number, number][] = [[1, 5], [2, 7]]; let k = 0; if (k > 3) up(P.filter((p) => p[0] > 1)); print(`${P[1][1]}`); });").join()).toMatch(/^filter\(\) holds the rows of P themselves in TypeScript, and here copies of them: p\[1\] \(line 1\) changes one/));
 });
 
 describe("a row of a grid handed to a function that is one value", () => {
@@ -247,4 +248,80 @@ describe("a helper that is handed a function and also acts in the game", () => {
     "const each = (l: F[], g: (f: F) => boolean) => { for (const f of l) if (g(f)) f.hp += 10; print(\"done\"); };",
     "program(() => { const fs: F[] = [{ hp: 3 }, { hp: 5 }]; each(fs, (f) => f.hp > 4); print(`${fs[0].hp} ${fs[1].hp}`); });",
   ].join("\n"), ["done", "3 15"]));
+});
+
+describe("rows that are lists or pairs, picked by filter(),", () => {
+  it("are what they were when only the list changes after", () => prints([
+    "program(() => { const P: number[][] = [[1, 5], [2, 7]]; let k = 1; P[0][1] += k; const l = P.filter((p) => p[0] >= k); let s = 0; for (const r of l) s += r[1]; P[k][1] += 3; print(`${s} ${P[1][1]}`); });",
+  ].join("\n"), ["13 10"]));
+  it("are picked anew in each turn", () => prints([
+    "program(() => { const P: number[][] = [[1, 5], [2, 7]]; let k = 0; while (k < 2) { const l = P.filter((q) => q[1] > 6); print(`${l.length} ${l[0][1]}`); P[k][1] += 2; k++; } });",
+  ].join("\n"), ["1 7", "2 7"]));
+  it("can be changed when nobody asks the list for them", () => prints([
+    "program(() => { const P: number[][] = [[1, 5], [2, 7]]; let k = 1; P[0][1] += k; const l = P.filter((p) => p[0] >= k); l[0][1] += 3; for (const r of l) r[0]++; print(`${l[0][0]} ${l[0][1]} ${l[1][0]} ${P.length}`); });",
+  ].join("\n"), ["2 9 3 2"]));
+  it("and other lists of numbers can be", () => prints([
+    "const bump = (t: number[]) => { t[0]++; };",
+    "program(() => { const P: number[][] = [[1, 5], [2, 7]]; let k = 1; P[0][1] += k; const score = [0, 0], G = [[1, 1], [2, 2]]; const l = P.filter((p) => p[0] >= k); score[k] += 2; bump(score); G[k][0]++; for (const g of G) g[1]++; print(`${l.length} ${l[0][1]} ${P[0][1]} ${score[0]} ${score[1]} ${G[1][0]} ${G[1][1]}`); });",
+  ].join("\n"), ["2 6 6 1 2 3 3"]));
+  it("in a class", () => prints([
+    "class G { rows: number[][] = [[1, 5], [2, 7]]; add(k: number) { this.rows[k][1]++; } sum() { let s = 0; for (const r of this.rows.filter((p) => p[1] > 5)) s += r[1]; return s; } }",
+    "program(() => { const g = new G(); let k = 1; g.add(k); print(`${g.sum()}`); g.add(0); print(`${g.sum()}`); });",
+  ].join("\n"), ["8", "14"]));
+  it("out of a function", () => prints([
+    "program(() => { const P: number[][] = [[1, 5], [2, 7]]; let k = 1; P[0][1] += k; const big = () => { return P.filter((p) => p[0] >= k); }; const l = big(); print(`${l[0][1]} ${l.length}`); P[0][1]++; const m = big(); print(`${m[0][1]}`); });",
+  ].join("\n"), ["6 2", "7"]));
+  it("and as places they are the rows themselves", () => prints([
+    "program(() => { const P: number[][] = [[1, 5], [2, 7]]; let k = 0; P[k][1]++; const l = P.map((_, i) => i).filter((i) => P[i][1] > 6); for (const i of l) P[i][1] += 3; print(`${P[0][1]} ${P[1][1]}`); });",
+  ].join("\n"), ["6 10"]));
+  it("refused where one is changed and the list asked", () => expect(messages([
+    "program(() => { const P: number[][] = [[1, 5], [2, 7]]; let k = 1; const l = P.filter((p) => p[0] > k); l[0][1] += 3; print(`${P[1][1]} ${l[0][1]}`); });",
+  ].join("\n"))[0]).toMatch(/^filter\(\) holds the rows of P themselves in TypeScript, and here copies of them: l\[0\]\[1\] \(line 1\) changes one, and the other keeps what it had\. Go over P itself, with an if for what filter\(\) asks, or keep the places: P\.map\(\(_, i\) => i\)\.filter\(\(i\) => …\)\.$/));
+  it("or the other way round", () => expect(messages([
+    "program(() => { const P: number[][] = [[1, 5], [2, 7]]; let k = 1; const l = P.filter((p) => p[0] > k); P[k][1] += 3; print(`${P[1][1]} ${l[0][1]}`); });",
+  ].join("\n"))[0]).toMatch(/^filter\(\) holds the rows of P themselves in TypeScript, and here copies of them: P\[k\]\[1\]/));
+  it("of pairs", () => expect(messages([
+    "program(() => { const P: [number, number][] = [[1, 5], [2, 7]]; let k = 1; const l = P.filter((p) => p[0] > k); l[0][1] += 3; print(`${P[1][1]} ${l[0][1]}`); });",
+  ].join("\n"))[0]).toMatch(/^filter\(\) holds the rows of P themselves/));
+  it("by a function they are handed to", () => expect(messages([
+    "const place = (ps: number[][], at: number) => { for (const p of ps) p[1] += at; return ps.length; }; program(() => { const P: number[][] = [[1, 5], [2, 7]]; let k = 0; while (k < 2) { print(`${place(P.filter((p) => p[0] > 1), 3)} ${P[1][1]}`); k++; } });",
+  ].join("\n"))[0]).toMatch(/^filter\(\) holds the rows of P themselves in TypeScript, and here copies of them: p\[1\]/));
+  it("or that the list's row is", () => expect(messages([
+    "const up = (g: number[][], i: number) => { g[i][1] += 3; };",
+    "program(() => { const P: number[][] = [[1, 5], [2, 7]]; let k = 1; P[0][1] += k; const l = P.filter((p) => p[0] > k); up(P, k); print(`${P[1][1]} ${l[0][1]}`); });",
+  ].join("\n"))[0]).toMatch(/^filter\(\) holds the rows of P themselves in TypeScript, and here copies of them: g\[i\]\[1\]/));
+  it("in a loop over them", () => expect(messages([
+    "program(() => { const P: number[][] = [[1, 5], [2, 7]]; let k = 0; P[k][1]++; for (const p of P.filter((q) => q[1] > 6)) p[1] += 3; print(`${P[0][1]} ${P[1][1]}`); });",
+  ].join("\n"))[0]).toMatch(/^filter\(\) holds the rows of P themselves/));
+  it("under a name", () => expect(messages([
+    "program(() => { const P: number[][] = [[1, 5], [2, 7]]; let k = 1; P[0][1] += k; const l = P.filter((p) => p[0] > k); const r = l[0]; r[1] = 9; print(`${P[1][1]} ${r[1]}`); });",
+  ].join("\n"))[0]).toMatch(/^filter\(\) holds the rows of P themselves in TypeScript, and here copies of them: r\[1\]/));
+  it("out of a function, too", () => expect(messages([
+    "program(() => { const P: number[][] = [[1, 5], [2, 7]]; let k = 1; P[0][1] += k; const big = () => { return P.filter((p) => p[0] > k); }; const l = big(); l[0][1] += 3; print(`${P[1][1]} ${l[0][1]}`); });",
+  ].join("\n"))[0]).toMatch(/^filter\(\) holds the rows of P themselves/));
+  it("and picked twice", () => expect(messages([
+    "program(() => { const P: number[][] = [[1, 5], [2, 7]]; let k = 1; P[0][1] += k; const l = P.filter((p) => p[0] > 0).filter((p) => p[0] > k); l[0][1] += 3; print(`${P[1][1]} ${l[0][1]}`); });",
+  ].join("\n"))[0]).toMatch(/^filter\(\) holds the rows of P themselves/));
+});
+
+describe("and again where the filter() is come to again:", () => {
+  it("of a list made anew in each turn too", () => prints([
+    "program(() => { let k = 0; while (k < 2) { const P: number[][] = [[1, 5], [2, 7]]; P[k][1]++; const l = P.filter((q) => q[1] > 6); l[0][1]++; print(`${l[0][1]}`); k++; } });",
+  ].join("\n"), ["8", "9"]));
+  it("two lists with one each", () => prints([
+    "program(() => { const P: number[][] = [[1, 5], [2, 7]], Q: number[][] = [[1, 5], [2, 7]]; let k = 1; P[0][1] += k; Q[0][1] += k; const l = P.filter((p) => p[0] >= k), m = Q.filter((p) => p[0] >= k); l[0][1]++; m[1][1]++; print(`${l[0][1]} ${m[1][1]}`); });",
+  ].join("\n"), ["7 8"]));
+  it("a list of the function's own", () => prints([
+    "const go = (k: number) => { const P: number[][] = [[1, 5], [2, 7]]; P[0][1] += k; const l = P.filter((p) => p[0] > 1); l[0][1]++; print(`${l[0][1]}`); };",
+    "program(() => { let k = 1; go(k); k++; go(k); });",
+  ].join("\n"), ["8", "8"]));
+  it("refused in a loop around it", () => expect(messages([
+    "program(() => { const P: number[][] = [[1, 5], [2, 7]]; let k = 0; P[k][1]++; while (k < 2) { const l = P.filter((q) => q[1] > 6); l[0][1]++; print(`${l[0][1]}`); k++; } });",
+  ].join("\n"))[0]).toMatch(/^filter\(\) holds the rows of P themselves/));
+  it("in a function called twice", () => expect(messages([
+    "program(() => { const P: number[][] = [[1, 5], [2, 7]]; let k = 1; P[0][1] += k; const big = () => P.filter((p) => p[0] > 1); const l = big(); l[0][1]++; const m = big(); print(`${m[0][1]}`); });",
+  ].join("\n"))[0]).toMatch(/^filter\(\) holds the rows of P themselves/));
+  it("and where a row of the list has a name from before", () => expect(messages([
+    "program(() => { const P: number[][] = [[1, 5], [2, 7]]; let k = 1; P[0][1] += k; const r = P[k]; const l = P.filter((p) => p[0] > k); l[0][1]++; print(`${l[0][1]} ${r[1]}`); });",
+  ].join("\n"))[0]).toMatch(/^filter\(\) holds the rows of P themselves/));
 });

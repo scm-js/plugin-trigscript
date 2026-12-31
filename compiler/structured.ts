@@ -7752,7 +7752,7 @@ export class Structured {
       return a;
     };
     let made: List;
-    if (over.kind === "grid" || over.kind === "lists") return this.filterRows(call!, over, given, where);
+    if (over.kind === "grid" || over.kind === "lists") { this.rowsCopied(call!, list); return this.filterRows(call!, over, given, where); }
     if (over.kind === "units" || over.kind === "query") made = { kind: "units", name: given, ptr: grow(`${given} (ptr)`, { kind: "number", unsigned: true }), epd: grow(`${given} (epd)`, { kind: "number", unsigned: true }), uid: grow(`${given} (uid)`, { kind: "number", unsigned: true }) };
     else if (over.kind === "records" && this.rowsThemselves(e, list, over)) {
       const places = grow(given, { kind: "number" }), of = over.kept?.of ?? over;
@@ -7894,6 +7894,82 @@ export class Structured {
     const it = outside.getText();
     this.c.error(e, `${filter ? "filter()" : e.getText()} holds the records of ${it} themselves in TypeScript, and here copies of them: ${later.getText()} (line ${this.at(later).line}) changes one, and the other keeps what it had. ${filter ? `Go over ${it} itself, with an if for what filter() asks.` : `Keep which ones they are instead — their places, ${it}.map((_, i) => i), sorted or filtered by what ${it}[i] has.`}`);
     return false;
+  }
+
+  /**
+   * `const l = grid.filter(…)`, rows that are lists or pairs: the rows themselves in JavaScript, and copies of them here. Said where a
+   * cell of one is changed through the new list and the first is asked after, or the other way round.
+   */
+  private rowsCopied(e: TS.CallExpression, list: TS.Expression): void {
+    const { ts } = this, { checker } = this.c, outside = this.asCalled(list), el = checker.getIndexTypeOfType(checker.getTypeAtLocation(list), ts.IndexKind.Number);
+    const rootOf = (x: TS.Expression): TS.Expression => { let y = this.unwrap(x); while (ts.isElementAccessExpression(y) || ts.isPropertyAccessExpression(y)) y = this.unwrap(y.expression); return y; };
+    let root = rootOf(outside);
+    // (`grid.filter(…).filter(…)`: the rows of the grid.)
+    while (ts.isCallExpression(root) && !ownFunction(ts, checker, root) && ts.isPropertyAccessExpression(root.expression)) root = rootOf(root.expression.expression);
+    const first = ts.isIdentifier(root) ? declarationOf(ts, checker, root) : undefined;
+    if (!el || !first) return;
+    let whole: TS.Node = e;
+    // (Given back by a function: what the call of it gives.)
+    for (let calls = this.giving; ;) {
+      while (ts.isParenthesizedExpression(whole.parent) || ts.isAsExpression(whole.parent) || ts.isNonNullExpression(whole.parent)) whole = whole.parent;
+      const call = calls.at(-1);
+      if (!call || ownFunction(ts, checker, call) !== this.functionAround(whole) || !(ts.isReturnStatement(whole.parent) || (ts.isArrowFunction(whole.parent) && whole.parent.body === whole))) break;
+      whole = call;
+      calls = calls.slice(0, -1);
+    }
+    const made = whole, d = ts.isVariableDeclaration(made.parent) ? made.parent : undefined, home = this.functionAround(made);
+    /** Whose cells a row is one of: the first list's, the new one's, or that cannot be told ("both"); of another list, none. */
+    const whose = (x: TS.Expression, depth = 0): ("first" | "new")[] => {
+      const y = rootOf(x), both: ("first" | "new")[] = ["first", "new"];
+      if (depth > 8) return both;
+      if (y === e || y === made) return ["new"];
+      if (ts.isCallExpression(y)) {
+        const by = y.expression;
+        if (ts.isPropertyAccessExpression(by) && !ownFunction(ts, checker, y)) return ["filter", "slice", "map", "concat", "toSorted", "toReversed", "from"].includes(by.name.text) && !ts.isElementAccessExpression(this.unwrap(x)) ? [] : whose(by.expression, depth + 1);
+        return y.arguments.length ? [...new Set(y.arguments.filter((a) => checker.getTypeAtLocation(a).flags & ts.TypeFlags.Object).flatMap((a) => whose(a, depth + 1)))] : both;
+      }
+      if (ts.isArrayLiteralExpression(y)) return y.elements.flatMap((z) => (checker.getTypeAtLocation(z).flags & ts.TypeFlags.Object && !ts.isArrayLiteralExpression(z) ? whose(ts.isSpreadElement(z) ? z.expression : z, depth + 1) : []));
+      const to = ts.isIdentifier(y) ? declarationOf(ts, checker, y) : undefined;
+      if (to === first) return ["first"];
+      if (to && to === d) return ["new"];
+      if (to && ts.isVariableDeclaration(to)) {
+        const from = ts.isForOfStatement(to.parent.parent) ? to.parent.parent.expression : to.initializer;
+        return from ? whose(from, depth + 1) : both;
+      }
+      if (to && ts.isParameter(to) && ts.isFunctionLike(to.parent)) {
+        const fn = to.parent, i = fn.parameters.indexOf(to), up = ts.isCallExpression(fn.parent) ? fn.parent : undefined;
+        if (up && ts.isPropertyAccessExpression(up.expression) && !ownFunction(ts, checker, up)) return whose(up.expression.expression, depth + 1);
+        const calls = this.moved.callersOf(fn);
+        return calls.length ? [...new Set(calls.flatMap((call) => (call.arguments[i] ? whose(call.arguments[i], depth + 1) : both)))] : both;
+      }
+      return to && ts.isExpression(y) && !ts.isIdentifier(y) ? [] : both;
+    };
+    // (Anew in each turn of a loop around it, what comes before it in the loop comes after it too.)
+    let after = made.end, last = -1;
+    for (let n: TS.Node = made; n.parent && n !== home; n = n.parent) if (ts.isIterationStatement(n, false) && !(first.pos >= n.pos && first.end <= n.end)) after = n.pos;
+    const read = (at: TS.Node): boolean => {
+      if (!d) { let on: TS.Node = made; while (on.parent && !ts.isStatement(on)) on = on.parent; return this.functionAround(at) !== home || (at.pos >= on.pos && at.end <= on.end); }
+      if (last < 0) { last = 0; const look = (n: TS.Node): void => { if (ts.isIdentifier(n) && n !== d.name && declarationOf(ts, checker, n) === d && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name.text === "length")) last = Math.max(last, n.pos); ts.forEachChild(n, look); }; look(this.body.plan.root); }
+      let from = at.pos;
+      for (let n: TS.Node = at; n.parent && n !== home; n = n.parent) if (ts.isIterationStatement(n, false) && !(d.pos >= n.pos && d.end <= n.end)) from = n.pos;
+      return this.functionAround(at) !== home || last > from;
+    };
+    /** Whether the first list, or a row of it by another name, is asked for a cell after: by this filter() too, where it is come to again. */
+    const inLoop = (() => { for (let n: TS.Node = made; n.parent && n !== home; n = n.parent) if (ts.isIterationStatement(n, false) && !(first.pos >= n.pos && first.end <= n.end)) return true; return false; })();
+    const asks = (n: TS.Node): boolean => {
+      if (n === e && !inLoop && this.functionAround(first) === home && (made === e || this.moved.callersOf(this.functionAround(e) as TS.FunctionLikeDeclaration).length < 2)) return false;
+      if (ts.isIdentifier(n) && (n.pos >= after || this.functionAround(n) !== home)) {
+        const y = declarationOf(ts, checker, n), up = n.parent, name = ts.isPropertyAccessExpression(up) && up.expression === n ? up.name.text : "";
+        if (y && y !== d && (y as TS.NamedDeclaration).name !== n && (ts.isVariableDeclaration(y) || ts.isParameter(y) || ts.isBindingElement(y)) && name !== "length" && !(name === "push" && ts.isCallExpression(up.parent) && ts.isExpressionStatement(up.parent.parent))
+          && checker.getTypeAtLocation(n).flags & ts.TypeFlags.Object && !checker.getTypeAtLocation(n).getCallSignatures().length && whose(n).includes("first")) return true;
+      }
+      return !!ts.forEachChild(n, (c) => asks(c) || undefined);
+    };
+    const regions = this.keptUsedIn(e) ?? [this.body.plan.root], asked = asks(this.body.plan.root);
+    const change = regions.flatMap((n) => this.moved.cellsOf(n, el)).filter((c) => c.at.pos >= after || this.functionAround(c.at) !== home).find((c) => { const of = whose(c.row); return (asked && of.includes("new")) || (of.includes("first") && read(c.at)); });
+    if (!change) return;
+    const it = (ts.isCallExpression(this.unwrap(outside)) ? root : outside).getText();
+    this.c.error(e, `filter() holds the rows of ${it} themselves in TypeScript, and here copies of them: ${change.at.getText()} (line ${this.at(change.at).line}) changes one, and the other keeps what it had. Go over ${it} itself, with an if for what filter() asks, or keep the places: ${it}.map((_, i) => i).filter((i) => …).`);
   }
 
   /** `healAll([ms[0], ms[2]], 1)`, `[a, b]` of rows of one list: which rows they are, where the list is only read and its rows stay where they are. */

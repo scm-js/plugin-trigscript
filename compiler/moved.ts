@@ -151,7 +151,7 @@ export class Moved {
   }
 
   private callers: Map<TS.Node, TS.CallExpression[]> | undefined;
-  private callersOf(fn: Fn): readonly TS.CallExpression[] {
+  callersOf(fn: Fn): readonly TS.CallExpression[] {
     if (!this.callers) {
       const all = this.callers = new Map<TS.Node, TS.CallExpression[]>();
       const look = (n: TS.Node): void => { const to = this.ts.isCallExpression(n) ? this.runs(n) : undefined; if (to) all.set(to, [...all.get(to) ?? [], n as TS.CallExpression]); this.ts.forEachChild(n, look); };
@@ -661,7 +661,7 @@ export class Moved {
   }
 
   /** The functions of the script a piece of it calls, and those they call. */
-  private calls(n: TS.Node, lost?: (e: TS.Expression) => void): Fn[] {
+  calls(n: TS.Node, lost?: (e: TS.Expression) => void): Fn[] {
     const seen = new Set<Fn>();
     const look = (x: TS.Node): void => {
       if (this.ts.isCallExpression(x)) for (const to of this.ran(x, seen, lost)) if (!seen.has(to)) { seen.add(to); look(to.body!); }
@@ -751,6 +751,21 @@ export class Moved {
     for (const fn of this.calls(region)) look(fn.body!);
     if (this.waits(region)) for (const fn of this.beside()) look(fn.body!);
     return found;
+  }
+
+  /** The cells of rows that are lists themselves, `p[1] = 4`, `p.push(4)`, that `region` and the functions it calls change; `type`: what such a row is. */
+  cellsOf(region: TS.Node, type: TS.Type): { at: TS.Expression; row: TS.Expression }[] {
+    const { ts, checker } = this, out: { at: TS.Expression; row: TS.Expression }[] = [];
+    const like = (e: TS.Expression): boolean => this.like(checker.getNonNullableType(checker.getTypeAtLocation(e)), checker.getNonNullableType(type));
+    const look = (n: TS.Node): void => {
+      this.targets(n, (x) => { if ((ts.isElementAccessExpression(x) || ts.isPropertyAccessExpression(x)) && like(x.expression)) out.push({ at: x, row: x.expression }); });
+      if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && (MOVES.has(n.expression.name.text) || CHANGES.has(n.expression.name.text)) && like(n.expression.expression)) out.push({ at: n.expression.expression, row: n.expression.expression });
+      ts.forEachChild(n, look);
+    };
+    look(region);
+    for (const fn of this.calls(region)) look(fn.body!);
+    if (this.waits(region)) for (const fn of this.beside()) look(fn.body!);
+    return out;
   }
 
   /** What is run at `e` and after it: its statement and those that follow, a loop around it whole, and all of `root` where it is in a function. */

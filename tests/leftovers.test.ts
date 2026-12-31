@@ -68,9 +68,11 @@ describe("the methods that take a function, on an array of arrays", () => {
   it("rows that grow: sort by length, reverse, filter into rows of their own", () => {
     same(`${ROWS} let n = 7; const b: number[][] = [[1, 2, 3], [], [4, 5]]; b[1].push(n); b[1].push(8); b[1].push(9); b[1].push(10); b.sort((x, y) => x.length - y.length); const s1 = show(b); b.reverse(); const long = b.filter((r) => r.length > 2); print(s1 + ' ' + show(b) + ' ' + show(long));`, 256);
   });
-  it("filter's rows are copies of their own, where JavaScript's are the same rows: said in the guide", () => {
-    const sim = run("const b: number[][] = [[1, 2, 3], [4]]; const long = b.filter((r) => r.length > 2); long[0].push(99); let pts = [[5, 1], [2, 2]]; const far = pts.filter((p) => p[0] > 3); far[0][1] = 77; print(`${b[0].length} ${long[0].length} ${pts[0][1]} ${far[0][1]}`);", 256);
-    expect(shown(sim)).toEqual(["3 4 1 77"]);
+  it("filter's rows are the same rows in JavaScript, and copies here: a change that the other list would be asked for is refused", () => {
+    const COPIES = /^filter\(\) holds the rows of \w+ themselves in TypeScript, and here copies of them: long\[0\] \(line \d+\) changes one, and the other keeps what it had\. Go over \w+ itself, with an if for what filter\(\) asks, or keep the places: /;
+    expect(messages("const b: number[][] = [[1, 2, 3], [4]]; const long = b.filter((r) => r.length > 2); long[0].push(99); print(`${b[0].length} ${long[0].length}`);")[0]).toMatch(COPIES);
+    // Asked for by one of the two alone, nobody can tell.
+    same("const b: number[][] = [[1, 2, 3], [4]]; const long = b.filter((r) => r.length > 2); long[0].push(99); let pts = [[5, 1], [2, 2]]; const far = pts.filter((p) => p[0] > 3); far[0][1] = 77; print(`${long[0].length} ${far[0][1]}`);", 256);
   });
 });
 
