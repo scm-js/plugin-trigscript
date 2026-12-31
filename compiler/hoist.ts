@@ -72,6 +72,8 @@ export interface ProgramPlan {
   madeAtCall: Set<TS.Node>;
   /** Whether a record named in a list, `[a, b]`, is reached by another way than that list too, or the list is made of it more than once. */
   apart?: (record: TS.Expression, list: TS.Node) => boolean;
+  /** `const { hero } = setup();` of records the program changes: made in the game, though the script could say what they are. */
+  madeInGame?: Set<TS.Node>;
 }
 
 export interface PlanOptions {
@@ -2296,6 +2298,8 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       memo.clear();
     }
   }
+  /** The calls that change what the script knows, seen to be made as often as the program comes to them. */
+  const seenTo = new Set<TS.Node>([...waiting.values()].flatMap((all) => all.map((w) => w.by)));
   for (const list of waiting.keys()) { asBuilt.add(list); plan.builtLists.add(list); }
   rowWrites = undefined;
   const isTop = (d: TS.Node): boolean => { for (let p = d.parent; p; p = p.parent) if (ts.isFunctionLike(p)) return false; return true; };
@@ -2337,7 +2341,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       let init: TS.Expression = from;
       while (ts.isParenthesizedExpression(init) || ts.isAsExpression(init) || ts.isSatisfiesExpression(init) || ts.isNonNullExpression(init)) init = init.expression;
       const mine = inside(d) && ts.isCallExpression(init) && !!functionOf(init);
-      if (!(mine && by.arguments.some((a) => !functionNamed(a) && !hoistable(a))) && writtenAsBuilt(d, [by], true) && (inside(d) || !hoistable(by) || !turns(by))) { if (inside(d)) plan.builtLists.add(d); return; }
+      if (!(mine && by.arguments.some((a) => !functionNamed(a) && !hoistable(a))) && writtenAsBuilt(d, [by], true) && (inside(d) || !hoistable(by) || !turns(by))) { if (inside(d)) plan.builtLists.add(d); seenTo.add(by); return; }
       if (mine) declare(d); else writeTo(name, false, undefined, false);
       memo.clear();
       // (A name for another of the program's, `const g = foes[1]`, is judged by that one.)
@@ -2347,9 +2351,91 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     });
     return said;
   };
+  /**
+   * Whether the program comes to a call every time, and once: a line of its own, or of a loop over what the script knows, that nothing leaves
+   * the way to it before. A test the script knows says itself whether.
+   */
+  const idsIn = (e: TS.Node): TS.Node[] => { const out: TS.Node[] = [], look = (n: TS.Node): void => { if (ts.isIdentifier(n)) out.push(n); ts.forEachChild(n, look); }; look(e); return out; };
+  const comesOnce = (n: TS.Node, seen = new Set<TS.Node>()): boolean => {
+    const leaves = (x: TS.Node): boolean => ts.isReturnStatement(x) || ts.isThrowStatement(x) || ts.isBreakOrContinueStatement(x) || (!ts.isFunctionLike(x) && !!ts.forEachChild(x, (c) => leaves(c) || undefined));
+    // (In a function outside, what it is given and makes is not the script's to say.)
+    const known = (e: TS.Expression): boolean => hoistable(e) && (within(e, plan.root) || !idsIn(e).some((x) => { const d = nameOf(x); return !!d && !isTop(d) && !within(d, e); }));
+    for (let p = n.parent; p && n !== plan.root; n = p, p = p.parent) {
+      if (ts.isBlock(p) && p.statements.slice(0, p.statements.indexOf(n as TS.Statement)).some(leaves)) return false;
+      if (ts.isBlock(p) || ts.isExpressionStatement(p) || ts.isVariableStatement(p) || ts.isVariableDeclarationList(p) || ts.isVariableDeclaration(p)) continue;
+      if (ts.isForOfStatement(p) && (n === p.expression || (known(p.expression) && !leaves(p.statement)))) continue;
+      if (ts.isIfStatement(p) && (n === p.expression || known(p.expression))) continue;
+      if (ts.isFunctionLike(p)) {
+        const fn = functionWritten(p) && ts.isCallExpression(p.parent) ? undefined : named(p), at = fn ? usedAt(fn) : [], call = at.length === 1 ? at[0].parent : undefined;
+        return !fn || seen.has(p) ? hoistable(p.parent) && comesOnce(p.parent, seen) : !!call && ts.isCallExpression(call) && call.expression === at[0] && comesOnce(call, seen.add(p));
+      }
+      if (ts.isExpression(p) && !ts.isConditionalExpression(p) && !(ts.isBinaryExpression(p) && n === p.right && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(p.operatorToken.kind))) continue;
+      if (ts.isReturnStatement(p) || ts.isTemplateSpan(p) || ts.isPropertyAssignment(p) || ts.isAwaitExpression(p)) continue;
+      return false;
+    }
+    return true;
+  };
+  /** Whether what an expression gives is made there, by a function of the script's or written out: no other sees it changed. */
+  const madeThere = (e: TS.Expression): boolean => {
+    while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) e = e.expression;
+    if (ts.isCallExpression(e)) return !!functionOf(e) || (ts.isPropertyAccessExpression(e.expression) && !ts.isIdentifier(e.expression.expression) && madeThere(e.expression.expression));
+    return ts.isObjectLiteralExpression(e) || ts.isArrayLiteralExpression(e) || ts.isNewExpression(e);
+  };
+  /** What of a record that a call changes was made as the script was built, and is not followed to a name of the program's: `M.get("a")!`, `boss` of `const { boss } = setup();`. */
+  const notFollowed = (e: TS.Expression, seen = new Set<TS.Node>()): TS.Expression | undefined => {
+    const names: TS.Identifier[] = [];
+    let on = e;
+    while (ts.isPropertyAccessExpression(on) || ts.isElementAccessExpression(on) || ts.isParenthesizedExpression(on) || ts.isNonNullExpression(on)) on = on.expression;
+    // (`Object.values(T)`)
+    if (ts.isCallExpression(on) && ts.isPropertyAccessExpression(on.expression) && ts.isIdentifier(on.expression.expression) && on.expression.expression.text === "Object") return on.arguments[0] && madeThere(on.arguments[0]) ? undefined : e;
+    rowsGiven(e, (x) => names.push(x));
+    // (Of the game, or the library's: `unitsOf(P2)`.)
+    if (!names.length) return madeThere(e) || (within(e, plan.root) && !hoistable(e)) || (ts.isCallExpression(on) && libraryCallName(ts, checker, on)) ? undefined : e;
+    for (const name of names) {
+      const d = declarationOf(ts, checker, name), of = d && owningDeclaration(ts, d);
+      if (!d || !of || seen.has(of) || !ts.isVariableDeclaration(of) || of.getSourceFile().isDeclarationFile || isTopShared(ts, checker, of)) continue;
+      seen.add(of);
+      const over = ts.isForOfStatement(of.parent.parent) ? of.parent.parent.expression : undefined, from = over ?? of.initializer;
+      if (!over && (plan.game.has(d) || plan.game.has(of) || asBuilt.has(of))) continue;
+      // (A name of a function outside: by what it was made from there.)
+      if (!inside(of) && !isTop(of)) { const x = from && !madeThere(from) ? notFollowed(from, seen) : undefined; if (x) return x; continue; }
+      if (over || (from && d === of && holds(from, (n) => { const to = ts.isIdentifier(n) ? nameOf(n) : undefined; return !!to && inside(to) && ts.isVariableDeclaration(to) && !within(to, from); }, () => false))) { const x = notFollowed(from!, seen); if (x) return x; continue; }
+      return (d !== of && from && !madeThere(from) && notFollowed(from, seen)) || name;
+    }
+    return undefined;
+  };
+  // (`const { hero } = setup(); … heal(hero)`: the program's, where that is done more than once, or perhaps not at all.)
+  const takenApart = (n: TS.Node): void => {
+    if (ts.isCallExpression(n) && !comesOnce(n)) handedRows(n, (e) => rowsGiven(e, (name) => {
+      const d = declarationOf(ts, checker, name), of = d && owningDeclaration(ts, d);
+      let made = of && ts.isVariableDeclaration(of) ? of.initializer : undefined;
+      while (made && (ts.isParenthesizedExpression(made) || ts.isAsExpression(made) || ts.isSatisfiesExpression(made))) made = made.expression;
+      if (!d || !of || d === of || !inside(of) || !made || !ts.isCallExpression(made) || !functionOf(made) || plan.game.has(of) || [made, name].some((x) => { const t = checker.getTypeAtLocation(x); return checker.isArrayType(t) || checker.isTupleType(t); })) return;
+      declare(of);
+      (plan.madeInGame ??= new Set()).add(of);
+      memo.clear();
+    }));
+    ts.forEachChild(n, takenApart);
+  };
+  takenApart(plan.root);
   knownRows(plan.root);
   for (const decl of forced) declare(decl);
   memo.clear();
+  /** What a call that is made as the script is built changes, that the program may come to more than once or not at all; and what the change is made by. */
+  const changedAtBuild = (call: TS.CallExpression): string | undefined => {
+    if (seenTo.has(call) || plan.errors.some((x) => x.node === call)) return undefined;
+    const given: TS.Expression[] = [], declared = checker.getResolvedSignature(call);
+    handedRows(call, (e) => given.push(e));
+    // (`SKILLS.get("heal")!(h)`, `ACTS[0](h)`: which function that is is not followed, and one that gives nothing is there for what it changes.)
+    if (!functionOf(call) && within(call, plan.root) && hoistable(call) && ts.isExpressionStatement(call.parent) && declared?.declaration && !declared.declaration.getSourceFile().isDeclarationFile && checker.getReturnTypeOfSignature(declared).flags & ts.TypeFlags.Void) given.push(...call.arguments.filter((a) => !functionNamed(a) && !!(checker.getTypeAtLocation(a).flags & ts.TypeFlags.Object)));
+    const what = given.map((e) => notFollowed(e)).find((x) => x);
+    if (!what || comesOnce(call)) return undefined;
+    let root = what;
+    while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root) || ts.isParenthesizedExpression(root) || ts.isNonNullExpression(root) || ts.isAsExpression(root) || ts.isSatisfiesExpression(root) || ts.isCallExpression(root)) root = ts.isCallExpression(root) && root.arguments.length && ts.isPropertyAccessExpression(root.expression) && ts.isIdentifier(root.expression.expression) && root.expression.expression.text === "Object" ? root.arguments[0] : root.expression;
+    const name = root.getText(), d = ts.isIdentifier(root) ? declarationOf(ts, checker, root) : undefined, mine = !!d && inside(d), does = call.expression.getText();
+    const instead = !mine ? `Make ${name} inside the program.` : functionOf(call) ? `Make it in the program by itself: const ${name} = { … };` : `Give the function a name of its own, const act = (…) => { … };, and call that.`;
+    return `${mine ? `What ${name} is` : name} was made when the script was built, and a program cannot change it while the map is played: what ${does}() does to it is done once, then, and not in the game. ${instead}`;
+  };
 
   /* ── Numbering, and the tree the hoisted function follows ── */
   const hoist = (e: TS.Expression, items: PlanItem[]) => {
@@ -2671,7 +2757,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
   if (plan.builtLists.size) goesByRows();
   if (defaults.length) plan.tree = [...defaults, ...plan.tree];
   // (A function at the top of a file may be run while the script is built, where its lists are its own business.)
-  if (!options.parameters) for (const e of changedOutside(ts, checker, plan)) error(e.node, e.message);
+  if (!options.parameters) for (const e of changedOutside(ts, checker, plan, changedAtBuild)) error(e.node, e.message);
   return plan;
 }
 
@@ -2687,7 +2773,7 @@ const CHANGES_AGAIN: ReadonlySet<string> = new Set(["push", "pop", "shift", "uns
  * comes by once, which is right as it stands. The same through a function of the script's that does it (`next()`,
  * `log("a")`, `bag.add(3)`), whose call is worked out when the script is built.
  */
-function changedOutside(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan): { node: TS.Node; message: string }[] {
+function changedOutside(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, fields: (call: TS.CallExpression) => string | undefined): { node: TS.Node; message: string }[] {
   const strip = (e: TS.Expression): TS.Expression => { while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e)) e = e.expression; return e; };
   const found: { node: TS.Node; message: string }[] = [], hoisted = new Set<TS.Node>([...plan.hoisted, ...plan.constList.flatMap((d) => (d.initializer ? [d.initializer] : []))]);
   const within = (d: TS.Node, of: TS.Node): boolean => { for (let n: TS.Node | undefined = d; n; n = n.parent) if (n === of) return true; return false; };
@@ -2826,6 +2912,16 @@ function changedOutside(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPla
     const mover = by && !ts.isMethodDeclaration(by) && !ts.isMethodDeclaration(ran(node) ?? by) ? node.expression.getText() : undefined;
     found.push({ node, message: `${name} was made when the script was built, and a program cannot change it while the map is played: ${by ? `what ${node.expression.getText()}() does to it is done once, then, and not in the game.` : `${c.how}() here is not done in the game.`} ${listener ? `Write a program with ${it} in it, and this ${on}() inside it.` : `Make ${it}${mover ? ` and ${mover}()` : ""} inside the program${start && start.length <= 60 ? `: ${start}` : "."}`}` });
   };
+  const givenField = (call: TS.CallExpression): void => { const message = fields(call); if (message && !found.some((x) => x.node === call)) found.push({ node: call, message }); };
+  const walked = new Set<TS.Node>();
+  /** What a function that a call runs changes of a record made outside, by the calls in it. */
+  const runs = (call: TS.CallExpression): void => {
+    const fn = ran(call);
+    if (!fn || walked.has(fn)) return;
+    walked.add(fn);
+    const inner = (n: TS.Node): void => { if (ts.isCallExpression(n)) { givenField(n); runs(n); } if (!ts.isFunctionLike(n)) ts.forEachChild(n, inner); };
+    inner(fn.body!);
+  };
   /** `again`: the program may come by here more than once; `maybe`: or not at all. */
   const look = (n: TS.Node, built: boolean, again: boolean, maybe: boolean): void => {
     if (hoisted.has(n)) built = true;
@@ -2842,6 +2938,7 @@ function changedOutside(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPla
       const fn = ran(n), t = fn && through(n);
       if (t && CHANGES_AGAIN.has(t.how) && (again || usedElsewhere([t.decl, ts.isVariableDeclaration(fn.parent) ? fn.parent : fn], [n, fn]))) say(n, t, fn);
     }
+    if (ts.isCallExpression(n)) { if ((built || ts.isExpressionStatement(n.parent)) && (again || maybe)) givenField(n); runs(n); }
     if (ts.isIfStatement(n) || ts.isConditionalExpression(n)) {
       ts.forEachChild(n, (x) => look(x, built, again, maybe || x !== (ts.isIfStatement(n) ? n.expression : n.condition)));
       return;

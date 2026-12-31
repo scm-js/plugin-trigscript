@@ -6368,7 +6368,9 @@ export class Structured {
   private patternSource(init: TS.Expression, at: TS.Node): Binding | Binding[] | null {
     const { ts } = this;
     const e = this.unwrap(init);
-    const h = this.evaluate(init);
+    // (`const { hero } = setup()`, `hero` changed by the program: made in the game, though the script could say what it is.)
+    const own = !!this.body.plan.madeInGame?.has(at);
+    const h = own ? undefined : this.evaluate(init);
     if (h) return { kind: "value", value: h.value };
     if (ts.isArrayLiteralExpression(e)) {
       const items: Binding[] = [];

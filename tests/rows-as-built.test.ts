@@ -124,3 +124,132 @@ describe("rows written in the call that differ in a field", () => {
     "program(() => { run([{ hp: 9, kind: \"a\", on: true }, { hp: 2, kind: \"b\", on: false }]); });",
   ].join("\n"), ["a 11", "b 2"]));
 });
+
+describe("records taken out of what a function made", () => {
+  it("are the program's where it changes them in a loop", () => prints([
+    "interface H { name: string; hp: number }",
+    "const setup = () => ({ hero: { name: \"Kim\", hp: 10 }, gold: 5 });",
+    "const heal = (h: H, n: number): H => { h.hp += n; return h; };",
+    "program(() => { const { hero } = setup(); let k = 0; while (k < 3) { heal(hero, 5); k++; } print(`${hero.hp}`); });",
+  ].join("\n"), ["25"]));
+  it("under another name, with a number beside", () => prints([
+    "interface H { name: string; hp: number }",
+    "const setup = () => ({ hero: { name: \"Kim\", hp: 10 }, gold: 5 });",
+    "const heal = (h: H, n: number) => { h.hp += n; };",
+    "program(() => { const { hero: h, gold } = setup(); let k = 0; heal(h, gold); while (k < 3) { heal(h, 1); k++; } print(`${h.hp} ${gold}`); });",
+  ].join("\n"), ["18 5"]));
+  it("by a helper that gives the record back", () => prints([
+    "const heal = (h: { hp: number }) => { h.hp += 5; return h; };",
+    "const setup = () => ({ boss: { hp: 10 } });",
+    "program(() => { const { boss } = setup(); let k = 0; while (k < 3) { heal(boss); k++; } print(`${boss.hp}`); });",
+  ].join("\n"), ["25"]));
+  it("or once", () => prints([
+    "interface H { name: string; hp: number }",
+    "const setup = () => ({ hero: { name: \"Kim\", hp: 10 }, gold: 5 });",
+    "const heal = (h: H, n: number) => { h.hp += n; };",
+    "program(() => { const { hero, gold } = setup(); heal(hero, 5); print(`${hero.hp} ${gold}`); });",
+  ].join("\n"), ["15 5"]));
+  it("in a function called twice", () => prints([
+    "interface H { name: string; hp: number }",
+    "const setup = () => ({ hero: { name: \"Kim\", hp: 10 }, gold: 5 });",
+    "const heal = (h: H, n: number) => { h.hp += n; };",
+    "const run = () => { const { hero } = setup(); let k = 0; while (k < 3) { heal(hero, 5); k++; } print(`${hero.hp}`); };",
+    "program(() => { run(); run(); });",
+  ].join("\n"), ["25", "25"]));
+  it("refused out of a list written there", () => expect(messages([
+    "interface H { name: string; hp: number }",
+    "const make = (name: string): H => ({ name, hp: 10 });",
+    "const heal = (h: H, n: number) => { h.hp += n; };",
+    "program(() => { const [h, g] = [make(\"Kim\"), make(\"Lee\")]; let k = 0; while (k < 3) { heal(h, 5); k++; } print(`${h.hp} ${g.hp}`); });",
+  ].join("\n"))[0]).toMatch(/^What h is was made when the script was built, .* Make it in the program by itself: const h = \{ … \};$/));
+  it("and out of a record made outside", () => expect(messages([
+    "interface H { name: string; hp: number }",
+    "const S = { hero: { name: \"Kim\", hp: 10 }, gold: 5 };",
+    "const heal = (h: H, n: number) => { h.hp += n; };",
+    "program(() => { const { hero } = S; let k = 0; while (k < 3) { heal(hero, 5); k++; } print(`${hero.hp}`); });",
+  ].join("\n"))[0]).toMatch(/^S was made when the script was built, .* Make S inside the program\.$/));
+});
+
+describe("what was made outside and has no name of its own, changed by a helper,", () => {
+  it("is changed where the program comes by once", () => prints([
+    "interface U { hp: number }",
+    "const heal = (h: U) => { h.hp += 5; };",
+    "const T: Record<string, U> = { a: { hp: 1 }, b: { hp: 2 } };",
+    "const M = new Map([[\"a\", { hp: 10 }]]);",
+    "class Hero { hp = 10; } const H = new Hero();",
+    "program(() => { let k = 0; k++; for (const u of Object.values(T)) heal(u); heal(M.get(\"a\")!); heal(H); print(`${T.a.hp} ${T.b.hp} ${M.get(\"a\")!.hp} ${H.hp}`); });",
+  ].join("\n"), ["6 7 15 15"]));
+  it("in a function called once too", () => prints([
+    "interface U { hp: number }",
+    "const heal = (h: U) => { h.hp += 5; };",
+    "const M = new Map([[\"a\", { hp: 10 }]]);",
+    "const begin = () => { heal(M.get(\"a\")!); print(\"go\"); };",
+    "program(() => { begin(); print(`${M.get(\"a\")!.hp}`); });",
+  ].join("\n"), ["go", "15"]));
+  it("refused in a loop: in a Map", () => expect(messages([
+    "const heal = (h: { hp: number }) => { h.hp += 5; return h; };",
+    "const M = new Map([[\"a\", { hp: 10 }]]);",
+    "program(() => { let k = 0; while (k < 3) { heal(M.get(\"a\")!); k++; } print(`${M.get(\"a\")!.hp}`); });",
+  ].join("\n"))[0]).toMatch(/^M was made when the script was built, and a program cannot change it while the map is played: what heal\(\) does to it is done once, then, and not in the game\. Make M inside the program\.$/));
+  it("an instance, in an if", () => expect(messages([
+    "const heal = (h: { hp: number }) => { h.hp += 5; return h; };",
+    "class Hero { hp = 10; } const H = new Hero();",
+    "program(() => { let k = 0; if (k > 3) heal(H); print(`${H.hp}`); });",
+  ].join("\n"))[0]).toMatch(/^H was made when the script was built/));
+  it("the values of a table", () => expect(messages([
+    "interface U { hp: number }",
+    "const heal = (h: U) => { h.hp += 5; return h; };",
+    "const T: Record<string, U> = { a: { hp: 1 }, b: { hp: 2 } };",
+    "program(() => { let k = 0; while (k < 2) { for (const u of Object.values(T)) heal(u); k++; } print(`${T.a.hp} ${T.b.hp}`); });",
+  ].join("\n"))[0]).toMatch(/^T was made when the script was built/));
+  it("what a function gives", () => expect(messages([
+    "interface U { hp: number }",
+    "const heal = (h: U) => { h.hp += 5; };",
+    "const H: U = { hp: 10 }; const get = () => H;",
+    "program(() => { let k = 0; while (k < 2) { heal(get()); k++; } print(`${H.hp}`); });",
+  ].join("\n"))[0]).toMatch(/^H was made when the script was built/));
+  it("by a function a loop calls", () => expect(messages([
+    "interface U { hp: number }",
+    "const heal = (h: U) => { h.hp += 5; };",
+    "const M = new Map([[\"a\", { hp: 10 }]]);",
+    "const beat = () => { heal(M.get(\"a\")!); print(\"go\"); };",
+    "program(() => { let k = 0; while (k < 2) { beat(); k++; } print(`${M.get(\"a\")!.hp}`); });",
+  ].join("\n"))[0]).toMatch(/^M was made when the script was built/));
+  it("by one that may not do it", () => expect(messages([
+    "interface U { hp: number }",
+    "const heal = (h: U) => { h.hp += 5; };",
+    "const M = new Map([[\"a\", { hp: 10 }]]);",
+    "const beat = (k: number) => { if (k > 3) heal(M.get(\"a\")!); print(\"go\"); };",
+    "program(() => { let k = 0; beat(k); print(`${M.get(\"a\")!.hp}`); });",
+  ].join("\n"))[0]).toMatch(/^M was made when the script was built/));
+  it("where a test may leave it out", () => expect(messages([
+    "interface U { hp: number }",
+    "const HARD = true;",
+    "const heal = (h: U) => { h.hp += 5; };",
+    "const M = new Map([[\"a\", { hp: 10 }]]);",
+    "program(() => { let k = 0; k++; if (HARD) heal(M.get(\"a\")!); if (!HARD) heal(M.get(\"a\")!); print(`${M.get(\"a\")!.hp}`); });",
+  ].join("\n"))[0]).toMatch(/^M was made when the script was built/));
+});
+
+describe("a function kept in a table or a Map, that changes what it is given,", () => {
+  it("does so where the program comes by once", () => prints([
+    "interface H { hp: number }",
+    "const ACT = { heal: (h: H) => { h.hp += 5; } };",
+    "program(() => { const m: H = { hp: 1 }; ACT.heal(m); print(`${m.hp}`); });",
+  ].join("\n"), ["6"]));
+  it("and may be asked as often as wanted", () => prints([
+    "interface H { hp: number }",
+    "const SAY = new Map<string, (h: H) => string>([[\"heal\", (h) => `${h.hp}`]]);",
+    "program(() => { const m: H = { hp: 1 }; let k = 0; while (k < 2) { print(SAY.get(\"heal\")!(m)); k++; } });",
+  ].join("\n"), ["1", "1"]));
+  it("refused in an if, out of a Map", () => expect(messages([
+    "interface H { hp: number }",
+    "const SK = new Map<string, (h: H) => void>([[\"heal\", (h) => { h.hp += 5; }]]);",
+    "program(() => { const m: H = { hp: 1 }; let k = 0; if (k > 3) SK.get(\"heal\")!(m); print(`${m.hp}`); });",
+  ].join("\n"))[0]).toMatch(/^What m is was made when the script was built, .* Give the function a name of its own, const act = \(…\) => \{ … \};, and call that\.$/));
+  it("and in a loop, out of a list", () => expect(messages([
+    "interface H { hp: number }",
+    "const ACT: ((h: H) => void)[] = [(h) => { h.hp += 5; }, (h) => { h.hp *= 2; }];",
+    "program(() => { const m: H = { hp: 1 }; let k = 0; while (k < 2) { ACT[0](m); k++; } print(`${m.hp}`); });",
+  ].join("\n"))[0]).toMatch(/^What m is was made when the script was built, .* what ACT\[0\]\(\) does to it/));
+});
