@@ -1090,7 +1090,7 @@ export class Structured {
     }
     if (ts.isElementAccessExpression(e) && ts.isStringLiteralLike(e.argumentExpression)) {
       const obj = this.bindingOf(e.expression);
-      return obj?.kind === "record" ? this.fieldOf(obj, e.argumentExpression.text, e) : undefined;
+      return obj?.kind === "record" ? this.keptPart(obj, e.argumentExpression.text, e) ?? this.fieldOf(obj, e.argumentExpression.text, e) : undefined;
     }
     if (ts.isElementAccessExpression(e)) {
       // `waves[i]` of an array of records: a record whose fields are the cells at i.
@@ -3367,7 +3367,10 @@ export class Structured {
           // Given whole somewhere — this name, or the one it is taken from (B9): a copy of its own, since a record given whole
           // is copied into. A copy is what JavaScript shows only while nobody writes a field of either: said otherwise.
           if ((mine || theirs) && !same.ref) {
-            if (!same.cls && (this.fieldsWritten(d) || (from && this.fieldsWritten(from)))) { this.c.error(d, `${d.name.text} would be a second name for the same record, and a field of one of them is changed, so the two would drift apart. Copy the fields it needs ({ ...${init.getText(this.body.sf)} }), or keep one name.`); continue; }
+            // (`let target = boss`, `boss` a row of a list, changed through it: which row it is, as `let target = foes[0]`.)
+            const row = same.cls ? undefined : this.rowPlaces.get(same) ?? this.rowFrom.get(same), changed = !!row && (this.fieldsChanged(d) || !!this.moved.drift(d, d, [init]));
+            if (row && changed && mine && !this.keptRows.has(same)) { this.scope.bind(d, this.rowVariable(d, row.of, "place" in row ? row.place : row.index, undefined)); continue; }
+            if (!same.cls && ((row ? this.fieldsChanged(d) : this.fieldsWritten(d)) || (from && this.fieldsWritten(from)))) { this.c.error(d, `${d.name.text} would be a second name for the same record, and a field of one of them is changed, so the two would drift apart. Copy the fields it needs ({ ...${init.getText(this.body.sf)} }), or keep one name.`); continue; }
             if (!same.cls && this.wouldDrift(d, d.name, init)) { this.scope.bind(d, same); continue; }
             this.scope.bind(d, this.recordCopy(same, d.name.text, d));
             continue;
@@ -3674,7 +3677,7 @@ export class Structured {
   /** `b = a`, `const m = c ? a : rows[0]`: a copy here and one record in TypeScript, said where that shows. */
   private wouldDrift(at: TS.Node, name: TS.Node, given: TS.Expression, to: TS.Node | undefined = at): boolean {
     const { ts } = this, from: TS.Expression[] = [];
-    const sides = (e: TS.Expression): void => { const x = this.unwrap(e); if (ts.isConditionalExpression(x)) { sides(x.whenTrue); sides(x.whenFalse); } else if (ts.isIdentifier(x) || ts.isElementAccessExpression(x)) from.push(x); };
+    const sides = (e: TS.Expression): void => { const x = this.unwrap(e); if (ts.isConditionalExpression(x)) { sides(x.whenTrue); sides(x.whenFalse); } else if (ts.isIdentifier(x) || ts.isElementAccessExpression(x) || ts.isPropertyAccessExpression(x)) from.push(x); };
     sides(given);
     if (to && this.changesGiven(to, from)) {
       this.c.error(at, `${name.getText()} would be a second name for the same record as ${from.map((x) => x.getText()).join(" or ")}, which the function was handed, and here it is a copy: a field changed through it would change the copy alone. Keep which one it is instead, as a place in the list (const i = c ? 0 : 1; rows[i].hp = 4;), or change the fields in an if and an else.`);
@@ -4785,6 +4788,7 @@ export class Structured {
     let at = use, out = "";
     for (let up = at.parent; ; at = up, up = up.parent) {
       if (ts.isPropertyAccessExpression(up) && up.expression === at) out += `.${up.name.text}`;
+      else if (ts.isElementAccessExpression(up) && up.expression === at && ts.isStringLiteralLike(up.argumentExpression)) out += `.${up.argumentExpression.text}`;
       else if (!ts.isParenthesizedExpression(up) && !ts.isNonNullExpression(up) && !ts.isAsExpression(up)) return out;
     }
   }
@@ -4849,7 +4853,7 @@ export class Structured {
   }
 
   /** `move(t.pos)`, `t` a row that may have left its list: the record in it, which may have left with it. */
-  private keptPart(b: Binding, key: string, e: TS.PropertyAccessExpression | TS.BindingElement): Binding | undefined {
+  private keptPart(b: Binding, key: string, e: TS.PropertyAccessExpression | TS.ElementAccessExpression | TS.BindingElement): Binding | undefined {
     const k = this.keptRows.get(b), list = k && !k.uses && k.left && ["list", "squad"].includes(this.rowShape(k.of).get(key)?.kind ?? "");
     if (list) { const name = (k.node as TS.VariableDeclaration).name.getText(), by = k.left!.getText().split("\n")[0].slice(0, 60); this.c.error(e, `${this.ts.isBindingElement(e) ? name : e.expression.getText()} is a record that was taken out of its list by now (line ${this.at(k.left!).line}: ${by}), and the array in it, ${key}, went with the row. Use ${name}.${key} before that line, and take the row out after.`); }
     const row = k?.row.fields.get(key), own = row && k!.own.fields.get(key);
@@ -5000,7 +5004,11 @@ export class Structured {
     let e = this.unwrap(x);
     if (this.pinned.has(e)) return undefined;
     let last: TS.Expression = e;
-    while (ts.isPropertyAccessExpression(e)) { path.unshift(e.name.text); last = e; e = this.unwrap(e.expression); }
+    for (;;) {
+      const key = ts.isPropertyAccessExpression(e) ? e.name.text : ts.isElementAccessExpression(e) && ts.isStringLiteralLike(e.argumentExpression) ? e.argumentExpression.text : undefined;
+      if (key === undefined) break;
+      path.unshift(key); last = e; e = this.unwrap((e as TS.PropertyAccessExpression).expression);
+    }
     if (path.length && ts.isCallExpression(e) && !this.madeHere.has(e) && this.givesRecord(e) && !this.mayGive(e) && !this.rowOfCall(e) && !this.evaluate(e)) this.bindingOf(last);
     // (`take(t).hp`: of the record the call gives, made once a statement.)
     const b = !path.length || this.pinned.has(e) ? undefined : ts.isIdentifier(e) ? this.bindingOf(e) : ts.isCallExpression(e) ? this.madeHere.get(e) : undefined, k = b && this.keptRows.get(b);
@@ -15342,8 +15350,7 @@ export class Structured {
     };
     const walk = (n: TS.Node) => {
       if (found) return;
-      if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) target(n.left);
-      if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) target(n.operand);
+      this.moved.targets(n, target);
       ts.forEachChild(n, walk);
     };
     walk(this.body.plan.root);

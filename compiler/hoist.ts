@@ -1302,6 +1302,51 @@ function planClassOnce(ts: typeof TS, checker: TS.TypeChecker, cls: TS.ClassDecl
   return planWithin(ts, checker, plan, undefined, { parameters: true }, forced);
 }
 
+/** Whether what a function gives may be, or hold, the record or the list its parameter `i` is, or one of its rows: not `{ hp: f.hp }`, nor `{ ...f }` of one that has no record in it. */
+export function handsBackOf(ts: typeof TS, checker: TS.TypeChecker, functionOf: (call: TS.CallExpression) => TS.FunctionLikeDeclaration | undefined): (fn: TS.FunctionLikeDeclaration, i: number) => boolean {
+  const givenBack = new Map<TS.Node, ReadonlySet<TS.Node> | "all">();
+  const handsBack = (fn: TS.FunctionLikeDeclaration, i: number): boolean => {
+    const p = fn.parameters[Math.min(i, fn.parameters.length - 1)];
+    if (!p || !ts.isIdentifier(p.name) || p.dotDotDotToken) return true;
+    let back = givenBack.get(fn);
+    if (!back) {
+      // (While it is asked about itself, anything.)
+      givenBack.set(fn, "all");
+      const names = new Map<TS.Node, Set<TS.Node>>(fn.parameters.map((q) => [q, new Set([q])])), holds = (t: TS.Type): boolean => { const x = checker.getNonNullableType(t); return !!(x.flags & (ts.TypeFlags.Object | ts.TypeFlags.TypeParameter | ts.TypeFlags.Any)) || (x.isUnion() && x.types.some((y) => !!(y.flags & ts.TypeFlags.Object))); };
+      const from = (e: TS.Expression, out: Set<TS.Node>): void => {
+        const on = (x: TS.Expression): void => from(x, out), held = (x: TS.Expression): void => { if (holds(checker.getTypeAtLocation(x))) on(x); };
+        if (ts.isIdentifier(e)) { const d = ts.isShorthandPropertyAssignment(e.parent) ? checker.getShorthandAssignmentValueSymbol(e.parent)?.valueDeclaration : declarationOf(ts, checker, e); if (d) names.get(owningDeclaration(ts, d))?.forEach((q) => out.add(q)); }
+        else if (ts.isElementAccessExpression(e) || ts.isPropertyAccessExpression(e) || ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isSpreadElement(e) || ts.isAwaitExpression(e)) on(e.expression);
+        else if (ts.isArrayLiteralExpression(e)) e.elements.forEach(on);
+        else if (ts.isConditionalExpression(e)) { on(e.whenTrue); on(e.whenFalse); }
+        else if (ts.isBinaryExpression(e)) { on(e.left); on(e.right); }
+        else if (ts.isObjectLiteralExpression(e)) {
+          for (const q of e.properties) {
+            if (ts.isPropertyAssignment(q)) held(q.initializer); else if (ts.isShorthandPropertyAssignment(q)) held(q.name);
+            else if (ts.isSpreadAssignment(q) && checker.getTypeAtLocation(q.expression).getProperties().some((x) => holds(checker.getTypeOfSymbol(x)))) on(q.expression);
+          }
+        } else if (ts.isCallExpression(e) || ts.isNewExpression(e)) {
+          const own = ts.isCallExpression(e) ? functionOf(e) : undefined;
+          if (ts.isPropertyAccessExpression(e.expression)) on(e.expression.expression);
+          e.arguments?.forEach((a, k) => { if (!own || handsBack(own, k)) on(a); });
+        }
+      };
+      const given = new Set<TS.Node>();
+      const look = (n: TS.Node): void => {
+        const name = ts.isVariableDeclaration(n) ? n : undefined, by = name && (ts.isForOfStatement(n.parent.parent) ? n.parent.parent.expression : name.initializer);
+        const to = ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(n.left) ? declarationOf(ts, checker, n.left) : undefined;
+        for (const [d, x] of [[name, by], [to, ts.isBinaryExpression(n) ? n.right : undefined]] as const) if (d && x) { const had = names.get(d) ?? new Set<TS.Node>(); from(x, had); names.set(d, had); }
+        if (ts.isReturnStatement(n) && n.expression) from(n.expression, given);
+        if (!ts.isFunctionLike(n)) ts.forEachChild(n, look);
+      };
+      if (ts.isBlock(fn.body!)) { ts.forEachChild(fn.body, look); given.clear(); ts.forEachChild(fn.body, look); } else from(fn.body as TS.Expression, given);
+      givenBack.set(fn, back = given);
+    }
+    return back === "all" || back.has(p);
+  };
+  return handsBack;
+}
+
 function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, arrow: TS.ArrowFunction | TS.FunctionExpression | undefined, options: PlanOptions, forced: Set<TS.Node>): ProgramPlan {
   const error = (node: TS.Node, message: string) => plan.errors.push({ node, message });
   const what = options.parameters ? "game()" : "program()";
@@ -1403,47 +1448,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       if (ts.isBlock(fn.body!)) given(fn.body); else on(fn.body as TS.Expression);
     }
   };
-  const givenBack = new Map<TS.Node, ReadonlySet<TS.Node> | "all">();
-  /** Whether what a function gives may be, or hold, the record or the list its parameter `i` is, or one of its rows: not `{ hp: f.hp }`, nor `{ ...f }` of one that has no record in it. */
-  const handsBack = (fn: TS.FunctionLikeDeclaration, i: number): boolean => {
-    const p = fn.parameters[Math.min(i, fn.parameters.length - 1)];
-    if (!p || !ts.isIdentifier(p.name) || p.dotDotDotToken) return true;
-    let back = givenBack.get(fn);
-    if (!back) {
-      // (While it is asked about itself, anything.)
-      givenBack.set(fn, "all");
-      const names = new Map<TS.Node, Set<TS.Node>>(fn.parameters.map((q) => [q, new Set([q])])), holds = (t: TS.Type): boolean => { const x = checker.getNonNullableType(t); return !!(x.flags & (ts.TypeFlags.Object | ts.TypeFlags.TypeParameter | ts.TypeFlags.Any)) || (x.isUnion() && x.types.some((y) => !!(y.flags & ts.TypeFlags.Object))); };
-      const from = (e: TS.Expression, out: Set<TS.Node>): void => {
-        const on = (x: TS.Expression): void => from(x, out), held = (x: TS.Expression): void => { if (holds(checker.getTypeAtLocation(x))) on(x); };
-        if (ts.isIdentifier(e)) { const d = ts.isShorthandPropertyAssignment(e.parent) ? checker.getShorthandAssignmentValueSymbol(e.parent)?.valueDeclaration : declarationOf(ts, checker, e); if (d) names.get(owningDeclaration(ts, d))?.forEach((q) => out.add(q)); }
-        else if (ts.isElementAccessExpression(e) || ts.isPropertyAccessExpression(e) || ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isSpreadElement(e) || ts.isAwaitExpression(e)) on(e.expression);
-        else if (ts.isArrayLiteralExpression(e)) e.elements.forEach(on);
-        else if (ts.isConditionalExpression(e)) { on(e.whenTrue); on(e.whenFalse); }
-        else if (ts.isBinaryExpression(e)) { on(e.left); on(e.right); }
-        else if (ts.isObjectLiteralExpression(e)) {
-          for (const q of e.properties) {
-            if (ts.isPropertyAssignment(q)) held(q.initializer); else if (ts.isShorthandPropertyAssignment(q)) held(q.name);
-            else if (ts.isSpreadAssignment(q) && checker.getTypeAtLocation(q.expression).getProperties().some((x) => holds(checker.getTypeOfSymbol(x)))) on(q.expression);
-          }
-        } else if (ts.isCallExpression(e) || ts.isNewExpression(e)) {
-          const own = ts.isCallExpression(e) ? functionOf(e) : undefined;
-          if (ts.isPropertyAccessExpression(e.expression)) on(e.expression.expression);
-          e.arguments?.forEach((a, k) => { if (!own || handsBack(own, k)) on(a); });
-        }
-      };
-      const given = new Set<TS.Node>();
-      const look = (n: TS.Node): void => {
-        const name = ts.isVariableDeclaration(n) ? n : undefined, by = name && (ts.isForOfStatement(n.parent.parent) ? n.parent.parent.expression : name.initializer);
-        const to = ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(n.left) ? declarationOf(ts, checker, n.left) : undefined;
-        for (const [d, x] of [[name, by], [to, ts.isBinaryExpression(n) ? n.right : undefined]] as const) if (d && x) { const had = names.get(d) ?? new Set<TS.Node>(); from(x, had); names.set(d, had); }
-        if (ts.isReturnStatement(n) && n.expression) from(n.expression, given);
-        if (!ts.isFunctionLike(n)) ts.forEachChild(n, look);
-      };
-      if (ts.isBlock(fn.body!)) { ts.forEachChild(fn.body, look); given.clear(); ts.forEachChild(fn.body, look); } else from(fn.body as TS.Expression, given);
-      givenBack.set(fn, back = given);
-    }
-    return back === "all" || back.has(p);
-  };
+  const handsBack = handsBackOf(ts, checker, (call) => functionOf(call));
   const written = (node: TS.Node) => {
     if (isFunctionValue(node)) return;
     let target: TS.Expression | undefined;

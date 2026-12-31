@@ -6,7 +6,7 @@
  * `const f = foes[i]; if (f.hp <= 0) { score += f.worth; foes.splice(i, 1); }` has none.
  */
 import type TS from "typescript";
-import { declarationOf, isOnCall, libraryCallName } from "./hoist";
+import { declarationOf, handsBackOf, isOnCall, libraryCallName } from "./hoist";
 
 /** How much of a script one name is followed through: past it, nothing is said of it. */
 const FAR = 60_000;
@@ -52,8 +52,9 @@ export class Moved {
   private readonly handing = new Map<TS.Node, boolean>();
   private runningBeside: Fn[] | undefined;
   private asking = 0;
+  private readonly handsBack: (fn: TS.FunctionLikeDeclaration, i: number) => boolean;
 
-  constructor(ts: typeof TS, checker: TS.TypeChecker, files: readonly TS.SourceFile[]) { this.ts = ts; this.checker = checker; this.files = files; }
+  constructor(ts: typeof TS, checker: TS.TypeChecker, files: readonly TS.SourceFile[]) { this.ts = ts; this.checker = checker; this.files = files; this.handsBack = handsBackOf(ts, checker, (call) => this.runs(call) as TS.FunctionLikeDeclaration | undefined); }
 
   /** The functions that run while the program waits and move the rows of some list: an event's handler, a task's. */
   private beside(): Fn[] {
@@ -395,28 +396,60 @@ export class Moved {
     for (let n = at.parent; n; n = n.parent) if (ts.isFunctionLike(n)) start = (n as Fn).body;
     start ??= at.getSourceFile();
     // What each side is reached by: a name, and of a list which row (`any`: one a loop is at).
-    interface Side { decl: TS.Node; to: boolean; row?: TS.Expression | "any" | "each" }
+    // (`path`: by which fields, `st.who`.)
+    interface Side { decl: TS.Node; to: boolean; row?: TS.Expression | "any" | "each"; path?: readonly string[] }
     const sides: Side[] = [{ decl: to, to: true }];
-    for (const e of from) {
-      const x = this.unwrap(e), list = ts.isElementAccessExpression(x) ? this.unwrap(x.expression) : x;
+    const reached = (e: TS.Expression, depth = 0): void => {
+      const x = this.unwrap(e), path: string[] = [];
+      let root = x;
+      while (ts.isPropertyAccessExpression(root)) { path.unshift(root.name.text); root = this.unwrap(root.expression); }
+      const list = ts.isElementAccessExpression(x) ? this.unwrap(x.expression) : root;
       const decl = ts.isIdentifier(list) ? declarationOf(ts, checker, list) : undefined;
-      if (!decl || decl === to) continue;
-      sides.push({ decl, to: false, ...(ts.isElementAccessExpression(x) ? { row: x.argumentExpression } : lists && checker.isArrayType(checker.getTypeAtLocation(x)) ? { row: "each" as const } : {}) });
+      if (!decl || decl === to || sides.some((y) => y.decl === decl)) return;
+      sides.push({ decl, to: false, ...(path.length ? { path } : {}), ...(ts.isElementAccessExpression(x) ? { row: x.argumentExpression } : lists && checker.isArrayType(checker.getTypeAtLocation(x)) ? { row: "each" as const } : {}) });
       const loop = ts.isVariableDeclaration(decl) && ts.isForOfStatement(decl.parent.parent) ? this.unwrap(decl.parent.parent.expression) : undefined, over = loop && ts.isIdentifier(loop) ? declarationOf(ts, checker, loop) : undefined;
       if (over) sides.push({ decl: over, to: false, row: "any" });
+      // (`const x = foes[0]`, `const st = { who: a }`: by what it was made from as well.)
+      if (lists || depth > 6 || !ts.isVariableDeclaration(decl) || !decl.initializer || !(decl.parent.flags & ts.NodeFlags.Const)) return;
+      let made: TS.Expression | undefined = this.unwrap(decl.initializer);
+      for (const key of path) {
+        const p: TS.ObjectLiteralElementLike | undefined = made && ts.isObjectLiteralExpression(made) ? made.properties.find((y) => y.name?.getText() === key) : undefined;
+        made = p && ts.isPropertyAssignment(p) ? this.unwrap(p.initializer) : undefined;
+        // (`{ who }`)
+        if (p && ts.isShorthandPropertyAssignment(p) && key === path[path.length - 1]) { const d = checker.getShorthandAssignmentValueSymbol(p)?.valueDeclaration; if (d && d !== to && !sides.some((y) => y.decl === d)) sides.push({ decl: d, to: false }); }
+      }
+      if (made && (ts.isIdentifier(made) || ts.isPropertyAccessExpression(made) || ts.isElementAccessExpression(made))) reached(made, depth + 1);
+    };
+    for (const e of from) reached(e);
+    const one = sides.length === 2;
+    // (`const c = a`: another name of the same one.)
+    if (!lists) {
+      const also = (n: TS.Node): void => {
+        if (ts.isVariableDeclaration(n) && n !== to && n.initializer && n.parent.flags & ts.NodeFlags.Const && ts.isIdentifier(n.name)) {
+          const x = this.unwrap(n.initializer), d = ts.isIdentifier(x) ? declarationOf(ts, checker, x) : undefined, side = d && sides.find((y) => !y.to && !y.row && !y.path && y.decl === d);
+          if (side && !sides.some((y) => y.decl === n)) sides.push({ decl: n, to: false });
+        }
+        ts.forEachChild(n, also);
+      };
+      also(start);
     }
     const names = new Set(sides.map((x) => (x.decl as TS.VariableDeclaration).name?.getText()));
     /** Which side a name is, and the field asked for (undefined: all of it). Nothing where it may be another row. */
-    const access = (n: TS.Identifier): { side: Side; field?: string; whole: TS.Expression } | undefined => {
+    const access = (n: TS.Identifier, until?: TS.Node): { side: Side; field?: string; whole: TS.Expression; perhaps?: boolean } | undefined => {
       if (!names.has(n.text)) return undefined;
       const d = declarationOf(ts, checker, n), side = sides.find((x) => x.decl === d);
       if (!side || n === (d as TS.VariableDeclaration).name) return undefined;
-      let whole: TS.Expression = n, field: string | undefined, row = !side.row;
-      for (;;) {
+      let whole: TS.Expression = n, field: string | undefined, row = !side.row, perhaps = false;
+      const path = [...side.path ?? []];
+      while (whole !== until) {
         const up: TS.Node = whole.parent;
         if (ts.isParenthesizedExpression(up) || ts.isNonNullExpression(up) || ts.isAsExpression(up)) { whole = up; continue; }
+        const key = ts.isPropertyAccessExpression(up) && up.expression === whole ? up.name.text : row && ts.isElementAccessExpression(up) && up.expression === whole && ts.isStringLiteralLike(up.argumentExpression) ? up.argumentExpression.text : undefined;
+        if (path.length) { if (key !== path.shift()) return undefined; whole = up as TS.Expression; continue; }
+        if (row && this.givenOn(whole, up)) { whole = up as TS.Expression; continue; }
+        if (row && key !== undefined && ts.isElementAccessExpression(up)) { field ??= key; whole = up; continue; }
         if (ts.isElementAccessExpression(up) && up.expression === whole) {
-          if (!row) { if (side.row === "any" || (side.row !== "each" && !sameRow(up.argumentExpression, side.row as TS.Expression))) return undefined; row = true; }
+          if (!row) { if (side.row === "any") return undefined; if (side.row !== "each" && !sameRow(up.argumentExpression, side.row as TS.Expression)) { if (lists || otherRow(up.argumentExpression, side.row as TS.Expression)) return undefined; perhaps = true; } row = true; }
           whole = up;
           continue;
         }
@@ -426,8 +459,9 @@ export class Moved {
         field ??= up.name.text;
         whole = up;
       }
-      return { side, whole, ...(field === undefined ? {} : { field }) };
+      return { side, whole, ...(field === undefined ? {} : { field }), ...(perhaps ? { perhaps } : {}) };
     };
+    const otherRow = (a: TS.Expression, b: TS.Expression): boolean => ts.isNumericLiteral(this.unwrap(a)) && ts.isNumericLiteral(this.unwrap(b));
     const sameRow = (a: TS.Expression, b: TS.Expression): boolean => {
       const x = this.unwrap(a), y = this.unwrap(b);
       if (ts.isNumericLiteral(x) && ts.isNumericLiteral(y)) return x.text === y.text;
@@ -436,12 +470,12 @@ export class Moved {
     };
     const begun: ReadonlyMap<TS.Node, Move> = new Map([[at, { node: at, via: at, how: "" }]]);
     let found: { write: TS.Node; read: TS.Node } | undefined;
-    const rootOf = (e: TS.Expression): TS.Expression => { let x = this.unwrap(e); while (ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x)) x = this.unwrap(x.expression); return x; };
-    const by = (side: Side, fields: readonly string[]): string => `${side.to ? "to" : "from"}.${fields.includes("*") ? "*" : fields.join(",")}`, one = sides.length === 2;
+    const rootOf = (e: TS.Expression): TS.Expression => { let x = this.unwrap(e); for (;;) { const on = ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x) ? x.expression : ts.isCallExpression(x) ? x.arguments.find((a) => this.givenOn(a, x)) : undefined; if (!on) return x; x = this.unwrap(on); } };
+    const by = (side: Side, fields: readonly string[]): string => `${side.to ? "to" : "from"}.${fields.includes("*") ? "*" : fields.join(",")}`;
     /** `strike(who)`: what the function changes of the record it is handed. */
     const handed = (call: TS.CallExpression, s: ReadonlyMap<TS.Node, Move>): State => {
       for (const [i, arg] of call.arguments.entries()) {
-        const root = rootOf(arg), a = ts.isIdentifier(root) ? access(root) : undefined, fields = a && this.unwrap(a.whole) === this.unwrap(arg) ? this.changedBy(call, i) : [];
+        const root = rootOf(arg), a = ts.isIdentifier(root) ? access(root, arg) : undefined, fields = a && !a.perhaps && this.unwrap(a.whole) === this.unwrap(arg) ? this.changedBy(call, i) : [];
         if (a && fields.length) s = new Map([...s, [arg, { node: call, via: call, how: by(a.side, a.field === undefined ? fields : [a.field]) }]]);
       }
       return s;
@@ -453,25 +487,35 @@ export class Moved {
         if (found || !s.size || !ts.isIdentifier(n)) return s;
         const a = access(n), up = a?.whole.parent;
         if (!a || (up && ts.isBinaryExpression(up) && up.left === a.whole && up.operatorToken.kind === ts.SyntaxKind.EqualsToken)) return s;
+        // (One that may be the row: of what is changed through the copy alone.)
         for (const m of s.values()) if (m.how && m.how.startsWith(a.side.to ? "from." : "to.") && (a.field === undefined || m.how.endsWith(".*") || m.how.slice(m.how.indexOf(".") + 1).split(",").includes(a.field))) found = { write: m.node, read: n };
         // (`const w = who`: what is changed through that name, from here on.)
         const also = s.has(at) ? this.otherName(a.whole) : undefined, fields = also ? this.fieldsGiven(also) : [];
         return fields.length ? new Map([...s, [n, { node: also!, via: n, how: by(a.side, a.field === undefined ? fields : [a.field]) }]]) : s;
       },
       after: (n, s) => {
-        const left = ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment ? n.left
-          : (ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken) ? n.operand : undefined;
-        if (!left) return ts.isCallExpression(n) && s.has(at) ? handed(n, s) : s;
+        if (ts.isCallExpression(n)) return s.has(at) ? handed(n, s) : s;
         if (n === at) return begun;
-        const root = rootOf(left), a = ts.isIdentifier(root) ? access(root) : undefined;
-        if (!a) return s;
-        // Given whole, a name is another record's from here on: what was changed through it before still is, in the other's eyes.
-        if (a.field === undefined) return new Map([...s].filter(([k, m]) => k !== at && !(a.side.to ? m.how.startsWith("from.") : one && m.how.startsWith("to."))));
-        return s.has(at) ? new Map([...s, [n, { node: n, via: n, how: by(a.side, [a.field]) }]]) : s;
+        this.targets(n, (left) => {
+          const root = rootOf(left), a = ts.isIdentifier(root) ? access(root) : undefined;
+          if (!a || a.perhaps) return;
+          // Given whole, a name is another record's from here on: what was changed through it before still is, in the other's eyes.
+          if (a.field === undefined) s = new Map([...s].filter(([k, m]) => k !== at && !(a.side.to ? m.how.startsWith("from.") : one && m.how.startsWith("to."))));
+          else if (s.has(at)) s = new Map([...s, [left, { node: ts.isBinaryExpression(n) && this.unwrap(n.left) !== left ? left : n, via: n, how: by(a.side, [a.field]) }]]);
+        });
+        return s;
       },
       asks: (fn) => { const look = (n: TS.Node): boolean => (ts.isIdentifier(n) && !!access(n)) || !!ts.forEachChild(n, (c) => look(c) || undefined); return look(fn.body!); },
     });
     return found;
+  }
+
+  /** Whether `up` is a call that may give back the record `e` it is handed: `same(who)`. */
+  private givenOn(e: TS.Node, up: TS.Node): boolean {
+    const { ts, checker } = this;
+    if (!ts.isCallExpression(up) || up.expression === e) return false;
+    const i = up.arguments.indexOf(e as TS.Expression), fn = i < 0 ? undefined : this.runs(up), given = checker.getNonNullableType(checker.getTypeAtLocation(up));
+    return !!fn && !!(given.flags & ts.TypeFlags.Object) && !this.element(up) && this.like(given, checker.getNonNullableType(checker.getTypeAtLocation(e))) && this.handsBack(fn as TS.FunctionLikeDeclaration, i);
   }
 
   /** The other name a record is given where it stands: `const w = who`, `for (const f of [who, foe])`, `for (const f of foes)`. */
@@ -501,19 +545,23 @@ export class Moved {
     seen.add(d);
     let home: TS.Node = d;
     while (home.parent && !ts.isBlock(home) && !ts.isFunctionLike(home) && !ts.isSourceFile(home)) home = home.parent;
+    const to = new Set<TS.Node>(), places = (n: TS.Node): void => { this.targets(n, (x) => { to.add(x); }); ts.forEachChild(n, places); };
+    places(home);
     const look = (n: TS.Node): void => {
       ts.forEachChild(n, look);
       if (!ts.isIdentifier(n) || n === name || n.text !== name.text || declarationOf(ts, checker, n) !== d) return;
       let whole: TS.Expression = n;
-      const path: string[] = [];
+      const path: string[] = [], add = (fields: readonly string[]): void => { if (fields.length) (path.length ? [path[0]] : fields).forEach((f) => out.add(f)); };
       for (let up: TS.Node = whole.parent; ; up = whole.parent) {
         if (ts.isPropertyAccessExpression(up) && up.expression === whole) path.push(up.name.text);
-        else if (!(ts.isElementAccessExpression(up) && up.expression === whole) && !ts.isParenthesizedExpression(up) && !ts.isNonNullExpression(up) && !ts.isAsExpression(up)) break;
+        else if (ts.isElementAccessExpression(up) && up.expression === whole) { if (ts.isStringLiteralLike(up.argumentExpression)) path.push(up.argumentExpression.text); }
+        // (`hurt(same(who))`: what the call gives is the record itself.)
+        else if (this.givenOn(whole, up)) add(this.changedBy(up as TS.CallExpression, (up as TS.CallExpression).arguments.indexOf(whole), seen));
+        else if (!ts.isParenthesizedExpression(up) && !ts.isNonNullExpression(up) && !ts.isAsExpression(up)) break;
         whole = up as TS.Expression;
       }
-      const up = whole.parent, add = (fields: readonly string[]): void => { if (fields.length) (path.length ? [path[0]] : fields).forEach((f) => out.add(f)); };
-      if (path.length && ((ts.isBinaryExpression(up) && up.left === whole && up.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && up.operatorToken.kind <= ts.SyntaxKind.LastAssignment)
-        || ((ts.isPrefixUnaryExpression(up) || ts.isPostfixUnaryExpression(up)) && (up.operator === ts.SyntaxKind.PlusPlusToken || up.operator === ts.SyntaxKind.MinusMinusToken)))) out.add(path[0]);
+      const up = whole.parent;
+      if (path.length && to.has(this.unwrap(whole))) out.add(path[0]);
       if (ts.isCallExpression(up) && up.expression === whole) {
         // (`f.log.push(3)`; `foes.forEach(hurt)`.)
         if (path.length > 1 && (MOVES.has(path[path.length - 1]) || CHANGES.has(path[path.length - 1]))) out.add(path[0]);
@@ -583,7 +631,7 @@ export class Moved {
   }
 
   /** The places an assignment, `++` or `--` gives something, each of a pattern too: `[a.hp, b.hp] = …`, `({ x: p.x } = …)`, `for (f.hp of …)`. */
-  private targets(n: TS.Node, each: (x: TS.Expression) => void): void {
+  targets(n: TS.Node, each: (x: TS.Expression) => void): void {
     const { ts } = this;
     const target = (e: TS.Expression): void => {
       const x = this.unwrap(e);

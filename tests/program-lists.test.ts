@@ -232,7 +232,7 @@ describe("refused, with what to write", () => {
     expect(said("interface M { name: string; hp: number } const size = (l: M[][]) => l.length; program(() => { const ms: M[] = [{ name: \"a\", hp: 3 }]; let k = 0; ms[k].hp += 1; print(`${size([ms])}`); });")).toMatch(/ms is a variable of the program: ms\[k\]\.hp \(line 1\) changes it while the map is played/);
   });
   it("rows of a list written out in another, which then moves", () => {
-    expect(said("interface M { name: string; hp: number } program(() => { const ms: M[] = [{ name: \"a\", hp: 3 }, { name: \"b\", hp: 7 }, { name: \"c\", hp: 1 }]; const two = [ms[0], ms[2]]; ms.shift(); two[0].hp++; print(`${two[0].hp} ${two[1].hp} ${ms[1].hp}`); });")).toMatch(/two is written out record by record/);
-    expect(said("interface M { name: string; hp: number } program(() => { const ms: M[] = [{ name: \"a\", hp: 3 }, { name: \"b\", hp: 7 }, { name: \"c\", hp: 1 }]; ms[1].hp++; const two = [ms[0], ms[2]]; two.push({ name: \"z\", hp: 1 }); two[0].hp++; print(`${two[0].hp} ${ms[0].hp}`); });")).toMatch(/two is written out record by record/);
+    expect(said("interface M { name: string; hp: number } program(() => { const ms: M[] = [{ name: \"a\", hp: 3 }, { name: \"b\", hp: 7 }, { name: \"c\", hp: 1 }]; const two = [ms[0], ms[2]]; ms.shift(); two[0].hp++; print(`${two[0].hp} ${two[1].hp} ${ms[1].hp}`); });")).toMatch(/ms\[0\] is in two itself in TypeScript, and here two holds a copy of it/);
+    expect(said("interface M { name: string; hp: number } program(() => { const ms: M[] = [{ name: \"a\", hp: 3 }, { name: \"b\", hp: 7 }, { name: \"c\", hp: 1 }]; ms[1].hp++; const two = [ms[0], ms[2]]; two.push({ name: \"z\", hp: 1 }); two[0].hp++; print(`${two[0].hp} ${ms[0].hp}`); });")).toMatch(/ms\[0\] is in two itself in TypeScript, and here two holds a copy of it/);
   });
 });

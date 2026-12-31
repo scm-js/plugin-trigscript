@@ -3,7 +3,7 @@
  * with, after the record left its list: it is the same record still.
  */
 import { describe, expect, it } from "vitest";
-import { three } from "./allThree";
+import { messages, three } from "./allThree";
 
 const prints = async (src: string, want: string[]) => expect(await three(src)).toEqual({ js: want, sim: want, map: want, faults: [] });
 
@@ -92,4 +92,98 @@ describe("rows taken out by a pattern, which then change places", () => {
   it("by an assignment", () => prints("interface F { id: number; hp: number } program(() => { const q: F[] = [{ id: 1, hp: 5 }, { id: 2, hp: 3 }, { id: 3, hp: 2 }]; const [a, b] = q; [q[0], q[1]] = [q[1], q[0]]; print(`${a.id} ${b.id}`); });", ["1 2"]));
   it("by sort()", () => prints("interface F { id: number; hp: number } program(() => { const q: F[] = [{ id: 1, hp: 5 }, { id: 2, hp: 3 }, { id: 3, hp: 2 }]; const [a, b] = q; q.sort((x, y) => x.hp - y.hp); print(`${a.id} ${b.id}`); });", ["1 2"]));
   it("by shift() and splice()", () => prints("interface F { id: number; hp: number } program(() => { const q: F[] = [{ id: 1, hp: 5 }, { id: 2, hp: 3 }, { id: 3, hp: 2 }]; const [a, b, c] = q; q.shift(); q.splice(1, 1); a.hp = 1; b.hp++; print(`${a.id} ${a.hp} ${b.id} ${b.hp} ${c.id} ${c.hp} ${q[0].hp}`); });", ["1 1 2 4 3 2 4"]));
+});
+
+describe("a let that names one record and then another", () => {
+  it("is the row it is given, changed by a helper", () => prints([
+    "interface F { hp: number }",
+    "const hurt = (f: F) => { f.hp--; };",
+    "program(() => { const fs: F[] = [{ hp: 3 }, { hp: 5 }]; const x = fs[0], y = fs[1]; let w = x; hurt(w); w = y; hurt(w); print(`${fs[0].hp} ${fs[1].hp}`); });",
+  ].join("\n"), ["2 4"]));
+  it("and the row where only the list is changed", () => prints([
+    "interface F { hp: number }",
+    "program(() => { const fs: F[] = [{ hp: 3 }, { hp: 5 }]; let k = 0; fs[k].hp++; const x = fs[0]; let w = x; fs[0].hp--; print(`${w.hp}`); w = fs[1]; print(`${w.hp}`); });",
+  ].join("\n"), ["3", "5"]));
+  it("through a function that gives back what it was handed", () => prints([
+    "interface F { id: number; hp: number }",
+    "const same = (a: F) => a;",
+    "program(() => { const q: F[] = [{ id: 1, hp: 8 }, { id: 2, hp: 5 }]; const boss = q[0]; let target = boss; if (boss.hp > 7) target = q[1]; const t = same(target); t.hp += 3; print(`${q[0].hp} ${q[1].hp}`); });",
+  ].join("\n"), ["8 8"]));
+  it("written to right there", () => prints([
+    "interface F { id: number; hp: number }",
+    "const same = (a: F) => a;",
+    "program(() => { const q: F[] = [{ id: 1, hp: 8 }, { id: 2, hp: 5 }]; const boss = q[0]; let target = boss; if (boss.hp > 7) target = q[1]; same(target).hp += 2; print(`${q[0].hp} ${q[1].hp}`); });",
+  ].join("\n"), ["8 7"]));
+  it("in a loop over the list", () => prints([
+    "interface F { id: number; hp: number }",
+    "const same = (a: F) => a;",
+    "program(() => { const q: F[] = [{ id: 1, hp: 8 }, { id: 2, hp: 5 }]; for (const f of q) { let t = f; if (f.id === 1) t = q[1]; same(t).hp += 3; } print(`${q[0].hp} ${q[1].hp}`); });",
+  ].join("\n"), ["8 11"]));
+  it("by its name in brackets, given a row that has a name", () => prints([
+    "interface F { id: number; hp: number }",
+    "program(() => { const q: F[] = [{ id: 1, hp: 8 }, { id: 2, hp: 5 }]; const boss = q[0], add = q[1]; let target = boss; if (boss.hp > 7) target = add; target.hp += 2; target[\"hp\"]++; print(`${q[0].hp} ${q[1].hp} ${target.id}`); });",
+  ].join("\n"), ["8 8 2"]));
+  it("given a row that a helper took out of the list", () => prints([
+    "interface F { hp: number }",
+    "program(() => { const fs: F[] = [{ hp: 9 }, { hp: 5 }, { hp: 4 }]; const take = (i: number) => { const v = fs[i]; fs.splice(i, 1); return v; }; let k = 0; let cur = fs[k]; cur = take(0); cur[\"hp\"]--; print(`${cur.hp} ${fs.length}`); });",
+  ].join("\n"), ["8 2"]));
+  it("keeps a copy where the first is not read again", () => prints([
+    "interface F { hp: number }",
+    "const hurt = (f: F) => { f.hp--; };",
+    "program(() => { let a: F = { hp: 9 }, b: F = { hp: 17 }; let who = a; hurt(who); print(`${who.hp}`); who = b; print(`${who.hp}`); });",
+  ].join("\n"), ["8", "17"]));
+  it("and where another is changed", () => prints([
+    "interface F { hp: number }",
+    "interface S { who: F; n: number }",
+    "program(() => { const a: F = { hp: 9 }, b: F = { hp: 17 }; const st: S = { who: a, n: 0 }; let w = st.who; b.hp--; st.n++; print(`${w.hp}`); w = b; print(`${w.hp} ${st.n}`); });",
+  ].join("\n"), ["9", "16 1"]));
+  it("refused where a pattern changes it", () => expect(messages([
+    "interface F { hp: number }",
+    "const swap = (a: F, b: F) => { [a.hp, b.hp] = [b.hp, a.hp]; };",
+    "program(() => { const a: F = { hp: 9 }, b: F = { hp: 17 }, c: F = { hp: 4 }; let who = a; swap(who, c); who = b; print(`${a.hp} ${c.hp} ${who.hp}`); });",
+  ].join("\n"))[0]).toMatch(/^who would be a second name for the same record as a, .*: swap\(who, c\) \(line 3\) changes one of them/));
+  it("or a pattern written there", () => expect(messages([
+    "interface F { hp: number }",
+    "program(() => { const a: F = { hp: 9 }, b: F = { hp: 17 }; let who = a; [who.hp] = [3]; who = b; print(`${a.hp} ${who.hp}`); });",
+  ].join("\n"))[0]).toMatch(/^who would be a second name for the same record/));
+  it("or what a function gives back is changed", () => expect(messages([
+    "interface F { hp: number }",
+    "const hurt = (f: F) => { f.hp--; };",
+    "const same = (f: F) => { print(\"turn\"); return f; };",
+    "program(() => { const a: F = { hp: 9 }, b: F = { hp: 17 }; let who = a; hurt(same(who)); who = b; hurt(same(who)); print(`${a.hp} ${b.hp}`); });",
+  ].join("\n"))[0]).toMatch(/hurt\(same\(who\)\) \(line 4\) changes one of them/));
+  it("or the record a field had", () => expect(messages([
+    "interface F { hp: number }",
+    "const hurt = (f: F) => { f.hp--; };",
+    "program(() => { const a: F = { hp: 9 }, b: F = { hp: 17 }; const st = { who: a, n: 0 }; let w = st.who; hurt(a); print(`${w.hp}`); w = b; print(`${w.hp}`); });",
+  ].join("\n"))[0]).toMatch(/^w would be a second name for the same record as st\.who, .*: hurt\(a\) \(line 3\) changes/));
+  it("or by that field", () => expect(messages([
+    "interface F { hp: number }",
+    "interface S { who: F; n: number }",
+    "program(() => { const a: F = { hp: 9 }, b: F = { hp: 17 }; const st: S = { who: a, n: 0 }; let w = st.who; st.who.hp--; print(`${w.hp}`); w = b; print(`${w.hp} ${st.n}`); });",
+  ].join("\n"))[0]).toMatch(/st\.who\.hp-- \(line 3\) changes one of them/));
+  it("or by another name of the first", () => expect(messages([
+    "interface F { hp: number }",
+    "program(() => { const a: F = { hp: 9 }, b: F = { hp: 17 }; const c = a; let w = a; c.hp--; print(`${w.hp}`); w = b; print(`${w.hp}`); });",
+  ].join("\n"))[0]).toMatch(/c\.hp-- \(line 2\) changes one of them/));
+  it("or a row by a number of the program's", () => expect(messages([
+    "interface F { hp: number }",
+    "const hurt = (f: F) => { f.hp--; };",
+    "program(() => { const a: F = { hp: 7 }; const cs: F[] = [{ hp: 7 }, { hp: 5 }]; let k = 0; let w = a; w = cs[k]; hurt(w); print(`${cs[0].hp}`); });",
+  ].join("\n"))[0]).toMatch(/^w would be a second name for the same record as cs\[k\]/));
+  it("or a record in no list after a row", () => expect(messages([
+    "interface F { id: number; hp: number }",
+    "program(() => { const q: F[] = [{ id: 1, hp: 8 }, { id: 2, hp: 5 }], l: F = { id: 3, hp: 1 }; const boss = q[0]; let target = boss; if (boss.hp > 7) target = l; target.hp += 2; print(`${q[0].hp} ${l.hp}`); });",
+  ].join("\n"))[0]).toMatch(/^This is a row of q, and can be given another row of it/));
+  it("or its list is moved under it", () => expect(messages([
+    "interface F { id: number; hp: number }",
+    "program(() => { const q: F[] = [{ id: 1, hp: 8 }, { id: 2, hp: 5 }, { id: 3, hp: 6 }]; const boss = q[1]; let target = boss; target.hp++; q.shift(); target.hp += 2; print(`${q[0].hp} ${boss.hp} ${target.id}`); target = q[1]; target.hp--; print(`${q[1].hp}`); });",
+  ].join("\n"))[0]).toMatch(/^target would be a second name for the same record/));
+});
+
+describe("a row that left its list, by a field's name in brackets", () => {
+  it("is what it left with", () => prints([
+    "interface F { hp: number; n: string }",
+    "program(() => { const fs: F[] = [{ hp: 9, n: \"a\" }, { hp: 5, n: \"b\" }]; let k = 0; const c = fs[k]; fs.splice(0, 1); c[\"hp\"] -= 2; print(`${c[\"hp\"]} ${c.hp} ${c[\"n\"]} ${fs[0].hp}`); });",
+  ].join("\n"), ["7 7 a 5"]));
 });
