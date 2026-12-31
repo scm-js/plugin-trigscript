@@ -1564,6 +1564,8 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     rowWriters.set(p, found);
     return found;
   };
+  /** Whether a list holds numbers, texts, yes and no: no lists or records. */
+  const plainCells = (list: TS.Expression): boolean => { const cell = checker.getIndexTypeOfType(checker.getNonNullableType(checker.getTypeAtLocation(list)), ts.IndexKind.Number); return !!cell && !(checker.getNonNullableType(cell).flags & ts.TypeFlags.Object); };
   /** Goes over the places where a function writes such a field: of its own, and in a function it calls. False where one of the two says no. */
   const rowWritesIn = (fn: TS.FunctionLikeDeclaration, p: TS.ParameterDeclaration, own: () => boolean, called: (by: TS.CallExpression) => boolean): boolean => {
     let found = false;
@@ -1589,7 +1591,8 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
           const on = n.expression.expression, { text } = n.expression.name;
           if ((text === "sort" || text === "reverse") && !ts.isCallExpression(on) && !ts.isArrayLiteralExpression(on) && of(on)) found ||= !own();
           // (`m.tags.push(4)`: a list in the record.)
-          if ((ARRAY_WRITERS.has(text) || text === "sort" || text === "reverse") && fieldAt(ts, checker, on) && of(on)) found ||= !own();
+          // (And `(r) => { r.push(4); }`, the row of a list of lists.)
+          if ((ARRAY_WRITERS.has(text) || text === "sort" || text === "reverse") && (fieldAt(ts, checker, on) || (ts.isIdentifier(on) && plainCells(on))) && of(on)) found ||= !own();
           if (text === "assign" && ts.isIdentifier(on) && on.text === "Object" && n.arguments.length && of(n.arguments[0])) found ||= !own();
         }
       }
@@ -1701,8 +1704,10 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
   };
   /** Whether something of the one type may be a record in a list of the other, or that record or list itself. */
   const isRowOf = (t: TS.Type, list: TS.Type): boolean => {
-    const row = (x: TS.Type): TS.Type => { const y = checker.getNonNullableType(x); return checker.isArrayType(y) ? checker.getIndexTypeOfType(y, ts.IndexKind.Number) ?? y : y; }, a = row(t), b = row(list);
-    return !!(a.flags & ts.TypeFlags.Object) && checker.isTypeAssignableTo(b, a);
+    const row = (x: TS.Type): TS.Type => { const y = checker.getNonNullableType(x); return checker.isArrayType(y) ? checker.getIndexTypeOfType(y, ts.IndexKind.Number) ?? y : y; }, a = row(t), b = row(list), whole = checker.getNonNullableType(t);
+    const is = (x: TS.Type, of: TS.Type): boolean => !!(of.flags & ts.TypeFlags.Object) && checker.isTypeAssignableTo(x, of);
+    // (`number[]` of a `number[][]`, and the list itself handed on.)
+    return is(b, a) || (checker.isArrayType(whole) && (is(b, whole) || is(checker.getNonNullableType(list), whole)));
   };
   const rowsBehind = (from: TS.Expression, by?: TS.CallExpression, seen = new Set<TS.Node>()): void => rowsGiven(from, (e) => {
     const raw = declarationOf(ts, checker, e), decl = raw && owningDeclaration(ts, raw);
