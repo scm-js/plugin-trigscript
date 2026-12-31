@@ -649,3 +649,69 @@ describe("a record that map((f) => ({ ...f })) leaves in both lists", () => {
     "program(() => { let k = 0; const fs: F[] = [{ hp: 3, pos: { at: { x: 1 } } }, { hp: 5, pos: { at: { x: 2 } } }]; fs[k].hp--; const cp = fs.map((f) => ({ ...f, pos: { ...f.pos } })); fs[1].pos.at.x++; print(`${cp[1].pos.at.x} ${fs[1].pos.at.x}`); });",
   ].join("\n"))[0]).toMatch(/^at is the same one in both records .* Write a copy: at: \{ \.\.\.f\.pos\.at \}/));
 });
+
+describe("a copy a helper makes of a record that was made outside", () => {
+  it("is the program's own", () => prints([
+    "interface F { hp: number }",
+    "const clone = (f: F): F => ({ hp: f.hp });",
+    "const hurt = (f: F) => { f.hp--; };",
+    "const BASE: F = { hp: 20 };",
+    "program(() => { const w = clone(BASE); let k = 0; if (k < 1) hurt(w); print(`${w.hp}`); });",
+  ].join("\n"), ["19"]));
+  it("in a loop", () => prints([
+    "interface F { hp: number }",
+    "const clone = (f: F): F => ({ hp: f.hp });",
+    "const hurt = (f: F) => { f.hp--; };",
+    "const BASE: F = { hp: 20 };",
+    "program(() => { const w = clone(BASE); let k = 0; while (k < 2) { hurt(w); k++; } print(`${w.hp}`); });",
+  ].join("\n"), ["18"]));
+  it("by a spread", () => prints([
+    "interface F { hp: number }",
+    "const clone = (f: F): F => ({ ...f });",
+    "const hurt = (f: F) => { f.hp--; };",
+    "const BASE: F = { hp: 20 };",
+    "program(() => { const w = clone(BASE); let k = 0; while (k < 2) { hurt(w); k++; } print(`${w.hp} ${BASE.hp}`); });",
+  ].join("\n"), ["18 20"]));
+  it("under a name first", () => prints([
+    "interface F { hp: number }",
+    "const clone = (f: F): F => { const c = { ...f }; c.hp += 1; return c; };",
+    "const hurt = (f: F) => { f.hp--; };",
+    "const BASE: F = { hp: 20 };",
+    "program(() => { const w = clone(BASE); let k = 0; if (k < 1) hurt(w); print(`${w.hp}`); });",
+  ].join("\n"), ["20"]));
+  it("of a row of a list", () => prints([
+    "interface F { hp: number }",
+    "const clone = (f: F): F => ({ hp: f.hp });",
+    "const hurt = (f: F) => { f.hp--; };",
+    "const FOES: F[] = [{ hp: 20 }, { hp: 9 }];",
+    "program(() => { const w = clone(FOES[1]); let k = 0; while (k < 2) { hurt(w); k++; } print(`${w.hp} ${FOES[1].hp}`); });",
+  ].join("\n"), ["7 9"]));
+  it("handed on as it is", () => prints([
+    "interface F { hp: number }",
+    "const clone = (f: F): F => ({ hp: f.hp });",
+    "const hurt = (f: F) => { f.hp--; };",
+    "const BASE: F = { hp: 20 };",
+    "program(() => { let k = 0; if (k < 1) hurt(clone(BASE)); print(`${BASE.hp}`); });",
+  ].join("\n"), ["20"]));
+  it("refused where the helper gives the record itself back", () => expect(messages([
+    "interface F { hp: number }",
+    "const same = (f: F): F => f;",
+    "const hurt = (f: F) => { f.hp--; };",
+    "const BASE: F = { hp: 20 };",
+    "program(() => { const w = same(BASE); let k = 0; while (k < 2) { hurt(w); k++; } print(`${w.hp} ${BASE.hp}`); });",
+  ].join("\n"))[0]).toMatch(/^BASE was made when the script was built, and a program cannot change it/));
+  it("or a record within it", () => expect(messages([
+    "interface F { hp: number; pos: { x: number } }",
+    "const clone = (f: F): F => ({ ...f });",
+    "const mv = (f: F) => { f.pos.x++; };",
+    "const BASE: F = { hp: 20, pos: { x: 3 } };",
+    "program(() => { const w = clone(BASE); let k = 0; while (k < 2) { mv(w); k++; } print(`${w.pos.x} ${BASE.pos.x}`); });",
+  ].join("\n"))[0]).toMatch(/^BASE was made when the script was built/));
+  it("or the best of a list", () => expect(messages([
+    "interface F { hp: number }",
+    "const best = (l: F[]): F => { let b = l[0]; for (const f of l) if (f.hp > b.hp) b = f; return b; };",
+    "const hurt = (f: F) => { f.hp--; };",
+    "const FOES: F[] = [{ hp: 20 }, { hp: 9 }];",
+    "program(() => { const w = best(FOES); let k = 0; while (k < 2) { hurt(w); k++; } print(`${w.hp} ${FOES[0].hp}`); });",
+  ].join("\n"))[0]).toMatch(/^FOES was made when the script was built/));
+});
