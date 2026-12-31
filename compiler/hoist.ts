@@ -2352,7 +2352,9 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     if (ts.isIdentifier(a) || ts.isPropertyAccessExpression(a) || ts.isElementAccessExpression(a) || ts.isNewExpression(a)) return undefined;
     const fn = functionOf(call), type = checker.getTypeAtLocation(a), row = checker.isArrayType(type) ? checker.getIndexTypeOfType(type, ts.IndexKind.Number) : type;
     // (An instance goes by reference.)
-    if (!fn || !row || !(row.flags & ts.TypeFlags.Object) || checker.isArrayType(row) || checker.isTupleType(row) || !!((row.symbol?.flags ?? 0) & ts.SymbolFlags.Class) || !writesRow(fn, call.arguments.findIndex((x) => within(a, x)))) return undefined;
+    const rows = row && (row.isUnion() ? row.types : [row]);
+    // (Written with a flag that differs, or a field one of them lacks, the rows are of several types.)
+    if (!fn || !rows?.every((r) => r.flags & ts.TypeFlags.Object && !checker.isArrayType(r) && !checker.isTupleType(r) && !((r.symbol?.flags ?? 0) & ts.SymbolFlags.Class)) || !writesRow(fn, call.arguments.findIndex((x) => within(a, x)))) return undefined;
     // (What is changed once, and where the walk comes to it, is worked out as the map is built, as ever.)
     if (!comesAgain(call) && changesInTurn(fn)) return undefined;
     if (ts.isObjectLiteralExpression(a)) return a;

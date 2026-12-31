@@ -97,3 +97,30 @@ describe("a switch on a text the script knows", () => {
     "program(() => { let k = 0, n = 0; while (k < 5) { k++; switch (MODE) { case \"a\": n += 100; break; case \"b\": if (k === 2) break; if (k === 3) continue; n += k; case \"c\": n += 10; } n++; } print(`${n}`); });",
   ].join("\n"), ["44"]));
 });
+
+describe("rows written in the call that differ in a field", () => {
+  it("by a boolean", () => prints([
+    "interface M { hp: number; kind: \"a\" | \"b\" }",
+    "const heal = (m: M, n: number) => { m.hp += n; };",
+    "const run = (ms: M[]) => { let k = 1; while (k < 3) { heal(ms[1], 2); k++; } print(`${ms[1].hp}`); };",
+    "program(() => { run([{ hp: 9, kind: \"a\" }, { hp: 2, kind: \"b\" }]); });",
+  ].join("\n"), ["6"]));
+  it("by a text of a union", () => prints([
+    "interface M { hp: number; xp?: number }",
+    "const heal = (m: M, n: number) => { m.hp += n; };",
+    "const run = (ms: M[]) => { let k = 1; while (k < 3) { for (const m of ms) heal(m, 2); k++; } print(`${ms[0].hp} ${ms[1].hp}`); };",
+    "program(() => { run([{ hp: 9, xp: 3 }, { hp: 2 }]); });",
+  ].join("\n"), ["13 6"]));
+  it("by one that is left out, one row alone", () => prints([
+    "interface M { hp: number; on?: boolean }",
+    "const heal = (m: M, n: number) => { m.hp += n; };",
+    "const run = (m: M) => { let k = 1; while (k < 3) { heal(m, 2); k++; } print(`${m.hp} ${m.on ? 1 : 0}`); };",
+    "program(() => { let j = 0; run({ hp: 9, on: true }); run({ hp: 2 }); j++; });",
+  ].join("\n"), ["13 1", "6 0"]));
+  it("walked and changed in an if", () => prints([
+    "interface M { hp: number; kind: \"a\" | \"b\"; on: boolean }",
+    "const heal = (m: M, n: number) => { m.hp += n; };",
+    "const run = (ms: M[]) => { let k = 1; for (const m of ms) if (k > 0 && m.on) heal(m, 2); for (const m of ms) print(`${m.kind} ${m.hp}`); };",
+    "program(() => { run([{ hp: 9, kind: \"a\", on: true }, { hp: 2, kind: \"b\", on: false }]); });",
+  ].join("\n"), ["a 11", "b 2"]));
+});
