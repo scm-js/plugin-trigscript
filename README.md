@@ -207,9 +207,12 @@ change. What used to compile and is an error now is in a list of its own, below.
 - A list at the top of the file that nothing changes still has nothing for him:
   `START[CurrentPlayer]` is missing, and no message says so. Write a record by player,
   `const START = { [P1]: 10, [P2]: 20 }`.
-- Where there may be nobody (an empty queue, a key a table does not have, a place past the end
-  of a list), Player 1 can still get false for himself. So can the keys of a `Map` in a
-  `for…of`. The editor marks such a line "false for Player 1" and says what to write.
+- An empty queue, a key a `Map` does not have and a place past the end of a list are nobody.
+  `ORDER[turn] === CurrentPlayer` is right for Player 1 too.
+- In a few places Player 1 can still get false for himself: a number worked out from a player,
+  `(ORDER[i] - 1) as Player`, the keys of a `Map` in a `for…of`, and a list of players whose
+  entries the program moves about. The editor marks such a line "false for Player 1" and says
+  what to write.
 - As a number, `CurrentPlayer` is still 13: `CurrentPlayer + 1` is 14, and the editor says so
   beside the line. `let turn = shared(P1)` is a number, which is never equal to him. Write
   `let turn: Player = shared(P1)`.
@@ -258,6 +261,9 @@ Records and lists:
 - A name for a record of a list stays with that record when the list changes. After
   `const f = foes[1]; foes.shift();`, `f` is the same foe. It used to be whatever stood at that
   place by then. For the place, write `foes[1]` again.
+- A function that takes a record out of a list and gives it back, such as
+  `const take = (i: number) => { const f = queue[i]; queue.splice(i, 1); return f; }`, gives
+  that record. After two calls, both names used to be one and the same record.
 - A second name is the same record, also after the record left its list:
 
   ```ts
@@ -290,8 +296,23 @@ Records and lists:
 
 - `filter()` of records gives the records themselves, and `c ? a : b` one of the two.
   `for (const f of foes.filter((x) => x.hp < 5)) f.hp = 5` now heals the foes in the list. It
-  used to change copies. For a copy, write `{ ...f }`. A filtered list handed to a function,
-  `heal(foes.filter(…))`, can still be copies: call the function for each record in the loop.
+  used to change copies. That also holds for `heal(foes.filter(…))`,
+  `foes.filter(…).forEach(hurt)`, a list that a function gives, `foes.slice(0, 2)`, `[...foes]`
+  and `foes.toSorted(…)`. For a copy, write `{ ...f }`, and `{ ...f, pos: { ...f.pos } }` for a
+  record with another one in it.
+- After `foes.shift()` or anything else that moves the records, a filtered list made before it
+  holds copies. You can still read both lists. Changing a record of the filtered list is then an
+  error, and so is changing one in `foes` and reading the filtered list after it.
+- `grid.filter(…)`, where each row is a list of numbers, gives copies of the rows. To change the
+  rows of `grid`, go over `grid` itself with an `if`. The compiler says so where it sees it, but
+  it can miss it when the `filter()` is in a function.
+- What a function does to the records of your list is now done each time the program comes to it.
+  Under an `if` or in a loop it could be done once, when the map was built. Examples are
+  `heal(best(foes), 1)` inside another function, `each(foes, (f) => hurt(f, 1))`, `hurt(a, 1)`
+  after `const [a] = foes` or `const { hero } = setup()`, and a function that sorts the list it
+  is handed.
+- `for (const { hp } of foes)` now also visits what is pushed to `foes` inside the loop, as
+  `for (const f of foes)` did.
 - `foes.forEach(…)` no longer goes on past the end when its function takes records out.
 - `list.find(…) ?? new Node(1)` now makes the new one when nothing was found.
 - `COST[mode]` reads the `mode` of that moment, also when a function or a handler changed it.
@@ -353,6 +374,15 @@ The language:
 - `after(3, () => k++)` now counts in the game. A function kept for later whose body is one
   expression used to do nothing there.
 - `xs[random(3)] += 1` reads and writes the same place. It used to draw twice.
+- In `${hurt(3)} ${strongest(foes).name}`, `strongest(foes)` is now asked after `hurt(3)`, as in
+  JavaScript. The same goes for `hurt(3) > 0 && strongest(foes).hp === 2`, for
+  `${foe.hp} ${hurt(foe, 2).hp}`, and for a call in a loop's test, `for (…; next().id < 3; …)`.
+  Such a call could be made too early, or only once.
+- What you hand to a function is worked out from left to right, before the function runs.
+  `show(queue.shift()!, queue.length)` gives the length without the one taken out, and
+  `while (pay(players[turn]))` asks each time for the player whose turn it is. These were errors.
+- In a `switch` over a text that is known when the map is built, only the matching case changes
+  your records. A function called in another case used to change them too.
 - `for (const v of LIST.values())` inside another loop goes through the list every time. It used
   to do so only the first time.
 - A text made longer, or a list popped, inside `if (unit)` could come out wrong in the game when
@@ -369,16 +399,36 @@ Errors now, where the script used to compile and did something else, or nothing:
 - A program that changes a list, a `Map` or a `Set` made outside it. `queue.pop()` gave the same
   value every time. Make the list inside the program. For numbers that several programs use,
   write `shared([…])`.
-- `CurrentPlayer` compared at the top of the file, where nobody knows who that is. Compare inside
-  the program, or name the player.
+- A record or an instance made outside the program and changed by a function, as in
+  `heal(HERO)` or `heal(FOES[1], 1)`, under an `if`, in a loop, or inside a function that is
+  called more than once. Such a change could be made once, when the map was built, whatever the
+  game did. Make the record inside the program. A `Map` of records cannot be made there: use a
+  list, and `find()`.
+- A record of a list made outside, changed through a second name or a copy: `const l = FOES`,
+  `FOES.filter(…)`, `FOES.slice(…)` or `[...FOES]`. It is an error where `FOES` is used elsewhere
+  or the copy is made more than once, because `FOES` kept what it had. Make `FOES` inside the
+  program.
+- A list of records inside a record that the program changes, such as
+  `const st = { gold: 0, foes: [{ hp: 3 }] }`. Some changes were made once, when the map was
+  built. Give the list a name of its own, `const foes = [{ hp: 3 }]`.
+- `CurrentPlayer` compared at the top of the file, where nobody knows who that is, also with a
+  player out of a record, `CFG.host === CurrentPlayer`. Compare inside the program, or name the
+  player. A function that only makes a `trigger()` for the player it is given can still be handed
+  `CurrentPlayer`.
+- A function that keeps a list of the players it was asked about, made outside the program, and is
+  asked with `CurrentPlayer`. Only the game knows which place is his. Make the list and the
+  function inside the program, or name the player.
 - `do { … } while (who === CurrentPlayer)`, where nothing in the loop changes `who` or waits. It
   can be true now, and would freeze the game.
 - `isMe(by) ? "add" : "set"` as a modifier, where the function asks about `CurrentPlayer`. It
   always took `"set"`. Write an `if` with a line for each.
 - A record with a list in it, such as `foe.log`, read after the record was taken out of its own
-  list. The list inside goes with the row. Use it before that line.
+  list. The list inside goes with the row. Use it before that line. The compiler does not always
+  notice, for one after `pop()`, and then the list reads 0.
 - Two names for one record that the compiler cannot keep the same, such as `b = a` between two
-  variables when a field of `a` changes later. Copy it, `b = { ...a }`, or keep one name.
+  variables when a field of `a` changes later. Copy it, `b = { ...a }`, or keep one name. The same
+  goes for `const m = c ? a : b` between two records that are not in one list, when a field
+  changes. Between two of one list, `c ? foes[0] : foes[1]`, `m` is the record itself.
 - `[a, b].filter((c) => c)` over conditions. It kept both, whatever the game said.
 - What the map cannot hold: `wait()` in a program (write `sleep()`), a program owned by Players 9
   to 12, a text over 217 bytes at the centre of the screen. Such a script passed its tests, and
@@ -395,6 +445,18 @@ New, and a reason to take a workaround out:
 - A list can be given whole: `deck = []`, `foes = foes.filter((f) => f.hp > 0)`,
   `foes = [...foes, { id: 4, hp: 2 }]`. `pop()`, `shift()`, `at()` and `find()` give records.
   Instances can be compared and looked up.
+- A list whose records the program changes can do more of what other lists can:
+  `` foes.map((f) => `${f.name} ${f.hp}`).join(", ") ``,
+  `foes.map((f) => ({ name: f.name, half: f.hp / 2 }))`,
+  `foes.reduce((a, b) => (b.hp > a.hp ? b : a))`, `foes.keys()`, and functions of your own such as
+  `const weak = (l: Foe[]) => l.filter((f) => f.hp < 5)` in `heal(weak(foes)[0])`.
+- A list or a record written in the call, `fight([{ hp: 3 }])`, is a new one at each call, and the
+  function may change it.
+- `const l = [a, b]` takes records that have names, and the program may change them through `l`.
+  Go on with `l` after that. Changing a record in `l` and then reading `a` is an error.
+- A record of a list can be kept in another one, `{ boss: foes[1], turn: 0 }` or
+  `{ pos: foes[1].pos }`, as long as the records of `foes` stay where they are and the field keeps
+  the record it was given.
 - `includes()` and `indexOf()` take a variable on a list at the top of the file, and work on
   lists of units. `for (const [i, v] of list.entries())` works.
 - `while (queue.length)` and `while (n--)` work. A function that reads the game,
