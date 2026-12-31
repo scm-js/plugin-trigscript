@@ -123,7 +123,7 @@ describe("arrays that grow, inside an array", () => {
     expect(sim.value("b")).toBe(2);
   });
   it("the outer one grows too: rows pushed, written out, empty, or copied from an array; popped rows give their blocks back", () => {
-    const sim = run(`const b: number[][] = []; let xs = [4, 5, 6]; b.push([1], [], xs); b[1].push(9); xs[0] = 40;
+    const sim = run(`const b: number[][] = []; let xs = [4, 5, 6]; b.push([1], [], [...xs]); b[1].push(9); xs[0] = 40;
       let sum = 0; for (const row of b) for (const c of row) sum += c;
       b.pop(); b.pop(); let n = 0; n = b.length; b.push([2, 2]); let last = 0; last = b[1].length;`);
     expect(sim.value("sum")).toBe(25);
@@ -152,9 +152,8 @@ describe("arrays that grow, inside an array", () => {
     const sim = run("let p = { hp: 5, lanes: [[1], [2, 3]] }; p.lanes[0].push(p.hp); let n = 0; n = p.lanes[0].length * 10 + p.lanes[1][1];");
     expect(sim.value("n")).toBe(23);
   });
-  it("a row kept in a const is that place in the outer array: popped it reads nothing, and a row pushed there is what it is next", () => {
-    const sim = run("const b: number[][] = []; b.push([1, 2]); b.push([3]); const kept = b[1]; b.pop(); let gone = 5; gone = kept.length; b.push([8, 9, 10]); let back = 0; back = kept.length * 10 + kept[0];");
-    expect(sim.value("gone")).toBe(0);
-    expect(sim.value("back")).toBe(38);
+  it("a list that is a row too, and a row that is popped, are refused where they are asked for after: each is the place in the outer array", () => {
+    expect(messages("const b: number[][] = []; let xs = [4, 5, 6]; b.push([1], xs); xs[0] = 40; let sum = 0; for (const row of b) for (const c of row) sum += c;")).toEqual([expect.stringMatching(/^xs is one list in both places in TypeScript, and here each place has a copy: xs\[0\] /)]);
+    expect(messages("const b: number[][] = []; b.push([1, 2]); b.push([3]); const kept = b[1]; b.pop(); let gone = 5; gone = kept.length;")).toEqual([expect.stringMatching(/^kept is a row of b, and b has another row in its place by now \(line \d+: b\.pop\(\)\), or may have: /)]);
   });
 });

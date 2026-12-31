@@ -70,8 +70,9 @@ describe("a name for a row that is an array", () => {
     expect(said("let b = [[3, 1], [9, 1]]; b[0][1] = 7; const t = b[0]; b[0] = b[1]; b[1] = t;")).toEqual([expect.stringMatching(/t is a row of b, and b has another row in its place by now .*const t = \[\.\.\.b\[0\]\]/)]);
     await agree("let b = [[3, 1], [9, 1]]; b[0][1] = 7; const t = [...b[0]]; b[0] = b[1]; b[1] = t; print(`${b[0][0]} ${b[1][0]} ${b[1][1]}`);", ["9 3 7"]);
   });
-  it("is not where another place was", async () => {
-    await agree("let b = [[3, 1], [9, 1]]; let i = 0; b[0][1] = 7; const t = b[i]; i++; b[i] = [4, 4]; b[1] = [5, 5]; print(`${t[0]} ${t[1]}`);", ["3 7"]);
+  it("is not where another place was; at a place that cannot be told, it is", async () => {
+    await agree("let b = [[3, 1], [9, 1]]; b[0][1] = 7; const t = b[0]; b[1] = [5, 5]; print(`${t[0]} ${t[1]}`);", ["3 7"]);
+    expect(said("let b = [[3, 1], [9, 1]]; let i = 0; b[0][1] = 7; const t = b[i]; i++; b[i] = [4, 4]; print(`${t[0]} ${t[1]}`);")).toEqual([expect.stringMatching(/^t is a row of b, and b has another row in its place by now \(line \d+: b\[i\] = \[4, 4\]\), or may have/)]);
   });
 });
 

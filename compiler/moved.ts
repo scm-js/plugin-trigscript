@@ -900,21 +900,6 @@ export class Moved {
     };
   }
 
-  /** The cells of rows that are lists themselves, `p[1] = 4`, `p.push(4)`, that `region` and the functions it calls change; `type`: what such a row is. */
-  cellsOf(region: TS.Node, type: TS.Type): { at: TS.Expression; row: TS.Expression }[] {
-    const { ts, checker } = this, out: { at: TS.Expression; row: TS.Expression }[] = [];
-    const like = (e: TS.Expression): boolean => this.like(checker.getNonNullableType(checker.getTypeAtLocation(e)), checker.getNonNullableType(type));
-    const look = (n: TS.Node): void => {
-      this.targets(n, (x) => { if ((ts.isElementAccessExpression(x) || ts.isPropertyAccessExpression(x)) && like(x.expression)) out.push({ at: x, row: x.expression }); });
-      if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && (MOVES.has(n.expression.name.text) || CHANGES.has(n.expression.name.text)) && like(n.expression.expression)) out.push({ at: n.expression.expression, row: n.expression.expression });
-      ts.forEachChild(n, look);
-    };
-    look(region);
-    for (const fn of this.calls(region)) look(fn.body!);
-    if (this.waits(region)) for (const fn of this.beside()) look(fn.body!);
-    return out;
-  }
-
   /** What is run at `e` and after it: its statement and those that follow, a loop around it whole, and all of `root` where it is in a function. */
   after(e: TS.Node, root: TS.Node): TS.Node[] {
     const { ts } = this, out: TS.Node[] = [];

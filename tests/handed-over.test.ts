@@ -342,7 +342,7 @@ describe("and with other lists beside it:", () => {
   it("refused where an instance has the list too", () => expect(messages([
     "class G { constructor(public rows: number[][]) {} sum() { let s = 0; for (const r of this.rows) s += r[1]; return s; } }",
     "program(() => { const P: number[][] = [[1, 5], [2, 7]]; let k = 1; P[0][1] += k; const g = new G(P); const l = P.filter((p) => p[0] >= k); l[0][1] += 3; print(`${g.sum()} ${l[0][1]}`); });",
-  ].join("\n"))[0]).toMatch(/^filter\(\) holds the rows of P themselves/));
+  ].join("\n")).at(-1)).toMatch(/^filter\(\) holds the rows of P themselves/));
   it("and where the list is a field", () => expect(messages([
     "class G { rows: number[][] = [[1, 5], [2, 7]]; up(k: number) { const l = this.rows.filter((p) => p[0] >= k); l[0][1] += 3; return this.rows[0][1]; } }",
     "program(() => { const g = new G(); let k = 1; print(`${g.up(k)}`); print(`${g.up(k)}`); });",
