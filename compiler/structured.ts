@@ -11498,9 +11498,14 @@ export class Structured {
           if (!from) return;
           // (A row that may be none is none under this name too.)
           const own = this.bindingOf(e.left), other = byCall ? called : this.bindingOf(given), theirs = other?.kind === "record" && ts.isIdentifier(given) ? other.truth : undefined;
-          this.emit({ kind: "assign", target: rowVar.place.id, value: from, at: this.at(e), label: this.label(e) }, e);
-          // (One that left its list is given with the fields it left with.)
+          // (One that left its list is given with the fields it left with; a name that is a place in the list alone has nowhere to keep them.)
           const left = own && this.keptRows.get(own), gone = other && this.keptRows.get(other);
+          if (gone && !gone.uses && !left) {
+            const [name, to] = [given.getText(), e.left.getText()], by = gone.left ? ` (line ${this.at(gone.left).line}: ${gone.left.getText().split("\n")[0].slice(0, 60)})` : "";
+            this.c.error(e, `${name} may have been taken out of ${rowVar.of.name} by now${by}, and ${to} is a place in ${rowVar.of.name}, which has no row for it any more. Use ${name} itself here, or give ${to} what it is to be before that line.`);
+            return;
+          }
+          this.emit({ kind: "assign", target: rowVar.place.id, value: from, at: this.at(e), label: this.label(e) }, e);
           if (left && gone && !gone.uses) this.storeInto(left.own, gone.own, e);
           if (own?.kind === "record" && own.truth) this.emit({ kind: "assignBool", target: own.truth.id, value: theirs ? boolRef(theirs) : this.isRowOf(rowVar.of, varRef(rowVar.place), e), at: this.at(e), label: this.label(e) }, e);
           return;

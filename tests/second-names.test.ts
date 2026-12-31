@@ -256,3 +256,23 @@ describe("a name taken from a let that is given another record", () => {
     await prints(`${rows}const [prev] = [cur]; k++; hurt(a); print(\`\${prev.hp} \${cur.hp}\`); cur = b; print(\`\${cur.hp}\`);${END}`, ["11 11", "3"]);
   });
 });
+
+describe("a row that left its list, given to a let that is a place in one", () => {
+  const start = "interface F { hp: number } program(() => { let k = 0; const q: F[] = [{ hp: 13 }, { hp: 4 }, { hp: 7 }]; const take = (i: number): F => { const v = q[i]; q.splice(i, 1); return v; }; q[k].hp += 0; ";
+  const no = /^[a-z]+ may have been taken out of q by now.*, and c is a place in q, which has no row for it any more\. Use [a-z]+ itself here, or give c what it is to be before that line\.$/;
+  for (const [name, does] of [
+    ["by a function", "const a = take(1); let c = q[0]; print(`${c.hp}`); c = a; print(`${c.hp} ${a.hp}`);"],
+    ["in place", "const a = q[1]; q.splice(1, 1); let c = q[0]; c = a; print(`${c.hp} ${a.hp}`);"],
+    ["by shift()", "const a = q[0]; q.shift(); let c = q[0]; c = a; print(`${c.hp} ${a.hp}`);"],
+    ["by pop(), perhaps", "const a = q[2]; if (k < 1) q.pop(); let c = q[0]; if (k < 1) c = a; print(`${c.hp} ${a.hp}`);"],
+    ["by its length", "const a = q[2]; q.length = 1; let c = q[0]; c = a; print(`${c.hp} ${a.hp}`);"],
+    ["found", "const a = q.find((f) => f.hp === 4)!; q.splice(1, 1); let c = q[0]; c = a; print(`${c.hp} ${a.hp}`);"],
+    ["under a second name", "const a = take(1), b = a; let c = q[0]; c = b; print(`${c.hp} ${a.hp}`);"],
+    ["handed to a function", "const a = take(1); const show = (f: F) => { let c = q[0]; c = f; print(`${c.hp}`); }; show(a); show(q[1]);"],
+  ]) it(`is refused: ${name}`, () => expect(messages(`${start}${does} });`)[0]).toMatch(no));
+  it("is given while it is there, or where the let goes on after the rows move too", async () => {
+    await prints(`${start}const a = q[1]; let c = q[0]; print(\`\${c.hp}\`); c = a; q.splice(1, 1); print(\`\${c.hp} \${a.hp}\`); });`, ["13", "4 4"]);
+    await prints(`${start}const a = q[1]; let c = q[0]; q.splice(1, 1); print(\`\${c.hp}\`); c = a; print(\`\${c.hp} \${a.hp}\`); });`, ["13", "4 4"]);
+    await prints(`${start}const a = take(1); const c = k < 1 ? a : q[0]; print(\`\${c.hp} \${a.hp}\`); });`, ["4 4"]);
+  });
+});
