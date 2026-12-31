@@ -187,3 +187,32 @@ describe("a list of pairs worked out in the argument", () => {
   it("is handed to a function as the script is built", () => prints(`${P}const place = (ps: readonly (readonly [number, number])[], at: number) => ps.map(([x, v]) => [at + x, v] as [number, number]); const Q = place(P.filter(([x]) => x > 1), 10); program(() => { for (const [x, v] of Q) print(\`\${x} \${v}\`); });`, ["12 7", "13 9"]));
   it("is handed to one that changes it, under an if that does not hold", () => prints("const up = (ps: [number, number][]) => { for (const p of ps) p[1] += 3; return ps.length; }; program(() => { const P: [number, number][] = [[1, 5], [2, 7]]; let k = 0; if (k > 3) up(P.filter((p) => p[0] > 1)); print(`${P[1][1]}`); });", ["7"]));
 });
+
+describe("a row of a grid handed to a function that is one value", () => {
+  it("the last of it", () => prints([
+    "const last = (r: number[]) => r[r.length - 1];",
+    "program(() => { const g = [[1, 0, 2], [0, 3, 1]]; let i = 0; while (i < 2) { print(`${last(g[i])}`); i++; } });",
+  ].join("\n"), ["2", "1"]));
+  it("in an if, a sum and twice in a line", () => prints([
+    "const sum = (r: number[]) => r.reduce((a, b) => a + b, 0);",
+    "program(() => { const g = [[1, 0, 2], [0, 3, 1]]; let i = 0; while (i < 2) { if (sum(g[i]) > 3) print(\"big\"); let x = sum(g[i]) + sum(g[1 - i]); print(`${x}`); i++; } });",
+  ].join("\n"), ["7", "big", "7"]));
+  it("in a loop's test, and one that is written to after", () => prints([
+    "const top = (r: number[]) => Math.max(...r);",
+    "const has = (r: number[], v: number) => { return r.includes(v); };",
+    "program(() => { const g = [[1, 0, 2], [0, 3, 1]]; let i = 0; while (i < 2 && has(g[i], 0)) { print(`${top(g[i])} ${has(g[i], 3)}`); g[i][0]++; i++; } });",
+  ].join("\n"), ["2 false", "3 true"]));
+  it("read before what the next argument does", () => prints([
+    "const last = (r: number[], n: number) => r[r.length - 1] + n;",
+    "program(() => { const g = [[1, 0, 2], [0, 3, 1]]; let i = 0; const nx = () => { print(\"nx\"); i++; return i; }; print(`${last(g[i], nx())} ${i}`); });",
+  ].join("\n"), ["nx", "3 1"]));
+  it("of a grid made outside", () => prints([
+    "const ix = (r: number[], v: number) => r.indexOf(v);",
+    "const G = [[1, 0, 2], [0, 3, 1]];",
+    "program(() => { let i = 0; while (i < 2) { const a = ix(G[i], 1); print(`${a} ${G[i].some((x) => x > 2)}`); i++; } });",
+  ].join("\n"), ["0 false", "2 true"]));
+  it("of rows that grow", () => prints([
+    "const last = (r: number[]) => r[r.length - 1];",
+    "program(() => { const g: number[][] = [[1, 0, 2], [0, 3]]; let i = 0; while (i < 2) { g[i].push(i + 5); print(`${last(g[i])} ${last(g[1 - i])}`); i++; } });",
+  ].join("\n"), ["5 3", "6 5"]));
+});

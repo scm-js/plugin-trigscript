@@ -6205,8 +6205,8 @@ class Rewriter {
  * the emitter lowers (reading it twice is reading it once) and nothing the value does changes it; the function itself
  * stays, for its other calls.
  */
-function inlined(x: unknown, functions: Map<string, FuncDecl>, depth = 0): unknown {
-  if (Array.isArray(x)) return x.map((y) => inlined(y, functions, depth));
+function inlined(x: unknown, functions: Map<string, FuncDecl>, arrays: Map<string, ArrayDecl>, depth = 0): unknown {
+  if (Array.isArray(x)) return x.map((y) => inlined(y, functions, arrays, depth));
   if (!x || typeof x !== "object") return x;
   const o = x as Record<string, unknown>;
   if (o.kind === "call" && !("label" in o) && depth < 4) {
@@ -6216,7 +6216,7 @@ function inlined(x: unknown, functions: Map<string, FuncDecl>, depth = 0): unkno
     const body = (f ? f.body : c.fn ? undefined : c.body)?.filter((st) => st.kind !== "remark");
     const params = f ? f.params : c.params.map((p) => p.decl);
     const ret = body?.length === 1 && body[0].kind === "return" ? body[0].value : undefined;
-    if (ret && c.result?.kind === "number" && params.length === c.params.length && !named(ret, new Set(params.map((p) => p.id)), functions) && params.every((p) => p.kind === "number" && !p.bits) && c.params.every((p) => linear(p.init as NumExpr) && !moves(p.init as NumExpr, ret, functions))) {
+    if (ret && c.result?.kind === "number" && params.length === c.params.length && !named(ret, new Set(params.map((p) => p.id)), functions, arrays) && params.every((p) => p.kind === "number" && !p.bits) && c.params.every((p) => linear(p.init as NumExpr) && !moves(p.init as NumExpr, ret, functions))) {
       const by = new Map(c.params.map((p) => [p.decl.id, p.init as NumExpr]));
       const put = (e: unknown): unknown => {
         if (Array.isArray(e)) return e.map(put);
@@ -6225,24 +6225,27 @@ function inlined(x: unknown, functions: Map<string, FuncDecl>, depth = 0): unkno
         if (v.kind === "var" && by.has(v.id as string)) return by.get(v.id as string);
         return Object.fromEntries(Object.entries(v).map(([k, w]) => [k, put(w)]));
       };
-      return inlined(put(ret), functions, depth + 1);
+      return inlined(put(ret), functions, arrays, depth + 1);
     }
   }
-  return Object.fromEntries(Object.entries(o).map(([k, v]) => [k, inlined(v, functions, depth)]));
+  return Object.fromEntries(Object.entries(o).map(([k, v]) => [k, inlined(v, functions, arrays, depth)]));
 }
 
 /**
  * Whether a value does more with some variables than read them where it is: a function it calls names one (a local
- * function called from a kept one reaches its variables through the environment that one was handed), or it writes one.
+ * function called from a kept one reaches its variables through the environment that one was handed), it writes one, or
+ * it reads a row of a grid, or of lists that grow, by one: where that begins, or which it is (`last(grid[i])`).
  */
-function named(x: unknown, ids: Set<string>, functions: Map<string, FuncDecl>, seen = new Set<string>(), called = false): boolean {
+function named(x: unknown, ids: Set<string>, functions: Map<string, FuncDecl>, arrays: Map<string, ArrayDecl>, seen = new Set<string>(), called = false): boolean {
   if (!x || typeof x !== "object") return false;
-  if (Array.isArray(x)) return x.some((y) => named(y, ids, functions, seen, called));
+  if (Array.isArray(x)) return x.some((y) => named(y, ids, functions, arrays, seen, called));
   const o = x as Record<string, unknown>;
+  const { slice, through } = (typeof o.array === "string" ? arrays.get(o.array) : undefined) ?? {};
+  if ((slice && (ids.has(slice.offset) || (slice.length !== undefined && ids.has(slice.length)))) || (through && ids.has(through.index))) return true;
   if ((typeof o.target === "string" && ids.has(o.target)) || (called && o.kind === "var" && ids.has(o.id as string))) return true;
   const f = o.kind === undefined && typeof o.fn === "string" && !seen.has(o.fn) ? functions.get(o.fn) : undefined;
-  if (f && named(f.body, ids, functions, seen.add(f.id), true)) return true;
-  return Object.values(o).some((v) => v && typeof v === "object" && named(v, ids, functions, seen, called));
+  if (f && named(f.body, ids, functions, arrays, seen.add(f.id), true)) return true;
+  return Object.values(o).some((v) => v && typeof v === "object" && named(v, ids, functions, arrays, seen, called));
 }
 
 /**
@@ -6324,7 +6327,7 @@ function emitGraph(body: Stmt[], decls: Map<string, VarDecl>, key: string, funct
       rw.owner = owner;
       rw.players = players;
       rw.bits = tops;
-      b = rw.stmts(plainFns(inlined(f.body, functions)) as Stmt[]);
+      b = rw.stmts(plainFns(inlined(f.body, functions, arrays)) as Stmt[]);
       bodies.set(id, b);
     }
     return b;
@@ -6342,7 +6345,7 @@ function emitGraph(body: Stmt[], decls: Map<string, VarDecl>, key: string, funct
   rw.owner = owner;
   rw.players = players;
   rw.bits = tops;
-  const block = rw.stmt(plainFns(inlined({ kind: "block", body, at: body[0]?.at } as Stmt, functions)) as Stmt);
+  const block = rw.stmt(plainFns(inlined({ kind: "block", body, at: body[0]?.at } as Stmt, functions, arrays)) as Stmt);
   // The tasks' slots, each start's planned (and the variables of a slot after the first declared).
   const planned = planTasks(block.length === 1 ? block[0] : ({ kind: "block", body: block, at: body[0]?.at } as Stmt), key, known, arrays, functions);
   if (typeof planned === "string") return planned;
