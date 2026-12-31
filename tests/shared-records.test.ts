@@ -781,3 +781,32 @@ describe("records with names, put into a list as it is made,", () => {
     "program(() => { let k = 0; const fs: F[] = [{ hp: 9 }, { hp: 7 }]; for (const f of fs) { const l = [f, { hp: 1 }]; l[k].hp--; } print(`${fs[0].hp}`); });",
   ].join("\n"))[0]).toMatch(/^f is in l itself in TypeScript/));
 });
+
+describe("a spread of a record that holds a record, a list or a pair", () => {
+  const start = (pos: string, at: (n: number) => string, live = "fs[k].hp++; ") => `interface F { hp: number; pos: ${pos} } const clone = (f: F): F => ({ ...f }); const move = (f: F) => { f.hp--; };\nprogram(() => { let k = 0; const fs: F[] = [{ hp: 1, pos: ${at(2)} }, { hp: 5, pos: ${at(4)} }]; ${live}`;
+  const kinds = { record: ["{ x: number }", (n: number) => `{ x: ${n} }`, ".pos.x"], pair: ["[number, number]", (n: number) => `[${n}, 1]`, ".pos[0]"], list: ["number[]", (n: number) => `[${n}, 1]`, ".pos[0]"] } as const;
+  const no = /^pos is the same one in both records in TypeScript, and here each has its own: .* changes one of them\. Write a copy: pos: [[{] ?\.\.\..*\.pos ?[\]}]\.$/;
+  for (const [kind, [type, at, x]] of Object.entries(kinds)) {
+    for (const [name, made, of] of [
+      ["map()", "const c = fs.map((f) => ({ ...f }));", "c[0]"], ["a function that copies", "const c = clone(fs[0]);", "c"], ["map() of that function", "const c = fs.map(clone);", "c[0]"],
+      ["a name", "const c = { ...fs[0] };", "c"], ["a list written out", "const c: F[] = [{ ...fs[0] }];", "c[0]"], ["push()", "const c: F[] = []; c.push({ ...fs[0] });", "c[0]"],
+    ] as const) it(`is refused where the ${kind} is changed after, in the first or in the copy: ${name}`, () => {
+      for (const live of ["", "fs[k].hp++; "]) for (const who of ["fs[k]", of]) expect(messages(`${start(type, at, live)}${made} ${who}${x} += 3; print(\`\${fs[0]${x}} \${${of}${x}}\`); });`).some((m) => no.test(m) || (!live && /which \{ \.\.\. \} does not copy/.test(m))), `${live}${who}`).toBe(true);
+    });
+    it(`is a copy where the ${kind} is given whole, or its row goes elsewhere`, async () => {
+      await prints(`${start(type, at)}const c = { ...fs[0] }; fs[0].pos = ${at(8)}; print(\`\${fs[0]${x}} \${c${x}}\`); });`, ["8 2"]);
+      await prints(`${start(type, at)}const c = clone(fs[0]); fs.shift(); print(\`\${fs[0]${x}} \${c${x}}\`); });`, ["4 2"]);
+      await prints(`${start(type, at)}const c = { ...fs[0] }; fs.sort((a, b) => b.hp - a.hp); print(\`\${fs[0]${x}} \${c${x}}\`); });`, ["4 2"]);
+    });
+  }
+  it("is refused where what it is handed to, or the function it is made in, changes it", () => {
+    const { record: [type, at] } = kinds;
+    expect(messages(`${start(type, at)}const show = (f: F) => { f.pos.x++; print(\`\${f.pos.x}\`); }; show({ ...fs[0] }); print(\`\${fs[0].pos.x}\`); });`)[0]).toMatch(no);
+    expect(messages(`${start(type, at)}const g = (f: F) => { const c = { ...f }; f.pos.x++; print(\`\${c.pos.x}\`); }; g(fs[0]); g(fs[1]); });`)[0]).toMatch(no);
+  });
+  it("goes on where it has a copy of its own, or is not changed", async () => {
+    const { record: [type, at] } = kinds;
+    await prints(`${start(type, at)}const c = { ...fs[0], pos: { ...fs[0].pos } }; c.pos.x += 3; fs[0].hp = 9; print(\`\${fs[0].pos.x} \${c.pos.x} \${c.hp}\`); });`, ["2 5 2"]);
+    await prints(`${start(type, at)}const c = fs.map((f) => ({ ...f })); for (const f of c) move(f); print(\`\${fs[0].hp} \${c[0].hp} \${c[1].pos.x}\`); });`, ["2 1 4"]);
+  });
+});

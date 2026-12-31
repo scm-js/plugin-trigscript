@@ -641,7 +641,7 @@ export class Moved {
   }
 
   /** The functions that go on while the program waits: an event's handler, a task's. */
-  private goesOn(): TS.Node[] {
+  goesOn(): TS.Node[] {
     const { ts } = this, out: TS.Node[] = [];
     const look = (n: TS.Node): void => { if (ts.isCallExpression(n) && (isOnCall(ts, this.checker, n) || libraryCallName(ts, this.checker, n) === "start")) out.push(...n.arguments); ts.forEachChild(n, look); };
     this.files.forEach(look);
@@ -842,11 +842,11 @@ export class Moved {
     return out;
   }
 
-  /** The first place in `region`, and in the functions it calls, that changes a record or a list of one of these types, or one in it; not one of a list the script made under that name. */
-  changesOf(region: TS.Node, types: readonly TS.Type[]): TS.Expression | undefined {
+  /** The first place in `region`, and in the functions it calls, that changes a record or a list of one of these types, or one in it; not one of a list the script made under that name. `counts`: whether what is changed may be the one asked about. */
+  changesOf(region: TS.Node, types: readonly TS.Type[], counts: (changed: TS.Expression) => boolean = () => true): TS.Expression | undefined {
     const writes = this.writesOf(types);
     let found: TS.Expression | undefined;
-    const look = (n: TS.Node): void => { found ??= writes(n); ts.forEachChild(n, look); }, { ts } = this;
+    const look = (n: TS.Node): void => { const x = found ? undefined : writes(n); if (x && counts(x)) found = x; ts.forEachChild(n, look); }, { ts } = this;
     look(region);
     for (const fn of this.calls(region)) look(fn.body!);
     if (this.waits(region)) for (const fn of this.beside()) look(fn.body!);
@@ -1018,7 +1018,7 @@ export class Moved {
     return !!(type.flags & (ts.TypeFlags.VoidLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike | ts.TypeFlags.StringLike)) || (type.isUnion() && type.types.every((t) => !!(t.flags & (ts.TypeFlags.BooleanLike | ts.TypeFlags.NumberLike | ts.TypeFlags.StringLike | ts.TypeFlags.Undefined | ts.TypeFlags.Null))));
   }
 
-  private waits(n: TS.Node): boolean { return this.ts.isAwaitExpression(n) || !!this.ts.forEachChild(n, (c) => this.waits(c) || undefined); }
+  waits(n: TS.Node): boolean { return this.ts.isAwaitExpression(n) || !!this.ts.forEachChild(n, (c) => this.waits(c) || undefined); }
 
   /** What a function, or one it calls, moves the rows of such a list by. */
   private movesIn(fn: Fn, same: (list: TS.Expression) => boolean, seen = new Set<TS.Node>()): { node: TS.Node; how: string }[] {

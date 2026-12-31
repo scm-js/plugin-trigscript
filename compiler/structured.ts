@@ -602,6 +602,9 @@ function readField(value: unknown, name: string): unknown {
   }
 }
 
+/** A record or a list that a record is made with and that was there already: where it is given, the field it is in ("" for the record itself), and what it is. */
+interface GivenAsIs { at: TS.Expression; key: string; type: TS.Type }
+
 export class Structured {
   private readonly c: StructuredContext;
   private readonly ts: typeof TS;
@@ -855,6 +858,7 @@ export class Structured {
       if (!(err instanceof LowerError)) throw err;
       this.c.error(statements[statements.length - 1] ?? this.body.plan.body, err.message);
     }
+    this.sharedInCopies();
     this.fillMoves(program);
     this.fillDispatchers(program);
     if (this.sharedVars.length) program.sharedVars = this.sharedVars;
@@ -6458,6 +6462,12 @@ export class Structured {
     return { kind: "var", v };
   }
 
+  /** The lists and pairs in a field a spread brings along, in cells of the record's own where they are a row's: its place in the list may hold another row later. (Changed after, they are refused: sharedInCopies().) */
+  private listsCopied(b: Binding, name: string, at: TS.Node): Binding {
+    if (b.kind === "record") return { ...b, fields: new Map([...b.fields].map(([field, inner]) => [field, this.listsCopied(inner, `${name}.${field}`, at)])) };
+    return b.kind === "array" && (b.a.through || b.a.slice) ? { ...b, a: this.copyAside(b.a, name, at) } : b;
+  }
+
   /** A copy of what a binding holds, under a name of its own — what a name in a pattern is, since numbers are copied; a record or a list stays itself, as an object does. `beside`: whether there is one is copied beside it. */
   private takenCopy(from: Binding, name: string, at: TS.Node, beside = false): Binding {
     // A row is itself, as an array is — the one it is now, whatever its index becomes.
@@ -7710,8 +7720,8 @@ export class Structured {
         const theirs = this.givenAsIs(makes), shared = theirs.length ? this.moved.after(e, this.c.body.plan.root).map((n) => this.moved.changesOf(n, theirs.map(({ type }) => type))).find((x) => x) : undefined;
         if (shared || theirs.some(({ key }) => !key)) {
           const { at: x, key } = theirs[0], name = x.getText().split("\n")[0].slice(0, 60);
-          this.c.error(x, key ? `${key} is the same one in both records in TypeScript, and here each has its own: ${shared!.getText()} (line ${this.at(shared!).line}) changes one of them. Write a copy: ${key}: ${this.c.checker.isArrayType(theirs[0].type) ? `[...${ts.isSpreadAssignment(x.parent) ? `${name}.${key}` : name}]` : `{ ...${ts.isSpreadAssignment(x.parent) ? `${name}.${key}` : name} }`}.`
-            : `map() here makes a list of records made in its function, (m) => ({ hp: m.hp }), and ${name} is one that is there already. For its rows themselves use filter(), slice() or [...${list.getText()}]; for copies, ({ ...${name} }).`);
+          if (key) this.sameInBoth(theirs[0], shared!);
+          else this.c.error(x, `map() here makes a list of records made in its function, (m) => ({ hp: m.hp }), and ${name} is one that is there already. For its rows themselves use filter(), slice() or [...${list.getText()}]; for copies, ({ ...${name} }).`);
           return null;
         }
         const made = this.recordsFrom(given, shape, [], e, where, true);
@@ -7818,24 +7828,23 @@ export class Structured {
    * Of the records a function makes, the records and lists in them that it does not make: `pos: m.pos`, or what `...m` brings along. No key:
    * the record itself is not one it makes (`(m) => m`), or that cannot be told.
    */
-  private givenAsIs(fn: TS.FunctionLikeDeclaration, seen = new Set<TS.Node>()): { at: TS.Expression; key: string; type: TS.Type }[] {
-    const { ts } = this, { checker } = this.c, out: { at: TS.Expression; key: string; type: TS.Type }[] = [];
+  private givenAsIs(fn: TS.FunctionLikeDeclaration, seen = new Set<TS.Node>()): GivenAsIs[] {
+    const { ts } = this, { checker } = this.c, out: GivenAsIs[] = [];
     if (seen.has(fn) || !fn.body) return [];
     seen.add(fn);
-    const plain = (t: TS.Type): boolean => { const type = checker.getNonNullableType(t); return !!this.kindOf(type) || this.isTextType(type) || !!this.maybeKind(t) || !this.membersOf(type).some((x) => x.flags & ts.TypeFlags.Object); };
+    const plain = (t: TS.Type): boolean => this.plainValue(t);
     /** Whether a value is made where it stands; a record's own records and lists are asked too. */
     const whole = (x: TS.Expression, key: string): void => {
       const e = this.unwrap(x);
       if (plain(checker.getTypeAtLocation(e))) return;
       if (ts.isConditionalExpression(e)) { whole(e.whenTrue, key); whole(e.whenFalse, key); return; }
       if (ts.isObjectLiteralExpression(e)) {
-        for (const [i, y] of e.properties.entries()) {
+        for (const y of e.properties) {
           if (ts.isPropertyAssignment(y)) whole(y.initializer, y.name.getText());
           else if (ts.isShorthandPropertyAssignment(y)) whole(y.name, y.name.text);
           else if (ts.isSpreadAssignment(y)) {
-            const later = new Set(e.properties.slice(i + 1).map((z) => z.name?.getText()));
-            if (ts.isCallExpression(this.unwrap(y.expression)) && !this.rowOfCall(y.expression)) { whole(y.expression, key); continue; }
-            for (const p of checker.getTypeAtLocation(y.expression).getProperties()) if (!later.has(p.name) && !plain(checker.getTypeOfSymbol(p))) out.push({ at: y.expression, key: p.name, type: checker.getTypeOfSymbol(p) });
+            if (ts.isCallExpression(this.unwrap(y.expression)) && !this.walked && !this.rowOfCall(y.expression)) { whole(y.expression, key); continue; }
+            out.push(...this.broughtAlong(y));
           }
         }
         return;
@@ -7857,6 +7866,164 @@ export class Structured {
     if (!ts.isBlock(fn.body)) whole(fn.body as TS.Expression, "");
     else { const look = (n: TS.Node): void => { if (ts.isReturnStatement(n)) { if (n.expression) whole(n.expression, ""); } else if (!ts.isFunctionLike(n)) ts.forEachChild(n, look); }; look(fn.body); }
     return out;
+  }
+
+  /** Whether a type is a number, a text, a boolean, a unit or none of those: nothing two records could have together. */
+  private plainValue(t: TS.Type): boolean {
+    const type = this.c.checker.getNonNullableType(t);
+    return !!this.kindOf(type) || this.isTextType(type) || !!this.maybeKind(t) || !this.membersOf(type).some((x) => x.flags & this.ts.TypeFlags.Object);
+  }
+
+  /** The records and lists `...m` brings along into a record written out, which are `m`'s too: but for those given another after it. */
+  private broughtAlong(y: TS.SpreadAssignment): GivenAsIs[] {
+    const { ts } = this, { checker } = this.c, of = this.unwrap(y.expression), all = (y.parent as TS.ObjectLiteralExpression).properties;
+    if (ts.isObjectLiteralExpression(of)) return [];
+    const later = new Set(all.slice(all.indexOf(y) + 1).map((z) => z.name?.getText()));
+    const own = ts.isCallExpression(of) ? ownFunction(ts, checker, of) as TS.FunctionLikeDeclaration | undefined : undefined;
+    // (`{ ...deck.pop()! }`: a record that is in no list any more.)
+    if (!own && ts.isCallExpression(of) && ts.isPropertyAccessExpression(of.expression) && ["pop", "shift"].includes(of.expression.name.text)) return [];
+    const given = own && this.givenAsIs(own), keys = given && !given.some((g) => !g.key) ? new Set(given.map((g) => g.key)) : undefined;
+    return checker.getNonNullableType(checker.getTypeAtLocation(y.expression)).getProperties().flatMap((p) => {
+      const type = checker.getTypeOfSymbol(p);
+      return later.has(p.name) || (keys && !keys.has(p.name)) || this.plainValue(type) ? [] : [{ at: y.expression, key: p.name, type }];
+    });
+  }
+
+  /** The spreads and fields said to share a record, once each. */
+  private readonly sharedSaid = new Set<TS.Node>();
+  private sameInBoth({ at, key, type }: GivenAsIs, change: TS.Expression): void {
+    const { ts } = this, { checker } = this.c, name = at.getText().split("\n")[0].slice(0, 60), from = ts.isSpreadAssignment(at.parent) ? `${name}.${key}` : name, held = checker.getNonNullableType(type);
+    if (this.sharedSaid.has(at)) return;
+    this.sharedSaid.add(at);
+    this.c.error(at, `${key} is the same one in both records in TypeScript, and here each has its own: ${change.getText()} (line ${this.at(change).line}) changes one of them. Write a copy: ${key}: ${checker.isArrayType(held) || checker.isTupleType(held) ? `[...${from}]` : `{ ...${from} }`}.`);
+  }
+
+  /** Set once the program has been gone through, when what a name is can only be told by its declaration. */
+  private walked = false;
+  /**
+   * `const c = { ...f }`, `clone(f)`, `fs.map((f) => ({ ...f }))`: a record or a list in `f` is in both in TypeScript, and in the map each has its
+   * own. Said where one is changed after, also of what was made as the script was built.
+   */
+  private sharedInCopies(): void {
+    this.walked = true;
+    const { ts } = this, { checker } = this.c, { root } = this.c.body.plan, fns = this.moved.calls(root), beside = this.moved.waits(root) ? this.moved.goesOn() : [];
+    const look = (n: TS.Node): void => {
+      ts.forEachChild(n, look);
+      const call = ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "map" ? n : undefined;
+      const by = call?.arguments[0] && checker.getSignaturesOfType(checker.getTypeAtLocation(call.arguments[0]), ts.SignatureKind.Call)[0], makes = by?.declaration as TS.FunctionLikeDeclaration | undefined;
+      const spread = ts.isSpreadAssignment(n) && ts.isObjectLiteralExpression(n.parent) && !(ts.isBinaryExpression(n.parent.parent) && n.parent.parent.left === n.parent) ? this.broughtAlong(n) : [];
+      const theirs = makes?.body && this.plainRecordType(checker.getReturnTypeOfSignature(by!)) ? this.givenAsIs(makes).filter((x) => x.key && !ts.isSpreadAssignment(x.at.parent)) : spread;
+      if (!theirs.length) return;
+      const regions = [...this.regionsAfter(n), ...beside];
+      for (const x of theirs) {
+        const keys = this.namesIn(x), change = regions.map((region) => this.moved.changesOf(region, [x.type], (at) => !this.whenBuilt(at) && this.mayBeIn(at, keys))).find((y) => y);
+        if (change) this.sameInBoth(x, change);
+      }
+    };
+    look(root);
+    for (const fn of fns) look(fn.body!);
+  }
+
+  /** The name of a field, and of the records and lists in it. */
+  private namesIn({ key, type }: GivenAsIs): ReadonlySet<string> {
+    const names = new Set([key]), seen = new Set<TS.Type>(), { checker } = this.c;
+    const add = (t: TS.Type): void => {
+      const held = checker.getNonNullableType(t), row = checker.isArrayType(held) || checker.isTupleType(held) ? checker.getIndexTypeOfType(held, this.ts.IndexKind.Number) : undefined;
+      if (seen.has(held) || seen.size > 30) return;
+      seen.add(held);
+      if (row) add(row); else if (this.plainRecordType(held)) for (const p of held.getProperties()) if (!this.plainValue(checker.getTypeOfSymbol(p))) { names.add(p.name); add(checker.getTypeOfSymbol(p)); }
+    };
+    add(type);
+    return names;
+  }
+
+  /** Whether what is changed at `at`, `f.pos.x` or `log` of `log.push(3)`, may be the record or the list a field of one of these names holds. No for one that has a name of its own, written out there and put nowhere; what cannot be told may be. */
+  private mayBeIn(at: TS.Expression, keys: ReadonlySet<string>): boolean {
+    const { ts } = this, { checker } = this.c, seen = new Set<TS.Node>(), list = (t: TS.Type): boolean => checker.isArrayType(t) || checker.isTupleType(t);
+    const alone = (d: TS.VariableDeclaration): boolean => {
+      let fine = true;
+      const look = (n: TS.Node): void => {
+        if (ts.isIdentifier(n) && n !== d.name && n.text === d.name.getText() && (ts.isShorthandPropertyAssignment(n.parent) ? checker.getShorthandAssignmentValueSymbol(n.parent)?.valueDeclaration : declarationOf(ts, checker, n)) === d
+          && !((ts.isPropertyAccessExpression(n.parent) || ts.isElementAccessExpression(n.parent) || ts.isForOfStatement(n.parent)) && n.parent.expression === n) && !(ts.isCallExpression(n.parent) && n.parent.expression !== n && !!ownFunction(ts, checker, n.parent) && ts.isExpressionStatement(n.parent.parent))) fine = false;
+        if (fine) ts.forEachChild(n, look);
+      };
+      look(d.parent.parent.parent);
+      return fine;
+    };
+    const may = (e: TS.Expression, depth: number): boolean => {
+      const x = this.unwrap(e), field = fieldAt(ts, checker, x);
+      if (depth > 8) return true;
+      if (field && !list(checker.getNonNullableType(checker.getTypeAtLocation(field.on)))) return keys.has(field.key) || this.sharedInRecords(field.key);
+      if (ts.isElementAccessExpression(x)) return may(x.expression, depth + 1);
+      if (ts.isConditionalExpression(x)) return may(x.whenTrue, depth + 1) || may(x.whenFalse, depth + 1);
+      if (ts.isCallExpression(x)) return !!ownFunction(ts, checker, x) || !ts.isPropertyAccessExpression(x.expression) || may(x.expression.expression, depth + 1);
+      const d = ts.isIdentifier(x) ? declarationOf(ts, checker, x) : undefined;
+      if (!d || seen.has(d)) return !d;
+      seen.add(d);
+      if (ts.isVariableDeclaration(d) && ts.isIdentifier(d.name)) {
+        if (ts.isForOfStatement(d.parent.parent)) return may(d.parent.parent.expression, depth + 1);
+        const made = d.initializer && this.unwrap(d.initializer);
+        if (made && (ts.isObjectLiteralExpression(made) || (ts.isArrayLiteralExpression(made) && made.elements.every((y) => ts.isObjectLiteralExpression(this.unwrap(y)) || this.plainValue(checker.getTypeAtLocation(y)))))) return !alone(d);
+        return !made || !(d.parent.flags & ts.NodeFlags.Const) || may(made, depth + 1);
+      }
+      if (ts.isParameter(d) && ts.isIdentifier(d.name) && ts.isFunctionLike(d.parent)) {
+        const fn = d.parent as TS.FunctionLikeDeclaration, i = fn.parameters.indexOf(d), up = ts.isCallExpression(fn.parent) ? fn.parent : undefined;
+        if (up && i < 1 && ts.isPropertyAccessExpression(up.expression) && !ownFunction(ts, checker, up)) return may(up.expression.expression, depth + 1);
+        const calls = this.moved.callersOf(fn);
+        return !calls.length || !this.onlyCalled(fn) || calls.some((c) => !c.arguments[i] || may(c.arguments[i], depth + 1));
+      }
+      return true;
+    };
+    const x = this.unwrap(at);
+    // (`f.pos.x` is of `f.pos`; the list of `log.push(3)` is itself.)
+    return may((ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x)) && !(ts.isPropertyAccessExpression(at.parent) && ts.isCallExpression(at.parent.parent) && at.parent.parent.expression === at.parent) ? x.expression : x, 0);
+  }
+
+  /** Whether a function of the script is named only where it is called. */
+  private onlyCalled(fn: TS.Node): boolean {
+    const { ts } = this, { checker } = this.c, d = ts.isVariableDeclaration(fn.parent) ? fn.parent : fn, name = (d as TS.NamedDeclaration).name;
+    if (!name || !ts.isIdentifier(name)) return false;
+    const look = (n: TS.Node): boolean => (ts.isIdentifier(n) && n !== name && n.text === name.text && declarationOf(ts, checker, n) === d && !(ts.isCallExpression(n.parent) && n.parent.expression === n)) || !!ts.forEachChild(n, (c) => look(c) || undefined);
+    return !(this.c.files ?? [this.c.body.sf]).some(look);
+  }
+
+  /** The outermost of what the script works out before the program runs that `n` is a part of, if any; the function `n` is in, and the call that function is handed to where it stands. */
+  private placeOf(n: TS.Node): { built?: TS.Node; home?: TS.Node; handed?: TS.CallExpression } {
+    const { ts } = this, { plan } = this.c.body;
+    this.workedOut ??= new Set<TS.Node>([...plan.hoisted, ...plan.constList.flatMap((d) => (d.initializer ? [d.initializer] : []))]);
+    let built: TS.Node | undefined;
+    for (let p: TS.Node | undefined = n; p && p !== plan.root; p = p.parent) {
+      if (ts.isFunctionLike(p) && p !== n) return { built, home: p, ...(ts.isCallExpression(p.parent) && p.parent.expression !== p ? { handed: p.parent } : {}) };
+      if (this.workedOut.has(p) && !ts.isFunctionLike(p)) built = p;
+    }
+    return { built };
+  }
+  private workedOut?: Set<TS.Node>;
+
+  /** Whether something is only done as the script is built: it stands in such an expression, or in a function that is called in those alone. (What it changes is the script's, shared as JavaScript shares it.) */
+  private whenBuilt(n: TS.Node, seen = new Set<TS.Node>()): boolean {
+    const { built, home, handed } = this.placeOf(n);
+    if (built) return true;
+    if (!home || seen.has(home)) return false;
+    seen.add(home);
+    if (handed) return this.whenBuilt(handed, seen);
+    const calls = this.moved.callersOf(home as TS.FunctionLikeDeclaration);
+    return calls.length > 0 && (this.onlyCalled(home) || this.ts.isMethodDeclaration(home)) && calls.every((c) => this.whenBuilt(c, seen));
+  }
+
+  /** What the program does after `at`, in the functions it is in and after each call of those, and in what it is handed to; what is worked out as the script is built is over by then. */
+  private regionsAfter(at: TS.Node, seen = new Set<TS.Node>()): TS.Node[] {
+    const { ts } = this, { plan } = this.c.body, { built, home, handed } = this.placeOf(at), from = built ?? at, given: TS.Node[] = [];
+    // (`show({ ...f })`: what show() does with it.)
+    if (!built) for (let n = at.parent; n && n !== home && n !== plan.root; n = n.parent) if (ts.isCallExpression(n) || ts.isNewExpression(n)) given.push(...this.moved.calls(n).flatMap((fn) => (fn.body ? [fn.body] : [])));
+    if (!home) return [...given, ...this.moved.after(from, plan.root)];
+    if (seen.has(home)) return given;
+    seen.add(home);
+    // (A function a method is handed: it runs again for the next.)
+    if (handed) return [...given, (home as TS.FunctionLikeDeclaration).body!, ...this.regionsAfter(handed, seen)];
+    const calls = this.moved.callersOf(home as TS.FunctionLikeDeclaration);
+    if (!calls.length || !(this.onlyCalled(home) || ts.isMethodDeclaration(home))) return [plan.root];
+    return [...given, ...(calls.every((c) => this.whenBuilt(c)) ? [] : this.moved.after(from, (home as TS.FunctionLikeDeclaration).body!)), ...calls.flatMap((c) => this.regionsAfter(c, seen))];
   }
 
   /** The row of a turn: of what a filter() kept, which one it is looked up once. */
@@ -8620,7 +8787,7 @@ export class Structured {
         if (!from) { ok = false; continue; }
         // (A record in it that is written out after it is not asked for.)
         const later = (field: string) => p.parent.properties.some((x) => x.pos > p.pos && !!x.name && (ts.isIdentifier(x.name) || ts.isStringLiteralLike(x.name)) && x.name.text === field);
-        for (const [field, b] of from) if (b.kind !== "value" || !isRow(b.value) || !later(field)) fields.set(field, this.fieldCopy(b, `${name}.${field}`, p));
+        for (const [field, b] of from) if (b.kind !== "value" || !isRow(b.value) || !later(field)) fields.set(field, this.listsCopied(this.fieldCopy(b, `${name}.${field}`, p), `${name}.${field}`, p));
         continue;
       }
       else { this.c.error(p, "A record's fields are plain values: { lives: 3, alive: true }."); ok = false; continue; }
