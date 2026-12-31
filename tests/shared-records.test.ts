@@ -850,3 +850,7 @@ describe("what a function gives that was made outside, `heal(pick(0), 3)`,", () 
     it(`and right where it is made once: ${name}`, async () => expect(await three(`${top(pick)}program(() => { heal(pick(0), 3); heal(pick(1), 2); ${end} });`)).toEqual({ js: ["13 3"], sim: ["13 3"], map: ["13 3"], faults: [] }));
   }
 });
+
+describe("a record with a pair in it, in a list beside one written out", () => {
+  it("is the same record, though the pair goes by the type of a list there", () => expect(messages("interface U { n: number; at: [number, number] } program(() => { const P: U[] = [{ n: 2, at: [7, 7] }, { n: 4, at: [3, 6] }]; const l = [P[0], { n: 6, at: [4, 2] }]; for (const u of l) u.at[0]++; print(`${P[0].at[0]} ${l[0].at[0]}`); });")[0]).toMatch(/^P\[0\] is in l itself in TypeScript, and here l holds a copy of it: u\.at\[0\] \(line 1\) changes a field of such a record\./));
+});

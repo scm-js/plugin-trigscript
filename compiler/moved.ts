@@ -883,7 +883,9 @@ export class Moved {
       // (A list in a record is named by its field there, or goes by a name of its own.)
       let root = x;
       while (ts.isElementAccessExpression(root) && !this.fieldAt(root)) root = this.unwrap(root.expression);
-      return lists.some((l) => this.like(l.type, type) && (l.key === undefined || (this.fieldAt(root)?.key ?? l.key) === l.key));
+      // (A pair goes by the name of a `number[]` as well: `{ at: number[] }` beside `{ at: [number, number] }` in one list.)
+      const kinds = type.isUnion() ? type.types : [type];
+      return lists.some((l) => kinds.some((t) => list(t) && checker.isTypeAssignableTo(l.type, t)) && (l.key === undefined || (this.fieldAt(root)?.key ?? l.key) === l.key));
     };
     return (n) => {
       let found: TS.Expression | undefined;
