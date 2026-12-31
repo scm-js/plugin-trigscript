@@ -2326,6 +2326,25 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     }
     return false;
   };
+  /** `for (const m of MS) heal(m, MS[0].hp)`: whether what a call is given besides goes by what it changes, and is asked anew in each turn, where the script says it once. */
+  const asksAgain = (by: TS.CallExpression, d: TS.Node): boolean => {
+    if (!turnsAt(by)) return false;
+    const seen = new Set<TS.Node>(), changed = new Set<TS.Node>();
+    handedRows(by, (e) => changed.add(e));
+    const goes = (n: TS.Node): boolean => {
+      const to = ts.isIdentifier(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) ? nameOf(n) : undefined;
+      if (to === d) return !(ts.isPropertyAccessExpression(n.parent) && n.parent.name.text === "length");
+      if (to && !seen.has(to) && !to.getSourceFile().isDeclarationFile) {
+        seen.add(to);
+        const of = ts.isVariableDeclaration(to) && !ts.isForOfStatement(to.parent.parent) ? to.initializer : ts.isFunctionDeclaration(to) ? to.body : undefined;
+        if (of && goes(of)) return true;
+      }
+      return !!ts.forEachChild(n, (c) => goes(c) || undefined);
+    };
+    return by.arguments.some((a) => !changed.has(a) && !functionNamed(a) && goes(a));
+  };
+  /** Whether a loop is around a place in the program's own body. */
+  const turnsAt = (n: TS.Node): boolean => { for (let p = n.parent; p && n !== plan.root; n = p, p = p.parent) { if (ts.isIterationStatement(p, false) && !(ts.isForOfStatement(p) && n === p.expression)) return true; if (ts.isFunctionLike(p)) return false; } return false; };
   const knownBehind = (e: TS.Expression, by: TS.CallExpression, seen = new Set<TS.Node>()): boolean => {
     let said = false;
     rowsGiven(e, (name) => {
@@ -2341,7 +2360,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       let init: TS.Expression = from;
       while (ts.isParenthesizedExpression(init) || ts.isAsExpression(init) || ts.isSatisfiesExpression(init) || ts.isNonNullExpression(init)) init = init.expression;
       const mine = inside(d) && ts.isCallExpression(init) && !!functionOf(init);
-      if (!(mine && by.arguments.some((a) => !functionNamed(a) && !hoistable(a))) && writtenAsBuilt(d, [by], true) && (inside(d) || !hoistable(by) || !turns(by))) { if (inside(d)) plan.builtLists.add(d); seenTo.add(by); return; }
+      if (!(mine && by.arguments.some((a) => !functionNamed(a) && !hoistable(a))) && writtenAsBuilt(d, [by], true) && (inside(d) || ((!hoistable(by) || !turns(by)) && !asksAgain(by, d)))) { if (inside(d)) plan.builtLists.add(d); seenTo.add(by); return; }
       if (mine) declare(d); else writeTo(name, false, undefined, false);
       memo.clear();
       // (A name for another of the program's, `const g = foes[1]`, is judged by that one.)

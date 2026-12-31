@@ -253,3 +253,54 @@ describe("a function kept in a table or a Map, that changes what it is given,", 
     "program(() => { const m: H = { hp: 1 }; let k = 0; while (k < 2) { ACT[0](m); k++; } print(`${m.hp}`); });",
   ].join("\n"))[0]).toMatch(/^What m is was made when the script was built, .* what ACT\[0\]\(\) does to it/));
 });
+
+describe("a list made outside, its rows changed in a loop by a helper", () => {
+  it("by a number", () => prints([
+    "interface M { hp: number }",
+    "const heal = (m: M, n: number) => { m.hp += n; };",
+    "const ms: M[] = [{ hp: 3 }, { hp: 8 }];",
+    "program(() => { for (const m of ms) heal(m, 2); print(ms.map((m) => m.hp).join()); });",
+  ].join("\n"), ["5,10"]));
+  it("by what the row itself has", () => prints([
+    "interface M { hp: number }",
+    "const heal = (m: M, n: number) => { m.hp += n; };",
+    "const ms: M[] = [{ hp: 3 }, { hp: 8 }];",
+    "program(() => { for (const m of ms) heal(m, m.hp); print(ms.map((m) => m.hp).join()); });",
+  ].join("\n"), ["6,16"]));
+  it("in a forEach", () => prints([
+    "interface M { hp: number }",
+    "const heal = (m: M, n: number) => { m.hp += n; };",
+    "const ms: M[] = [{ hp: 3 }, { hp: 8 }];",
+    "program(() => { ms.forEach((m) => heal(m, ms[0].hp)); print(ms.map((m) => m.hp).join()); });",
+  ].join("\n"), ["6,14"]));
+  it("or in lines, by what the others have by then", () => prints([
+    "interface M { hp: number }",
+    "const heal = (m: M, n: number) => { m.hp += n; };",
+    "const ms: M[] = [{ hp: 3 }, { hp: 8 }];",
+    "program(() => { print(`${ms[0].hp}`); heal(ms[0], ms[1].hp); print(`${ms[0].hp}`); heal(ms[1], ms[0].hp); print(`${ms[0].hp} ${ms[1].hp}`); });",
+  ].join("\n"), ["3", "11", "11 19"]));
+  it("by what another has by then, the list made in the program", () => prints([
+    "interface M { hp: number }",
+    "const heal = (m: M, n: number) => { m.hp += n; };",
+    "program(() => { const ms: M[] = [{ hp: 3 }, { hp: 8 }]; for (const m of ms) heal(m, ms[0].hp); print(ms.map((m) => m.hp).join()); });",
+  ].join("\n"), ["6,14"]));
+  it("refused where the list is made outside", () => expect(messages([
+    "interface M { hp: number }",
+    "const heal = (m: M, n: number) => { m.hp += n; };",
+    "const ms: M[] = [{ hp: 3 }, { hp: 8 }];",
+    "program(() => { for (const m of ms) heal(m, ms[0].hp); print(ms.map((m) => m.hp).join()); });",
+  ].join("\n"))[0]).toMatch(/^ms was made when the script was built, .* Make ms inside the program\.$/));
+  it("under another name", () => expect(messages([
+    "interface M { hp: number }",
+    "const heal = (m: M, n: number) => { m.hp += n; };",
+    "const ms: M[] = [{ hp: 3 }, { hp: 8 }];",
+    "const top = () => Math.max(...ms.map((m) => m.hp));",
+    "program(() => { const l = ms; for (const m of l) heal(m, top()); for (let i = 0; i < 2; i++) heal(l[i], top()); print(ms.map((m) => m.hp).join()); });",
+  ].join("\n"))[0]).toMatch(/^ms was made when the script was built/));
+  it("or a record by what it has itself", () => expect(messages([
+    "interface M { hp: number; best: number }",
+    "const note = (m: M, n: number) => { m.best = n; m.hp += n; };",
+    "const H: M = { hp: 3, best: 0 };",
+    "program(() => { for (const n of [1, 2, 3]) note(H, H.hp + n); print(`${H.hp} ${H.best}`); });",
+  ].join("\n"))[0]).toMatch(/^H was made when the script was built/));
+});
