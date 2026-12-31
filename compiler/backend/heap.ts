@@ -579,7 +579,8 @@ export function growingArrays(given: Program, cells = HEAP_CELLS): Program {
         case "pop": return [when(cmp("!=", V(h.n), k(0)), [add(h.n, -1), add(h.e, -1)])];
         case "setLength": {
           const n = once(rewriteNum(s.value), pre);
-          return [...pre, when(cmp("<", n, V(h.n)), [set(h.n, n), set(h.e, bin("+", V(h.p), n))])];
+          // The end first: `n` may read the length (`xs.length = xs.length - 2`, a grid's pop()).
+          return [...pre, when(cmp("<", n, V(h.n)), [set(h.e, bin("+", V(h.p), n)), set(h.n, n)])];
         }
         case "store": {
           // At the length it is a push. (At a loop's index, inside the array or tested on the way in: `loops`.)

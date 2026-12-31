@@ -34,6 +34,12 @@ function built(source: string, frames: number): { lines: string[]; bytes: number
 }
 
 describe("the size of a map of our own", () => {
+  it("what is pushed after a grid's pop(), or after a length worked out from the length, goes to the end of the list", () => {
+    const { lines } = built(`program(() => { const P: number[][] = [[6, 0], [1, 8], [2, 2]]; P.pop(); P.push([3, 3]); print(P.map((r) => r.join()).join(" ")); P.pop(); P.pop(); P.push([4, 5]); P.push([7, 9]); print(P.map((r) => r.join()).join(" "));
+      const xs = [1, 2, 3, 4]; xs.length = xs.length - 2; xs.push(9); print(xs.join()); const q: [number, number][] = [[1, 2], [3, 4]]; q.pop(); q.push([5, 6]); print(\`\${q[0][0]} \${q[1][0]} \${q[1][1]} \${q.length}\`); });`, 6);
+    expect(lines).toEqual(["6,0 1,8 3,3", "6,0 4,5 7,9", "1,2,9", "1 5 6 2"]);
+  });
+
   it("an index stepped from outside an array into it, past its end and back, reads and writes the right cells", () => {
     const { lines } = built(`program(() => { const a = [3, 1, 4, 1, 5]; let i = -3; let s = 0;
       while (i < 9) { if (i >= 0 && i < 5) { s += a[i] * 10; a[i] += i; a[i] = a[i] * 2; } i++; }
