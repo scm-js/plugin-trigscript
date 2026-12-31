@@ -216,3 +216,35 @@ describe("a row of a grid handed to a function that is one value", () => {
     "program(() => { const g: number[][] = [[1, 0, 2], [0, 3]]; let i = 0; while (i < 2) { g[i].push(i + 5); print(`${last(g[i])} ${last(g[1 - i])}`); i++; } });",
   ].join("\n"), ["5 3", "6 5"]));
 });
+
+describe("a helper that is handed a function and also acts in the game", () => {
+  it("does each to its row", () => prints([
+    "interface F { hp: number }",
+    "const up = (f: F) => { f.hp += 2; };",
+    "const each = (l: F[], g: (f: F) => void) => { for (const f of l) g(f); print(\"done\"); };",
+    "program(() => { const fs: F[] = [{ hp: 3 }, { hp: 5 }]; each(fs, (f) => up(f)); print(`${fs[0].hp} ${fs[1].hp}`); });",
+  ].join("\n"), ["done", "5 7"]));
+  it("in the order the lines are in", () => prints([
+    "class U { hp = 3; }",
+    "const each = (l: U[], g: (f: U) => void) => { for (const f of l) g(f); print(\"done\"); };",
+    "program(() => { const fs: U[] = [new U(), new U()]; each(fs, (f) => { f.hp += 2; }); print(`${fs[0].hp} ${fs[1].hp}`); });",
+  ].join("\n"), ["done", "5 5"]));
+  it("as a function written in the call", () => prints([
+    "interface F { hp: number }",
+    "const up = (f: F) => { f.hp += 2; };",
+    "const each = (l: F[], g: (f: F) => void) => { for (const f of l) g(f); print(\"done\"); };",
+    "program(() => { const fs: F[] = [{ hp: 3 }, { hp: 5 }]; each(fs, up); print(`${fs[0].hp} ${fs[1].hp}`); });",
+  ].join("\n"), ["done", "5 7"]));
+  it("through another that is handed it", () => prints([
+    "interface F { hp: number }",
+    "const up = (f: F) => { f.hp += 2; };",
+    "const each = (l: F[], g: (f: F) => void) => { for (const f of l) g(f); };",
+    "const all = (l: F[], g: (f: F) => void) => { each(l, g); print(\"done\"); };",
+    "program(() => { const fs: F[] = [{ hp: 3 }, { hp: 5 }]; all(fs, up); print(`${fs[0].hp} ${fs[1].hp}`); });",
+  ].join("\n"), ["done", "5 7"]));
+  it("asking it whether", () => prints([
+    "interface F { hp: number }",
+    "const each = (l: F[], g: (f: F) => boolean) => { for (const f of l) if (g(f)) f.hp += 10; print(\"done\"); };",
+    "program(() => { const fs: F[] = [{ hp: 3 }, { hp: 5 }]; each(fs, (f) => f.hp > 4); print(`${fs[0].hp} ${fs[1].hp}`); });",
+  ].join("\n"), ["done", "3 15"]));
+});

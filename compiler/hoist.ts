@@ -2105,7 +2105,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       return [at];
     };
     const after = (a: readonly number[], b: readonly number[]): boolean => { const i = a.findIndex((x, k) => x !== b[k]); return i >= 0 && i < b.length && a[i] > b[i]; };
-    const latest = (of: readonly number[][]): number[] => of.reduce((a, b) => (after(b, a) ? b : a));
+    const latest = (of: readonly number[][]): number[] => of.reduce((a, b) => (after(b, a) ? b : a), [0]);
     /** When something is run, at the latest: a function's body where it is called, a loop's at its end. */
     const lastOf = (n: TS.Node): number[] => {
       let end = n.end;
@@ -2122,11 +2122,12 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     // `prep(ts)`, called once as a line of its own, that changes the rows by helpers and does something in the game too: its lines are walked where it is called.
     const inOnce = (w: TS.CallExpression): boolean => {
       const fn = functionOf(w);
-      if (!fn || runsWhole(fn) || once(fn) !== w) { lines.push(w); return true; }
+      // (`each(fs, (f) => up(f))`: what it is handed to do is not a line of its own.)
+      if (!fn || runsWhole(fn) || once(fn) !== w || fn.parameters.some((p) => checker.getSignaturesOfType(checker.getNonNullableType(checker.getTypeAtLocation(p)), ts.SignatureKind.Call).length)) { lines.push(w); return true; }
       return fn.parameters.every((p, i) => !writesRow(fn, i) || (ts.isIdentifier(p.name) && !p.initializer && !p.dotDotDotToken && rowWritesIn(fn, p, () => false, inOnce)));
     };
     const lines: TS.CallExpression[] = [];
-    if (once_ || !writes.every(inOnce)) lines.splice(0, lines.length, ...writes);
+    if (once_ || !writes.every((w) => { const had = lines.length; return inOnce(w) && lines.length > had; })) lines.splice(0, lines.length, ...writes);
     writes = lines;
     if (!writes.every((w) => straight(w))) return false;
     if (once_) return true;
