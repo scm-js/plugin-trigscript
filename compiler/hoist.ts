@@ -965,6 +965,8 @@ function unitPlace(ts: typeof TS, checker: TS.TypeChecker, e: TS.Expression, dep
 
 /** The script's files, for what is asked of every place a function is called from. */
 export const scriptSources = new WeakMap<TS.TypeChecker, readonly TS.SourceFile[]>();
+/** Where a name is used in them, by what declares it: found once for all of the script. */
+const usesFound = new WeakMap<TS.TypeChecker, Map<TS.Node, readonly TS.Identifier[]>>();
 const callersMemo = new WeakMap<TS.Node, boolean>();
 
 /**
@@ -1631,10 +1633,15 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
   };
   const copied = (of: TS.Identifier, e: TS.Expression): string => `${of.text} was made when the script was built, and a program cannot change its records while the map is played: ${e.getText().length <= 40 ? e.getText() : "this list"} holds them themselves in TypeScript, and here copies of them. Make ${of.text} inside the program, and they are the program's.`;
   /** Where a name is used anywhere in the script. */
-  const usedAt = (d: TS.Node): TS.Identifier[] => {
+  const usedAt = (d: TS.Node): readonly TS.Identifier[] => {
+    let all = usesFound.get(checker);
+    if (!all) usesFound.set(checker, all = new Map());
+    const known = all.get(d);
+    if (known) return known;
     const out: TS.Identifier[] = [];
     const look = (n: TS.Node): void => { if (ts.isTypeNode(n) || ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) return; if (ts.isIdentifier(n) && n !== (d as TS.NamedDeclaration).name && n.text === ((d as TS.NamedDeclaration).name as TS.Identifier | undefined)?.text && declarationOf(ts, checker, n) === d) out.push(n); ts.forEachChild(n, look); };
     for (const sf of scriptSources.get(checker) ?? [d.getSourceFile()]) look(sf);
+    all.set(d, out);
     return out;
   };
   /** Whether the program comes to a place more than once, or more than one does: in a loop, in a function that is not called at one place alone. */
@@ -2512,7 +2519,11 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     };
     return (scriptSources.get(checker) ?? [plan.root.getSourceFile()]).some(look);
   };
+  // (Of functions that call one another several times each there are more ways than can be gone: past so many the answer is no.)
+  let ways = 0;
   const comesOnce = (n: TS.Node, seen = new Set<TS.Node>(), needs: readonly (TS.Node | undefined)[] = [n], held: ReadonlySet<TS.Node> = objectsIn(n), line = true): boolean => {
+    if (!seen.size) ways = 0;
+    if (++ways > 1000) return false;
     const call = n, inWhole = (x: TS.Node): boolean => { for (let q = x.parent; q && q !== plan.root; q = q.parent) if (ts.isFunctionLike(q)) return runsWhole(q); return false; };
     let straight = line, own = false;
     const leaves = (x: TS.Node): boolean => ts.isReturnStatement(x) || ts.isThrowStatement(x) || ts.isBreakOrContinueStatement(x) || (!ts.isFunctionLike(x) && !!ts.forEachChild(x, (c) => leaves(c) || undefined));
@@ -2586,11 +2597,13 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
   };
   // (`const { hero } = setup(); … heal(hero)`: the program's, where that is done more than once, or perhaps not at all.)
   const takenApart = (n: TS.Node): void => {
-    if (ts.isCallExpression(n) && !comesOnce(n)) handedRows(n, (e) => rowsGiven(e, (name) => {
+    // (Asked where a name wants it, and not of every call: it goes over all of the script.)
+    let comes: boolean | undefined;
+    if (ts.isCallExpression(n)) handedRows(n, (e) => rowsGiven(e, (name) => {
       const d = declarationOf(ts, checker, name), of = d && owningDeclaration(ts, d);
       let made = of && ts.isVariableDeclaration(of) ? of.initializer : undefined;
       while (made && (ts.isParenthesizedExpression(made) || ts.isAsExpression(made) || ts.isSatisfiesExpression(made))) made = made.expression;
-      if (!d || !of || d === of || !inside(of) || !made || !ts.isCallExpression(made) || !functionOf(made) || plan.game.has(of) || [made, name].some((x) => { const t = checker.getTypeAtLocation(x); return checker.isArrayType(t) || checker.isTupleType(t); })) return;
+      if (!d || !of || d === of || !inside(of) || !made || !ts.isCallExpression(made) || !functionOf(made) || plan.game.has(of) || [made, name].some((x) => { const t = checker.getTypeAtLocation(x); return checker.isArrayType(t) || checker.isTupleType(t); }) || (comes ??= comesOnce(n))) return;
       declare(of);
       (plan.madeInGame ??= new Set()).add(of);
       memo.clear();

@@ -222,13 +222,24 @@ describe("what was made outside and has no name of its own, changed by a helper,
     "const beat = (k: number) => { if (k > 3) heal(M.get(\"a\")!); print(\"go\"); };",
     "program(() => { let k = 0; beat(k); print(`${M.get(\"a\")!.hp}`); });",
   ].join("\n"))[0]).toMatch(/^M was made when the script was built/));
-  it("where a test may leave it out", () => expect(messages([
+  // (A test the script knows leaves it out always or never: the change is made once, as in JavaScript.)
+  it("not where a test the script knows says which", async () => expect(await three([
     "interface U { hp: number }",
     "const HARD = true;",
     "const heal = (h: U) => { h.hp += 5; };",
     "const M = new Map([[\"a\", { hp: 10 }]]);",
     "program(() => { let k = 0; k++; if (HARD) heal(M.get(\"a\")!); if (!HARD) heal(M.get(\"a\")!); print(`${M.get(\"a\")!.hp}`); });",
+  ].join("\n"))).toEqual({ js: ["15"], sim: ["15"], map: ["15"], faults: [] }));
+  it("where a test of the game may leave it out", () => expect(messages([
+    "interface U { hp: number }",
+    "const heal = (h: U) => { h.hp += 5; };",
+    "const M = new Map([[\"a\", { hp: 10 }]]);",
+    "program(() => { let k = 0; k++; if (k > 0) heal(M.get(\"a\")!); if (k > 5) heal(M.get(\"a\")!); print(`${M.get(\"a\")!.hp}`); });",
   ].join("\n"))[0]).toMatch(/^M was made when the script was built/));
+  it("in time, where functions call one another twice each, twenty deep", () => {
+    const chain = Array.from({ length: 20 }, (_, i) => `const f${i + 1} = (n: number) => { f${i}(n); f${i}(n); };`).join("\n");
+    expect(messages(`interface U { hp: number }\nconst heal = (h: U, n: number) => { h.hp += n; };\nconst M = new Map([["a", { hp: 10 }]]);\nconst f0 = (n: number) => { heal(M.get("a")!, n); };\n${chain}\nprogram(() => { f20(1); print(\`\${M.get("a")!.hp}\`); });`)[0]).toMatch(/^M was made when the script was built/);
+  }, 15000);
 });
 
 describe("a function kept in a table or a Map, that changes what it is given,", () => {
