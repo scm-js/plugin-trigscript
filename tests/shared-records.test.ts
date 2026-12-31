@@ -840,3 +840,13 @@ describe("a helper called several times on what was made outside", () => {
     ["a turn that needs nothing of the loop", "const go = (n: number) => { heal(T.a, n); };", "go(1); for (const _ of [1, 2]) go(3);"],
   ] as const) it(`is refused: ${name}`, () => expect(messages(`${top}${helpers}\nprogram(() => { ${does} ${both} });`)[0]).toMatch(no));
 });
+
+describe("what a function gives that was made outside, `heal(pick(0), 3)`,", () => {
+  const top = (pick: string) => `interface H { hp: number }\nconst heal = (h: H, n: number) => { h.hp += n; };\nconst M = new Map([["a", { hp: 10 }], ["b", { hp: 1 }]]);\n${pick}\n`;
+  const end = "print(`${M.get(\"a\")!.hp} ${M.get(\"b\")!.hp}`);";
+  const picks = { "by a test": "const pick = (i: number) => (i > 0 ? M.get(\"b\")! : M.get(\"a\")!);", "by return": "function pick(i: number): H { if (i > 0) return M.get(\"b\")!; return M.get(\"a\")!; }", "through another": "const get = (k: string) => M.get(k)!; const pick = (i: number) => get(i > 0 ? \"b\" : \"a\");" };
+  for (const [name, pick] of Object.entries(picks)) {
+    it(`is refused where the change is made again: ${name}`, () => expect(messages(`${top(pick)}program(() => { let k = 0; while (k < 2) { heal(pick(0), 3); k++; } ${end} });`)[0]).toMatch(/^M was made when the script was built/));
+    it(`and right where it is made once: ${name}`, async () => expect(await three(`${top(pick)}program(() => { heal(pick(0), 3); heal(pick(1), 2); ${end} });`)).toEqual({ js: ["13 3"], sim: ["13 3"], map: ["13 3"], faults: [] }));
+  }
+});

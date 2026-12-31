@@ -2580,6 +2580,20 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     // (`Object.values(T)`)
     if (ts.isCallExpression(on) && ts.isPropertyAccessExpression(on.expression) && ts.isIdentifier(on.expression.expression) && on.expression.expression.text === "Object") return on.arguments[0] && madeThere(on.arguments[0]) ? undefined : e;
     rowsGiven(e, (x) => names.push(x));
+    // (`pick(0)`, of a function that gives what is there already: `(i) => M.get(KEYS[i])!`.)
+    const by = !names.length && ts.isCallExpression(on) ? functionOf(on) : undefined;
+    if (by?.body && !seen.has(by)) {
+      seen.add(by);
+      const gives: TS.Expression[] = [], all = (x: TS.Expression): void => { while (ts.isParenthesizedExpression(x) || ts.isAsExpression(x) || ts.isNonNullExpression(x) || ts.isSatisfiesExpression(x)) x = x.expression; if (ts.isConditionalExpression(x)) { all(x.whenTrue); all(x.whenFalse); } else if (ts.isBinaryExpression(x) && [ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken].includes(x.operatorToken.kind)) { all(x.left); all(x.right); } else gives.push(x); };
+      const look = (x: TS.Node): void => { if (ts.isReturnStatement(x) && x.expression) all(x.expression); if (!ts.isFunctionLike(x)) ts.forEachChild(x, look); };
+      if (ts.isBlock(by.body)) look(by.body); else all(by.body as TS.Expression);
+      for (const x of gives) {
+        let root: TS.Expression = x;
+        while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root) || ts.isNonNullExpression(root) || ts.isParenthesizedExpression(root) || (ts.isCallExpression(root) && !functionOf(root))) root = root.expression;
+        const d = ts.isIdentifier(root) ? nameOf(root) : undefined, there = ts.isCallExpression(root) || (!!d && ts.isVariableDeclaration(d) && isTop(d)) ? notFollowed(x, seen) : undefined;
+        if (there) return there;
+      }
+    }
     // (Of the game, or the library's: `unitsOf(P2)`.)
     if (!names.length) return madeThere(e) || (within(e, plan.root) && !hoistable(e)) || (ts.isCallExpression(on) && libraryCallName(ts, checker, on)) ? undefined : e;
     for (const name of names) {
