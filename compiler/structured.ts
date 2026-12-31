@@ -5065,17 +5065,17 @@ export class Structured {
     const rows: RowValues[] = [];
     const whole = this.evaluate(init);
     const items: (FieldSource | TS.Expression)[] = [];
+    // (`[a, b]`: the records themselves in TypeScript, copies of them here.)
+    const named = !cls && ts.isArrayLiteralExpression(init) ? init.elements.filter((x) => { const y = this.unwrap(x); return ts.isIdentifier(y) || ts.isPropertyAccessExpression(y) || ts.isElementAccessExpression(y); }) : [];
+    const twice = named.find((x, k) => this.body.plan.apart?.(x, at) || named.some((y, m) => m !== k && y.getText() === x.getText()));
+    const change = twice && this.moved.after(at, this.body.plan.root).map((n) => this.moved.changesOf(n, [this.c.checker.getTypeAtLocation(twice)])).find((x) => x);
+    if (twice && change) {
+      const own = this.unwrap(twice);
+      this.c.error(twice, `${twice.getText()} is in ${name} itself in TypeScript, and here ${name} holds a copy of it: ${change.getText()} (line ${this.at(change).line}) changes a field of such a record. Write the records out in the list, ${name} = [{ … }, { … }], and take them from there${ts.isIdentifier(own) ? ` (const ${own.text} = ${name}[${(init as TS.ArrayLiteralExpression).elements.indexOf(twice)}];)` : ""}, or put a copy in: { ...${twice.getText()} }.`);
+      return null;
+    }
     if (whole) {
       if (!Array.isArray(whole.value)) { this.c.error(init, `Expected a list of records to start ${name} with, got ${describe(whole.value)}.`); return null; }
-      // (`[a, b]`: the records themselves in TypeScript, copies of them here.)
-      const named = !cls && ts.isArrayLiteralExpression(init) ? init.elements.filter((x) => { const y = this.unwrap(x); return ts.isIdentifier(y) || ts.isPropertyAccessExpression(y) || ts.isElementAccessExpression(y); }) : [];
-      const twice = named.find((x) => this.body.plan.apart?.(x, at));
-      const change = twice && this.moved.after(at, this.body.plan.root).map((n) => this.moved.changesOf(n, [this.c.checker.getTypeAtLocation(twice)])).find((x) => x);
-      if (twice && change) {
-        const own = this.unwrap(twice);
-        this.c.error(twice, `${twice.getText()} is in ${name} itself in TypeScript, and here ${name} holds a copy of it: ${change.getText()} (line ${this.at(change).line}) changes a field of such a record. Write the records out in the list, ${name} = [{ … }, { … }], and take them from there${ts.isIdentifier(own) ? ` (const ${own.text} = ${name}[${(init as TS.ArrayLiteralExpression).elements.indexOf(twice)}];)` : ""}, or put a copy in: { ...${twice.getText()} }.`);
-        return null;
-      }
       items.push(...(whole.value as unknown[]).map((value) => ({ value })));
     } else if (ts.isArrayLiteralExpression(init)) items.push(...init.elements);
     else { this.c.error(init, `${name}'s records have to be written out ([{ … }, { … }]), or it starts empty and is pushed to.`); return null; }
@@ -5090,7 +5090,7 @@ export class Structured {
       const literal = this.unwrap(item as TS.Expression);
       // (`[a, b]` of instances that have names: the same ones, so their class is kept by reference.)
       if (cls && !ts.isNewExpression(literal) && this.needRef(this.instanceClasses(this.instanceType(cls)) ?? [cls])) { this.c.error(literal, `${name} is given an instance that has a name: its class is kept by reference.`); return null; }
-      if (!ts.isNewExpression(literal) && !ts.isObjectLiteralExpression(literal)) { this.c.error(item as TS.Expression, `${name} is written out record by record: [{ … }, { … }].`); return null; }
+      if (!ts.isNewExpression(literal) && !ts.isObjectLiteralExpression(literal) && !named.includes(item as TS.Expression)) { this.c.error(item as TS.Expression, `${name} is written out record by record: [{ … }, { … }].`); return null; }
       const row = ts.isNewExpression(literal) ? this.newRow({ name, cls }, literal, shape) : this.rowValues(name, literal, shape);
       if (!row) return null;
       rows.push(row);

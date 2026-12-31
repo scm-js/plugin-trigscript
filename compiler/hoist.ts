@@ -1636,12 +1636,38 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     for (let p = u.parent; p; p = p.parent) { if (p === plan.root) return u.pos > list.pos; if (ts.isFunctionLike(p)) return true; }
     return true;
   });
+  /** Where a value ends up that a name is the start of: `(a.pos)!` is worked out from the `a` in it. */
+  const heldBy = (x: TS.Expression): TS.Expression => {
+    for (let p = x.parent; ; p = p.parent) {
+      if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p) || ts.isParenthesizedExpression(p) || ts.isNonNullExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p)) && p.expression === x) x = p;
+      else if (ts.isConditionalExpression(p) && x !== p.condition) x = p;
+      else return x;
+    }
+  };
+  /** Whether the record a name stands for is read once it is in the list `list` makes: by the name, by another it has, by a list or a record it is in, or by who handed it over. */
+  const goesOn = (name: TS.Identifier, list: TS.Node, seen = new Set<TS.Node>()): boolean => {
+    const d = declarationOf(ts, checker, name);
+    if (!d || seen.has(d) || !(ts.isVariableDeclaration(d) || ts.isParameter(d))) return false;
+    seen.add(d);
+    if (ts.isParameter(d) || readElsewhere(name, list)) return true;
+    const by = ts.isForOfStatement(d.parent.parent) ? d.parent.parent.expression : d.initializer;
+    let on = false;
+    if (by) rowsGiven(by, (x) => { on ||= goesOn(x, list, seen); });
+    return on || usedAt(d).some((u) => {
+      if (u.pos >= list.pos) return false;
+      const x = heldBy(u), p = x.parent;
+      if (!(checker.getNonNullableType(checker.getTypeAtLocation(x)).flags & ts.TypeFlags.Object)) return false;
+      if (ts.isVariableDeclaration(p) && ts.isIdentifier(p.name)) return p.initializer === x && goesOn(p.name, list, seen);
+      return ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p) || ts.isArrayLiteralExpression(p) || (ts.isBinaryExpression(p) && p.right === x && p.operatorToken.kind === ts.SyntaxKind.EqualsToken)
+        || (ts.isCallExpression(p) && x !== p.expression && ts.isPropertyAccessExpression(p.expression) && ["push", "unshift", "splice", "set", "add"].includes(p.expression.name.text));
+    });
+  };
   plan.apart = (record, list) => {
     let root = record;
     while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root) || ts.isParenthesizedExpression(root) || ts.isNonNullExpression(root) || ts.isAsExpression(root) || ts.isSatisfiesExpression(root)) root = root.expression;
     const d = ts.isIdentifier(root) ? declarationOf(ts, checker, root) : undefined;
-    if (!d || !ts.isVariableDeclaration(d)) return false;
-    if (readElsewhere(root as TS.Identifier, list)) return true;
+    if (!d) return false;
+    if (goesOn(root as TS.Identifier, list)) return true;
     // (Made anew each time as well, `while (…) { const a = make(); const l = [a]; }`, it is one list of it each time.)
     for (let p = list.parent; p && !(p.pos <= d.pos && d.end <= p.end); p = p.parent) if (ts.isIterationStatement(p, false) || ts.isFunctionLike(p)) return comesAgain(list);
     return false;

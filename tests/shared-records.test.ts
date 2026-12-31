@@ -715,3 +715,69 @@ describe("a copy a helper makes of a record that was made outside", () => {
     "program(() => { const w = best(FOES); let k = 0; while (k < 2) { hurt(w); k++; } print(`${w.hp} ${FOES[0].hp}`); });",
   ].join("\n"))[0]).toMatch(/^FOES was made when the script was built/));
 });
+
+describe("records with names, put into a list as it is made,", () => {
+  it("are the list's, where the names are not used after", () => prints([
+    "interface F { hp: number }",
+    "program(() => { const a: F = { hp: 9 }, b: F = { hp: 7 }; const l = [a, b]; l[0].hp--; print(`${l[0].hp} ${l[1].hp}`); });",
+  ].join("\n"), ["8 7"]));
+  it("changed in a loop", () => prints([
+    "interface F { hp: number }",
+    "program(() => { const a: F = { hp: 9 }, b: F = { hp: 7 }; const l = [a, b]; let k = 0; while (k < 2) { l[k].hp--; k++; } print(`${l[0].hp} ${l[1].hp}`); });",
+  ].join("\n"), ["8 6"]));
+  it("one a copy, one itself", () => prints([
+    "interface F { hp: number }",
+    "program(() => { const a: F = { hp: 9 }, b: F = { hp: 7 }; const l = [{ ...a }, b]; let k = 0; l[k].hp--; print(`${l[0].hp} ${l[1].hp}`); });",
+  ].join("\n"), ["8 7"]));
+  it("that the program had changed, in a list that grows", () => prints([
+    "interface F { hp: number }",
+    "program(() => { const a: F = { hp: 9 }, b: F = { hp: 7 }; let k = 0; a.hp += k + 2; const l = [a, b]; while (k < 2) { l[k].hp--; k++; } l.push({ hp: 4 }); print(`${l[0].hp} ${l[1].hp} ${l[2].hp}`); });",
+  ].join("\n"), ["10 6 4"]));
+  it("rows of another list", () => prints([
+    "interface F { hp: number }",
+    "program(() => { const fs: F[] = [{ hp: 9 }, { hp: 7 }]; let k = 0; fs[k].hp++; const l = [fs[1], fs[0]]; l[k].hp--; print(`${l[0].hp} ${l[1].hp}`); });",
+  ].join("\n"), ["6 10"]));
+  it("read under two names before", () => prints([
+    "interface F { hp: number }",
+    "const say = (f: F) => print(`${f.hp}`);",
+    "program(() => { let k = 0; const a: F = { hp: 9 }; const c = a; say(c); say(a); const n = a.hp; const l = [a, { hp: n }]; l[k].hp--; print(`${l[0].hp} ${l[1].hp}`); });",
+  ].join("\n"), ["9", "9", "8 9"]));
+  it("are read by both where nothing changes after", () => prints([
+    "interface F { hp: number }",
+    "program(() => { let k = 0; const a: F = { hp: 9 }; a.hp -= k + 1; const l = [a, { hp: 1 }]; print(`${l[k].hp} ${a.hp}`); });",
+  ].join("\n"), ["8 8"]));
+  it("refused where one is read after", () => expect(messages([
+    "interface F { hp: number }",
+    "program(() => { const a: F = { hp: 9 }, b: F = { hp: 7 }; const l = [a, b]; let k = 0; l[k].hp--; print(`${a.hp} ${l[1].hp}`); });",
+  ].join("\n"))[0]).toMatch(/^a is in l itself in TypeScript, and here l holds a copy of it: l\[k\]\.hp \(line 2\) changes .* or put a copy in: \{ \.\.\.a \}\.$/));
+  it("by another name of it", () => expect(messages([
+    "interface F { hp: number }",
+    "program(() => { const a: F = { hp: 9 }, b: F = { hp: 7 }; const c = a; const l = [a, b]; let k = 0; l[k].hp--; print(`${c.hp} ${l[1].hp}`); });",
+  ].join("\n"))[0]).toMatch(/^a is in l itself in TypeScript/));
+  it("where one is in it twice", () => expect(messages([
+    "interface F { hp: number }",
+    "program(() => { const a: F = { hp: 9 }; const l = [a, a]; let k = 0; l[k].hp--; print(`${l[0].hp} ${l[1].hp}`); });",
+  ].join("\n"))[0]).toMatch(/^a is in l itself in TypeScript/));
+  it("where the list is made again", () => expect(messages([
+    "interface F { hp: number }",
+    "program(() => { const a: F = { hp: 9 }, b: F = { hp: 7 }; let k = 0; while (k < 2) { const l = [a, b]; l[k].hp--; print(`${l[0].hp} ${l[1].hp}`); k++; } });",
+  ].join("\n"))[0]).toMatch(/^a is in l itself in TypeScript/));
+  it("where they were handed over", () => expect(messages([
+    "interface F { hp: number }",
+    "const run = (a: F, b: F) => { const l = [a, b]; let k = 0; l[k].hp--; print(`${l[0].hp} ${l[1].hp}`); };",
+    "program(() => { const a: F = { hp: 9 }, b: F = { hp: 7 }; run(a, b); print(`${a.hp}`); });",
+  ].join("\n"))[0]).toMatch(/^a is in l itself in TypeScript/));
+  it("where one is the name of a row that is read after", () => expect(messages([
+    "interface F { hp: number }",
+    "program(() => { const fs: F[] = [{ hp: 9 }, { hp: 7 }]; let k = 0; fs[k].hp++; const a = fs[1]; const l = [a, { hp: 3 }]; l[k].hp--; print(`${l[0].hp} ${fs[1].hp}`); });",
+  ].join("\n"))[0]).toMatch(/^a is in l itself in TypeScript/));
+  it("where a function made them", () => expect(messages([
+    "interface F { hp: number }",
+    "const mk = (hp: number): F => ({ hp });",
+    "program(() => { const a = mk(9), b = mk(7); const c = a; const l = [a, b]; let k = 0; l[k].hp--; print(`${c.hp} ${l[1].hp}`); });",
+  ].join("\n"))[0]).toMatch(/^a is in l itself in TypeScript/));
+  it("where one is a row of the list walked", () => expect(messages([
+    "interface F { hp: number }",
+    "program(() => { let k = 0; const fs: F[] = [{ hp: 9 }, { hp: 7 }]; for (const f of fs) { const l = [f, { hp: 1 }]; l[k].hp--; } print(`${fs[0].hp}`); });",
+  ].join("\n"))[0]).toMatch(/^f is in l itself in TypeScript/));
+});
