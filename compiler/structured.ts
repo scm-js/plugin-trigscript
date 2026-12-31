@@ -12165,16 +12165,18 @@ export class Structured {
       if (from < 0) return;
     }
     // (Those after the one that applies only as far as it falls through: a clause ending in break or return ends it.)
-    let to = clauses.length;
-    if (value.kind === "const") {
-      const ends = (c: { statements: readonly TS.Statement[] }): boolean => { const l = c.statements[c.statements.length - 1]; return !!l && ((ts.isBlock(l) && ends(l)) || ts.isBreakStatement(l) || ts.isReturnStatement(l) || ts.isContinueStatement(l) || ts.isThrowStatement(l)); };
-      to = from;
-      while (to < clauses.length && !ends(clauses[to])) to++;
-      to = Math.min(to + 1, clauses.length);
-    }
+    const to = value.kind === "const" ? this.fallsTo(clauses, from) : clauses.length;
     const scope = new Scope(this.scope);
     const cases = clauses.slice(from, to).map((c, i) => ({ value: value.kind === "const" ? value.value | 0 : values[from + i], body: this.collect(() => this.block(c.statements, { fn: ctx.fn, canBreak: true, canContinue: ctx.canContinue, exits: { break: [], continue: ctx.exits?.continue ?? [] } }, scope)) }));
     this.emit({ kind: "switch", value, cases, at: this.at(s), label: this.label(s) }, s);
+  }
+
+  /** Where a switch that begins at the clause `from` ends, falling through those that no break, return or continue ends. */
+  private fallsTo(clauses: readonly TS.CaseOrDefaultClause[], from: number): number {
+    const { ts } = this, ends = (c: { statements: readonly TS.Statement[] }): boolean => { const l = c.statements[c.statements.length - 1]; return !!l && ((ts.isBlock(l) && ends(l)) || ts.isBreakStatement(l) || ts.isReturnStatement(l) || ts.isContinueStatement(l) || ts.isThrowStatement(l)); };
+    let to = from;
+    while (to < clauses.length && !ends(clauses[to])) to++;
+    return Math.min(to + 1, clauses.length);
   }
 
   /** A player who may be CurrentPlayer as the script put him there, 13: the one the program runs for. */
@@ -12240,7 +12242,15 @@ export class Structured {
       which = { kind: "ternary", cond: may && h.value === "" ? { kind: "and", items: [same, this.givenText(of, c.expression)] } : same, whenTrue: num(i), whenFalse: which, at, label };
     }
     const scope = new Scope(this.scope);
-    const cases = clauses.map((c, i) => ({ value: values[i], body: this.collect(() => this.block(c.statements, { fn: ctx.fn, canBreak: true, canContinue: ctx.canContinue, exits: { break: [], continue: ctx.exits?.continue ?? [] } }, scope)) }));
+    // (Of a known text only the case that applies is built, and those it falls through into: what a helper changes at build is changed by those alone.)
+    let from = 0, to = clauses.length;
+    if (known !== undefined && which.kind === "const") {
+      from = which.value >= 0 ? which.value : values.indexOf(null);
+      if (from < 0) return;
+      which = num(from);
+      to = this.fallsTo(clauses, from);
+    }
+    const cases = clauses.slice(from, to).map((c, i) => ({ value: known === undefined ? values[i] : from, body: this.collect(() => this.block(c.statements, { fn: ctx.fn, canBreak: true, canContinue: ctx.canContinue, exits: { break: [], continue: ctx.exits?.continue ?? [] } }, scope)) }));
     this.emit({ kind: "switch", value: which, cases, at, label }, s);
   }
 

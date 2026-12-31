@@ -66,3 +66,34 @@ describe("a function that is worked out as the map is built", () => {
   it("prints it", () => prints("program(() => { const go = () => { const l = [1, 2]; for (const m of l) print(`${m}`); }; go(); });", ["1", "2"]));
   it("has a record of it", () => prints("program(() => { let k = 2; const go = (n: number) => { const l = [1, 2], q = { a: l[0], b: l }; let t = n; for (const m of q.b) t += m; return t; }; print(`${go(3)} ${go(k)}`); });", ["6 5"]));
 });
+
+describe("a switch on a text the script knows", () => {
+  it("changes the row of the case that applies alone", () => prints([
+    "interface F { hp: number }",
+    "const up = (f: F) => { f.hp += 2; };",
+    "const MODE: string = \"b\";",
+    "program(() => { const fs: F[] = [{ hp: 3 }, { hp: 5 }]; switch (MODE) { case \"a\": up(fs[0]); break; case \"b\": up(fs[1]); break; } print(`${fs[0].hp} ${fs[1].hp}`); });",
+  ].join("\n"), ["3 7"]));
+  it("and of those it falls through into", () => prints([
+    "interface F { hp: number }",
+    "const up = (f: F) => { f.hp += 2; };",
+    "const CFG: { mode: \"a\" | \"b\" | \"c\" } = { mode: \"b\" };",
+    "program(() => { const fs: F[] = [{ hp: 3 }, { hp: 5 }]; switch (CFG.mode) { case \"a\": up(fs[0]); break; case \"b\": up(fs[1]); case \"c\": up(fs[0]); up(fs[1]); break; default: up(fs[0]); } print(`${fs[0].hp} ${fs[1].hp}`); });",
+  ].join("\n"), ["5 9"]));
+  it("takes a default that is not the last, in a function that prints", () => prints([
+    "interface F { hp: number }",
+    "const up = (f: F) => { f.hp += 2; };",
+    "const MODE: string = \"z\";",
+    "program(() => { const fs: F[] = [{ hp: 3 }, { hp: 5 }]; const setup = () => { switch (MODE) { case \"a\": up(fs[0]); break; default: up(fs[1]); break; case \"b\": up(fs[0]); } print(\"set\"); }; setup(); print(`${fs[0].hp} ${fs[1].hp}`); });",
+  ].join("\n"), ["set", "3 7"]));
+  it("does nothing where no case applies", () => prints([
+    "interface F { hp: number }",
+    "const up = (f: F) => { f.hp += 2; };",
+    "const MODE: string = \"z\";",
+    "program(() => { const fs: F[] = [{ hp: 3 }, { hp: 5 }]; let n = 0; switch (MODE) { case \"a\": up(fs[0]); n = 1; break; case \"b\": up(fs[1]); n++; } print(`${fs[0].hp} ${fs[1].hp} ${n}`); });",
+  ].join("\n"), ["3 5 0"]));
+  it("leaves a case halfway, and goes on with the loop around it", () => prints([
+    "const MODE: string = \"b\";",
+    "program(() => { let k = 0, n = 0; while (k < 5) { k++; switch (MODE) { case \"a\": n += 100; break; case \"b\": if (k === 2) break; if (k === 3) continue; n += k; case \"c\": n += 10; } n++; } print(`${n}`); });",
+  ].join("\n"), ["44"]));
+});
