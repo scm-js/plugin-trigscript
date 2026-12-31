@@ -181,3 +181,9 @@ describe("a list of records inside a record, which the program changes", () => {
   it("after a way out", () => expect(messages("interface M { hp: number } const hit = (m: M, n: number) => { m.hp -= n; }; program(() => { let k = 1; const st = { gold: 0, foes: [{ hp: 3 }, { hp: 5 }] }; const attack = () => { if (k > 0) { print(\"no\"); return; } hit(st.foes[0], 1); print(`${st.foes[0].hp} left`); }; attack(); print(`${st.foes[0].hp}`); });").join()).toMatch(NAME));
   it("before something is thrown", () => expect(messages("interface M { hp: number } const hit = (m: M, n: number) => { m.hp -= n; }; program(() => { let k = 0; const st = { foes: [{ hp: 3 }, { hp: 5 }] }; const attack = () => { if (k < 1) throw new Error(\"no\"); hit(st.foes[0], 1); print(\"x\"); }; try { attack(); } catch { print(\"c\"); } print(`${st.foes[0].hp}`); });").join()).toMatch(NAME));
 });
+
+describe("a list of pairs worked out in the argument", () => {
+  const P = "const P: [number, number][] = [[1, 5], [2, 7], [3, 9]]; ";
+  it("is handed to a function as the script is built", () => prints(`${P}const place = (ps: readonly (readonly [number, number])[], at: number) => ps.map(([x, v]) => [at + x, v] as [number, number]); const Q = place(P.filter(([x]) => x > 1), 10); program(() => { for (const [x, v] of Q) print(\`\${x} \${v}\`); });`, ["12 7", "13 9"]));
+  it("is handed to one that changes it, under an if that does not hold", () => prints("const up = (ps: [number, number][]) => { for (const p of ps) p[1] += 3; return ps.length; }; program(() => { const P: [number, number][] = [[1, 5], [2, 7]]; let k = 0; if (k > 3) up(P.filter((p) => p[0] > 1)); print(`${P[1][1]}`); });", ["7"]));
+});

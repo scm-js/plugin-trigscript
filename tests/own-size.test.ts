@@ -88,6 +88,18 @@ describe("the size of a map of our own", () => {
 
   const size = (source: string): number => { const out = buildOwnMap({ chk: scenario(), compiled: compiled(source) }); if (isRefused(out)) throw new Error(out.refused); return out.stats.payloadBytes; };
 
+  it("a number in a text that takes a loop or a call to work out is a number in its place, and brings nothing that keeps texts", () => {
+    // (202 KB: made as a text, for 150 KB of what every made text needs.)
+    const maxed = built("program(() => { let n = 0; while (n < 12) n += 5; const xs = [n, 40]; print(`${Math.max(...[n, 4])} ${Math.min(3, ...[n, 4], 9)} ${Math.max(...xs)} ${Math.min(...xs.map((x) => x - 1))}`); });", 4);
+    expect(maxed.lines).toEqual(["15 3 40 14"]);
+    expect(maxed.bytes).toBeLessThan(80_000);
+    // (What stands before it in the text is read first.)
+    const T = "class T { hp = 5; hurt(n: number) { this.hp -= n; return this; } }\n";
+    expect(built(`${T}program(() => { const t = new T(); let k = 1; print(\`\${t.hp} \${t.hurt(k + 1).hp} \${t.hp}\`); print(\`\${k++} \${[k, 4].map((x) => x * 2)[0]} \${k}\`); });`, 4).lines).toEqual(["5 3 3", "1 4 2"]);
+    expect(built(`const hit = (h: { hp: number; n: number }, by: number) => { h.hp -= by; h.n++; return h; };
+      program(() => { const hs = [{ hp: 9, n: 0 }, { hp: 7, n: 0 }]; let i = 0; while (i < 2) { print(\`\${hs[i].hp} \${hit(hs[i], i + 1).hp} \${hs[i].hp} \${hit(hs[i], 2).n} \${hs[i].n}\`); i++; } });`, 4).lines).toEqual(["9 8 8 2 2", "7 5 5 2 2"]);
+  });
+
   it("a unit kept from one kill to the next, in a handler that waits, whose fields the next one reads", () => {
     // (25 MB, and 13 s to compile: a write of `other` in each of 128 copies filled each of 769 places that read it.)
     expect(size(`program(async () => { let boss = null as Unit | null; let other = null as Unit | null; let n = 0;

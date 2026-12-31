@@ -9959,6 +9959,8 @@ export class Structured {
       });
       return text && [{ kind: "value", text }];
     }
+    // (A plain number stays one, made in its place by `num`: as a text it would bring all that keeps texts into the map.)
+    if (this.madeLate(e) && this.plainNumber(e)) { const value = this.num(e); return value && [{ kind: "number", expr: value }]; }
     if (this.madeLate(e)) {
       const text = this.ownCall("(made)", "text", e, () => this.madeThere(e, () => { const parts = this.textOf(e); return parts && this.textFrom(parts, e); }));
       return text && [{ kind: "value", text }];
@@ -15840,6 +15842,12 @@ export class Structured {
       return !!ts.forEachChild(n, (c) => makes(c) || undefined);
     };
     return makes(e);
+  }
+
+  /** Whether a value is a number and always there: no player, unit or instance, and nothing that may be missing. */
+  private plainNumber(e: TS.Expression): boolean {
+    const type = this.c.checker.getTypeAtLocation(e);
+    return this.kindOf(type) === "number" && !this.nullable(type) && !this.missing.may(e) && !this.isUnitTyped(e) && !this.isPlayerTyped(e) && !this.refClasses(type);
   }
 
   /** The values worked out in a call of their own (`madeLate`), while they are. */
