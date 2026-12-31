@@ -3337,6 +3337,7 @@ export class Structured {
           // `let top = best(); … top = foes[i]`: given another later, the name is that, and the row stays what it is.
           const later = given.kind === "record" && !given.ref && !(list.flags & ts.NodeFlags.Const) && this.assigns(this.body.plan.body, d), from = later ? this.rowFrom.get(given) ?? this.rowPlaces.get(given) : undefined;
           if (from && given.kind === "record" && given.truth) { this.c.error(d, `${d.name.text} is given another record later, and ${calls.expression.getText()}() may give none: keep its place in the list, let at = foes.findIndex(…), and then foes[at].`); continue; }
+          if (from && this.keptRows.has(given)) { this.c.error(d, `${d.name.text} is given another record later, and ${calls.expression.getText()}() takes the one it gives out of ${from.of.name}: give each a name of its own, const ${d.name.text} = ${calls.getText()};`); continue; }
           if (later && !from && this.fieldsChanged(d) && !this.givesNew(calls)) { this.c.error(d, `${d.name.text} would be a second name for the record ${calls.expression.getText()}() gives, and a field is changed through it: here it is a copy, so the two would drift apart. Copy the fields where a copy is meant ({ ...${calls.getText()} }), or keep one name.`); continue; }
           this.scope.bind(d, from ? this.rowVariable(d, from.of, "index" in from ? from.index : from.place, undefined) : later ? this.recordCopy(given, d.name.text, d) : this.givenUnder(d, given));
           continue;
@@ -3716,6 +3717,8 @@ export class Structured {
 
   /** A row a call gives (`const f = target(2)`, whose function returns what find() finds), under a name used after the rows moved. */
   private givenUnder(d: TS.VariableDeclaration, given: Binding): Binding {
+    // (`const v = q[i]; q.splice(i, 1); return v;`: what it left the list with is kept where the function has it, and goes on being followed there.)
+    if (this.keptRows.has(given)) return this.keptView(given);
     const from = given.kind === "record" && !given.ref ? this.rowFrom.get(given) ?? this.rowPlaces.get(given) : undefined;
     const kept = from && this.rowKept(d, from.of, "index" in from ? from.index : from.place, undefined);
     if (kept && given.kind === "record" && given.truth) kept.truth = given.truth;

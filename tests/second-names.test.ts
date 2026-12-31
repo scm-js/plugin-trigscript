@@ -187,3 +187,47 @@ describe("a row that left its list, by a field's name in brackets", () => {
     "program(() => { const fs: F[] = [{ hp: 9, n: \"a\" }, { hp: 5, n: \"b\" }]; let k = 0; const c = fs[k]; fs.splice(0, 1); c[\"hp\"] -= 2; print(`${c[\"hp\"]} ${c.hp} ${c[\"n\"]} ${fs[0].hp}`); });",
   ].join("\n"), ["7 7 a 5"]));
 });
+
+describe("a row that a function took out of its list and gives", () => {
+  it("is what it was, and so is the next", () => prints([
+    "interface F { hp: number }",
+    "program(() => { const q: F[] = [{ hp: 1 }, { hp: 2 }, { hp: 3 }]; const take = (i: number): F => { const v = q[i]; q.splice(i, 1); return v; }; const a = take(0); const b = take(0); print(`${a.hp} ${b.hp} ${q.length}`); });",
+  ].join("\n"), ["1 2 1"]));
+  it("when the list is made shorter after", () => prints([
+    "interface F { hp: number }",
+    "program(() => { const q: F[] = [{ hp: 1 }, { hp: 2 }, { hp: 3 }]; const take = (i: number): F => { const v = q[i]; q.splice(i, 1); return v; }; const a = take(0); q.pop(); print(`${a.hp} ${q.length}`); });",
+  ].join("\n"), ["1 1"]));
+  it("by its length", () => prints([
+    "interface F { hp: number }",
+    "program(() => { const q: F[] = [{ hp: 1 }, { hp: 2 }, { hp: 3 }]; const take = (i: number): F => { const v = q[i]; q.splice(i, 1); return v; }; const a = take(0); q.length = 1; print(`${a.hp} ${q.length}`); });",
+  ].join("\n"), ["1 1"]));
+  it("one in each turn", () => prints([
+    "interface F { hp: number }",
+    "program(() => { const q: F[] = [{ hp: 1 }, { hp: 2 }, { hp: 3 }]; const take = (i: number): F => { const v = q[i]; q.splice(i, 1); return v; }; let s = 0; while (q.length > 0) { const a = take(0); s = s * 10 + a.hp; } print(`${s}`); });",
+  ].join("\n"), ["123"]));
+  it("or two", () => prints([
+    "interface F { hp: number }",
+    "program(() => { const q: F[] = [{ hp: 1 }, { hp: 2 }, { hp: 3 }, { hp: 4 }]; const take = (i: number): F => { const v = q[i]; q.splice(i, 1); return v; }; let s = 0; while (q.length > 1) { const a = take(0); const b = take(0); s = s * 100 + a.hp * 10 + b.hp; } print(`${s}`); });",
+  ].join("\n"), ["1234"]));
+  it("and can be changed, and handed on", () => prints([
+    "interface F { hp: number; n: string }",
+    "const hurt = (f: F) => { f.hp -= 1; };",
+    "program(() => { const q: F[] = [{ hp: 1, n: \"a\" }, { hp: 2, n: \"b\" }, { hp: 3, n: \"c\" }]; const take = (i: number): F => { const v = q[i]; q.splice(i, 1); return v; }; const a = take(1), b = take(1); a.hp += 10; hurt(b); q.unshift({ hp: 7, n: \"z\" }); hurt(a); print(`${a.hp} ${a.n} ${b.hp} ${b.n} ${q[1].hp} ${q.length}`); });",
+  ].join("\n"), ["11 b 2 c 1 2"]));
+  it("or is still in the list, where the function left it there", () => prints([
+    "interface F { hp: number }",
+    "program(() => { const q: F[] = [{ hp: 1 }, { hp: 2 }, { hp: 3 }]; let k = 0; const take = (i: number, out: boolean): F => { const v = q[i]; if (out) q.splice(i, 1); return v; }; const a = take(1, k > 0); q.shift(); a.hp += 5; print(`${a.hp} ${q[0].hp}`); const b = take(0, k < 1); q.shift(); print(`${b.hp} ${a.hp} ${q.length}`); });",
+  ].join("\n"), ["7 7", "7 7 0"]));
+  it("through a function that gives what another took out", () => prints([
+    "interface F { hp: number }",
+    "program(() => { const q: F[] = [{ hp: 1 }, { hp: 2 }, { hp: 3 }]; const take = (i: number): F => { const v = q[i]; q.splice(i, 1); return v; }; const best = (): F => { const x = take(1); q.pop(); return x; }; const a = best(); q.length = 0; print(`${a.hp} ${q.length}`); });",
+  ].join("\n"), ["2 0"]));
+  it("under a name that had another row", () => prints([
+    "interface F { hp: number }",
+    "program(() => { const q: F[] = [{ hp: 1 }, { hp: 2 }, { hp: 3 }]; const take = (i: number): F => { const v = q[i]; q.splice(i, 1); return v; }; let k = 0; let a = q[k]; print(`${a.hp}`); a = take(1); print(`${a.hp}`); q.pop(); print(`${a.hp} ${q.length}`); });",
+  ].join("\n"), ["1", "2", "2 1"]));
+  it("refused where the name is given another later", () => expect(messages([
+    "interface F { hp: number }",
+    "program(() => { const q: F[] = [{ hp: 1 }, { hp: 2 }, { hp: 3 }]; const take = (i: number): F => { const v = q[i]; q.splice(i, 1); return v; }; let a = take(0); print(`${a.hp}`); a = take(0); q.pop(); print(`${a.hp} ${q.length}`); });",
+  ].join("\n"))[0]).toMatch(/^a is given another record later, and take\(\) takes the one it gives out of q: give each a name of its own, const a = take\(0\);$/));
+});
