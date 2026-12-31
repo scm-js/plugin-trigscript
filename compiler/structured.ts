@@ -60,7 +60,7 @@ import type * as TS from "typescript";
 import { ActionFlag, ActionType, ConditionFlag, PlayerGroup } from "../vendor/triggers";
 import type { ActionRecord } from "../vendor/triggers";
 import type { HoistedThunks, ProgramPlan } from "./hoist";
-import { LOOKS_FOR, namesCurrent, asksOnlyWho, asksWhichPlayer, ownFunction, actsInGame, looksInTable, isCurrent, asksCondition, answeredInGame, answersInGame, callIn, givesAction, isConditionType, isPlayerType, isTopShared, sharedNamed, usesShared, keepsUnit, clockCall, declarationOf, functionActs, givesUnit, madeUnit, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, libraryName, ON_EVENTS, scriptArrow } from "./hoist";
+import { LOOKS_FOR, namesCurrent, asksOnlyWho, asksWhichPlayer, ownFunction, actsInGame, looksInTable, isCurrent, asksCondition, answeredInGame, answersInGame, callIn, givesAction, isConditionType, isPlayerType, isTopShared, sharedNamed, usesShared, keepsUnit, clockCall, declarationOf, fieldAt, functionActs, givesUnit, madeUnit, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, libraryName, ON_EVENTS, scriptArrow } from "./hoist";
 import { CAST_ORDERS, ORDER_NAMES } from "./orders";
 import { TECH_NAMES } from "../vendor/gameNames";
 import { DEAF_KEYS, KEY_NAMES, keyName, parseChatPattern, type ChatPattern, type InputSource } from "./input";
@@ -4790,8 +4790,8 @@ export class Structured {
     const { ts } = this;
     let at = use, out = "";
     for (let up = at.parent; ; at = up, up = up.parent) {
-      if (ts.isPropertyAccessExpression(up) && up.expression === at) out += `.${up.name.text}`;
-      else if (ts.isElementAccessExpression(up) && up.expression === at && ts.isStringLiteralLike(up.argumentExpression)) out += `.${up.argumentExpression.text}`;
+      const field = fieldAt(ts, this.c.checker, up);
+      if (field?.on === at) out += `.${field.key}`;
       else if (!ts.isParenthesizedExpression(up) && !ts.isNonNullExpression(up) && !ts.isAsExpression(up)) return out;
     }
   }
@@ -4799,10 +4799,11 @@ export class Structured {
   /** `c.x` of a name `c`: a field that is a number, a boolean, a text or a unit, and no getter. */
   private plainField(use: TS.Node): boolean {
     const { ts } = this, up = use.parent;
-    if (!ts.isPropertyAccessExpression(up) || up.expression !== use) return false;
+    const named = fieldAt(ts, this.c.checker, up);
+    if (named?.on !== use) return false;
     const type = this.c.checker.getTypeAtLocation(up);
     if (!this.kindOf(type) && !this.isTextType(type) && !this.maybeKind(type)) return false;
-    const field = this.c.checker.getSymbolAtLocation(up.name)?.declarations?.[0];
+    const field = named.symbol?.declarations?.[0];
     return !!field && (ts.isPropertyDeclaration(field) || ts.isParameter(field));
   }
 
@@ -4816,7 +4817,7 @@ export class Structured {
       return this.keptView(same) as Instance;
     }
     let e = this.unwrap(init);
-    while (ts.isPropertyAccessExpression(e) && !this.rowFrom.has(same)) { path.unshift(e.name.text); e = this.unwrap(e.expression); if (ts.isElementAccessExpression(e) || ts.isIdentifier(e)) break; }
+    for (let f = fieldAt(ts, this.c.checker, e); f && !this.rowFrom.has(same); f = fieldAt(ts, this.c.checker, e)) { path.unshift(f.key); e = this.unwrap(f.on); if (ts.isElementAccessExpression(e) || ts.isIdentifier(e)) break; }
     const base = path.length ? this.bindingOf(e) : same, from = base && this.rowFrom.get(base);
     if (!from) return undefined;
     const kept = this.rowKept(d, from.of, from.index, ts.isElementAccessExpression(e) ? e.expression : undefined, {}, e);
@@ -7911,7 +7912,8 @@ export class Structured {
     // (`grid.filter(…).filter(…)`: the rows of the grid.)
     while (ts.isCallExpression(root) && !ownFunction(ts, checker, root) && ts.isPropertyAccessExpression(root.expression)) root = rootOf(root.expression.expression);
     // (`this.rows`: the field, of whichever instance.)
-    const fieldOf = (x: TS.Expression): TS.Node | undefined => { for (let y = this.unwrap(x); ts.isElementAccessExpression(y) || ts.isPropertyAccessExpression(y); y = this.unwrap(y.expression)) if (ts.isPropertyAccessExpression(y) && this.unwrap(y.expression).kind === ts.SyntaxKind.ThisKeyword) return declarationOf(ts, checker, y.name as TS.Identifier); return undefined; };
+    const namedBy = (y: TS.Expression): TS.Node | undefined => (ts.isPropertyAccessExpression(y) ? declarationOf(ts, checker, y.name as TS.Identifier) : fieldAt(ts, checker, y)?.symbol?.valueDeclaration);
+    const fieldOf = (x: TS.Expression): TS.Node | undefined => { for (let y = this.unwrap(x); ts.isElementAccessExpression(y) || ts.isPropertyAccessExpression(y); y = this.unwrap(y.expression)) if (this.unwrap(y.expression).kind === ts.SyntaxKind.ThisKeyword) return namedBy(y); return undefined; };
     let source = outside;
     for (let x = this.unwrap(source); ts.isCallExpression(x) && ts.isPropertyAccessExpression(x.expression); x = this.unwrap(source)) source = x.expression.expression;
     const first = ts.isIdentifier(root) ? declarationOf(ts, checker, root) : root.kind === ts.SyntaxKind.ThisKeyword ? fieldOf(source) : undefined;
@@ -7941,7 +7943,7 @@ export class Structured {
     const whose = (x: TS.Expression, depth = 0): ("first" | "new")[] => {
       const y = rootOf(x), both: ("first" | "new")[] = ["first", "new"];
       if (depth > 8) return both;
-      for (let z = this.unwrap(x); ts.isElementAccessExpression(z) || ts.isPropertyAccessExpression(z); z = this.unwrap(z.expression)) if (ts.isPropertyAccessExpression(z) && declarationOf(ts, checker, z.name as TS.Identifier) === first) return ["first"];
+      for (let z = this.unwrap(x); ts.isElementAccessExpression(z) || ts.isPropertyAccessExpression(z); z = this.unwrap(z.expression)) if (namedBy(z) === first) return ["first"];
       if (y === e || y === made) return ["new"];
       if (ts.isCallExpression(y)) {
         const by = y.expression;
@@ -8733,21 +8735,23 @@ export class Structured {
     const { ts } = this, e = this.unwrap(init), key = full.split(".").pop()!, root = this.c.body.plan.root;
     // (`foes[1].pos`: the row it is in, and `.pos` of that.)
     let row = e, path = "";
-    while (ts.isPropertyAccessExpression(row)) { path = `.${row.name.text}${path}`; row = this.unwrap(row.expression); }
+    for (let f = fieldAt(ts, this.c.checker, row); f; f = fieldAt(ts, this.c.checker, row)) { path = `.${f.key}${path}`; row = this.unwrap(f.on); }
     const [place, list] = ts.isElementAccessExpression(row) ? [row.argumentExpression.getText(), row.expression.getText()] : ["1", "foes"];
     const no = (why: string): null => { this.c.error(init, `${full} is a second name for a record, and ${why}. Keep its place in the list instead: ${key}: ${place}, and write ${list}[${full}]${path}.`); return null; };
     if (!ts.isVariableDeclaration(at) || !this.isConst(at)) return no("only a record that is declared with const can hold one");
-    const handed = (n: TS.Node): boolean => (ts.isIdentifier(n) && n !== at.name && n.text === (at.name as TS.Identifier).text && declarationOf(ts, this.c.checker, n) === at && !(ts.isPropertyAccessExpression(n.parent) && n.parent.expression === n)) || !!ts.forEachChild(n, (c) => handed(c) || undefined);
+    const handed = (n: TS.Node): boolean => (ts.isIdentifier(n) && n !== at.name && n.text === (at.name as TS.Identifier).text && declarationOf(ts, this.c.checker, n) === at && fieldAt(ts, this.c.checker, n.parent)?.on !== n) || !!ts.forEachChild(n, (c) => handed(c) || undefined);
     if (handed(root)) return no(`${at.name.getText()} is handed on, or copied, whole`);
-    const given = (n: TS.Node): boolean => (ts.isPropertyAccessExpression(n) && !!prop && n.name.text === prop.name && this.isMember(n.name, prop) && this.isAssigned(n)) || !!ts.forEachChild(n, (c) => given(c) || undefined);
+    const same = (n: TS.Node): boolean => { const f = prop && fieldAt(ts, this.c.checker, n); return !!f && f.key === prop!.name && (ts.isPropertyAccessExpression(n) ? this.isMember(n.name, prop!) : f.symbol === prop); };
+    const given = (n: TS.Node): boolean => (same(n) && this.isAssigned(n)) || !!ts.forEachChild(n, (c) => given(c) || undefined);
     if (given(root)) return no("it is given another later");
     const d = ts.isIdentifier(e) ? declarationOf(ts, this.c.checker, e) : undefined;
     if (d && (ts.isParameter(d) ? this.assigns(d.parent, d) : !this.isConst(d))) return no(`${e.getText()} may be another later`);
     // (`foes[1].pos`: a record in a row stays that one while the rows do, too, and while neither is given another record.)
     for (let x = e, depth = 0; depth < 12; depth++) {
       if (!ts.isIdentifier(x) && !this.moved.stay(root, this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(x)))) return no(x === e ? "a list of such records has its rows moved, or given others" : `the rows of ${ts.isElementAccessExpression(x) ? x.expression.getText() : "a list"} are moved, or others put in their place`);
-      if (ts.isPropertyAccessExpression(x)) {
-        const other = this.moved.givenWhole(root, x);
+      const field = fieldAt(ts, this.c.checker, x);
+      if (field) {
+        const other = this.moved.givenWhole(root, x, field.key);
         if (other) return no(`${other.getText()} is given another (line ${this.at(other).line})`);
       }
       if (ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x)) { x = this.unwrap(x.expression); continue; }

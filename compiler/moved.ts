@@ -6,7 +6,7 @@
  * `const f = foes[i]; if (f.hp <= 0) { score += f.worth; foes.splice(i, 1); }` has none.
  */
 import type TS from "typescript";
-import { declarationOf, handsBackOf, isOnCall, libraryCallName } from "./hoist";
+import { declarationOf, fieldAt, handsBackOf, isOnCall, libraryCallName } from "./hoist";
 
 /** How much of a script one name is followed through: past it, nothing is said of it. */
 const FAR = 60_000;
@@ -75,6 +75,14 @@ export class Moved {
     return this.runningBeside;
   }
 
+  private fieldAt(n: TS.Node) { return fieldAt(this.ts, this.checker, n); }
+
+  /** Whether `f[k]` is a field of a record: one named, or, k known in the game only, any of them. A cell of a list, or a value of a table by its key, is none. */
+  private isField(x: TS.ElementAccessExpression): boolean {
+    const { ts, checker } = this, f = this.fieldAt(x), on = checker.getNonNullableType(checker.getTypeAtLocation(x.expression));
+    return f ? !!f.symbol : !checker.getIndexTypeOfType(on, ts.IndexKind.Number) && !checker.getIndexTypeOfType(on, ts.IndexKind.String);
+  }
+
   private unwrap(e: TS.Expression): TS.Expression {
     const { ts } = this;
     while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isTypeAssertionExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e)) e = e.expression;
@@ -85,12 +93,13 @@ export class Moved {
   private listOf(e: TS.Expression, depth = 0): TS.Node | undefined {
     const { ts } = this;
     const x = this.unwrap(e);
-    if (ts.isPropertyAccessExpression(x)) return this.checker.getSymbolAtLocation(x.name)?.declarations?.[0];
+    const field = this.fieldAt(x);
+    if (field) return field.symbol?.declarations?.[0];
     if (ts.isIdentifier(x)) {
       const d = declarationOf(ts, this.checker, x);
       if (!d || ts.isParameter(d)) return undefined;
       const from = ts.isVariableDeclaration(d) && d.initializer && ts.isVariableDeclarationList(d.parent) && d.parent.flags & ts.NodeFlags.Const ? this.unwrap(d.initializer) : undefined;
-      if (from && depth < 6 && (ts.isIdentifier(from) || ts.isPropertyAccessExpression(from))) return this.listOf(from, depth + 1);
+      if (from && depth < 6 && (ts.isIdentifier(from) || this.fieldAt(from))) return this.listOf(from, depth + 1);
       return d;
     }
     return undefined;
@@ -138,7 +147,7 @@ export class Moved {
     if (ts.isArrowFunction(x) || ts.isFunctionExpression(x)) return [x];
     const both = (all: readonly TS.Expression[]): Fn[] | undefined => { const each = all.map((y) => this.functionsOf(y, depth + 1)); return all.length && each.every((y) => !!y) ? each.flat() as Fn[] : undefined; };
     if (ts.isConditionalExpression(x)) return both([x.whenTrue, x.whenFalse]);
-    const d = ts.isIdentifier(x) ? declarationOf(ts, checker, x) : ts.isPropertyAccessExpression(x) ? checker.getSymbolAtLocation(x.name)?.declarations?.[0] : undefined;
+    const d = ts.isIdentifier(x) ? declarationOf(ts, checker, x) : this.fieldAt(x)?.symbol?.declarations?.[0];
     if (!d) return undefined;
     if (d.getSourceFile().isDeclarationFile) return [];
     if (ts.isFunctionLike(d) && (d as Fn).body) return [d as Fn];
@@ -180,11 +189,12 @@ export class Moved {
   /** The list an assignment gives other rows: `rows = …`, `rows.length = n`, `rows[i] = …`. */
   private assigned(left: TS.Expression): { list: TS.Expression; how: string } | undefined {
     const { ts } = this, x = this.unwrap(left);
-    if (ts.isPropertyAccessExpression(x) && x.name.text === "length" && this.element(x.expression)) return { list: x.expression, how: "length" };
+    const field = this.fieldAt(x);
+    if (field?.key === "length" && this.element(field.on)) return { list: field.on, how: "length" };
     if (ts.isElementAccessExpression(x) && this.element(x.expression)) return { list: x.expression, how: "row" };
     // (`[rows[i], rows[j]] = [rows[j], rows[i]]`)
     if (ts.isArrayLiteralExpression(x)) { for (const y of x.elements) { const to = ts.isElementAccessExpression(this.unwrap(y)) ? this.assigned(y) : undefined; if (to) return to; } return undefined; }
-    return (ts.isIdentifier(x) || ts.isPropertyAccessExpression(x)) && this.element(x) ? { list: x, how: "whole" } : undefined;
+    return (ts.isIdentifier(x) || field) && this.element(x) ? { list: x, how: "whole" } : undefined;
   }
 
   /**
@@ -405,11 +415,11 @@ export class Moved {
     const reached = (e: TS.Expression, depth = 0): void => {
       const x = this.unwrap(e), path: string[] = [];
       let root = x;
-      while (ts.isPropertyAccessExpression(root)) { path.unshift(root.name.text); root = this.unwrap(root.expression); }
-      const list = ts.isElementAccessExpression(x) ? this.unwrap(x.expression) : root;
+      for (let f = this.fieldAt(root); f; f = this.fieldAt(root)) { path.unshift(f.key); root = this.unwrap(f.on); }
+      const cell = ts.isElementAccessExpression(x) && !path.length ? x : undefined, list = cell ? this.unwrap(cell.expression) : root;
       const decl = ts.isIdentifier(list) ? declarationOf(ts, checker, list) : undefined;
       if (!decl || decl === to || sides.some((y) => y.decl === decl)) return;
-      sides.push({ decl, to: false, ...(path.length ? { path } : {}), ...(ts.isElementAccessExpression(x) ? { row: x.argumentExpression } : lists && checker.isArrayType(checker.getTypeAtLocation(x)) ? { row: "each" as const } : {}) });
+      sides.push({ decl, to: false, ...(path.length ? { path } : {}), ...(cell ? { row: cell.argumentExpression } : lists && checker.isArrayType(checker.getTypeAtLocation(x)) ? { row: "each" as const } : {}) });
       const loop = ts.isVariableDeclaration(decl) && ts.isForOfStatement(decl.parent.parent) ? this.unwrap(decl.parent.parent.expression) : undefined, over = loop && ts.isIdentifier(loop) ? declarationOf(ts, checker, loop) : undefined;
       if (over) sides.push({ decl: over, to: false, row: "any" });
       if (lists || !ts.isVariableDeclaration(decl)) return;
@@ -449,7 +459,7 @@ export class Moved {
       while (whole !== until) {
         const up: TS.Node = whole.parent;
         if (ts.isParenthesizedExpression(up) || ts.isNonNullExpression(up) || ts.isAsExpression(up)) { whole = up; continue; }
-        const key = ts.isPropertyAccessExpression(up) && up.expression === whole ? up.name.text : row && ts.isElementAccessExpression(up) && up.expression === whole && ts.isStringLiteralLike(up.argumentExpression) ? up.argumentExpression.text : undefined;
+        const at = this.fieldAt(up), key = at && at.on === whole && (row || ts.isPropertyAccessExpression(up)) ? at.key : undefined;
         if (path.length) { if (key !== path.shift()) return undefined; whole = up as TS.Expression; continue; }
         if (row && this.givenOn(whole, up)) { whole = up as TS.Expression; continue; }
         if (row && key !== undefined && ts.isElementAccessExpression(up)) { field ??= key; whole = up; continue; }
@@ -681,8 +691,7 @@ export class Moved {
       let whole: TS.Expression = n;
       const path: string[] = [], add = (fields: readonly string[]): void => { if (fields.length) (path.length ? [path[0]] : fields).forEach((f) => out.add(f)); };
       for (let up: TS.Node = whole.parent; ; up = whole.parent) {
-        if (ts.isPropertyAccessExpression(up) && up.expression === whole) path.push(up.name.text);
-        else if (ts.isElementAccessExpression(up) && up.expression === whole) { if (ts.isStringLiteralLike(up.argumentExpression)) path.push(up.argumentExpression.text); }
+        if ((ts.isPropertyAccessExpression(up) || ts.isElementAccessExpression(up)) && up.expression === whole) { const f = this.fieldAt(up); if (f) path.push(f.key); }
         // (`hurt(same(who))`: what the call gives is the record itself.)
         else if (this.givenOn(whole, up)) add(this.changedBy(up as TS.CallExpression, (up as TS.CallExpression).arguments.indexOf(whole), seen));
         else if (!ts.isParenthesizedExpression(up) && !ts.isNonNullExpression(up) && !ts.isAsExpression(up)) break;
@@ -745,11 +754,11 @@ export class Moved {
   }
 
   /** Where the record in a field, `f.pos`, is replaced by another in `region` or a function it calls: `foes[2].pos = { x: 50 }`. */
-  givenWhole(region: TS.Node, field: TS.PropertyAccessExpression): TS.Expression | undefined {
-    const { ts, checker } = this, type = checker.getNonNullableType(checker.getTypeAtLocation(field)), key = field.name.text;
+  givenWhole(region: TS.Node, field: TS.Expression, key: string): TS.Expression | undefined {
+    const { ts, checker } = this, type = checker.getNonNullableType(checker.getTypeAtLocation(field));
     let found: TS.Expression | undefined;
     const look = (n: TS.Node): void => {
-      this.targets(n, (x) => { if ((ts.isPropertyAccessExpression(x) ? x.name.text === key : ts.isElementAccessExpression(x)) && this.like(checker.getNonNullableType(checker.getTypeAtLocation(x)), type)) found ??= x; });
+      this.targets(n, (x) => { if ((ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x)) && (this.fieldAt(x)?.key ?? key) === key && this.like(checker.getNonNullableType(checker.getTypeAtLocation(x)), type)) found ??= x; });
       ts.forEachChild(n, look);
     };
     look(region);
@@ -812,7 +821,8 @@ export class Moved {
     add(el);
     const field = (e: TS.Expression): boolean => {
       for (let x = this.unwrap(e); ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x); x = this.unwrap(x.expression)) {
-        if (!ts.isPropertyAccessExpression(x)) continue;
+        // (`f["hp"]`, and `f[k]`, k any of its fields.)
+        if (ts.isElementAccessExpression(x) && !this.isField(x)) continue;
         const given = checker.getNonNullableType(checker.getTypeAtLocation(x.expression)), of = checker.getBaseConstraintOfType(given) ?? given;
         if (kinds.some((k) => this.like(k, of) || checker.isTypeAssignableTo(k, of))) return true;
       }
@@ -872,13 +882,13 @@ export class Moved {
       const type = checker.getNonNullableType(checker.getTypeAtLocation(x));
       // (A list in a record is named by its field there, or goes by a name of its own.)
       let root = x;
-      while (ts.isElementAccessExpression(root)) root = this.unwrap(root.expression);
-      return lists.some((l) => this.like(l.type, type) && (l.key === undefined || !ts.isPropertyAccessExpression(root) || root.name.text === l.key));
+      while (ts.isElementAccessExpression(root) && !this.fieldAt(root)) root = this.unwrap(root.expression);
+      return lists.some((l) => this.like(l.type, type) && (l.key === undefined || (this.fieldAt(root)?.key ?? l.key) === l.key));
     };
     return (n) => {
       let found: TS.Expression | undefined;
       this.targets(n, (x) => {
-        if (ts.isPropertyAccessExpression(x) || (ts.isElementAccessExpression(x) && ts.isStringLiteralLike(x.argumentExpression))) {
+        if (ts.isPropertyAccessExpression(x) || (ts.isElementAccessExpression(x) && this.isField(x))) {
           const of = checker.getNonNullableType(checker.getTypeAtLocation(x.expression)), base = checker.getBaseConstraintOfType(of) ?? of;
           if (list(of) ? ofList(x.expression) : records.some((r) => checker.isTypeAssignableTo(r, base))) found ??= x;
         } else if (ts.isElementAccessExpression(x) && ofList(x.expression)) found ??= x;
@@ -980,7 +990,7 @@ export class Moved {
     const look = (n: TS.Node): void => {
       if (mine(n) && n !== name) {
         let x: TS.Node = n;
-        while (ts.isParenthesizedExpression(x.parent) || ts.isNonNullExpression(x.parent) || ts.isAsExpression(x.parent) || (ts.isPropertyAccessExpression(x.parent) && x.parent.expression === x)) x = x.parent;
+        while (ts.isParenthesizedExpression(x.parent) || ts.isNonNullExpression(x.parent) || ts.isAsExpression(x.parent) || this.fieldAt(x.parent)?.on === x) x = x.parent;
         const plain = x !== n && !(checker.getTypeAtLocation(x).flags & ts.TypeFlags.Object), up = x.parent;
         // (`t.x`, `{ ...t }`, `if (t)`: read, with nothing of it kept.)
         if (!(plain || ts.isSpreadAssignment(up) || (ts.isIfStatement(up) && up.expression === x) || (ts.isPrefixUnaryExpression(up) && up.operator === ts.SyntaxKind.ExclamationToken)) || home(n) !== home(d)) fine = false;

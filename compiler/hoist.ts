@@ -144,6 +144,19 @@ export function libraryCallName(ts: typeof TS, checker: TS.TypeChecker, call: TS
   return id ? libraryName(ts, checker, id) : null;
 }
 
+/**
+ * The field of a record an expression names: `f.hp`, and `f["hp"]`, or `f[KEY]` where KEY is a const text, which are the same. Undefined for a
+ * cell of a list, and for a field that is known in the game only. Every check that follows a record to its fields asks here.
+ */
+export function fieldAt(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node): { on: TS.Expression; key: string; symbol?: TS.Symbol } | undefined {
+  if (ts.isPropertyAccessExpression(n)) return { on: n.expression, key: n.name.text, symbol: checker.getSymbolAtLocation(n.name) };
+  if (!ts.isElementAccessExpression(n)) return undefined;
+  const by = checker.getTypeAtLocation(n.argumentExpression), key = by.isStringLiteral() ? by.value : ts.isStringLiteralLike(n.argumentExpression) ? n.argumentExpression.text : undefined;
+  if (key === undefined) return undefined;
+  const on = checker.getNonNullableType(checker.getTypeAtLocation(n.expression));
+  return { on: n.expression, key, symbol: checker.getPropertyOfType(on, key) };
+}
+
 /** Whether a call is one of `on`'s — `on.died(…)` — with `on` the library's own object. */
 export function isOnCall(ts: typeof TS, checker: TS.TypeChecker, call: TS.CallExpression): boolean {
   const callee = call.expression;
@@ -1574,7 +1587,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
           const on = n.expression.expression, { text } = n.expression.name;
           if ((text === "sort" || text === "reverse") && !ts.isCallExpression(on) && !ts.isArrayLiteralExpression(on) && of(on)) found ||= !own();
           // (`m.tags.push(4)`: a list in the record.)
-          if ((ARRAY_WRITERS.has(text) || text === "sort" || text === "reverse") && ts.isPropertyAccessExpression(on) && of(on)) found ||= !own();
+          if ((ARRAY_WRITERS.has(text) || text === "sort" || text === "reverse") && fieldAt(ts, checker, on) && of(on)) found ||= !own();
           if (text === "assign" && ts.isIdentifier(on) && on.text === "Object" && n.arguments.length && of(n.arguments[0])) found ||= !own();
         }
       }
@@ -2310,7 +2323,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       const given = new Set<TS.Expression>();
       handedRows(n, (e) => given.add(e));
       // (`add(bag.items, "bow")`: a list in one, which is pushed to.)
-      n.arguments.forEach((a, i) => { if (ts.isPropertyAccessExpression(a) && parameterWrite(n, i)) given.add(a); });
+      n.arguments.forEach((a, i) => { if (fieldAt(ts, checker, a) && parameterWrite(n, i)) given.add(a); });
       for (const e of given) knownBehind(e, n);
     }
     ts.forEachChild(n, knownRows);

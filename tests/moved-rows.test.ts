@@ -114,3 +114,20 @@ describe("a record given to another name", () => {
     await agree("let n = random(1) + 4; const rows = [{ v: n }, { v: 2 }]; const pick = n > 3 ? rows[0] : rows[1]; pick.v = 7; print(`${rows[0].v} ${rows[1].v}`);", ["7 2"]);
   });
 });
+
+describe("a field asked for by its name in brackets", () => {
+  const HIT = "class Foe { constructor(public hp: number) {} }";
+  const F = "interface F { hp: number; log: number[] } ", Q = "let k = 0; const q: F[] = [{ hp: 9, log: [1] }, { hp: 5, log: [] }]; q[k].hp += 0; ";
+  it("is what a change is asked for by, as f.hp is", () => {
+    for (const hp of [".hp", "[\"hp\"]"]) expect(messages(`interface F { hp: number } program(() => { let k = 0; const q: F[] = [{ hp: 9 }, { hp: 5 }]; q[k].hp += 0; const cur = q[0]; q.push(q.shift()!); cur${hp}--; print(\`\${cur${hp}} \${q[1]${hp}}\`); });`)[0]).toMatch(/^cur \(line 1\) may be the record q\.shift\(\) takes out, and here each would have its own fields/);
+    expect(messages(`class G { rows: number[][] = [[1, 2], [3, 4]]; big() { return this["rows"].filter((r) => r[0] > 1); } } program(() => { const g = new G(); let k = 0; g["rows"][k][0]++; const l = g.big(); l[0][1] = 9; print(\`\${g["rows"][0][1]}\`); });`)[0]).toMatch(/holds the rows of .*rows.* themselves in TypeScript, and here copies of them/);
+  });
+  it("what filter() gives is the rows themselves", async () => {
+    await agree(`${Q}q.filter((f) => f["hp"] > 4).forEach((f) => { f["hp"]++; }); print(\`\${q[0]["hp"]} \${q[1].hp}\`);`, ["10 6"], F);
+    await agree(`${Q}for (const f of q.filter((f) => f.hp > 5)) f["log"].push(3); print(\`\${q[0].log.length} \${q[1].log.length}\`);`, ["2 0"], F);
+  });
+  it("an instance's, and of a row a function took out", async () => {
+    await agree("let k = 0; const q: Foe[] = [new Foe(9), new Foe(5)]; q[k].hp += 0; const cur = q[0]; q.shift(); cur[\"hp\"]--; print(`${cur[\"hp\"]} ${q[0].hp}`);", ["8 5"], HIT);
+    await agree(`${Q}const take = (i: number): F => { const v = q[i]; q.splice(i, 1); return v; }; const a = take(k); a["hp"] += 3; q[0]["hp"]--; print(\`\${a["hp"]} \${q[0]["hp"]}\`);`, ["12 4"], F);
+  });
+});
