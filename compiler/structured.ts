@@ -7906,7 +7906,11 @@ export class Structured {
     let root = rootOf(outside);
     // (`grid.filter(…).filter(…)`: the rows of the grid.)
     while (ts.isCallExpression(root) && !ownFunction(ts, checker, root) && ts.isPropertyAccessExpression(root.expression)) root = rootOf(root.expression.expression);
-    const first = ts.isIdentifier(root) ? declarationOf(ts, checker, root) : undefined;
+    // (`this.rows`: the field, of whichever instance.)
+    const fieldOf = (x: TS.Expression): TS.Node | undefined => { for (let y = this.unwrap(x); ts.isElementAccessExpression(y) || ts.isPropertyAccessExpression(y); y = this.unwrap(y.expression)) if (ts.isPropertyAccessExpression(y) && this.unwrap(y.expression).kind === ts.SyntaxKind.ThisKeyword) return declarationOf(ts, checker, y.name as TS.Identifier); return undefined; };
+    let source = outside;
+    for (let x = this.unwrap(source); ts.isCallExpression(x) && ts.isPropertyAccessExpression(x.expression); x = this.unwrap(source)) source = x.expression.expression;
+    const first = ts.isIdentifier(root) ? declarationOf(ts, checker, root) : root.kind === ts.SyntaxKind.ThisKeyword ? fieldOf(source) : undefined;
     if (!el || !first) return;
     let whole: TS.Node = e;
     // (Given back by a function: what the call of it gives.)
@@ -7918,18 +7922,38 @@ export class Structured {
       calls = calls.slice(0, -1);
     }
     const made = whole, d = ts.isVariableDeclaration(made.parent) ? made.parent : undefined, home = this.functionAround(made);
+    /** Whether a row, or one of the lists, is put into a field or a list somewhere, where no name is followed to it. */
+    let away: boolean | undefined;
+    const putAway = (): boolean => {
+      if (away !== undefined) return away;
+      away = false;
+      const put = (n: TS.Node): boolean => {
+        const into = ts.isNewExpression(n) || (ts.isCallExpression(n) && !ownFunction(ts, checker, n) && ts.isPropertyAccessExpression(n.expression)) ? [...(n.arguments ?? [])] : ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken ? [n.right] : ts.isPropertyDeclaration(n) && n.initializer ? [n.initializer] : [];
+        return into.some((x) => whose(x).length > 0) || !!ts.forEachChild(n, (c) => put(c) || undefined);
+      };
+      return away = put(this.body.plan.root) || this.moved.calls(this.body.plan.root).some((fn) => put(fn));
+    };
     /** Whose cells a row is one of: the first list's, the new one's, or that cannot be told ("both"); of another list, none. */
     const whose = (x: TS.Expression, depth = 0): ("first" | "new")[] => {
       const y = rootOf(x), both: ("first" | "new")[] = ["first", "new"];
       if (depth > 8) return both;
+      for (let z = this.unwrap(x); ts.isElementAccessExpression(z) || ts.isPropertyAccessExpression(z); z = this.unwrap(z.expression)) if (ts.isPropertyAccessExpression(z) && declarationOf(ts, checker, z.name as TS.Identifier) === first) return ["first"];
       if (y === e || y === made) return ["new"];
       if (ts.isCallExpression(y)) {
         const by = y.expression;
         if (ts.isPropertyAccessExpression(by) && !ownFunction(ts, checker, y)) return ["filter", "slice", "map", "concat", "toSorted", "toReversed", "from"].includes(by.name.text) && !ts.isElementAccessExpression(this.unwrap(x)) ? [] : whose(by.expression, depth + 1);
-        return y.arguments.length ? [...new Set(y.arguments.filter((a) => checker.getTypeAtLocation(a).flags & ts.TypeFlags.Object).flatMap((a) => whose(a, depth + 1)))] : both;
+        const own = ownFunction(ts, checker, y), gives: TS.Expression[] = y.arguments.filter((a) => checker.getTypeAtLocation(a).flags & ts.TypeFlags.Object);
+        const returns = (n: TS.Node): void => { if (ts.isReturnStatement(n) && n.expression) gives.push(n.expression); if (!ts.isFunctionLike(n)) ts.forEachChild(n, returns); };
+        if (own && ts.isArrowFunction(own) && !ts.isBlock(own.body)) gives.push(own.body); else if (own) ts.forEachChild((own as TS.FunctionLikeDeclaration).body!, returns);
+        return [...new Set(gives.flatMap((a) => whose(a, depth + 1)))];
       }
+      if (ts.isNewExpression(y)) return (y.arguments ?? []).flatMap((a) => whose(a, depth + 1));
+      if (ts.isConditionalExpression(y)) return [...whose(y.whenTrue, depth + 1), ...whose(y.whenFalse, depth + 1)];
+      if (ts.isObjectLiteralExpression(y)) return y.properties.flatMap((z) => (ts.isPropertyAssignment(z) ? whose(z.initializer, depth + 1) : ts.isSpreadAssignment(z) ? whose(z.expression, depth + 1) : ts.isShorthandPropertyAssignment(z) ? whose(z.name, depth + 1) : []));
+      if (ts.isLiteralExpression(y) || ts.isFunctionLike(y) || !(checker.getTypeAtLocation(y).flags & ts.TypeFlags.Object)) return [];
+      if (y.kind === ts.SyntaxKind.ThisKeyword) return putAway() ? both : [];
       if (ts.isArrayLiteralExpression(y)) return y.elements.flatMap((z) => (checker.getTypeAtLocation(z).flags & ts.TypeFlags.Object && !ts.isArrayLiteralExpression(z) ? whose(ts.isSpreadElement(z) ? z.expression : z, depth + 1) : []));
-      const to = ts.isIdentifier(y) ? declarationOf(ts, checker, y) : undefined;
+      const to = ts.isIdentifier(y) ? (ts.isShorthandPropertyAssignment(y.parent) ? checker.getShorthandAssignmentValueSymbol(y.parent)?.valueDeclaration : declarationOf(ts, checker, y)) : undefined;
       if (to === first) return ["first"];
       if (to && to === d) return ["new"];
       if (to && ts.isVariableDeclaration(to)) {
@@ -7960,8 +7984,8 @@ export class Structured {
       if (n === e && !inLoop && this.functionAround(first) === home && (made === e || this.moved.callersOf(this.functionAround(e) as TS.FunctionLikeDeclaration).length < 2)) return false;
       if (ts.isIdentifier(n) && (n.pos >= after || this.functionAround(n) !== home)) {
         const y = declarationOf(ts, checker, n), up = n.parent, name = ts.isPropertyAccessExpression(up) && up.expression === n ? up.name.text : "";
-        if (y && y !== d && (y as TS.NamedDeclaration).name !== n && (ts.isVariableDeclaration(y) || ts.isParameter(y) || ts.isBindingElement(y)) && name !== "length" && !(name === "push" && ts.isCallExpression(up.parent) && ts.isExpressionStatement(up.parent.parent))
-          && checker.getTypeAtLocation(n).flags & ts.TypeFlags.Object && !checker.getTypeAtLocation(n).getCallSignatures().length && whose(n).includes("first")) return true;
+        if (y && y !== d && (y as TS.NamedDeclaration).name !== n && (y === first || ts.isVariableDeclaration(y) || ts.isParameter(y) || ts.isBindingElement(y)) && name !== "length" && !(name === "push" && ts.isCallExpression(up.parent) && ts.isExpressionStatement(up.parent.parent))
+          && checker.getTypeAtLocation(n).flags & ts.TypeFlags.Object && !checker.getTypeAtLocation(n).getCallSignatures().length && (y === first || whose(n).includes("first"))) return true;
       }
       return !!ts.forEachChild(n, (c) => asks(c) || undefined);
     };

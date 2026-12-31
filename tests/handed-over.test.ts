@@ -325,3 +325,33 @@ describe("and again where the filter() is come to again:", () => {
     "program(() => { const P: number[][] = [[1, 5], [2, 7]]; let k = 1; P[0][1] += k; const r = P[k]; const l = P.filter((p) => p[0] > k); l[0][1]++; print(`${l[0][1]} ${r[1]}`); });",
   ].join("\n"))[0]).toMatch(/^filter\(\) holds the rows of P themselves/));
 });
+
+describe("and with other lists beside it:", () => {
+  it("records, and a list in a record", () => prints([
+    "interface M { hp: number }",
+    "program(() => { const ms: M[] = [{ hp: 1 }, { hp: 2 }]; const st = { rows: 3, at: [4, 5] }; const P: number[][] = [[1, 5], [2, 7]]; let k = 1; P[0][1] += k; ms[k].hp++; st.at[k]++; const l = P.filter((p) => p[0] >= k); l[0][1] += 3; for (const m of ms) m.hp++; st.at[0]++; print(`${l[0][1]} ${ms[1].hp} ${st.at[1]} ${st.at[0]}`); });",
+  ].join("\n"), ["9 4 6 5"]));
+  it("a class with a list of its own", () => prints([
+    "class G { rows: number[][] = [[1, 5], [2, 7]]; add(k: number) { this.rows[k][1]++; } sum() { let s = 0; for (const r of this.rows.filter((p) => p[1] > 5)) s += r[1]; return s; } }",
+    "program(() => { const g = new G(); let k = 1; g.add(k); const P: number[][] = [[1, 5], [2, 7]]; P[0][1] += k; const l = P.filter((p) => p[0] >= k); l[0][1] += 3; g.add(0); print(`${g.sum()} ${l[0][1]} ${l[1][1]}`); });",
+  ].join("\n"), ["14 9 7"]));
+  it("a class whose list changes at another time", () => prints([
+    "class G { rows: number[][] = [[1, 5], [2, 7]]; add(k: number) { this.rows[k][1]++; } best(k: number) { const l = this.rows.filter((p) => p[0] >= k); let s = l[0][1]; for (const r of l) s += r[1]; return s; } }",
+    "program(() => { const g = new G(); let k = 1; print(`${g.best(k)}`); g.add(k); print(`${g.best(k)}`); });",
+  ].join("\n"), ["17", "18"]));
+  it("refused where an instance has the list too", () => expect(messages([
+    "class G { constructor(public rows: number[][]) {} sum() { let s = 0; for (const r of this.rows) s += r[1]; return s; } }",
+    "program(() => { const P: number[][] = [[1, 5], [2, 7]]; let k = 1; P[0][1] += k; const g = new G(P); const l = P.filter((p) => p[0] >= k); l[0][1] += 3; print(`${g.sum()} ${l[0][1]}`); });",
+  ].join("\n"))[0]).toMatch(/^filter\(\) holds the rows of P themselves/));
+  it("and where the list is a field", () => expect(messages([
+    "class G { rows: number[][] = [[1, 5], [2, 7]]; up(k: number) { const l = this.rows.filter((p) => p[0] >= k); l[0][1] += 3; return this.rows[0][1]; } }",
+    "program(() => { const g = new G(); let k = 1; print(`${g.up(k)}`); print(`${g.up(k)}`); });",
+  ].join("\n"))[0]).toMatch(/^filter\(\) holds the rows of this\.rows themselves/));
+  it("or a function made it", () => expect(messages([
+    "const grid = (n: number): number[][] => { const g = [[1, 5], [2, 7]]; g[0][1] += n; return g; };",
+    "program(() => { let k = 1; const P = grid(k); const l = P.filter((p) => p[0] >= k); l[0][1] += 3; print(`${P[0][1]} ${l[0][1]}`); });",
+  ].join("\n"))[0]).toMatch(/^filter\(\) holds the rows of P themselves/));
+  it("or a record has it", () => expect(messages([
+    "program(() => { const st = { rows: [[1, 5], [2, 7]], n: 0 }; let k = 1; st.rows[0][1] += k; const l = st.rows.filter((p) => p[0] >= k); l[0][1] += 3; print(`${st.rows[0][1]} ${l[0][1]}`); });",
+  ].join("\n"))[0]).toMatch(/^filter\(\) holds the rows of st\.rows themselves/));
+});
