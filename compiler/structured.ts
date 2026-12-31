@@ -6579,6 +6579,10 @@ export class Structured {
     const { ts } = this;
     if (ts.isIdentifier(pattern)) {
       if (Array.isArray(from)) { this.c.error(pattern, `${pattern.text} would be an array written out where it is used; give it a declaration of its own: let ${pattern.text} = [a, b].`); return false; }
+      let at: TS.Node = key;
+      while (ts.isBindingElement(at)) at = at.parent.parent;
+      const given = from.kind === "record" && !this.keptRows.has(from) && !this.inRowAt.has(from) && ts.isBindingElement(key) && ts.isVariableDeclaration(at) && at.initializer ? this.moved.givenSince(at, key) : undefined;
+      if (given) { this.c.error(key, `${pattern.text} is taken here out of a variable that is given another record later (line ${this.at(given).line}: ${given.getText().split("\n")[0].slice(0, 60)}), and would be that one from then on. Give it a declaration of its own, const ${pattern.text} = …;, or a copy of the fields it needs.`); return false; }
       // (`const { pos } = s`, s followed: a second name for a part of it, as `const pos = s.pos` is.)
       const part = this.keptRows.get(from), later = part?.uses && ts.isBindingElement(key) && this.moved.uses(key, undefined, undefined, part.node).length ? this.keptView(from) : undefined;
       scope.bind(key, later ?? this.takenCopy(from, pattern.text, pattern));

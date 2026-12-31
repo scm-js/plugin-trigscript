@@ -231,3 +231,28 @@ describe("a row that a function took out of its list and gives", () => {
     "program(() => { const q: F[] = [{ hp: 1 }, { hp: 2 }, { hp: 3 }]; const take = (i: number): F => { const v = q[i]; q.splice(i, 1); return v; }; let a = take(0); print(`${a.hp}`); a = take(0); q.pop(); print(`${a.hp} ${q.length}`); });",
   ].join("\n"))[0]).toMatch(/^a is given another record later, and take\(\) takes the one it gives out of q: give each a name of its own, const a = take\(0\);$/));
 });
+
+describe("a name taken from a let that is given another record", () => {
+  const F = "interface F { hp: number } const hurt = (f: F) => { f.hp--; }; program(async () => { let k = 0; ", END = " });";
+  const recs = `${F}const a: F = { hp: 12 + random(1) }, b: F = { hp: 3 + random(1) }; let cur = a; `, rows = `${F}const fs: F[] = [{ hp: 12 }, { hp: 3 }]; const a = fs[0], b = fs[1]; let cur = a; `;
+  /* What is done after, each wrong as a copy: a change of the record by a name that is not followed to the let. */
+  const wrong: [string, string][] = [
+    ["a const, changed by a helper", "const prev = cur; k++; hurt(a); cur = b; print(`${prev.hp} ${cur.hp}`);"],
+    ["changed once the let has another", "const prev = cur; cur = b; k++; hurt(a); print(`${prev.hp} ${cur.hp}`);"],
+    ["a let", "let prev = cur; cur = b; k++; hurt(a); print(`${prev.hp} ${cur.hp}`); prev = b;"],
+    ["a let given it later", "let prev = b; prev = cur; cur = b; k++; hurt(a); print(`${prev.hp} ${cur.hp}`);"],
+    ["one of two", "const prev = k < 5 ? cur : b; cur = b; k++; hurt(a); print(`${prev.hp} ${cur.hp}`);"],
+    ["a name of the name", "const mid = cur; const prev = mid; cur = b; k++; hurt(a); print(`${prev.hp} ${cur.hp}`);"],
+    ["taken apart after", "const prev = cur; cur = b; k++; hurt(a); const { hp } = prev; print(`${hp} ${cur.hp}`);"],
+    ["while a task goes on", "const prev = cur; cur = b; start(async () => { await nextFrame(); hurt(a); }); await nextFrame(); await nextFrame(); k++; print(`${prev.hp} ${cur.hp}`);"],
+    ["by a pattern", "const [prev] = [cur]; cur = b; k++; hurt(a); print(`${prev.hp} ${cur.hp}`);"],
+  ];
+  for (const [name, does] of wrong) for (const [of, start] of [["records", recs], ["rows", rows]]) it(`${name}: ${of}`, () => expect(messages(`${start}${does}${END}`).join("\n")).toMatch(/would be a second name for the same record as .* and here it is a copy|is taken here out of a variable that is given another record later/));
+  it("a loop over the list", () => expect(messages(`${rows}const prev = cur; k++; for (const f of fs) f.hp--; cur = b; print(\`\${prev.hp} \${cur.hp}\`);${END}`)[0]).toMatch(/^prev would be a second name for the same record as cur/));
+  it("a let that has one of several", () => expect(messages(`${F}const fs: F[] = [{ hp: 12 }, { hp: 3 }]; let cur = fs[1]; if (k < 5) cur = fs[0]; const a = fs[0]; const prev = cur; k++; a.hp--; cur = fs[1]; print(\`\${prev.hp} \${cur.hp}\`);${END}`)[0]).toMatch(/^prev would be a second name for the same record as cur/));
+  it("is a copy where nothing of such a record is changed after, and where the let has a new one", async () => {
+    await prints(`${F}const a: F = { hp: 12 + random(1) }, b: F = { hp: 3 + random(1) }; let cur = a; hurt(b); const prev = cur; cur = b; print(\`\${prev.hp} \${cur.hp}\`);${END}`, ["12 2"]);
+    await prints(`${F}let last = { hp: 0 }, cur = { hp: 1 }; for (; k < 3; k++) { last = cur; cur = { hp: cur.hp + 1 }; cur.hp++; } print(\`\${last.hp} \${cur.hp}\`);${END}`, ["5 7"]);
+    await prints(`${rows}const [prev] = [cur]; k++; hurt(a); print(\`\${prev.hp} \${cur.hp}\`); cur = b; print(\`\${cur.hp}\`);${END}`, ["11 11", "3"]);
+  });
+});

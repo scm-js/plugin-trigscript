@@ -388,7 +388,9 @@ export class Moved {
   /**
    * `b = a`, `const pick = c ? a : rows[0]`, which here copies the fields where TypeScript has one record under two names:
    * the first change of a field through one of them that is then read through the other (`write`, `read`), with neither
-   * given another record in between. `to` is what is given it, `from` what it is given. Only where that is sure.
+   * given another record in between. `to` is what is given it, `from` what it is given. Only where that is sure; but where
+   * a side is a `let` that is given one record and then another (`let cur = a; const prev = cur; cur = b;`), whose record
+   * `to` has is not followed: a change of any such record counts, and a read of any.
    */
   drift(at: TS.Node, to: TS.Node, from: readonly TS.Expression[], lists = false): { write: TS.Node; read: TS.Node } | undefined {
     const { ts, checker } = this;
@@ -399,6 +401,7 @@ export class Moved {
     // (`path`: by which fields, `st.who`.)
     interface Side { decl: TS.Node; to: boolean; row?: TS.Expression | "any" | "each"; path?: readonly string[] }
     const sides: Side[] = [{ decl: to, to: true }];
+    const lets: TS.Node[] = [];
     const reached = (e: TS.Expression, depth = 0): void => {
       const x = this.unwrap(e), path: string[] = [];
       let root = x;
@@ -409,8 +412,10 @@ export class Moved {
       sides.push({ decl, to: false, ...(path.length ? { path } : {}), ...(ts.isElementAccessExpression(x) ? { row: x.argumentExpression } : lists && checker.isArrayType(checker.getTypeAtLocation(x)) ? { row: "each" as const } : {}) });
       const loop = ts.isVariableDeclaration(decl) && ts.isForOfStatement(decl.parent.parent) ? this.unwrap(decl.parent.parent.expression) : undefined, over = loop && ts.isIdentifier(loop) ? declarationOf(ts, checker, loop) : undefined;
       if (over) sides.push({ decl: over, to: false, row: "any" });
+      if (lists || !ts.isVariableDeclaration(decl)) return;
+      if (!loop && !(decl.parent.flags & ts.NodeFlags.Const) && this.givenAgain(decl)) lets.push(decl);
       // (`const x = foes[0]`, `const st = { who: a }`: by what it was made from as well.)
-      if (lists || depth > 6 || !ts.isVariableDeclaration(decl) || !decl.initializer || !(decl.parent.flags & ts.NodeFlags.Const)) return;
+      if (depth > 6 || !decl.initializer) return;
       let made: TS.Expression | undefined = this.unwrap(decl.initializer);
       for (const key of path) {
         const p: TS.ObjectLiteralElementLike | undefined = made && ts.isObjectLiteralExpression(made) ? made.properties.find((y) => y.name?.getText() === key) : undefined;
@@ -470,6 +475,7 @@ export class Moved {
     };
     const begun: ReadonlyMap<TS.Node, Move> = new Map([[at, { node: at, via: at, how: "" }]]);
     let found: { write: TS.Node; read: TS.Node } | undefined;
+    if (lets.length) return this.anyDrift(at, to, start, lets);
     const rootOf = (e: TS.Expression): TS.Expression => { let x = this.unwrap(e); for (;;) { const on = ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x) ? x.expression : ts.isCallExpression(x) ? x.arguments.find((a) => this.givenOn(a, x)) : undefined; if (!on) return x; x = this.unwrap(on); } };
     const by = (side: Side, fields: readonly string[]): string => `${side.to ? "to" : "from"}.${fields.includes("*") ? "*" : fields.join(",")}`;
     /** `strike(who)`: what the function changes of the record it is handed. */
@@ -508,6 +514,128 @@ export class Moved {
       asks: (fn) => { const look = (n: TS.Node): boolean => (ts.isIdentifier(n) && !!access(n)) || !!ts.forEachChild(n, (c) => look(c) || undefined); return look(fn.body!); },
     });
     return found;
+  }
+
+  /** Whether a variable is given another value somewhere: `cur = b`, `[cur, last] = …`. */
+  private givenAgain(d: TS.VariableDeclaration): boolean {
+    const { ts, checker } = this;
+    let home: TS.Node = d, is = false;
+    while (home.parent && !ts.isBlock(home) && !ts.isFunctionLike(home) && !ts.isSourceFile(home) && !ts.isCaseBlock(home)) home = home.parent;
+    const look = (n: TS.Node): void => { this.targets(n, (x) => { if (ts.isIdentifier(x) && declarationOf(ts, checker, x) === d) is = true; }); if (!is) ts.forEachChild(n, look); };
+    look(home);
+    return is;
+  }
+
+  /**
+   * `drift` where it cannot be told which record `to` is given at `at`: the first change of any such record after it, and what is read then
+   * through `to`, or, of a change through `to`, by any other name. One of the `lets` it came from is no such name once it has a record made there (`cur = { x: 1 }`).
+   */
+  private anyDrift(at: TS.Node, to: TS.Node, start: TS.Node, lets: readonly TS.Node[]): { write: TS.Node; read: TS.Node } | undefined {
+    const { ts, checker } = this, name = (to as TS.VariableDeclaration).name, type = checker.getNonNullableType(checker.getTypeAtLocation(name)), writes = this.writesOf([type]);
+    const names = this.namesOf(to), isTo = (x: TS.Node): boolean => { const d = ts.isIdentifier(x) ? declarationOf(ts, checker, x) : undefined; return !!d && names.has(d); };
+    const mine = (e: TS.Expression): boolean => { let x = this.unwrap(e); while (ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x)) x = this.unwrap(x.expression); return isTo(x); };
+    const letOf = (e: TS.Expression): TS.Node | undefined => { let x = this.unwrap(e); while (ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x)) x = this.unwrap(x.expression); const d = ts.isIdentifier(x) ? declarationOf(ts, checker, x) : undefined; return d && lets.includes(d) ? d : undefined; };
+    /** A variable `to` was given that has had a new record since, on every way. */
+    const anew = (e: TS.Expression, s: ReadonlyMap<TS.Node, Move>): boolean => { const d = letOf(e); return !!d && s.has(at) && !s.has(d); };
+    /** Whether the record `to` is goes on being had there by something that is no name for it: a list, a field, whoever called the function. */
+    const kept = (n: TS.Node): boolean => {
+      let up = n.parent, e = n;
+      while (ts.isParenthesizedExpression(up) || ts.isNonNullExpression(up) || ts.isAsExpression(up) || ts.isConditionalExpression(up)) { if (ts.isConditionalExpression(up) && up.condition === e) return false; e = up; up = up.parent; }
+      return ts.isReturnStatement(up) || ts.isArrowFunction(up) || ts.isPropertyAssignment(up) || ts.isShorthandPropertyAssignment(up) || ts.isArrayLiteralExpression(up) || ts.isNewExpression(up) || (ts.isBinaryExpression(up) && up.right === e && up.operatorToken.kind === ts.SyntaxKind.EqualsToken) || (ts.isCallExpression(up) && up.expression !== e && !this.runs(up));
+    };
+    const such = (e: TS.Node): boolean => { const t = checker.getNonNullableType(checker.getTypeAtLocation(e)); return !!(t.flags & ts.TypeFlags.Object) && checker.isTypeAssignableTo(t, type); };
+    /** The name whose record is asked for, or handed on, where `n` stands: `cur.hp`, `st.who.hp`, `foes[0].hp`. */
+    const asks = (n: TS.Identifier): boolean => { let e: TS.Node = n; for (;;) { if (such(e)) return true; const up: TS.Node = e.parent; if (!((ts.isPropertyAccessExpression(up) || ts.isElementAccessExpression(up) || ts.isParenthesizedExpression(up) || ts.isNonNullExpression(up) || ts.isAsExpression(up)) && up.expression === e)) return false; e = up; } };
+    const whole = (n: TS.Node): boolean => { const up = n.parent; return ts.isBinaryExpression(up) && up.left === n && up.operatorToken.kind === ts.SyntaxKind.EqualsToken; };
+    const begun: ReadonlyMap<TS.Node, Move> = new Map([at, ...lets].map((n) => [n, { node: at, via: at, how: "" }])), mark = (s: ReadonlyMap<TS.Node, Move>, node: TS.Node, by: "to" | "from" | "kept") => new Map([...s, [node, { node, via: node, how: by }]]);
+    const changed = (n: TS.Node): TS.Expression | undefined => { let x: TS.Expression | undefined; const look = (m: TS.Node): void => { x ??= writes(m); if (!x) ts.forEachChild(m, look); }; look(n); if (!x) for (const fn of this.calls(n)) if (!x) look(fn.body!); return x; };
+    let home: TS.Node = to, found: { write: TS.Node; read: TS.Node } | undefined;
+    while (home.parent && !ts.isFunctionLike(home)) home = home.parent;
+    // (Given in a function inside the one that has the name: what is done after that function is not on the way followed here.)
+    const away = !ts.isSourceFile(home) && (home as Fn).body !== start ? changed(home) : undefined;
+    if (away) return { write: away, read: at };
+    const done = this.flow(start, undefined, {
+      anew: (n) => n === at || n === to,
+      made: (n) => (n === at ? begun : undefined),
+      name: (n, s) => {
+        if (found || !s.size || !ts.isIdentifier(n) || whole(n)) return s;
+        const is = isTo(n);
+        if (is || (asks(n) && !anew(n, s))) for (const m of s.values()) if (m.how === (is ? "from" : "to")) found = { write: m.node, read: n };
+        if (!is || !s.has(at) || !kept(n)) return s;
+        // (Given back: what is changed after the call is not on the way followed here.)
+        let up = n.parent;
+        while (ts.isExpression(up) && !ts.isArrowFunction(up)) up = up.parent;
+        const x = ts.isReturnStatement(up) || ts.isArrowFunction(up) ? this.files.map(changed).find((y) => y) : undefined;
+        if (x) found = { write: x, read: n };
+        return mark(s, n, "kept");
+      },
+      after: (n, s) => {
+        if (n === at) return begun;
+        // (`to = …`: another record from here on. What was changed through it before still is, for the others.)
+        if (names.size === 1 && ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && isTo(this.unwrap(n.left))) return new Map([...s].filter(([k, m]) => k !== at && m.how !== "from"));
+        // While it waits, what is handed to start(), or to an event, goes on.
+        if (ts.isAwaitExpression(n) && s.has(at)) { const x = this.goesOn().map(changed).find((y) => y); return x ? mark(s, x, "from") : s; }
+        const own = ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(this.unwrap(n.left)) && ts.isObjectLiteralExpression(this.unwrap(n.right)) ? letOf(n.left) : undefined;
+        if (own) return new Map([...s].filter(([k]) => k !== own));
+        const x = ((w) => (w && anew(w, s) ? undefined : w))(writes(n)), had = x && [...s.values()].find((m) => m.how === "kept");
+        if (had) found ??= { write: x, read: had.node };
+        if (!s.has(at)) return s;
+        if (x) return mark(s, x, mine(x) ? "to" : "from");
+        // (A function that cannot be followed may change any.)
+        return ts.isCallExpression(n) && !this.runs(n) && !this.functionsOf(n.expression) && !checker.getResolvedSignature(n)?.declaration?.getSourceFile().isDeclarationFile ? mark(s, n, "from") : s;
+      },
+      asks: () => true,
+      later: (s) => s,
+    });
+    return found ?? (done ? undefined : { write: at, read: at });
+  }
+
+  /** `const [prev] = [cur]; cur = b; print(prev.hp)`: the variable a pattern of the declaration `at` is given, that is given another record before `name` is used again. */
+  givenSince(at: TS.VariableDeclaration, name: TS.BindingElement): TS.Node | undefined {
+    const { ts, checker } = this, lets = new Set<TS.Node>(), names = this.namesOf(name);
+    const look = (n: TS.Node): void => { const d = ts.isIdentifier(n) ? declarationOf(ts, checker, n) : undefined; if (d && ts.isVariableDeclaration(d) && !(d.parent.flags & ts.NodeFlags.Const) && !checker.getTypeAtLocation(n).getCallSignatures().length && checker.getNonNullableType(checker.getTypeAtLocation(n)).flags & ts.TypeFlags.Object && this.givenAgain(d)) lets.add(d); ts.forEachChild(n, look); };
+    look(at.initializer!);
+    if (!lets.size) return undefined;
+    let start: TS.Node = at, found: TS.Node | undefined;
+    while (start.parent && !ts.isFunctionLike(start.parent)) start = start.parent;
+    const begun: ReadonlyMap<TS.Node, Move> = new Map([[at, { node: at, via: at, how: "" }]]);
+    const done = this.flow(start, undefined, {
+      anew: (n) => n === at,
+      made: () => begun,
+      name: (n, s) => { const d = ts.isIdentifier(n) ? declarationOf(ts, checker, n) : undefined; if (d && names.has(d)) found ??= [...s.values()].find((m) => m.how)?.node; return s; },
+      after: (n, s) => { this.targets(n, (x) => { const d = ts.isIdentifier(x) ? declarationOf(ts, checker, x) : undefined; if (d && lets.has(d)) s = new Map([...s, [n, { node: n, via: n, how: "given" }]]); }); return s; },
+      asks: () => true,
+      later: (s) => s,
+    });
+    return found ?? (done ? undefined : at);
+  }
+
+  /** The names one record goes by, from `d` on: `const w = prev`, and in the functions it is handed to. */
+  private namesOf(d: TS.Node): ReadonlySet<TS.Node> {
+    const { ts, checker } = this, names = new Set<TS.Node>([d]);
+    let more = true;
+    const add = (x: TS.Node | undefined): void => { if (x && !names.has(x)) { names.add(x); more = true; } };
+    const look = (n: TS.Node): void => {
+      const is = ts.isIdentifier(n) ? declarationOf(ts, checker, n) : undefined;
+      if (is && names.has(is) && (is as TS.VariableDeclaration).name !== n) {
+        let whole = n as TS.Expression;
+        for (let up = whole.parent; ts.isParenthesizedExpression(up) || ts.isNonNullExpression(up) || ts.isAsExpression(up) || (ts.isConditionalExpression(up) && up.condition !== whole) || this.givenOn(whole, up); up = whole.parent) { if (ts.isCallExpression(up)) add(this.runs(up)?.parameters[up.arguments.indexOf(whole)]); whole = up as TS.Expression; }
+        const up = whole.parent;
+        add(this.otherName(whole));
+        if (ts.isCallExpression(up) && up.expression !== whole) add(this.runs(up)?.parameters[up.arguments.indexOf(whole)]);
+      }
+      ts.forEachChild(n, look);
+    };
+    while (more) { more = false; this.files.forEach(look); }
+    return names;
+  }
+
+  /** The functions that go on while the program waits: an event's handler, a task's. */
+  private goesOn(): TS.Node[] {
+    const { ts } = this, out: TS.Node[] = [];
+    const look = (n: TS.Node): void => { if (ts.isCallExpression(n) && (isOnCall(ts, this.checker, n) || libraryCallName(ts, this.checker, n) === "start")) out.push(...n.arguments); ts.forEachChild(n, look); };
+    this.files.forEach(look);
+    return out;
   }
 
   /** Whether `up` is a call that may give back the record `e` it is handed: `same(who)`. */
@@ -706,6 +834,17 @@ export class Moved {
 
   /** The first place in `region`, and in the functions it calls, that changes a record or a list of one of these types, or one in it; not one of a list the script made under that name. */
   changesOf(region: TS.Node, types: readonly TS.Type[]): TS.Expression | undefined {
+    const writes = this.writesOf(types);
+    let found: TS.Expression | undefined;
+    const look = (n: TS.Node): void => { found ??= writes(n); ts.forEachChild(n, look); }, { ts } = this;
+    look(region);
+    for (const fn of this.calls(region)) look(fn.body!);
+    if (this.waits(region)) for (const fn of this.beside()) look(fn.body!);
+    return found;
+  }
+
+  /** What an assignment, `++` or a method called changes of a record or a list of one of these types, or of one in it. */
+  private writesOf(types: readonly TS.Type[]): (n: TS.Node) => TS.Expression | undefined {
     const { ts, checker } = this, list = (t: TS.Type) => checker.isArrayType(t) || checker.isTupleType(t);
     const lists: { type: TS.Type; key?: string }[] = [], records: TS.Type[] = [];
     // (`pos` of a record that has a record in it, `pos.at`: that one too. An instance in one is the instance.)
@@ -727,7 +866,6 @@ export class Moved {
       for (const p of type.getProperties()) add(checker.getTypeOfSymbol(p), p.name);
     };
     types.forEach((t) => add(t));
-    let found: TS.Expression | undefined;
     const ofList = (e: TS.Expression): boolean => {
       const x = this.unwrap(e), d = ts.isIdentifier(x) ? declarationOf(ts, checker, x) : undefined;
       if (d && ts.isVariableDeclaration(d) && d.initializer && this.fresh(d.initializer)) return false;
@@ -737,7 +875,8 @@ export class Moved {
       while (ts.isElementAccessExpression(root)) root = this.unwrap(root.expression);
       return lists.some((l) => this.like(l.type, type) && (l.key === undefined || !ts.isPropertyAccessExpression(root) || root.name.text === l.key));
     };
-    const look = (n: TS.Node): void => {
+    return (n) => {
+      let found: TS.Expression | undefined;
       this.targets(n, (x) => {
         if (ts.isPropertyAccessExpression(x) || (ts.isElementAccessExpression(x) && ts.isStringLiteralLike(x.argumentExpression))) {
           const of = checker.getNonNullableType(checker.getTypeAtLocation(x.expression)), base = checker.getBaseConstraintOfType(of) ?? of;
@@ -745,12 +884,8 @@ export class Moved {
         } else if (ts.isElementAccessExpression(x) && ofList(x.expression)) found ??= x;
       });
       if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && (MOVES.has(n.expression.name.text) || CHANGES.has(n.expression.name.text)) && ofList(n.expression.expression)) found ??= n.expression.expression;
-      ts.forEachChild(n, look);
+      return found;
     };
-    look(region);
-    for (const fn of this.calls(region)) look(fn.body!);
-    if (this.waits(region)) for (const fn of this.beside()) look(fn.body!);
-    return found;
   }
 
   /** The cells of rows that are lists themselves, `p[1] = 4`, `p.push(4)`, that `region` and the functions it calls change; `type`: what such a row is. */
