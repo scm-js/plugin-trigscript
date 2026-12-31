@@ -7812,12 +7812,12 @@ export class Structured {
       if (ts.isConditionalExpression(e)) { whole(e.whenTrue, key); whole(e.whenFalse, key); return; }
       if (ts.isObjectLiteralExpression(e)) {
         for (const [i, y] of e.properties.entries()) {
-          if (ts.isPropertyAssignment(y)) whole(y.initializer, key || y.name.getText());
-          else if (ts.isShorthandPropertyAssignment(y)) whole(y.name, key || y.name.text);
+          if (ts.isPropertyAssignment(y)) whole(y.initializer, y.name.getText());
+          else if (ts.isShorthandPropertyAssignment(y)) whole(y.name, y.name.text);
           else if (ts.isSpreadAssignment(y)) {
             const later = new Set(e.properties.slice(i + 1).map((z) => z.name?.getText()));
             if (ts.isCallExpression(this.unwrap(y.expression)) && !this.rowOfCall(y.expression)) { whole(y.expression, key); continue; }
-            for (const p of checker.getTypeAtLocation(y.expression).getProperties()) if (!later.has(p.name) && !plain(checker.getTypeOfSymbol(p))) out.push({ at: y.expression, key: key || p.name, type: checker.getTypeOfSymbol(p) });
+            for (const p of checker.getTypeAtLocation(y.expression).getProperties()) if (!later.has(p.name) && !plain(checker.getTypeOfSymbol(p))) out.push({ at: y.expression, key: p.name, type: checker.getTypeOfSymbol(p) });
           }
         }
         return;
@@ -8600,7 +8600,7 @@ export class Structured {
     if (maybe) return this.declareMaybe(full, maybe, ft, init, at);
     // `next: Node | null`, `target: Unit | Building` (B9): their classes kept by reference.
     if (!kind) { const wanted = this.instanceClasses(ft); if (wanted && this.needRef(wanted)) { this.c.error(p, `${full} is ${this.c.checker.typeToString(ft)}: its classes are kept by reference.`); return null; } }
-    if (!kind && init && this.plainRecordType(ft)) return this.rowInField(full, init, ft, prop, at);
+    if (!kind && init && this.plainRecordType(ft)) return this.rowInField(full, init, prop, at);
     if (!kind) { this.c.error(p, `A record's fields hold numbers, booleans, texts, units, arrays of them, records or instances; ${full} is ${this.c.checker.typeToString(ft)}${init ? "" : " and has no first value"}.`); return null; }
     const v = this.newVar(full, kind, this.sourceOf(nameNode), kind === "number" ? this.widthOf(ft) : {});
     if (init) this.emitDeclare(v, init, at);
@@ -8612,10 +8612,13 @@ export class Structured {
    * `const st = { boss: foes[1], turn: 0 }`: `st.boss` is another name for that record, as a const is. Only where it stays that one: the field is
    * given no other, `st` is not handed on or copied whole, and no list of such records has its rows moved.
    */
-  private rowInField(full: string, init: TS.Expression, type: TS.Type, prop: TS.Symbol | undefined, at: TS.Node): Binding | null {
+  private rowInField(full: string, init: TS.Expression, prop: TS.Symbol | undefined, at: TS.Node): Binding | null {
     const { ts } = this, e = this.unwrap(init), key = full.split(".").pop()!, root = this.c.body.plan.root;
-    const place = ts.isElementAccessExpression(e) ? e.argumentExpression.getText() : "1", list = ts.isElementAccessExpression(e) ? e.expression.getText() : "foes";
-    const no = (why: string): null => { this.c.error(init, `${full} is a second name for a record, and ${why}. Keep its place in the list instead: ${key}: ${place}, and write ${list}[${full}].`); return null; };
+    // (`foes[1].pos`: the row it is in, and `.pos` of that.)
+    let row = e, path = "";
+    while (ts.isPropertyAccessExpression(row)) { path = `.${row.name.text}${path}`; row = this.unwrap(row.expression); }
+    const [place, list] = ts.isElementAccessExpression(row) ? [row.argumentExpression.getText(), row.expression.getText()] : ["1", "foes"];
+    const no = (why: string): null => { this.c.error(init, `${full} is a second name for a record, and ${why}. Keep its place in the list instead: ${key}: ${place}, and write ${list}[${full}]${path}.`); return null; };
     if (!ts.isVariableDeclaration(at) || !this.isConst(at)) return no("only a record that is declared with const can hold one");
     const handed = (n: TS.Node): boolean => (ts.isIdentifier(n) && n !== at.name && n.text === (at.name as TS.Identifier).text && declarationOf(ts, this.c.checker, n) === at && !(ts.isPropertyAccessExpression(n.parent) && n.parent.expression === n)) || !!ts.forEachChild(n, (c) => handed(c) || undefined);
     if (handed(root)) return no(`${at.name.getText()} is handed on, or copied, whole`);
@@ -8623,7 +8626,20 @@ export class Structured {
     if (given(root)) return no("it is given another later");
     const d = ts.isIdentifier(e) ? declarationOf(ts, this.c.checker, e) : undefined;
     if (d && (ts.isParameter(d) ? this.assigns(d.parent, d) : !this.isConst(d))) return no(`${e.getText()} may be another later`);
-    if (!this.moved.stay(root, type)) return no("a list of such records has its rows moved, or given others");
+    // (`foes[1].pos`: a record in a row stays that one while the rows do, too, and while neither is given another record.)
+    for (let x = e, depth = 0; depth < 12; depth++) {
+      if (!ts.isIdentifier(x) && !this.moved.stay(root, this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(x)))) return no(x === e ? "a list of such records has its rows moved, or given others" : `the rows of ${ts.isElementAccessExpression(x) ? x.expression.getText() : "a list"} are moved, or others put in their place`);
+      if (ts.isPropertyAccessExpression(x)) {
+        const other = this.moved.givenWhole(root, x);
+        if (other) return no(`${other.getText()} is given another (line ${this.at(other).line})`);
+      }
+      if (ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x)) { x = this.unwrap(x.expression); continue; }
+      const by = ts.isIdentifier(x) ? declarationOf(ts, this.c.checker, x) : undefined;
+      if (by && !ts.isParameter(by) && x !== e && !this.isConst(by) && this.assigns(root, by)) return no(`${x.getText()} may be another later`);
+      const from = by && ts.isVariableDeclaration(by) && by.initializer && ts.isVariableStatement(by.parent.parent) ? this.unwrap(by.initializer) : undefined;
+      if (!from || !(ts.isPropertyAccessExpression(from) || ts.isElementAccessExpression(from) || ts.isIdentifier(from))) break;
+      x = from;
+    }
     const made = this.madeInstance(e, full);
     if (made?.kind === "record") return this.heldNow(this.atOnePlace(made, at), at);
     return made === null ? null : no("which one cannot be told here");

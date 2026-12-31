@@ -568,6 +568,34 @@ export class Moved {
     return !this.movesIn({ body: region } as unknown as Fn, same).length && !(waits && this.beside().some((fn) => this.movesIn(fn, same).length));
   }
 
+  /** Where the record in a field, `f.pos`, is replaced by another in `region` or a function it calls: `foes[2].pos = { x: 50 }`. */
+  givenWhole(region: TS.Node, field: TS.PropertyAccessExpression): TS.Expression | undefined {
+    const { ts, checker } = this, type = checker.getNonNullableType(checker.getTypeAtLocation(field)), key = field.name.text;
+    let found: TS.Expression | undefined;
+    const look = (n: TS.Node): void => {
+      this.targets(n, (x) => { if ((ts.isPropertyAccessExpression(x) ? x.name.text === key : ts.isElementAccessExpression(x)) && this.like(checker.getNonNullableType(checker.getTypeAtLocation(x)), type)) found ??= x; });
+      ts.forEachChild(n, look);
+    };
+    look(region);
+    for (const fn of this.calls(region)) look(fn.body!);
+    if (this.waits(region)) for (const fn of this.beside()) look(fn.body!);
+    return found;
+  }
+
+  /** The places an assignment, `++` or `--` gives something, each of a pattern too: `[a.hp, b.hp] = …`, `({ x: p.x } = …)`, `for (f.hp of …)`. */
+  private targets(n: TS.Node, each: (x: TS.Expression) => void): void {
+    const { ts } = this;
+    const target = (e: TS.Expression): void => {
+      const x = this.unwrap(e);
+      if (ts.isArrayLiteralExpression(x)) x.elements.forEach((y) => target(ts.isSpreadElement(y) ? y.expression : ts.isBinaryExpression(y) ? y.left : y));
+      else if (ts.isObjectLiteralExpression(x)) x.properties.forEach((y) => { if (ts.isPropertyAssignment(y)) target(ts.isBinaryExpression(y.initializer) ? y.initializer.left : y.initializer); else if (ts.isShorthandPropertyAssignment(y)) each(y.name); else if (ts.isSpreadAssignment(y)) target(y.expression); });
+      else each(x);
+    };
+    if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) target(n.left);
+    else if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) target(n.operand);
+    else if ((ts.isForOfStatement(n) || ts.isForInStatement(n)) && !ts.isVariableDeclarationList(n.initializer)) target(n.initializer);
+  }
+
   private like(a: TS.Type, b: TS.Type): boolean { return a === b || (this.checker.isTypeAssignableTo(a, b) && this.checker.isTypeAssignableTo(b, a)); }
 
   /** Whether a piece of the script hands a function to start(), until() or an event, or starts a task. */
@@ -614,15 +642,8 @@ export class Moved {
       }
       return false;
     };
-    const target = (e: TS.Expression): void => {
-      const x = this.unwrap(e);
-      if (ts.isArrayLiteralExpression(x)) x.elements.forEach((y) => target(ts.isSpreadElement(y) ? y.expression : ts.isBinaryExpression(y) ? y.left : y));
-      else if (ts.isObjectLiteralExpression(x)) x.properties.forEach((y) => { if (ts.isPropertyAssignment(y)) target(ts.isBinaryExpression(y.initializer) ? y.initializer.left : y.initializer); });
-      else if (field(x)) out.push(x);
-    };
     const look = (n: TS.Node): void => {
-      if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) target(n.left);
-      if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) target(n.operand);
+      this.targets(n, (x) => { if (field(x)) out.push(x); });
       // (`f.log.push(3)`: a list the record has.)
       if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && (MOVES.has(n.expression.name.text) || CHANGES.has(n.expression.name.text)) && field(n.expression.expression)) out.push(n.expression.expression);
       ts.forEachChild(n, look);
@@ -635,28 +656,46 @@ export class Moved {
     return out;
   }
 
-  /** The first place in `region`, and in the functions it calls, that changes a record or a list of one of these types; not one of a list the script made under that name. */
+  /** The first place in `region`, and in the functions it calls, that changes a record or a list of one of these types, or one in it; not one of a list the script made under that name. */
   changesOf(region: TS.Node, types: readonly TS.Type[]): TS.Expression | undefined {
-    const { ts, checker } = this, bare = types.map((t) => checker.getNonNullableType(t)), list = (t: TS.Type) => checker.isArrayType(t) || checker.isTupleType(t);
-    const lists = bare.filter(list), records = bare.filter((t) => !list(t));
+    const { ts, checker } = this, list = (t: TS.Type) => checker.isArrayType(t) || checker.isTupleType(t);
+    const lists: { type: TS.Type; key?: string }[] = [], records: TS.Type[] = [];
+    // (`pos` of a record that has a record in it, `pos.at`: that one too. An instance in one is the instance.)
+    const add = (t: TS.Type, key?: string): void => {
+      const type = checker.getNonNullableType(t);
+      if (type.isUnion()) { type.types.forEach((x) => add(x, key)); return; }
+      if (records.includes(type) || records.length + lists.length > 16 || !(type.flags & ts.TypeFlags.Object)) return;
+      if (list(type)) {
+        if (lists.some((l) => l.type === type && l.key === key)) return;
+        lists.push({ type, ...(key === undefined ? {} : { key }) });
+        const row = checker.getIndexTypeOfType(type, ts.IndexKind.Number);
+        if (row && !list(row)) add(row, key ?? "");
+        return;
+      }
+      const inner = key !== undefined && (!!type.getCallSignatures().length || type.isClass() || type.symbol?.declarations?.some((d) => d.getSourceFile().isDeclarationFile || ts.isClassDeclaration(d)));
+      if (inner) return;
+      records.push(type);
+      if (type.symbol?.declarations?.some((d) => d.getSourceFile().isDeclarationFile || ts.isClassDeclaration(d))) return;
+      for (const p of type.getProperties()) add(checker.getTypeOfSymbol(p), p.name);
+    };
+    types.forEach((t) => add(t));
     let found: TS.Expression | undefined;
     const ofList = (e: TS.Expression): boolean => {
       const x = this.unwrap(e), d = ts.isIdentifier(x) ? declarationOf(ts, checker, x) : undefined;
       if (d && ts.isVariableDeclaration(d) && d.initializer && this.fresh(d.initializer)) return false;
       const type = checker.getNonNullableType(checker.getTypeAtLocation(x));
-      return lists.some((l) => this.like(l, type));
-    };
-    const target = (e: TS.Expression): void => {
-      const x = this.unwrap(e);
-      if (ts.isArrayLiteralExpression(x)) x.elements.forEach((y) => target(ts.isSpreadElement(y) ? y.expression : ts.isBinaryExpression(y) ? y.left : y));
-      else if (ts.isPropertyAccessExpression(x)) {
-        const of = checker.getNonNullableType(checker.getTypeAtLocation(x.expression)), base = checker.getBaseConstraintOfType(of) ?? of;
-        if (list(of) ? ofList(x.expression) : records.some((r) => checker.isTypeAssignableTo(r, base))) found ??= x;
-      } else if (ts.isElementAccessExpression(x) && ofList(x.expression)) found ??= x;
+      // (A list in a record is named by its field there, or goes by a name of its own.)
+      let root = x;
+      while (ts.isElementAccessExpression(root)) root = this.unwrap(root.expression);
+      return lists.some((l) => this.like(l.type, type) && (l.key === undefined || !ts.isPropertyAccessExpression(root) || root.name.text === l.key));
     };
     const look = (n: TS.Node): void => {
-      if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) target(n.left);
-      if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) target(n.operand);
+      this.targets(n, (x) => {
+        if (ts.isPropertyAccessExpression(x) || (ts.isElementAccessExpression(x) && ts.isStringLiteralLike(x.argumentExpression))) {
+          const of = checker.getNonNullableType(checker.getTypeAtLocation(x.expression)), base = checker.getBaseConstraintOfType(of) ?? of;
+          if (list(of) ? ofList(x.expression) : records.some((r) => checker.isTypeAssignableTo(r, base))) found ??= x;
+        } else if (ts.isElementAccessExpression(x) && ofList(x.expression)) found ??= x;
+      });
       if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && (MOVES.has(n.expression.name.text) || CHANGES.has(n.expression.name.text)) && ofList(n.expression.expression)) found ??= n.expression.expression;
       ts.forEachChild(n, look);
     };

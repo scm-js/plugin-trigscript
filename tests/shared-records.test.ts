@@ -562,3 +562,90 @@ describe("a list written out by the names of its records", () => {
     "program(() => { let k = 0; while (k < 2) { const a = make(1); const l = [a, make(2)]; l[k].hp += 1; k++; print(`${l[0].hp} ${l[1].hp}`); } });",
   ].join("\n"), ["2 2", "1 3"]));
 });
+
+describe("a record inside a row, kept in a field,", () => {
+  it("is that record while the rows stay", () => prints([
+    "interface F { hp: number; pos: { x: number } }",
+    "program(() => { const fs: F[] = [{ hp: 3, pos: { x: 1 } }, { hp: 5, pos: { x: 2 } }]; let k = 0; fs[k].hp--; const goal = { pos: fs[1].pos, n: 0 }; fs[1].pos.x = 9; print(`${goal.pos.x}`); });",
+  ].join("\n"), ["9"]));
+  it("also where other lists have their rows moved", () => prints([
+    "interface F { hp: number; pos: { x: number } }",
+    "interface G { id: number }",
+    "program(() => { const gs: G[] = [{ id: 1 }, { id: 2 }]; const fs: F[] = [{ hp: 3, pos: { x: 1 } }, { hp: 5, pos: { x: 2 } }, { hp: 9, pos: { x: 7 } }]; let k = 0; fs[k].hp--; const goal = { pos: fs[1].pos, n: 0 }; gs.shift(); fs[1].pos.x += 3; goal.pos.x++; print(`${goal.pos.x} ${fs[1].pos.x} ${gs[0].id}`); });",
+  ].join("\n"), ["6 6 2"]));
+  it("refused where the rows move", () => expect(messages([
+    "interface F { hp: number; pos: { x: number } }",
+    "program(() => { const fs: F[] = [{ hp: 3, pos: { x: 1 } }, { hp: 5, pos: { x: 2 } }, { hp: 9, pos: { x: 7 } }]; let k = 0; fs[k].hp--; const goal = { pos: fs[1].pos, n: 0 }; fs.shift(); print(`${goal.pos.x}`); });",
+  ].join("\n"))[0]).toMatch(/^goal\.pos is a second name for a record, and the rows of fs are moved, .* pos: 1, and write fs\[goal\.pos\]\.pos\.$/));
+  it("where they are turned round", () => expect(messages([
+    "interface F { hp: number; pos: { x: number } }",
+    "program(() => { const fs: F[] = [{ hp: 3, pos: { x: 1 } }, { hp: 5, pos: { x: 2 } }]; let k = 0; fs[k].hp--; const goal = { pos: fs[0].pos, n: 0 }; fs.reverse(); print(`${goal.pos.x}`); });",
+  ].join("\n"))[0]).toMatch(/the rows of fs are moved/));
+  it("where a helper takes one out", () => expect(messages([
+    "interface F { hp: number; pos: { x: number } }",
+    "const drop = (l: F[]) => { l.splice(0, 1); };",
+    "program(() => { const fs: F[] = [{ hp: 3, pos: { x: 1 } }, { hp: 5, pos: { x: 2 } }, { hp: 9, pos: { x: 7 } }]; let k = 0; fs[k].hp--; const goal = { pos: fs[1].pos, n: 0 }; drop(fs); print(`${goal.pos.x}`); });",
+  ].join("\n"))[0]).toMatch(/the rows of fs are moved/));
+  it("taken through names of its own", () => expect(messages([
+    "interface F { hp: number; pos: { x: number } }",
+    "program(() => { const fs: F[] = [{ hp: 3, pos: { x: 1 } }, { hp: 5, pos: { x: 2 } }, { hp: 9, pos: { x: 7 } }]; let k = 0; fs[k].hp--; const f = fs[1], p = f.pos; const goal = { pos: p, n: 0 }; fs.shift(); print(`${goal.pos.x}`); });",
+  ].join("\n"))[0]).toMatch(/the rows of fs are moved/));
+  it("where it is given another record itself", () => expect(messages([
+    "interface F { hp: number; pos: { x: number } }",
+    "program(() => { const fs: F[] = [{ hp: 3, pos: { x: 1 } }, { hp: 5, pos: { x: 2 } }, { hp: 9, pos: { x: 7 } }]; let k = 0; fs[k].hp--; const goal = { pos: fs[2].pos, n: 0 }; fs[2].pos = { x: 50 }; print(`${goal.pos.x}`); });",
+  ].join("\n"))[0]).toMatch(/and fs\[2\]\.pos is given another \(line 2\)/));
+  it("in a pattern", () => expect(messages([
+    "interface F { hp: number; pos: { x: number } }",
+    "program(() => { const fs: F[] = [{ hp: 3, pos: { x: 1 } }, { hp: 5, pos: { x: 2 } }]; let k = 0; fs[k].hp--; const goal = { pos: fs[0].pos, n: 0 }; [fs[0].pos, fs[1].pos] = [fs[1].pos, fs[0].pos]; print(`${goal.pos.x}`); });",
+  ].join("\n"))[0]).toMatch(/and fs\[0\]\.pos is given another/));
+  it("in a record that is in no list", () => expect(messages([
+    "interface G { pos: { x: number } }",
+    "program(() => { const g: G = { pos: { x: 1 } }; let k = 0; g.pos.x += k; const goal = { pos: g.pos, n: 0 }; g.pos = { x: 6 }; print(`${goal.pos.x}`); });",
+  ].join("\n"))[0]).toMatch(/and g\.pos is given another/));
+});
+
+describe("a record that map((f) => ({ ...f })) leaves in both lists", () => {
+  it("is one while it is only read", () => prints([
+    "interface F { hp: number; pos: { x: number } }",
+    "program(() => { let k = 0; const fs: F[] = [{ hp: 3, pos: { x: 1 } }, { hp: 5, pos: { x: 2 } }]; fs[k].hp--; const cp = fs.map((f) => ({ ...f })); cp[1].hp = 50; print(`${cp[1].hp} ${fs[1].hp} ${cp[1].pos.x}`); });",
+  ].join("\n"), ["50 5 2"]));
+  it("whatever else is changed", () => prints([
+    "interface F { hp: number; b: { x: number } }",
+    "program(() => { let k = 0; const score = [0, 0], w: { n: number } = { n: 0 }; const fs: F[] = [{ hp: 3, b: { x: 1 } }, { hp: 5, b: { x: 2 } }]; fs[k].hp--; const cp = fs.map((f) => ({ ...f })); score[k] += 2; w.n++; cp[k].hp++; print(`${cp[0].hp} ${fs[0].hp} ${cp[1].b.x} ${score[0]} ${w.n}`); });",
+  ].join("\n"), ["3 2 2 2 1"]));
+  it("and each has its own where it is copied", () => prints([
+    "interface F { hp: number; pos: { at: { x: number } } }",
+    "program(() => { let k = 0; const fs: F[] = [{ hp: 3, pos: { at: { x: 1 } } }, { hp: 5, pos: { at: { x: 2 } } }]; fs[k].hp--; const cp = fs.map((f) => ({ ...f, pos: { at: { ...f.pos.at } } })); fs[1].pos.at.x++; print(`${cp[1].pos.at.x} ${fs[1].pos.at.x}`); });",
+  ].join("\n"), ["2 3"]));
+  it("refused where a record in it is changed", () => expect(messages([
+    "interface F { hp: number; pos: { at: { x: number } } }",
+    "program(() => { let k = 0; const fs: F[] = [{ hp: 3, pos: { at: { x: 1 } } }, { hp: 5, pos: { at: { x: 2 } } }]; fs[k].hp--; const cp = fs.map((f) => ({ ...f })); fs[1].pos.at.x++; print(`${cp[1].pos.at.x} ${fs[1].pos.at.x}`); });",
+  ].join("\n"))[0]).toMatch(/^pos is the same one in both records in TypeScript, and here each has its own: fs\[1\]\.pos\.at\.x \(line 2\) changes one of them/));
+  it("by a pattern", () => expect(messages([
+    "interface F { hp: number; pos: { x: number } }",
+    "program(() => { let k = 0; const fs: F[] = [{ hp: 3, pos: { x: 1 } }, { hp: 5, pos: { x: 2 } }]; fs[k].hp--; const cp = fs.map((f) => ({ ...f })); ({ x: cp[0].pos.x } = { x: 9 }); print(`${cp[0].pos.x} ${fs[0].pos.x}`); });",
+  ].join("\n"))[0]).toMatch(/cp\[0\]\.pos\.x \(line 2\) changes one of them/));
+  it("by its name in brackets", () => expect(messages([
+    "interface F { hp: number; pos: { x: number } }",
+    "program(() => { let k = 0; const fs: F[] = [{ hp: 3, pos: { x: 1 } }, { hp: 5, pos: { x: 2 } }]; fs[k].hp--; const cp = fs.map((f) => ({ ...f })); fs[0].pos[\"x\"]++; print(`${cp[0].pos.x} ${fs[0].pos.x}`); });",
+  ].join("\n"))[0]).toMatch(/fs\[0\]\.pos\["x"\] \(line 2\) changes/));
+  it("by a helper", () => expect(messages([
+    "interface P { at: { x: number } }",
+    "interface F { hp: number; pos: P }",
+    "const mv = (p: P) => { p.at.x += 4; };",
+    "program(() => { let k = 0; const fs: F[] = [{ hp: 3, pos: { at: { x: 1 } } }, { hp: 5, pos: { at: { x: 2 } } }]; fs[k].hp--; const cp = fs.map((f) => ({ ...f })); mv(cp[1].pos); print(`${cp[1].pos.at.x} ${fs[1].pos.at.x}`); });",
+  ].join("\n"))[0]).toMatch(/p\.at\.x \(line 3\) changes/));
+  it("in a list of it", () => expect(messages([
+    "interface F { hp: number; b: { t: number[] } }",
+    "program(() => { let k = 0; const fs: F[] = [{ hp: 3, b: { t: [1, 2] } }, { hp: 5, b: { t: [3, 4] } }]; fs[k].hp--; const cp = fs.map((f) => ({ ...f })); fs[1].b.t[0]++; print(`${cp[1].b.t[0]} ${fs[1].b.t[0]}`); });",
+  ].join("\n"))[0]).toMatch(/fs\[1\]\.b\.t\[0\] \(line 2\) changes/));
+  it("in a list of it a helper is handed", () => expect(messages([
+    "interface F { hp: number; b: { t: number[] } }",
+    "const bump = (t: number[]) => { t[0]++; };",
+    "program(() => { let k = 0; const fs: F[] = [{ hp: 3, b: { t: [1, 2] } }, { hp: 5, b: { t: [3, 4] } }]; fs[k].hp--; const cp = fs.map((f) => ({ ...f })); bump(fs[1].b.t); print(`${cp[1].b.t[0]} ${fs[1].b.t[0]}`); });",
+  ].join("\n"))[0]).toMatch(/t\[0\] \(line 2\) changes/));
+  it("in one that is copied by half", () => expect(messages([
+    "interface F { hp: number; pos: { at: { x: number } } }",
+    "program(() => { let k = 0; const fs: F[] = [{ hp: 3, pos: { at: { x: 1 } } }, { hp: 5, pos: { at: { x: 2 } } }]; fs[k].hp--; const cp = fs.map((f) => ({ ...f, pos: { ...f.pos } })); fs[1].pos.at.x++; print(`${cp[1].pos.at.x} ${fs[1].pos.at.x}`); });",
+  ].join("\n"))[0]).toMatch(/^at is the same one in both records .* Write a copy: at: \{ \.\.\.f\.pos\.at \}/));
+});
