@@ -3984,34 +3984,21 @@ the ledger is the list it can be written again from at 4.0.
     place too low for each that was cut. The simulator is right, so a test passes. A flat list's `pop()`, a list of records, `xs.length = 0` and `= 1` are right. As on 4.8.0. The cause is `setLength`
     in `backend/heap.ts`: it writes the new length first, and then the list's end from a length that is counted from the one just changed. Setting the end first mended every form tried; the suite was
     not run with it.
-  - *Rows of a `number[][]` changed through a function handed to a helper*, `each(P, (r) => { r[1] += 3; })` with `each = (l: number[][], g) => { for (const r of l) g(r); }`: done once, when the map
-    is built, also under an `if` that never holds. The same for one list, `run(xs, (l) => { l[1] += 3; })`. As on 4.8.0. Pairs, records, `P.forEach(…)`, a plain helper, and a grid the program changes
-    elsewhere too are right. To look at: how `hoist.ts` follows a callback's parameter of an array type.
-  - *`filter()` of rows that are lists or pairs, inside a function.* `const pick = (l, n) => l.filter((r) => r[0] > n)`, and then `all(pick(P, 2), 5)` or `const w = pick(P, 2)`, changes copies with no
-    message. `for (const r of pick(P, 2)) r[1] += 5` is refused, as `filter()` in its place is. A helper of the pairs' kind (`[number, number][]`) was right on 4.8.0, where the whole was worked out at
-    build. `rowsCopied` looks for the uses in `this.body.plan.root`, which is the helper's own body while a helper is worked out. `this.c.body.plan.root` would refuse them, also the ones that were
-    right.
-  - *Rows that are lists or pairs put into another list*: `const l = [P[k], [4, 9]]`, `q.push(P[1])`, `for (const r of P) q.push(r)`, `P[1] = P[0]`. Copies here, the rows themselves in JavaScript, and
-    nothing is said. Mostly as on 4.8.0. A list of records is asked about (`P[0] is in l itself in TypeScript, and here l holds a copy of it`); these want the same question.
-  - *A record with a pair in it, put into a list whose type is not written*: `const l = [P[0], { n: 6, at: [4, 2] }]`, and `u.at[0]++` in a loop over `l`. Refused on 4.8.0, and refused now with
-    `const l: U[]` or `at: number[]`. The changed field would have to be compared by its name and path, not by the type of the row.
   - *`[a, b].filter(…)` and `[a, b].sort(…)`* of records that a function made (`const a = mk(9)`), and then `l[0].hp = 1`: `a` keeps what it had. With the records written out it is refused, and so is
     `const l = [a, b]` alone.
   - *A name taken from a `let`*: `let cur = a; const prev = cur; hurt(a); cur = b;`, and `prev` has not seen the hit. The same for `let prev = cur`, and for rows
     (`let cur = fs[0]; const prev = cur; fs[k].hp = 50; cur = fs[1]`). A change through `cur` or `prev` is refused. `drift()` does not follow a `let` to what it was given. In a class,
     `let p = this.pos`, given another later, does not see a change of `this.pos`. For rows and `this.pos` as on 4.8.0.
-  - *A row of a grid that a call gives*, `const r = same(P[0])`, is a place, and shows another row after `P.sort(…)` or `P.reverse()`. `const r = P[0]` is refused there. Refused on 4.8.0. After
-    `P.pop(); P.push([7])` a name for the last row reads the new one, also with `const last = P[2]`; the guide says so.
   - *`f["hp"]` where `f.hp` is meant* is missed in two places: `foes.filter(…).forEach((f) => { f["hp"]++; })` changes copies (as on 4.8.0), and `const cur = q[0]; q.push(q.shift()!); cur["hp"]--`
     changes one of two. With `.hp` the first is right and the second is refused.
   - *A spread shares the record inside it in JavaScript, and has its own here.* `const c = { ...a }` or `clone(fs[0])` with `(f) => ({ ...f })`, and then `a.pos.x++`; also `fs.map((f) => ({ ...f }))`
     where only the new list is changed. As on 4.8.0. In `map()` it is refused once the program changes `fs`. The check belongs at every spread of a record that holds a record, a pair or a list.
   - *A row taken out of its list and then given to a `let`* that is a row: `const a = take(q, 1); let c = q[0]; c = a;`, and `c.hp` is 0, with a fault in the simulator. Wrong on 4.8.0 too.
     `const c = k < 1 ? a : q[0]` is right.
-  - *The list or pair in a row that is gone* reads 0, with a fault: `const f = foes[1]; foes.pop(); f.log[0]`, and `const f = foes[k]; foes.shift(); f.log[0]`. Wrong on 4.8.0 too. `splice()`,
-    `shift()` with a row named by a number, and a function that takes the row out are refused with what to write.
+  - *A record with a field that may be missing, beside a named one*: `const ms = [st.one, { hp: 2 }]` with `one: { hp: 9, armor: 1 }`, and `for (const m of ms.filter((q) => q.hp > 4)) heal(m, 1)`: the
+    hits are not in `ms`. Found on 2026-12-31 and not looked into.
   *Silently not JavaScript's, older, all as on 4.8.0:*
-  - *Copies of records.* `filter()` of rows of numbers (above), a record or an array put into a row (`rows.push({ at })`), an array put into an instance that goes into a list (`us.push(new U(xs))`),
+  - *Copies of records.* A record put into a row (`rows.push({ pos })`),
     `const ys = SRC; ys.push(4)` or `ys[0] = 4` of a list made outside. `out.push({ id: f.id, pos: f.pos })` copies `pos`, where TypeScript shares it. `l.map((m) => ({ m }))` in a helper holds copies
     of the rows, and what is changed through them is changed once, when the map is built. `let l = v` between two names of one row, given again later, does not see the row changed as `q[k].hp`. In
     random scripts with long chains of names, about one in a hundred that build says something else than JavaScript, nearly always where a record inside a row (`f.pos`) was given anew or rows changed
@@ -8307,7 +8294,15 @@ The rule in all of it: a script means what it means in JavaScript, or it is refu
   or gives it back. `let target = boss`, with `boss` a row, is the row. `const l = [a, b]` takes records that have names, and is refused where one of them is changed and then read by its other name. A
   record inside a row kept in a field, `{ pos: foes[1].pos }`, is refused where the rows move or the row's `pos` is given another record. A row that a function takes out and gives,
   `const v = q[i]; q.splice(i, 1); return v;`, keeps what it left with.
-- *Rows that are lists or pairs* (`rowsCopied` in `structured.ts`). `grid.filter(…)` gives copies of them, and is refused where a cell of one is changed and the other list is asked for it after.
+- *Rows that are lists or pairs* (`held.ts`). The owner's decision of 2026-12-31: a change to such a row through a second name or a copy is refused wherever the result may not be JavaScript's. A name
+  (`const r = grid[i]`, a parameter, the variable of a loop) is the row's place, and a change through it is right. A row put into another list, a field, or another place of its list, by whatever way
+  (a list written out, `push()`, `=`, `filter()`, `concat()`, a function or a method that does one of these) has cells of its own there. `Held` goes through the program in the order it runs, into each call
+  anew, notes where a row is put, changed and read, and asks one question of every such place: may one of the two be changed and the other be read after? If so it is refused there.
+  A copy that is only read, or was asked for (`[...row]`), is accepted. So is one changed where nobody asks for the other after it.
+  A field goes by its name, of whatever record: `{ n: 1, at: P[0].at }` counts as sharing with every other `at`, and is refused where any `at` is changed and read after, though the two may be never compared.
+  *A name after the rows moved* (`Held.movedOn`): refused where the row may have another in its place, or none: also after `pop()`, and under an `if`. A place written as a number, `P[0]`, is told from
+  another, `P[1] = …`. *The list in a record's row*, `c.at` after `fs.shift()`, is refused where the row may have left (`mayTakeOut`); its numbers and texts are kept as before.
+  A program that would be gone through past 150,000 places (a function that calls four others, eight deep) is refused if it puts such a row somewhere or names one. The largest in the tests has 11,000.
   `slice()`, `[...grid]`, `toSorted()`, `find()` and `at()` on such rows are refused, as before. A row handed to a function that is one `return` begins where the call says (`same(grid[i])[0]`).
 - *`once()` and `finally`.* A `finally` is copied before every way out of its `try`. The copies share what a `once()` remembers (`sameLatches`), and an error thrown in one no longer comes to its own `catch`. A call that may throw uncaught makes the `once()`
   after it each player's own, with the hint.

@@ -303,9 +303,16 @@ Records and lists:
 - After `foes.shift()` or anything else that moves the records, a filtered list made before it
   holds copies. You can still read both lists. Changing a record of the filtered list is then an
   error, and so is changing one in `foes` and reading the filtered list after it.
-- `grid.filter(…)`, where each row is a list of numbers, gives copies of the rows. To change the
-  rows of `grid`, go over `grid` itself with an `if`. The compiler says so where it sees it, but
-  it can miss it when the `filter()` is in a function.
+- A row that is a list or a pair (`grid[1]`, or `f.at` of a record) can be in one place only. In
+  TypeScript `const l = [grid[0]]`, `l.push(grid[0])`, `{ at: grid[0] }`, `grid[1] = grid[0]` and
+  `grid.filter(…)` hold the row itself. In the map each holds a copy. Reading such a copy works.
+  Changing one and reading the other after it is now an error. If you want a copy, write
+  `[...grid[0]]`. If you want the same row, keep its place: `const l = grid.map((_, i) => i)`,
+  and `grid[l[0]][1]++`.
+- `const r = grid[0]` is the first place of `grid`. If the rows may have moved since (`sort()`,
+  `pop()`, `grid[i] = …`), reading `r` is an error. Take a copy first:
+  `const r = [...grid[0]]`. In the same way, `f.at` is an error after `foes.shift()` or `pop()`
+  if `f` may be the record that left. `f.hp` still works.
 - What a function does to the records of your list is now done each time the program comes to it.
   Under an `if` or in a loop it could be done once, when the map was built. Examples are
   `heal(best(foes), 1)` inside another function, `each(foes, (f) => hurt(f, 1))`, `hurt(a, 1)`
