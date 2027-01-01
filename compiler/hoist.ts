@@ -3169,7 +3169,7 @@ function changedOutside(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPla
     found.push({ node, message: `${name} was made when the script was built, and a program cannot change it while the map is played: ${by ? `what ${node.expression.getText()}() does to it is done once, then, and not in the game.` : `${c.how}() here is not done in the game.`} ${listener ? `Write a program with ${it} in it, and this ${on}() inside it.` : `Make ${it}${mover ? ` and ${mover}()` : ""} inside the program${start && start.length <= 60 ? `: ${start}` : "."}`}` });
   };
   /** Whether a call stands as a line, or as the last of one: `k > 0 && heal(hut, 1);`. */
-  const isLine = (n: TS.Node): boolean => { let p = n.parent; while (ts.isParenthesizedExpression(p) || (ts.isBinaryExpression(p) && p.right === n && shorts(p)) || (ts.isConditionalExpression(p) && p.condition !== n)) { n = p; p = p.parent; } return ts.isExpressionStatement(p); };
+  const isLine = (n: TS.Node): boolean => { let p = n.parent; while (ts.isParenthesizedExpression(p) || (ts.isBinaryExpression(p) && p.right === n && shorts(p)) || (ts.isConditionalExpression(p) && p.condition !== n && !known(p.condition))) { n = p; p = p.parent; } return ts.isExpressionStatement(p); };
   const shorts = (n: TS.BinaryExpression): boolean => [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(n.operatorToken.kind);
   const givenField = (call: TS.CallExpression): void => { const message = fields(call); if (message && !found.some((x) => x.node === call)) found.push({ node: call, message }); };
   const walked = new Set<TS.Node>();

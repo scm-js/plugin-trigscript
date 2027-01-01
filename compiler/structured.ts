@@ -7964,8 +7964,8 @@ export class Structured {
     // A row stays the place it is in, so a name for one reads what was put there, or nothing.
     for (const { name, use, move } of held.movedOn()) {
       const changes = this.changedAt(use);
-      const from = (ts.isVariableDeclaration(name) ? name.initializer : undefined), of = from && this.unwrap(from), it = name.name.getText(), list = of && ts.isElementAccessExpression(of) ? short(of.expression) : undefined, by = `(line ${this.at(move).line}: ${short(move)})`;
-      this.c.error(use, `${it} is a row of ${list ?? "a list"}, and ${list ?? "the list"} has another row in its place by now ${by}, or may have: ${it} would ${changes ? "change" : "read"} that one. ${changes ? `To change the row, name the place it is in by then: ${from ? short(from) : "rows[0]"}${changes}.` : `Take a copy of the row first: const ${it} = [...${from ? short(from) : it}].`}`);
+      const from = (ts.isVariableDeclaration(name) ? name.initializer : this.takenFrom(name)), of = from && this.unwrap(from), it = name.name.getText(), list = of && ts.isElementAccessExpression(of) ? short(of.expression) : undefined, by = `(line ${this.at(move).line}: ${short(move)})`;
+      this.c.error(use, `${it} is a row of ${list ?? "a list"}, and ${list ?? "the list"} has another row in its place by now ${by}, or may have: ${it} would ${changes ? "change" : "read"} that one. ${changes ? `To change the row, name ${from ? `the place it is in by then: ${short(from)}${changes}` : `its list and the place it is in by then, and not ${it}`}.` : `Take a copy of the row first: const ${it} = [...${from ? short(from) : it}].`}`);
     }
     // (Of a list of rows, `P.map((r) => [...r])` is not made here.)
     const copyOf = (e: TS.Expression | TS.Node): string => { const type = this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(e)), text = short(e); return ts.isExpression(e) && listed(e) ? `const copy: ${this.c.checker.typeToString(type)} = []; for (const row of ${text}) copy.push([...row]);` : text === e.getText() && (this.c.checker.isArrayType(type) || this.c.checker.isTupleType(type)) ? `[...${text}]` : "[...row], of each row"; };
@@ -7989,6 +7989,12 @@ export class Structured {
       return ts.isShorthandPropertyAssignment(up) || declarationOf(ts, this.c.checker, m) === d;
     };
     return !reads(d.getSourceFile());
+  }
+
+  /** `P[0]` of `a` in `const [a, b] = [P[0], P[1]]`. */
+  private takenFrom(name: TS.Node): TS.Expression | undefined {
+    const { ts } = this, by = name.parent, list = ts.isArrayBindingPattern(by) && ts.isVariableDeclaration(by.parent) && by.parent.initializer ? this.unwrap(by.parent.initializer) : undefined;
+    return list && ts.isArrayLiteralExpression(list) && !list.elements.some((e) => ts.isSpreadElement(e)) ? list.elements[(by as TS.ArrayBindingPattern).elements.indexOf(name as TS.BindingElement)] : undefined;
   }
 
   /** `[1]` of a name in `mine[1] += 4`, `.push(…)` in `mine.push(4)`: what the list it names is changed by there, if it is. */

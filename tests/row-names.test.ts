@@ -121,7 +121,7 @@ describe("records taken out of a list written out, when their list changes", () 
 describe("what a function does to an object made outside, on one side of && or ||", () => {
   const top = "class Hut { hp = 3; }\nconst heal = (h: { hp: number }, n: number) => { h.hp += n; };\nconst hut = new Hut(), V = [new Hut()], EASY = true, LEVEL: number = 2;\n";
   it.each(["k > 0 && heal(hut, 1);", "k < 1 || heal(hut, 1);", "k > 0 && heal(V[0], 1);", "(k > 0 && k < 5) && heal(hut, 1);"])("is refused: %s", (line) => refused(`${top}program(() => { let k = 0; ${line} print(\`\${hut.hp} \${V[0].hp}\`); });`, /was made when the script was built, and a program cannot change it while the map is played: what heal\(\) does to it is done once/));
-  it.each([["EASY && heal(hut, 1);", "4 3"], ["EASY && LEVEL === 2 && heal(hut, 1);", "4 3"], ["const mine = new Hut(); k > 0 && heal(mine, 1); print(`${mine.hp}`);", "3 3", "3"]])("is right where the script knows the other side, or the object is the program's: %s", (line, want, ...first) => prints(`${top}program(() => { let k = 0; ${line} print(\`\${hut.hp} \${V[0].hp}\`); });`, [...first, want]));
+  it.each([["EASY && heal(hut, 1);", "4 3"], ["EASY && LEVEL === 2 && heal(hut, 1);", "4 3"], ["EASY ? heal(hut, 1) : heal(V[0], 1);", "4 3"], ["const mine = new Hut(); k > 0 && heal(mine, 1); print(`${mine.hp}`);", "3 3", "3"]])("is right where the script knows the other side, or the object is the program's: %s", (line, want, ...first) => prints(`${top}program(() => { let k = 0; ${line} print(\`\${hut.hp} \${V[0].hp}\`); });`, [...first, want]));
   it("a list's own change where the script knows the other side is right", () => prints("const xs: number[] = [1, 2, 3];\nprogram(() => { xs.length > 2 && xs.push(4); print(`${xs.length}`); });", ["4"]));
 });
 
@@ -144,6 +144,7 @@ describe("a field with another name, or of another record, is another list", () 
 describe("a name whose row may have left its place", () => {
   const of = (line: string): string => `program(() => { const rows = [[3, 1], [1, 5]]; const mine = rows[0]; rows.push([9, 9]); rows.pop(); ${line} print(\`\${rows[0][1]}\`); });`;
   it.each([["mine[1] += 4;", "rows[0][1]"], ["mine[0]--;", "rows[0][0]"]])("is told by its place where it is changed: %s", (line, place) => expect(messages(of(line))).toEqual([expect.stringMatching(new RegExp(`^mine is a row of rows, .+ mine would change that one\\. To change the row, name the place it is in by then: ${place.replace(/[[\]]/g, "\\$&")}\\.$`))]));
+  it("is told by its place where it came out of a list written out", () => expect(messages("program(() => { const P = [[1, 2], [3, 4]]; const [, b] = [P[0], P[1]]; P.reverse(); b[0]++; print(`${P[0][0]}`); });")[0]).toMatch(/^b is a row of P, .+ name the place it is in by then: P\[1\]\[0\]\.$/));
   it("and that is right", () => prints(of("rows[0][1] += 4;"), ["5"]));
   it("told to take a copy where it is read", () => expect(messages(of("print(`${mine[1]}`);"))[0]).toMatch(/mine would read that one\. Take a copy of the row first: const mine = \[\.\.\.rows\[0\]\]\.$/));
 });
