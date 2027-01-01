@@ -2150,7 +2150,7 @@ var NAMED_KEYS = {
 };
 var LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
 var DIGITS = "0123456789".split("");
-var kept = (key, what) => `StarCraft: Remastered keeps ${key} to itself${what} and reports no press of it (played and seen); F7, F8 and F9 work`;
+var kept = (key, what) => `StarCraft: Remastered keeps ${key} to itself${what} and reports no press of it; F7, F8 and F9 work`;
 var DEAF_KEYS = {
   F2: kept("F2", " (a camera key)"),
   F3: kept("F3", " (a camera key)"),
@@ -4573,7 +4573,7 @@ var ProgramSimulation = class {
   }
   /** A printed text: an event like a Display Text action's, the text already filled in. */
   print(run, text, to, at) {
-    this.events.push({ cycle: this.cycle, frame: this.frame, program: run.index, player: run.player, at, action: { ...emptyAction(), type: ActionType.DisplayText, player: to }, text });
+    this.events.push({ cycle: this.cycle, frame: this.frame, program: run.index, player: run.player, at, action: { ...emptyAction(), type: ActionType.DisplayText, player: to }, text, to });
   }
   /** An action a program takes: the world's own kinds are applied, the rest logged. */
   /** An action done; the units a Create Unit made. */
@@ -5187,7 +5187,7 @@ var TestSim = class {
       if (e.action.type === ActionType.DisplayText && e.text !== void 0 && shown(e.action.player || 13, e.player)) lines.push({ frame: e.frame, order: i, text: e.text });
     });
     this.programs.events.forEach((e, i) => {
-      if (e.action.type === ActionType.DisplayText && e.text !== void 0 && shown(e.action.player || 13, e.player)) lines.push({ frame: e.frame, order: this.world.events.length + i, text: e.text });
+      if (e.action.type === ActionType.DisplayText && e.text !== void 0 && shown(e.to ?? (e.action.player || 13), e.player)) lines.push({ frame: e.frame, order: this.world.events.length + i, text: e.text });
     });
     return lines.sort((a2, b) => a2.frame - b.frame || a2.order - b.order).map((l) => l.text);
   }

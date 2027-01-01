@@ -3960,7 +3960,7 @@ var NAMED_KEYS = {
 };
 var LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
 var DIGITS = "0123456789".split("");
-var kept2 = (key2, what) => `StarCraft: Remastered keeps ${key2} to itself${what} and reports no press of it (played and seen); F7, F8 and F9 work`;
+var kept2 = (key2, what) => `StarCraft: Remastered keeps ${key2} to itself${what} and reports no press of it; F7, F8 and F9 work`;
 var DEAF_KEYS = {
   F2: kept2("F2", " (a camera key)"),
   F3: kept2("F3", " (a camera key)"),
@@ -6439,7 +6439,7 @@ var ProgramSimulation = class {
   }
   /** A printed text: an event like a Display Text action's, the text already filled in. */
   print(run, text, to, at) {
-    this.events.push({ cycle: this.cycle, frame: this.frame, program: run.index, player: run.player, at, action: { ...emptyAction(), type: ActionType.DisplayText, player: to }, text });
+    this.events.push({ cycle: this.cycle, frame: this.frame, program: run.index, player: run.player, at, action: { ...emptyAction(), type: ActionType.DisplayText, player: to }, text, to });
   }
   /** An action a program takes: the world's own kinds are applied, the rest logged. */
   /** An action done; the units a Create Unit made. */
@@ -7053,7 +7053,7 @@ var TestSim = class {
       if (e.action.type === ActionType.DisplayText && e.text !== void 0 && shown(e.action.player || 13, e.player)) lines.push({ frame: e.frame, order: i, text: e.text });
     });
     this.programs.events.forEach((e, i) => {
-      if (e.action.type === ActionType.DisplayText && e.text !== void 0 && shown(e.action.player || 13, e.player)) lines.push({ frame: e.frame, order: this.world.events.length + i, text: e.text });
+      if (e.action.type === ActionType.DisplayText && e.text !== void 0 && shown(e.to ?? (e.action.player || 13), e.player)) lines.push({ frame: e.frame, order: this.world.events.length + i, text: e.text });
     });
     return lines.sort((a2, b) => a2.frame - b.frame || a2.order - b.order).map((l) => l.text);
   }
@@ -11242,7 +11242,7 @@ ${kw}interface Unit {
   readonly owner: Player;
   /** What the unit is: \`if (u.type == units.TerranMarine)\`. */
   readonly type: UnitType;
-  /** Where the unit is, in pixels (32 a tile). Read only: the game ends when a position is written. */
+  /** Where the unit is, in pixels (32 a tile). Read only: writing a position moves nothing. order() and moveUnit() move a unit. */
   readonly x: number;
   readonly y: number;
   /** How many units it has killed, 0 \u2026 255. */
@@ -11256,8 +11256,7 @@ ${kw}interface Unit {
   readonly orderTarget: Unit | null;
   /**
    * The unit this one was last sent toward by an order at a unit, or null. Kept after that order ends, when
-   * orderTarget is null again, and cleared by the unit's next command (a Stop or a move to the ground). Measured in
-   * the lifted game (2026-12-01) for a worker sent at a building; how Remastered answers is not yet played.
+   * orderTarget is null again, and cleared by the unit's next command (a Stop or a move to the ground).
    */
   readonly moveTarget: Unit | null;
   /** Where the order is aimed, in pixels: where a Move goes, or the target unit's centre. */
@@ -11286,7 +11285,7 @@ ${kw}interface Unit {
   buildTime: number;
   /** The unit's rank, added to the type's (the one shown on its panel: Private, Corporal \u2026), 0 \u2026 255. */
   rank: number;
-  /** Frames left of a defensive matrix, 0 \u2026 255: writing one gives the unit a matrix of 250 points for that long; 0 takes it away. */
+  /** Time left of a defensive matrix, 0 \u2026 255, in steps of 8 frames: writing one gives the unit a matrix of 250 points for that long; 0 takes it away. */
   matrix: number;
   /** How fast the unit is moving now, in 256ths of a pixel a frame: 0 standing still, 1024 a Marine's walk. Read only. */
   readonly speed: number;
@@ -11811,13 +11810,13 @@ ${kw}interface Clip {
    * each peak that would go over, and back up over \`release\` seconds (0.1). What a mix goes through last,
    * so that the parts can add up without cutting off: \`mixdown(parts).limit()\`.
    */
+  limit(options?: { readonly ceiling?: number; readonly release?: number }): Clip;
   /**
    * The same clip, put in the map as Ogg Vorbis at \`quality\`, \u22121 \u2026 10 (5, about 160 kbit/s for two channels, when
    * left out): 4 is about 130, 3 about 110 \u2014 smaller files, for clips many of which play at once. However short it is
    * (a clip shorter than two seconds is otherwise a WAV).
    */
   ogg(quality?: number): Clip;
-  limit(options?: { readonly ceiling?: number; readonly release?: number }): Clip;
   /** Louder or quieter, so its loudest sample is \`peak\` (0.84, \u22121.5 dB, when left out). */
   normalize(peak?: number): Clip;
   /** In the map as a WAV however long it is, for StarCraft 1.16.1, which plays no Ogg. */
@@ -11973,7 +11972,7 @@ ${kw}interface DeadUnit {
   readonly x: number;
   readonly y: number;
 }
-/** How many async handlers wait at once (16, up to 255), each a copy of the code; per player if on.killed() has \`by\` or on.attacked() prints to him. */
+/** How many async handlers wait at once (16, up to 255), each a copy of the code; per player if on.killed() has \`by\` or on.attacked() prints to that player. */
 ${kw}interface EventOptions { max?: number }
 /** What on.order() looks for: a unit filter and, if you like, the order the unit takes up. */
 ${kw}interface OrderFilter extends UnitFilter { order?: Order }
@@ -12263,7 +12262,7 @@ ${indent} */`;
     ` * What a player has selected becomes these units \u2014 at their computer (the panel shows them) and in the orders every`,
     ` * computer runs for them, as if they had dragged a box round them: a Select command, sent from their computer as`,
     ` * MSQC sends one. The units may be any, Local ones too: select(P1, local.selected) is safe. Up to twelve, written out;`,
-    ` * the selection circles may not follow. One that dies or is removed leaves the selection, and the others stay.`,
+    ` * no selection circles are drawn. One that dies or is removed leaves the selection, and the others stay.`,
     ` */`,
     `${kw}function select(player: Player, units: Unit | readonly Unit[]): void;`
   );
@@ -12292,7 +12291,7 @@ function playerAliases(kw, names2, compact) {
     if (e.value < PLAYER_SLOTS) lines.push(`/** ${e.keys[1]} */
 ${kw}const ${e.keys[0]}: Player;`);
   }
-  lines.push(`/** The player the trigger or program is running for.${compact ? "" : " `if (by === CurrentPlayer) lives[CurrentPlayer] -= 1;` in a program is about that player; as a number it is 13, whoever he is."} */
+  lines.push(`/** The player the trigger or program is running for.${compact ? "" : " `if (by === CurrentPlayer) lives[CurrentPlayer] -= 1;` in a program is about that player; as a number it is 13, whichever player that is."} */
 ${kw}const CurrentPlayer: Player;`);
   lines.push(`/** Every player. */
 ${kw}const AllPlayers: Player;`);
@@ -16854,7 +16853,7 @@ function valuesInTexts(ts, checker, sf, names2, inProgram, error) {
     else if (isPlayerType(ts, checker, t) && shown(text) && !isGroup(x)) {
       const line = sf.getLineAndCharacterOfPosition(e.getStart(sf)).line + 1, named2 = x.getText(sf).replace(/\s+/g, " "), it = named2.length > 24 ? "p" : named2;
       if (hints.some((h) => h.line === line)) return;
-      hints.push({ file: sf.fileName, line, label: "players count from 0", note: `A player in a text is his number, and Player 1's is 0. Write \${${it} + 1} for 1 to 8${inProgram(x) ? `, or \${name(p)} for the player's name, where p is a player the script names (P1, or each of a for\u2026of over some)` : ""}.` });
+      hints.push({ file: sf.fileName, line, label: "players count from 0", note: `A player in a text is that player's number, and Player 1's is 0. Write \${${it} + 1} for 1 to 8${inProgram(x) ? `, or \${name(p)} for the player's name, where p is a player the script names (P1, or each of a for\u2026of over some)` : ""}.` });
     }
   };
   const isGroup = (x) => isCurrent(ts, checker, x) || (numberOf(ts, checker, x, names2) ?? 0) > 11;
@@ -50843,7 +50842,7 @@ var Structured = class _Structured {
         for (const m of met) m[i].latch = latch;
       });
       else if (goes !== "player" && met.filter((m) => m.length).length > 1) {
-        this.emit({ kind: "remark", short: "for each player", text: `${call.expression.getText()}() here is asked for each player ${who} can be on his own, so it can come up to eight times: ${after2 === void 0 ? "the compiler cannot tell that what it asks, and what stands around it, is the same for all of them" : `${after2 || "a call"} before it may stop the handler with an error, for some of them and not for others`}. For once whoever he is, ${after2 === void 0 ? "" : "catch that error (try { \u2026 } catch { \u2026 }), or "}keep it in a variable outside the handler: let done = false; \u2026 if (!done && \u2026) { done = true; \u2026 }`, at: this.at(call) }, call);
+        this.emit({ kind: "remark", short: "for each player", text: `${call.expression.getText()}() here is asked for each player ${who} can be separately, so it can come up to eight times: ${after2 === void 0 ? "the compiler cannot tell that what it asks, and what stands around it, is the same for all of them" : `${after2 || "a call"} before it may stop the handler with an error, for some of them and not for others`}. For once whichever player it is, ${after2 === void 0 ? "" : "catch that error (try { \u2026 } catch { \u2026 }), or "}keep it in a variable outside the handler: let done = false; \u2026 if (!done && \u2026) { done = true; \u2026 }`, at: this.at(call) }, call);
       }
     }
   }
@@ -56797,7 +56796,7 @@ var Structured = class _Structured {
   }
   unitWrite(e, m, value) {
     if (!UNIT_WRITABLE.has(m.name)) {
-      const why = m.name === "x" || m.name === "y" ? "the game ends when a unit's position is written; move a unit with order(), or moveUnit()" : m.name === "owner" ? "give() changes the owner" : m.name === "cloaked" ? "the game showed nothing when the cloak flags were written" : "the game keeps it for itself";
+      const why = m.name === "x" || m.name === "y" ? "writing a unit's position moves nothing; move a unit with order(), or moveUnit()" : m.name === "owner" ? "give() changes the owner" : m.name === "cloaked" ? "the game showed nothing when the cloak flags were written" : "the game keeps it for itself";
       this.c.error(e, `A unit's ${m.name} is read only: ${why}.`);
       return;
     }
@@ -58687,7 +58686,7 @@ function compileScript(ts, files, names2, options) {
   for (const at of settleNobody(followed)) {
     if (told.has(`${at.file}:${at.line}`)) continue;
     told.add(`${at.file}:${at.line}`);
-    hints.push({ file: at.file, line: at.line, label: "false for Player 1", note: "In a run for Player 1 this comparison with CurrentPlayer is false even when it is him: the player may come from a place with nobody in it, which reads 0 as Player 1's number does. Compare the list's or the table's own cell (owners[i] === CurrentPlayer), or keep it in a const and compare that." });
+    hints.push({ file: at.file, line: at.line, label: "false for Player 1", note: "In a run for Player 1 this comparison with CurrentPlayer is false even where it should be true: the player may come from a place with nobody in it, which reads 0 as Player 1's number does. Compare the list's or the table's own cell (owners[i] === CurrentPlayer), or keep it in a const and compare that." });
   }
   for (const work of workedOut) work();
   const weaponsAt = (at, message) => {
