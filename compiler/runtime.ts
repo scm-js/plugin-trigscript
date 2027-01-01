@@ -130,7 +130,7 @@ export interface MemoryCell { readonly __trigscript: "memoryCell"; readonly addr
 export const isMemoryCell = (v: unknown): v is MemoryCell => typeof v === "object" && v !== null && (v as MemoryCell).__trigscript === "memoryCell";
 
 /** A value only the game has: nothing the script computes when it is built may take it as a number. */
-export const isGameValue = (v: unknown): v is ReadValue | TableValue | MemoryCells | MemoryCell | UnitPickValue | InputValue | MouseValue | ChatValue | SelectedValue | SelectionCountValue => isRead(v) || isTable(v) || isMemoryCells(v) || isMemoryCell(v) || isUnitPick(v) || isInput(v) || isMouse(v) || isChat(v) || isSelected(v) || isSelectionCount(v);
+export const isGameValue = (v: unknown): v is ReadValue | TableValue | MemoryCell | UnitPickValue | InputValue | MouseValue | ChatValue | SelectedValue | SelectionCountValue => isRead(v) || isTable(v) || isMemoryCell(v) || isUnitPick(v) || isInput(v) || isMouse(v) || isChat(v) || isSelected(v) || isSelectionCount(v);
 
 /** The colour byte for what a script wrote as a player colour: a word of `PLAYER_COLORS`, or the byte itself. */
 export function playerColor(v: unknown): number {

@@ -352,6 +352,13 @@ describe("on.killed() goes by the player whose count of kills went up", () => {
     const want = ["4:37 by 1", "6:37 by 1", "8:37 by 1", "10:37 by 1", "12:0 by 2"];
     expect(heard("", put, turn)).toEqual(want);
     expect(played(`program(async () => { on.killed((u, by) => print(\`\${u.type} by \${by}\`)); while (true) { ${pool} await nextFrame(); } });`, 14, put, turn).lines).toEqual(want);
+    // By an address worked out in the game, whatever its constant is: of the table, of a player counted from 1, of the table's end, of a pointer.
+    for (const at of ["0x5878a4 + 4 * (444 + n)", "0x5878a0 + 4 * (445 + n)", "0x58a364 - 4 * (2292 - n)", "0x58a364 + 4 * (444 + n) - 0x2ac0", "base + 4 * n + -4", "0x5878a4 + 48 * (type + 1) + 4 * n - 96"]) {
+      const byAddress = `const k = kills(P2, units.ZergZergling); if (k > 0) { n = 0; memory.u32[${at}] += 1; n = 1; memory.u32[${at}] = 0; }`;
+      expect(played(`program(async () => { let n = 0, type = 38, base = 0x5878a4 + 4 * 445; on.killed((u, by) => print(\`\${u.type} by \${by}\`)); while (true) { ${byAddress} await nextFrame(); } });`, 14, put, turn).lines).toEqual([...want.slice(0, 4), "12:0 by 1"]);
+    }
+    // And one of the deaths table beside it, by a player counted from 1, is none of the kills'.
+    expect(played(`program(async () => { let n = 0; on.killed((u, by) => print(\`\${u.type} by \${by}\`)); while (true) { n = 1 - n; memory.u32[0x58a364 + 4 * (n + 1) - 4] = 0; await nextFrame(); } });`, 14, put, turn).lines).toEqual(want);
     // A trigger's write likewise, and one of a trigger that moves the current player's pointer, whose target nobody knows: then no type's counts say anything.
     expect(played(`trigger(P1, [memory(${cell(ZERGLING, 1)}, ">=", 1)], [setMemory(${cell(ZERGLING, 0)}, "add", 1), setMemory(${cell(ZERGLING, 1)}, "set", 0)], { preserve: true });
       program(async () => { on.killed((u, by) => print(\`\${u.type} by \${by}\`)); });`, 14, put, turn).lines).toEqual(want);

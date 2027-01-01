@@ -524,7 +524,12 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
       const d = diagnostics[i], key = `${d.file}:${d.line}:${d.column}:${d.message}`;
       if (said.has(key)) diagnostics.splice(i, 1); else said.add(key);
     }
-    return { triggers: [], sources: [], strings: [], sounds: [], variables: [], programs: [], buildTime: [], hints: [], refs, ir: [], input: null, tests: null, ...extra, diagnostics, ok: diagnostics.length === 0 };
+    // (A warning in a function several programs use, once: each of them has a copy of it.)
+    const warned = new Set<string>(), hints = (extra.hints ?? []).filter((h) => {
+      const key = `${h.file}:${h.line}:${h.label}`;
+      return !h.warning || (!warned.has(key) && !!warned.add(key));
+    });
+    return { triggers: [], sources: [], strings: [], sounds: [], variables: [], programs: [], buildTime: [], refs, ir: [], input: null, tests: null, ...extra, hints, diagnostics, ok: diagnostics.length === 0 };
   };
 
   const refs: MapReference[] = [];

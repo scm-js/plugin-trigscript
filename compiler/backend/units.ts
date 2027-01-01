@@ -198,15 +198,30 @@ const EVENT_CAP = 512;
 /** on.killed()'s: the game's counts of kills as the pass last found them, a block of dwords in the order the game has its own (`KILL_COUNTS`). */
 const KILLS_SEEN = "@ev.kills";
 const KILLS_AT = 0x5878a4;
+/** A type and a player of the kills: how far beside the table a sum starts that counts either from 1. */
+const ONE_ON = 52;
 /** Below this an address's constant says nothing of which table it is in: a field's place from a pointer the program read. */
 const LOWEST_TABLE = 0x400000;
 /** What a Deaths of unit 0 names the dword by whose address is four times this. */
 const epdOf = (quarter: number): number => ((quarter & 0x3fffffff) - DEATHS / 4) >>> 0;
-/** The constant in a sum: where a table starts, in `TABLE + 4 * i`. */
-function baseOf(e: NumExpr): number {
-  if (e.kind === "const") return e.value >>> 0;
-  if (e.kind === "cast") return baseOf(e.expr);
-  return e.kind === "binary" && (e.op === "+" || e.op === "-") ? baseOf(e.left) + (e.op === "+" ? baseOf(e.right) : 0) : 0;
+/** An address's constant, multiplied out (`TABLE + 4 * (i + 3) - 12` is TABLE), and whether something worked out in the game is taken away from it: it then reaches down. */
+function baseOf(e: NumExpr, by = 1): { from: number; down: boolean } {
+  if (e.kind === "const") return { from: (e.value | 0) * by, down: false };
+  if (e.kind === "cast") return baseOf(e.expr, by);
+  if (e.kind === "binary" && (e.op === "+" || e.op === "-")) {
+    const a = baseOf(e.left, by), b = baseOf(e.right, e.op === "+" ? by : -by);
+    return { from: a.from + b.from, down: a.down || b.down };
+  }
+  if (e.kind === "binary" && e.op === "*" && e.right.kind === "const") return baseOf(e.left, by * (e.right.value | 0));
+  if (e.kind === "binary" && e.op === "*" && e.left.kind === "const") return baseOf(e.right, by * (e.left.value | 0));
+  if (e.kind === "binary" && e.op === "<<" && e.right.kind === "const") return baseOf(e.left, by * 2 ** (e.right.value & 31));
+  return { from: 0, down: by < 0 };
+}
+/** Whether a sum names a place of the kills table as it is written, whatever is taken away after: `0x5878a4 + 48 * (type - 10)`. */
+function namesKills(e: NumExpr): boolean {
+  if (e.kind === "const") return e.value >= KILLS_AT && e.value < KILLS_AT + 48 * COUNTED_TYPES;
+  if (e.kind === "cast") return namesKills(e.expr);
+  return e.kind === "binary" && (e.op === "+" || e.op === "-") && (namesKills(e.left) || (e.op === "+" && namesKills(e.right)));
 }
 /**
  * An address as four times a value and a byte of it (0 to 3), when that byte is known when the map is built: a constant,
@@ -254,8 +269,8 @@ export function killCountsWritten(...parts: unknown[]): Set<number> {
     const w = x as { kind?: string; address?: NumExpr };
     if (w.kind === "memoryWrite") {
       const p = quartered(w.address!), at = p && p.e.kind === "const" ? epdOf(p.e.value) : undefined;
-      const cell = at === undefined ? undefined : (at - KILL_COUNTS) >>> 0, from = baseOf(w.address!);
-      if (cell !== undefined ? cell < 12 * COUNTED_TYPES : from < LOWEST_TABLE || (from >= KILLS_AT && from < KILLS_AT + 48 * COUNTED_TYPES)) {
+      const cell = at === undefined ? undefined : (at - KILL_COUNTS) >>> 0, { from, down } = baseOf(w.address!);
+      if (cell !== undefined ? cell < 12 * COUNTED_TYPES : from < LOWEST_TABLE || namesKills(w.address!) || (from >= KILLS_AT - ONE_ON && from < KILLS_AT + 48 * COUNTED_TYPES + (down ? ONE_ON : 0))) {
         if (cell !== undefined) out.add(Math.floor(cell / 12)); else for (let t = 0; t < COUNTED_TYPES; t++) out.add(t);
       }
     }
@@ -1678,7 +1693,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
       return cmp(">=", ranged(V(t), 0, 1), k(1));
     }
     // (A variable and a cell of an array, a number's or a boolean's: 0 and 1 are a boolean's own.)
-    if (o.kind === "var" || o.kind === "element" || (o.kind !== undefined && !isTextExpr(x as TextExpr) && isNumExpr(x as NumExpr))) {
+    if (o.kind === "var" || o.kind === "element" || o.kind === "ternary" || (o.kind !== undefined && !isTextExpr(x as TextExpr) && isNumExpr(x as NumExpr))) {
       const t = fresh("was"), r = rangeOf(x as NumExpr);
       pre.push(dec(t, x as NumExpr));
       return r ? ranged(V(t), r[0], r[1]) : V(t);

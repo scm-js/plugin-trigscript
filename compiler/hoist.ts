@@ -226,8 +226,10 @@ const READ_CALLS = new Set<string>([...READER_NAMES, ...UNIT_CALL_NAMES, ...INPU
 const isReadCall = (lib: string | null, args: number) => !!lib && (READ_CALLS.has(lib) || READ_ARITY.get(lib) === args);
 /** The library objects whose fields are cells of the game (`memory.vision.countdown`): a field is a value, but nothing around it is the script's. */
 const GAME_CELL_ROOTS = new Set(["memory", "local", "damageTable"]);
+/** `memory.u32` and the narrower ones, by the library's own type: a script may have a `MemoryCells` of its own. */
+const isMemoryType = (t: TS.Type): boolean => t.symbol?.name === "MemoryCells" && !!t.symbol.declarations?.some((d) => d.getSourceFile().fileName === DECLARATIONS_FILE);
 /** `memory.u32[address]`, by its type, so that `const m = memory.u32` is known as well: a cell of the game's memory. */
-export const isMemoryElement = (ts: typeof TS, checker: TS.TypeChecker, n: TS.Node): boolean => ts.isElementAccessExpression(n) && checker.getTypeAtLocation(n.expression).symbol?.name === "MemoryCells";
+export const isMemoryElement = (ts: typeof TS, checker: TS.TypeChecker, n: TS.Node): boolean => ts.isElementAccessExpression(n) && isMemoryType(checker.getTypeAtLocation(n.expression));
 /**
  * The methods that take a function — `xs.map((x) => x * 2)`, `unitsOf(P1).forEach((u) => u.kill())`. Where such a call
  * is the program's, the function written in it is part of the program as a function declared in the body is: its
@@ -1087,6 +1089,8 @@ export function actsInGame(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, 
     if (found) return;
     // A function written inside is its own business, unless it is handed to forEach and the like, which run it here.
     if (n !== fn && ts.isFunctionLike(n) && !isCallbackArgument(ts, n)) return;
+    // (`(m = memory.u32) => { m[0x657000] = 4; }`: the list is known, and what is done with its cells is the game's.)
+    if (isMemoryElement(ts, checker, n)) { found = true; return; }
     if (ts.isExpressionStatement(n) && dropped(n.expression)) { found = true; return; }
     if (n !== fn && forEachArrow(n) && dropped(n.body as TS.Expression)) { found = true; return; }
     ts.forEachChild(n, look);

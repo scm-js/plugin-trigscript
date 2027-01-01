@@ -1210,7 +1210,7 @@ class ProgramRun {
       }
       case "memoryWrite": {
         const address = this.aligned((yield* this.num(s.address)) >>> 0, s.width, s.at);
-        this.sim.memoryWrite(address, yield* this.num(s.value), s.width);
+        this.sim.memoryWrite(address, yield* this.num(s.value), s.width, s.own === true);
         return "next";
       }
       case "copyCells": for (const c of s.cells) this.sim.tableCopy(c.from, c.to); return "next";
@@ -1905,6 +1905,14 @@ export class ProgramSimulation {
   }
   /** The conditions a note was made for. */
   private readonly asked = new Set<ConditionRecord>();
+  /** The lines a note of an address was made for: one is enough of a line that goes through a table. */
+  private readonly askedMemory = new Set<string>();
+  private noteMemory(address: number, at: At, player: number): void {
+    const line = `${at.file}:${at.line}`;
+    if (this.askedMemory.has(line)) return;
+    this.askedMemory.add(line);
+    this.note(`The simulator does not know what the game keeps at 0x${address.toString(16).toUpperCase()} before a program writes it: this reads 0. Run the tests in the game to see what is there.`, at, player);
+  }
   private note(message: string, at: At, player: number): void {
     if (!this.notes.some((n) => n.message === message && n.at.file === at.file && n.at.line === at.line)) this.notes.push({ at, frame: this.frame, player, message });
   }
@@ -1919,7 +1927,9 @@ export class ProgramSimulation {
   /** A cell of the game's tables, in the script's units: what a program wrote, else the caller's answer, else 0. `at`: the program's read of it. */
   tableRead(c: TableCell, at?: At, player = this.player): number {
     // The game's own count of frames, which a program can read and never write (memory.ts).
-    if (c.name === "memory.game.frame") return this.frame;
+    if (c.name === "memory.game.frame") return (this.frame + this.frameShift) >>> 0;
+    const own = c.name.startsWith("local.") ? this.ownRead(c.name) : undefined;
+    if (own !== undefined) return own;
     // The vision countdown, run down by the frames (visionStep) as much as written by the programs.
     if (c.name === "memory.vision.countdown") return this.countdown;
     const local = c.name.startsWith("local.") ? this.localRead(c.name) : undefined;
@@ -2003,8 +2013,10 @@ export class ProgramSimulation {
   }
 
   /** `scaled`: the value is already what the cell stores. A cell holds what its width allows and no more. */
-  tableWrite(c: TableCell, value: number, scaled: boolean, text?: string): void {
+  tableWrite(c: TableCell, value: number, scaled: boolean, text?: string, own = false): void {
     if (c.name === "memory.vision.countdown") this.countdown = value;
+    if (c.name === "memory.game.frame") { this.frameShift = value - this.frame; return; }
+    if (c.name.startsWith("local.")) { this.ownWrite(c.name, value, own); return; }
     if (c.name.startsWith("location.")) {
       const n = c.index + 1, b = this.locations.get(n) ?? { left: 0, top: 0, right: 0, bottom: 0 };
       this.locations.set(n, { ...b, [c.name.slice("location.".length)]: Math.min(value, cellMax(4)) });
@@ -2021,13 +2033,26 @@ export class ProgramSimulation {
   }
 
   /** The game's memory where a program wrote it and no cell the simulator knows by another name holds all of it: the dwords, by address. */
-  private readonly written = new Map<number, number>();
+  private readonly written = new Map<number, { value: number; known: number }>();
+  /** How far a program moved the game's count of frames, and what it wrote over what this computer has of its own: of the mouse, for the frame, since the game writes it again. */
+  private frameShift = 0;
+  private readonly ownWritten = new Map<string, { value: number; frame: number; selected: readonly SimUnit[] | undefined }>();
+  /** `own`: written under a test of a Local value or from one, so at the writing program's computer only; else every computer runs the write. */
+  private ownWrite(name: string, value: number, own: boolean): void {
+    for (const at of own ? [this.slotOf(13)] : Array.from({ length: 12 }, (_, i) => i)) this.ownWritten.set(`${at}:${name}`, { value, frame: this.frame, selected: this.selections.get(at) });
+  }
+  /** What was written, until the game writes it again: the mouse every frame, the command card when the selection changes. */
+  private ownRead(name: string): number | undefined {
+    const at = this.sendingFrom ?? this.slotOf(13), w = this.ownWritten.get(`${at}:${name}`);
+    if (!w || (name.startsWith("local.mouse.") && w.frame !== this.frame) || (name.startsWith("local.card.") && w.selected !== this.selections.get(at))) return undefined;
+    return w.value;
+  }
   /** A dword of the game's memory as far as the simulator knows it, and which of its bits those are: the deaths, the tables as `stats()` has them, the locations, what a program wrote there. */
   private dwordAt(address: number): { value: number; known: number } {
     const death = (address - DEATHS_AT) / 4;
     if (death >= 0 && death < DEATHS_CELLS) return { value: this.world.death(death % 12, Math.floor(death / 12)), known: 0xffffffff };
     const held = this.written.get(address);
-    let value = held ?? 0, known = held === undefined ? 0 : 0xffffffff;
+    let value = held?.value ?? 0, known = held?.known ?? 0;
     for (const { cell, shift, mask } of cellsInDword(address)) {
       const n = this.storedIn(cell);
       if (n === undefined) continue;
@@ -2042,28 +2067,28 @@ export class ProgramSimulation {
     const stored = this.tables.get(this.cellKey(c));
     if (typeof stored === "number") return stored;
     const start = stored === null ? undefined : this.tableOf?.(c);
-    if (typeof start === "number") return Math.max(0, Math.trunc(start * (c.scale ?? 1)));
+    if (typeof start === "number") return Math.max(0, Math.round(start * (c.scale ?? 1)));
     return c.name.startsWith("damage.") ? this.tableRead(c) : undefined;
   }
-  private writeDword(address: number, value: number, mask: number): void {
+  private writeDword(address: number, value: number, mask: number, own = false): void {
     const now = this.dwordAt(address).value, next = ((now & ~mask) | (value & mask)) >>> 0;
     const death = (address - DEATHS_AT) / 4;
     if (death >= 0 && death < DEATHS_CELLS) { this.world.setDeath(death % 12, Math.floor(death / 12), next); return; }
     const cells = cellsInDword(address);
-    // (The mouse, the camera and the count of frames are the simulator's own to say.)
-    if (cells.some((x) => x.cell.name.startsWith("local.") || x.cell.name === "memory.game.frame")) return;
-    this.written.set(address, next);
-    for (const x of cells) if (x.mask & mask) this.tableWrite(x.cell, ((next & x.mask) >>> 0) / 2 ** x.shift, true);
+    // (Remastered takes no write of the camera, and the line was warned of.)
+    if (cells.some((x) => x.cell.name.startsWith("local.camera.") || x.cell.name.startsWith("local.screen."))) return;
+    this.written.set(address, { value: next, known: ((this.written.get(address)?.known ?? 0) | mask) >>> 0 });
+    for (const x of cells) if (x.mask & mask) this.tableWrite(x.cell, ((next & x.mask) >>> 0) / 2 ** x.shift, true, undefined, own);
   }
   /** `memory.u32[address]`: an address that is a multiple of the width. */
   memoryRead(address: number, width: 1 | 2 | 4, at?: At, player = this.player): number {
     const low = address & 3, d = this.dwordAt((address - low) >>> 0), mask = width === 4 ? 0xffffffff : ((2 ** (8 * width) - 1) * 2 ** (8 * low)) >>> 0;
-    if (at && (d.known & mask) >>> 0 !== mask) this.note(`The simulator does not know what the game keeps at 0x${address.toString(16).toUpperCase()} before a program writes it: this reads 0. Run the tests in the game to see what is there.`, at, player);
+    if (at && (d.known & mask) >>> 0 !== mask) this.noteMemory(address, at, player);
     return ((d.value & mask) >>> 0) / 2 ** (8 * low);
   }
-  memoryWrite(address: number, value: number, width: 1 | 2 | 4): void {
+  memoryWrite(address: number, value: number, width: 1 | 2 | 4, own = false): void {
     const low = address & 3, mask = width === 4 ? 0xffffffff : ((2 ** (8 * width) - 1) * 2 ** (8 * low)) >>> 0;
-    this.writeDword((address - low) >>> 0, ((value >>> 0) * 2 ** (8 * low)) % 2 ** 32, mask);
+    this.writeDword((address - low) >>> 0, ((value >>> 0) * 2 ** (8 * low)) % 2 ** 32, mask, own);
   }
   /** A Set Deaths of a player past the groups: the dword it names set, added to or subtracted from (which stops at 0), or its bits of a mask. */
   private changeMemory(player: number, unitId: number, modifier: number, amount: number, mask = 0xffffffff): void {
@@ -2074,7 +2099,7 @@ export class ProgramSimulation {
   private deathsOf(c: ConditionRecord, at?: At, player = this.player): number {
     if (!isMemory(c.player, c.unitId)) return this.world.death(c.player, c.unitId);
     const address = memoryOf(c.player, c.unitId), mask = c.mask === MASKED ? c.location >>> 0 : 0xffffffff, d = this.dwordAt(address);
-    if (at && (d.known & mask) >>> 0 !== mask) this.note(`The simulator does not know what the game keeps at 0x${address.toString(16).toUpperCase()} before a program writes it: this reads 0. Run the tests in the game to see what is there.`, at, player);
+    if (at && (d.known & mask) >>> 0 !== mask) this.noteMemory(address, at, player);
     return (d.value & mask) >>> 0;
   }
 

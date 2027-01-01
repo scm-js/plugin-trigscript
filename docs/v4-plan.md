@@ -1425,8 +1425,11 @@ one that is no multiple of the width).
 - *Semantics* are a typed array's: the low bits of a value are kept, nothing stops at 0 or at the top as `stats()` does.
   An address worked out in the game that is no multiple of the width is the multiple below it; the simulator says so.
 - *Signs.* A dword counts as never below zero, as `deaths()` does, which keeps a comparison at a fixed address one condition.
-  `i32(memory.u32[a])` is the signed number. (Written straight into a comparison, `i32(…)` of a dword the game holds was lost
-  with the cast, for `deaths()` too, and compared unsigned: fixed in `numbers.ts`.)
+  `i32(memory.u32[a])` is the signed number, also of a variable, a list's cell or a function's result the dword went through.
+  (`i32(…)` of a dword the game holds was lost with the cast, for `deaths()` too, and compared unsigned: fixed in
+  `numbers.ts`, `wide`.)
+- *Found in review (2027-01-01), older than this and fixed with it:* a `?:` beside a value read through the current player ran
+  the side it did not pick; `deaths()` and `stats()` were refused as a list's element or an index.
 - *Lowering* (`backend/units.ts`, `memoryAt`, `memoryWrite`). A fixed address is a Deaths or a Set Deaths in place, a
   byte or a word by its mask; the dwords 12 to 26 of the deaths table go by another unit's row. A worked-out one goes
   through the current player, as a unit's fields do, in a routine shared by all reads of a width. Where the two low bits are
@@ -1438,7 +1441,13 @@ one that is no multiple of the width).
   seen to; the value is this computer's own. A write of a `local` value to shared memory is a warning too.
 - *Checked:* `tests/raw-memory.test.ts` (simulator against the built map), and a probe in the lifted game.
 
-Open: played in Remastered; the guide text (scm-js's `docs/trigscript-language.md`, *The game's tables and memory*, once its
+Open: `Math.round(x / n)` and `Math.floor(x * 1.5)` of a dword from 2^31 up (`deaths()` too) take it as never below zero where
+`/` and `Math.ceil` take it as signed, so they disagree without `i32()` or `u32()`; making them agree costs triggers in scripts
+that exist. `deaths()` and `stats()` in a list
+that is taken apart or looped over where it is written (`for (const v of [deaths(P1, u), deaths(P2, u)])`) are read where each is
+used, so a change in between shows; raw memory in such a list is read where the list is written. (Reading all of them early was
+tried and taken back: lists of units, `mouse()` and `chatted()` and rows were refused, and short loops cost 4 to 16 times the triggers.)
+Played in Remastered; the guide text (scm-js's `docs/trigscript-language.md`, *The game's tables and memory*, once its
 pin has this); a value read from one computer's own memory is warned of where it is read and not
 followed from there, as `local.*` is; `stats()` fields with more than one cell (a speed, a name, a splash) and raw addresses do not
 see each other in the simulator.

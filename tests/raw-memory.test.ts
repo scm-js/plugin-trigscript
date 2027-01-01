@@ -55,6 +55,15 @@ describe("the game's memory by address, in the simulator and in the built map", 
     ["numbers below zero", "memory.u32[0x657000] = -1; let a = 0x657000; if (memory.u32[a] > 5) print('big'); memory.u32[a] += 3; let v = -2; memory.u8[a + 4] = v; print(`${memory.u32[a]} ${memory.u32[a + 4]}`);", ["big", "2 254"]],
     ["a signed number, asked for with i32()", "let a = 0x657000; memory.u32[a] = -61184; let w = -61184; if (i32(memory.u32[a]) == w) print('a'); if (i32(memory.u32[a]) < 0) print('b'); if (i32(memory.u32[0x657000]) < 0 && i32(memory.u32[0x657000]) > -61185) print('c'); const k = i32(memory.u32[a]); if (k == w && k < 5) print('d'); print(`${u32(memory.u32[a])}`);", ["a", "b", "c", "d", "4294906112"]],
     ["a signed number of deaths()", "let w = -7; setDeaths(P1, units.TerranGhost, 'set', -7); if (i32(deaths(P1, units.TerranGhost)) == w) print('a'); if (i32(deaths(P1, units.TerranGhost)) < 0) print('b'); if (deaths(P1, units.TerranGhost) > 5) print('c');", ["a", "b", "c"]],
+    ["an assignment used for its value: the address once", "const A = 0x657000; let n = 0; const next = () => { n++; return n; }; const x = memory.u32[A + 4 * next()]++; print(`${x} ${n} ${memory.u32[A + 4]} ${memory.u32[A + 8]}`); let i = 0; memory.u32[A + 4 * i++] = memory.u32[A + 4 * i++] = 5; print(`${i} ${memory.u32[A]} ${memory.u32[A + 4]} ${memory.u32[A + 8]}`); memory.u32[A] = A; const y = (memory.u32[memory.u32[A]] = A + 8); print(`${y - A}`); memory.u32[A] = 0; n = 0; print(`${(memory.u8[A + next()] += 5) + memory.u8[A + 1]}`);", ["0 1 1 0", "2 5 5 0", "8", "10"]],
+    ["a fixed cell where a list or an index is", "const A = 0x657000; memory.u32[A] = 1; const ys = [10, 20, 30]; let xs = [1, 2, 3]; xs[memory.u32[A]] = 9; const zs = [memory.u32[A], 3]; let p = 0, q = 0; [p, q] = [memory.u32[A], 2]; print(`${xs[1]} ${xs[memory.u32[A]]} ${ys[memory.u32[A]]} ${zs[0] + zs[1]} ${p + q}`); const rows = [[1, 2], [3, 4]]; let r = 1; rows[r][0] = 7; print(`${rows[r][memory.u32[A]]}`);", ["9 9 20 4 3", "4"]],
+    ["a fixed cell picked when the script is built", "const A = 0x657000; memory.u32[A] = 6; const YES = A > 1; const f = (n: number) => n == 1 ? memory.u32[A] : 2; if ((YES ? memory.u32[A] : 0) > 3) print(`${YES ? memory.u32[A] : 0} ${f(1)} ${f(2)}`);", ["6 6 2"]],
+    ["a list's reads are of when it is written", "const A = 0x657000; memory.u32[A] = 5; const [x, y] = [memory.u32[A], memory.u32[A + 4]]; memory.u32[A] = 0; print(`${x} ${y}`); memory.u32[A] = 5; for (const v of [memory.u32[A], memory.u32[A + 4]]) { memory.u32[A] = 1; memory.u32[A + 4] = 2; print(`${v}`); } memory.u32[A] = 5; const f = ([v, w]: number[]) => { memory.u32[A] = 1; return v + w; }; print(`${f([memory.u32[A], 1])}`);", ["5 0", "5", "0", "6"]],
+    ["memory.u32 handed to a function", "const A = 0x657000; const rd = (m: typeof memory.u32, at: number) => m[at]; const wr = (at: number, m = memory.u32) => { m[at] = 258; }; wr(A); print(`${rd(memory.u32, A)} ${rd(memory.u8, A)}`);", ["258 2"]],
+    ["the side of a ?: that is not picked is not run", "let c = 1, i = 2, a = 0, b = 5; const bump = (x: number) => { c++; return x + c; }; let r = (a == 0 ? i : bump(i)) + memory.u8[0x657000 + b]; print(`${r} ${c} ${Math.min((a == 0 ? i : bump(i)), memory.u8[0x657000 + b])} ${c}`);", ["2 1 0 1"]],
+    ["i32() through variables, lists, functions and arithmetic", "const A = 0x657000; let a = A, yes = 1; memory.u32[a] = -5; const k = memory.u32[a]; const g = () => memory.u32[A]; const q = [memory.u32[a], 3]; let t = ''; if (i32(k) < 0) t += 'a'; if (i32(yes ? memory.u32[a] : 0) < 0) t += 'b'; if (i32(memory.u32[a] >> 1) < 0) t += 'c'; if (i32(k) % 3 < 0) t += 'd'; if (Math.min(i32(k), 3) < 0) t += 'e'; if (i32(q[0]) < 0) t += 'f'; if (i32(g()) < 0) t += 'g'; if (g() > 5) t += 'h'; if (g() < 0) t += 'X'; for (let i = 0; i < i32(k); i++) { t += 'X'; if (i > 3) break; } print(t); print(`${Math.round(i32(k) / 4)} ${Math.floor(i32(k) * 1.5)}`);", ["abcdefgh", "-1 -8"]],
+    ["cells the simulator has of its own", "memory.u32[0x57f23c] = 700000; memory.u32[0x512684] = 3; memory.u16[0x68c14e] = 7; setMemory(0x6cddc4, 'set', 70000); print(`${memory.u32[0x57f23c]} ${memory.u32[0x512684]} ${memory.u16[0x68c14e]}`); if (memory(0x6cddc4, '==', 70000)) print('mouse');", ["700000 3 7", "mouse"]],
+    ["an update inside itself: a function that calls itself, and one handed to another", "const A = 0x657000; const fact = (n: number): number => { if (n <= 1) return 1; return (memory.u32[A + 4 * n] = n * fact(n - 1)); }; print(`${fact(4)}`); print(`${memory.u32[A + 16]} ${memory.u32[A + 12]} ${memory.u32[A + 8]}`); const put = (i: number, g: () => number): number => (memory.u32[A + 4 * i] += g()); memory.u32[A + 8] = 0; const x = put(1, () => put(2, () => 5)); print(`${x} ${memory.u32[A + 4]} ${memory.u32[A + 8]}`);", ["24", "24 6 2", "5 5 5"]],
     ["an address is worked out once", "let n = 0; const next = () => { n++; return n; }; memory.u32[0x657000 + 4 * next()] += 5; print(`${n} ${memory.u32[0x657004]}`);", ["1 5"]],
     ["the list kept by a name, and functions", "const m = memory.u8; const read = (at: number) => m[at]; const put = (at: number, v: number) => { m[at] = v; }; let q = 0x657003; put(q, 7); put(0x657002, read(q) + 1); print(`${memory.u32[0x657000]}`);", ["117964800"]],
     ["an address between two dwords is the one below", "let a = 0x657002; memory.u32[a] = 6; print(`${memory.u32[0x657000]}`);", ["6"]],
@@ -67,6 +76,22 @@ describe("the simulator", () => {
     expect(sim.faults.map((f) => f.message)).toEqual([expect.stringContaining("0x657002 is no multiple of 4")]);
     expect(sim.notes.map((n) => n.message)).toEqual([expect.stringContaining("does not know what the game keeps at 0x657000")]);
   });
+  it("says so of the bytes nobody wrote, beside one that was written, and once a line", () => {
+    const notes = (body: string) => new ProgramSimulation(compile(body).ir, {}).run(2).notes.length;
+    expect(notes("memory.u8[0x657000] = 1; let v = memory.u8[0x657001];")).toBe(1);
+    expect(notes("memory.u8[0x657000] = 1; let v = memory.u8[0x657000];")).toBe(0);
+    expect(notes("let n = 0, i = 0; while (i < 50) { if (memory.u32[0x657000 + 4 * i] != 0) n++; i++; }")).toBe(1);
+  });
+  it("keeps what a computer writes of its own to that computer, until the game writes it again", () => {
+    const r = compile("if (local.player == 0) memory.u32[0x6cddc4] = 5; const x = await sync(P2, local.mouse.x); print(`${x}`);");
+    const sim = new ProgramSimulation(r.ir, { strings: r.strings, players: [0, 1] }).moveMouse(300, 9, 0).moveMouse(400, 9, 1).run(5);
+    expect(new Set(sim.events.filter((e) => e.text).map((e) => e.text))).toEqual(new Set(["400"]));
+  });
+  it("a time the map starts with is the frames the map has", () => {
+    const r = compile("print(`${memory.u16[0x660428]}`);");
+    const sim = new ProgramSimulation(r.ir, { strings: r.strings, table: (c) => (c.name === "unit.buildTime" ? 980 / 15 : undefined) }).run(2);
+    expect(sim.events.filter((e) => e.text).map((e) => e.text)).toEqual(["980"]);
+  });
   it("a setMemory() of a trigger beside the program is the program's to read, and the other way", () => {
     const r = compile("await sleep(frames(40)); print(`${memory.u32[0x657000]}`); memory.u32[0x657000] = 11;");
     const world = new Simulation([], { player: 0 }), sim = new ProgramSimulation(r.ir, { world, strings: r.strings });
@@ -75,6 +100,17 @@ describe("the simulator", () => {
     for (let n = 0; n < 60; n++) { world.step(); sim.step(); }
     expect(sim.events.find((e) => e.text)!.text).toBe("9");
     expect(world.death(epd, 0)).toBe(11);
+  });
+});
+
+describe("scripts without raw memory", () => {
+  it.each<[string, string, string[]]>([
+    ["a function that gives deaths() gives a signed number", "setDeaths(P1, units.TerranGhost, 'set', -30); function bank(n: number): number { if (n > 5) return 0; return deaths(P1, units.TerranGhost); } let who = 0; print(bank(who) < 0 ? `owes ${-bank(who)}` : `has ${bank(who)}`);", ["owes 30"]],
+    ["rows of players with a read each", "for (const [p, v] of [[P1, minerals(P1)], [P2, gas(P2)]] as const) print(`${v}`);", ["0", "0"]],
+    ["a list of reads as a default, and its rest", "const G = units.TerranGhost; setDeaths(P1, G, 'set', 5); const f = (xs: number[] = [deaths(P1, G), 3]) => xs[0] + xs[1]; const [a, ...r] = [deaths(P1, G), deaths(P2, G)]; print(`${f()} ${f([1, 2])} ${a} ${r.length}`);", ["8 3 5 1"]],
+  ])("%s", (_name, body, says) => { expect(printed(body)).toEqual(says); });
+  it("lists of what the players do compile", () => {
+    compile("for (const m of [mouse(P1), mouse(P2)]) print(`${m.x}`); for (const c of [chatted(P1, '-a'), chatted(P1, '-b')]) if (c) print('c'); for (const u of [first({ owner: P1 }), first({ owner: P2 })]) if (u) print('u');");
   });
 });
 
@@ -95,6 +131,15 @@ describe("what is refused, and what is only said", () => {
     expect(warnings("let x = memory.u32[0x62848c];")).toEqual(["1: this computer's own"]);
     expect(warnings("memory.u32[0x657000] = local.camera.x;")).toEqual(["1: may split the game"]);
     expect(warnings("memory.u8[0x657000] = 1; let i = 1; memory.u8[0x657000 + i] = 2;")).toEqual([]);
+  });
+  it("a warning in a function of several programs is said once", () => {
+    const r = compileFile("const show = () => { print(`${memory.u32[0x62848c]}`); };\nprogram(() => { show(); });\nprogram(() => { show(); });");
+    expect(r.diagnostics).toEqual([]);
+    expect(r.hints.filter((h) => h.warning).map((h) => h.line)).toEqual([1]);
+  });
+  it("a MemoryCells of the script's own is the script's", () => {
+    const r = compileFile("export {};\ninterface MemoryCells { [k: number]: number }\nconst T: MemoryCells = { 1: 5, 2: 6 };\nprogram(() => { print(`${T[1]}`); });");
+    expect(r.diagnostics).toEqual([]);
   });
   it("what the compiler carries of the allowlist is what the allowlist says", () => {
     const list = JSON.parse(readFileSync(new URL("../data/allowlist.json", import.meta.url), "utf8")) as Allowlist;

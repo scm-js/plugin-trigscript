@@ -287,7 +287,10 @@ export function checkLocal(program: Program): LocalCheck {
       case "tableWrite": if (!localMemoryAt(s.cell.base)) sink("Writing the game's tables", s.value); return;
       // (Writing what each computer has of its own is no change to the game. What is read there is not followed: the line was warned of.)
       case "memoryWrite": {
-        const o = s.address.kind === "const" && localMemoryAt(s.address.value >>> 0) ? null : L ?? origin([s.address, s.value]);
+        const by = L ?? origin([s.address, s.value]);
+        // (For the simulator: a write one computer makes, or makes of its own value, is that computer's.)
+        if (by && report) s.own = true;
+        const o = s.address.kind === "const" && localMemoryAt(s.address.value >>> 0) ? null : by;
         if (o && report) warnings.set(`${s.at.file}:${s.at.line}`, { file: s.at.file, line: s.at.line, label: "may split the game", warning: true, note: `This write to the game's memory goes by ${o}, which only this computer knows, so each player's computer may write something else. That is fine for what is only shown; if the game itself goes by what is written here, it splits. To be sure, send the value to every computer first: const v = await sync(P1, …).` });
         return;
       }

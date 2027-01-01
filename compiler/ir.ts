@@ -688,7 +688,7 @@ export type Stmt =
   /** `stats(units.TerranMarine).minerals = 25`. `scaled`: the value is already what the cell stores (a fraction known when the script was built); `boolean`: the value is a truth value, stored 1 or 0. `shows`: a map of our own only, for a name made while the map is played: the block it was made into just before. */
   | { kind: "tableWrite"; cell: TableCell; value: NumExpr | BoolExpr | TextExpr; scaled?: boolean; boolean?: boolean; shows?: string; at: At; label: string }
   /** `memory.u32[address] = value`: as `memoryRead` reads it. The value's low bits, as many as the width holds: nothing is stopped at a top or at 0. The address is worked out first. */
-  | { kind: "memoryWrite"; address: NumExpr; value: NumExpr; width: 1 | 2 | 4; at: At; label: string }
+  | { kind: "memoryWrite"; address: NumExpr; value: NumExpr; width: 1 | 2 | 4; own?: boolean; at: At; label: string }
   /**
    * Cells of the game's tables copied into others as the game has them now, one after another (`defineWeapon`): one routine for all of
    * them, a cell each a few hundred bytes less than a read and a write. `low`: only so many of its lower bytes are, the rest set to 0.
