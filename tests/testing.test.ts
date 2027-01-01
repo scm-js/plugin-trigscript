@@ -71,6 +71,17 @@ test("split by a colour", (sim) => {
     expect(outcome(r)).toEqual({ "split by a colour": "passed" });
   });
 
+  it("has a text a program of another player shows to Player 1 in Player 1's lines, and not in the other's", () => {
+    const r = run(`import { test, expect, program, print, displayText, P1, P2 } from "trigscript";
+program(() => { print("for one", { to: P1 }); displayText("for two"); }, { owner: P2 });
+test("each their own", (sim) => {
+  sim.frames(2);
+  expect(sim.printed(P1)).toEqual(["for one"]);
+  expect(sim.printed(P2)).toEqual(["for two"]);
+});`);
+    expect(outcome(r)).toEqual({ "each their own": "passed" });
+  });
+
   it("says where and what when an expect does not hold", () => {
     const r = run(`${WAVES}
 test("wrong", (sim) => {

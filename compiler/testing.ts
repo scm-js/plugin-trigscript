@@ -559,7 +559,7 @@ export class TestSim implements TestWorldLike {
     const shown = (to: number, runner: number) => player === undefined || this.world.game.players.of(to, runner).includes(player);
     const lines: { frame: number; order: number; text: string }[] = [];
     this.world.events.forEach((e, i) => { if (e.action.type === ActionType.DisplayText && e.text !== undefined && shown(e.action.player || 13, e.player)) lines.push({ frame: e.frame, order: i, text: e.text }); });
-    this.programs.events.forEach((e, i) => { if (e.action.type === ActionType.DisplayText && e.text !== undefined && shown(e.action.player || 13, e.player)) lines.push({ frame: e.frame, order: this.world.events.length + i, text: e.text }); });
+    this.programs.events.forEach((e, i) => { if (e.action.type === ActionType.DisplayText && e.text !== undefined && shown(e.to ?? (e.action.player || 13), e.player)) lines.push({ frame: e.frame, order: this.world.events.length + i, text: e.text }); });
     return lines.sort((a, b) => a.frame - b.frame || a.order - b.order).map((l) => l.text);
   }
 

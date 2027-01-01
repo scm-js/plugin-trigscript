@@ -241,7 +241,7 @@ export function valuesInTexts(ts: typeof TS, checker: TS.TypeChecker, sf: TS.Sou
     else if (isPlayerType(ts, checker, t) && shown(text) && !isGroup(x)) {
       const line = sf.getLineAndCharacterOfPosition(e.getStart(sf)).line + 1, named = x.getText(sf).replace(/\s+/g, " "), it = named.length > 24 ? "p" : named;
       if (hints.some((h) => h.line === line)) return;
-      hints.push({ file: sf.fileName, line, label: "players count from 0", note: `A player in a text is his number, and Player 1's is 0. Write \${${it} + 1} for 1 to 8${inProgram(x) ? `, or \${name(p)} for the player's name, where p is a player the script names (P1, or each of a for…of over some)` : ""}.` });
+      hints.push({ file: sf.fileName, line, label: "players count from 0", note: `A player in a text is that player's number, and Player 1's is 0. Write \${${it} + 1} for 1 to 8${inProgram(x) ? `, or \${name(p)} for the player's name, where p is a player the script names (P1, or each of a for…of over some)` : ""}.` });
     }
   };
   /** Whether an expression is CurrentPlayer, which something else is said of, or a force: no player's number. */
