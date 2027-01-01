@@ -367,6 +367,8 @@ Units and `stats()`:
   `maelstrom` or `hallucinated` now reach the turret too. A tank given away used to stop firing.
   `u.cooldown` of one is its turret's, where it was always 0, and `u.orderTarget` and
   `u.hasTarget` also know what the turret fires at while the unit drives.
+- A unit that `select()` chose leaves the selection when it dies or is removed. The panel and
+  `local.selected` used to go on to the next unit made in its place.
 - `u.damage()` and `u.hp -= 1` in a loop over a player's units no longer destroy Goliaths and
   Siege Tanks.
 - `u.shields` and `u.maxShields` are 0 for a unit type without shields. They used to read
