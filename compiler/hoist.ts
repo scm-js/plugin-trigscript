@@ -2633,11 +2633,55 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
   knownRows(plan.root);
   for (const decl of forced) declare(decl);
   memo.clear();
+  /** `o.who.at` of `const o = { who: s }`: `s`, which the record holds under a name of its own, where the script knows it. */
+  const namedIn = (e: TS.Expression): TS.Expression | undefined => {
+    const strip = (x: TS.Expression): TS.Expression => { while (ts.isParenthesizedExpression(x) || ts.isAsExpression(x) || ts.isNonNullExpression(x) || ts.isSatisfiesExpression(x)) x = x.expression; return x; };
+    const path: string[] = [];
+    let x = strip(e);
+    for (let f = fieldAt(ts, checker, x); f; f = fieldAt(ts, checker, x)) { path.unshift(f.key); x = strip(f.on); }
+    const d = ts.isIdentifier(x) ? nameOf(x) : undefined;
+    let made = path.length && d && ts.isVariableDeclaration(d) && inside(d) && d.initializer ? strip(d.initializer) : undefined;
+    for (const key of path) {
+      if (!made || !ts.isObjectLiteralExpression(made)) break;
+      const p: TS.ObjectLiteralElementLike | undefined = made.properties.find((y) => y.name?.getText() === key);
+      made = p && ts.isPropertyAssignment(p) ? strip(p.initializer) : p && ts.isShorthandPropertyAssignment(p) ? p.name : undefined;
+      if (!made || ts.isObjectLiteralExpression(made)) continue;
+      let root = made;
+      while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) root = strip(root.expression);
+      const of = ts.isIdentifier(root) ? nameOf(root) : undefined;
+      return of && !plan.game.has(of) && checker.getTypeAtLocation(made).flags & ts.TypeFlags.Object ? made : undefined;
+    }
+    return undefined;
+  };
+  /** Whether the script knows a test, or each part of it. */
+  const settled = (e: TS.Expression): boolean => {
+    while (ts.isParenthesizedExpression(e)) e = e.expression;
+    return hoistable(e) || (ts.isBinaryExpression(e) && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(e.operatorToken.kind) && settled(e.left) && settled(e.right));
+  };
+  /** Whether a place stands under a test of the game, or after one that may leave, in the functions it is in as well. (A counted loop is written out turn by turn.) */
+  const underTest = (n: TS.Node, seen = new Set<TS.Node>()): boolean => {
+    const leaves = (x: TS.Node): boolean => ts.isReturnStatement(x) || ts.isThrowStatement(x) || ts.isBreakOrContinueStatement(x) || (!ts.isFunctionLike(x) && !!ts.forEachChild(x, (c) => leaves(c) || undefined));
+    for (let p = n.parent; p && n !== plan.root; n = p, p = p.parent) {
+      if ((ts.isBlock(p) || ts.isCaseOrDefaultClause(p)) && p.statements.slice(0, p.statements.indexOf(n as TS.Statement)).some(leaves)) return true;
+      if (ts.isIfStatement(p) && n !== p.expression && !settled(p.expression)) return true;
+      if (ts.isConditionalExpression(p) && n !== p.condition && !settled(p.condition)) return true;
+      if (ts.isBinaryExpression(p) && n === p.right && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(p.operatorToken.kind) && !settled(p.left)) return true;
+      if (ts.isWhileStatement(p) || ts.isDoStatement(p) || ts.isCaseBlock(p) || ts.isCatchClause(p)) return true;
+      if (!ts.isFunctionLike(p) || p === plan.root.parent) continue;
+      const fn = named(p);
+      if (seen.has(p)) return true;
+      seen.add(p);
+      if (fn) return usedAt(fn).some((u) => !ts.isCallExpression(u.parent) || u.parent.expression !== u || underTest(u.parent, seen));
+    }
+    return false;
+  };
   /** What a call that is made as the script is built changes, that the program may come to more than once or not at all; and what the change is made by. */
   const changedAtBuild = (call: TS.CallExpression): string | undefined => {
     if (seenTo.has(call) || plan.errors.some((x) => x.node === call)) return undefined;
     const given: TS.Expression[] = [], declared = checker.getResolvedSignature(call);
     handedRows(call, (e) => given.push(e));
+    const held = given.map((e) => ({ e, as: namedIn(e) })).find((x) => x.as);
+    if (held?.as && underTest(call)) return `${held.e.getText()} is of ${held.as.getText()}, which was made when the script was built: what ${call.expression.getText()}() does to it is done once, then, and not in the game. Name it by itself: ${call.expression.getText()}() of ${held.as.getText()}, and not of ${held.e.getText()}.`;
     // (`SKILLS.get("heal")!(h)`, `ACTS[0](h)`: which function that is is not followed, and one that gives nothing is there for what it changes.)
     if (!functionOf(call) && within(call, plan.root) && hoistable(call) && ts.isExpressionStatement(call.parent) && declared?.declaration && !declared.declaration.getSourceFile().isDeclarationFile && checker.getReturnTypeOfSignature(declared).flags & ts.TypeFlags.Void) given.push(...call.arguments.filter((a) => !functionNamed(a) && !!(checker.getTypeAtLocation(a).flags & ts.TypeFlags.Object)));
     const what = given.map((e) => notFollowed(e)).find((x) => x);
@@ -2969,7 +3013,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
   if (plan.builtLists.size) goesByRows();
   if (defaults.length) plan.tree = [...defaults, ...plan.tree];
   // (A function at the top of a file may be run while the script is built, where its lists are its own business.)
-  if (!options.parameters) for (const e of changedOutside(ts, checker, plan, changedAtBuild)) error(e.node, e.message);
+  if (!options.parameters) for (const e of changedOutside(ts, checker, plan, changedAtBuild, settled)) error(e.node, e.message);
   return plan;
 }
 
@@ -2985,7 +3029,7 @@ const CHANGES_AGAIN: ReadonlySet<string> = new Set(["push", "pop", "shift", "uns
  * comes by once, which is right as it stands. The same through a function of the script's that does it (`next()`,
  * `log("a")`, `bag.add(3)`), whose call is worked out when the script is built.
  */
-function changedOutside(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, fields: (call: TS.CallExpression) => string | undefined): { node: TS.Node; message: string }[] {
+function changedOutside(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, fields: (call: TS.CallExpression) => string | undefined, known: (e: TS.Expression) => boolean): { node: TS.Node; message: string }[] {
   const strip = (e: TS.Expression): TS.Expression => { while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e)) e = e.expression; return e; };
   const found: { node: TS.Node; message: string }[] = [], hoisted = new Set<TS.Node>([...plan.hoisted, ...plan.constList.flatMap((d) => (d.initializer ? [d.initializer] : []))]);
   const within = (d: TS.Node, of: TS.Node): boolean => { for (let n: TS.Node | undefined = d; n; n = n.parent) if (n === of) return true; return false; };
@@ -3124,6 +3168,9 @@ function changedOutside(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPla
     const mover = by && !ts.isMethodDeclaration(by) && !ts.isMethodDeclaration(ran(node) ?? by) ? node.expression.getText() : undefined;
     found.push({ node, message: `${name} was made when the script was built, and a program cannot change it while the map is played: ${by ? `what ${node.expression.getText()}() does to it is done once, then, and not in the game.` : `${c.how}() here is not done in the game.`} ${listener ? `Write a program with ${it} in it, and this ${on}() inside it.` : `Make ${it}${mover ? ` and ${mover}()` : ""} inside the program${start && start.length <= 60 ? `: ${start}` : "."}`}` });
   };
+  /** Whether a call stands as a line, or as the last of one: `k > 0 && heal(hut, 1);`. */
+  const isLine = (n: TS.Node): boolean => { let p = n.parent; while (ts.isParenthesizedExpression(p) || (ts.isBinaryExpression(p) && p.right === n && shorts(p)) || (ts.isConditionalExpression(p) && p.condition !== n)) { n = p; p = p.parent; } return ts.isExpressionStatement(p); };
+  const shorts = (n: TS.BinaryExpression): boolean => [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(n.operatorToken.kind);
   const givenField = (call: TS.CallExpression): void => { const message = fields(call); if (message && !found.some((x) => x.node === call)) found.push({ node: call, message }); };
   const walked = new Set<TS.Node>();
   /** What a function that a call runs changes of a record made outside, by the calls in it. */
@@ -3150,7 +3197,9 @@ function changedOutside(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPla
       const fn = ran(n), t = fn && through(n);
       if (t && CHANGES_AGAIN.has(t.how) && (again || usedElsewhere([t.decl, ts.isVariableDeclaration(fn.parent) ? fn.parent : fn], [n, fn]))) say(n, t, fn);
     }
-    if (ts.isCallExpression(n)) { if ((built || ts.isExpressionStatement(n.parent)) && (again || maybe)) givenField(n); runs(n); }
+    if (ts.isCallExpression(n)) { if ((built || isLine(n)) && (again || maybe)) givenField(n); runs(n); }
+    // (`k > 0 && heal(hut, 1)`; where the script knows the left side, the other is come to or it is not there.)
+    if (ts.isBinaryExpression(n) && !built && shorts(n) && !known(n.left)) { look(n.left, built, again, maybe); look(n.right, built, again, true); return; }
     if (ts.isIfStatement(n) || ts.isConditionalExpression(n)) {
       ts.forEachChild(n, (x) => look(x, built, again, maybe || x !== (ts.isIfStatement(n) ? n.expression : n.condition)));
       return;
