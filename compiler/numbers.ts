@@ -230,7 +230,7 @@ export function typeNumbers(program: Program, hints: LineHint[] = []): ProgramDi
       case "var": return !!decls.get(e.id)?.bits || never.has(e.id);
       case "element": case "pop": return !!arrays.get(e.array)?.bits || never.has(e.array);
       case "length": case "textLength": case "taskHandle": return true;
-      case "read": case "unitField": case "unitDistance": case "tableRead": case "input": case "randomInt": return true;
+      case "read": case "unitField": case "unitDistance": case "tableRead": case "memoryRead": case "input": case "randomInt": return true;
       case "ternary": return nonNegative(e.whenTrue) && nonNegative(e.whenFalse);
       case "intrinsic": return e.unsigned ? false : e.name === "min" ? e.args.every(nonNegative) : e.name === "max" ? e.args.some(nonNegative) : e.name === "sqrt";
       case "binary":
@@ -273,6 +273,10 @@ export function typeNumbers(program: Program, hints: LineHint[] = []): ProgramDi
           return [e, "fixed"];
         }
         if (t === "fixed") fraction(e.at, `${e.to}(…) reads a whole number's 32 bits; what it is given`, inner);
+        // (A whole dword of the game's counts as never below zero, its 32 bits read unsigned (`nonNegative`). Asked for as signed
+        // where it stands, `i32(memory.u32[a]) < 0`, it is a sum, which is the program's own number and has a sign.)
+        if (settled && e.to === "i32" && (inner.kind === "read" || ((inner.kind === "memoryRead" || inner.kind === "tableRead") && (inner.kind === "memoryRead" ? inner.width : inner.cell.width) === 4)))
+          return [{ kind: "binary", op: "+", left: inner, right: { kind: "const", value: 0 }, at: e.at, label: inner.label } as NumExpr, "i32"];
         if (settled) return [inner, e.to];
         e.expr = inner;
         return [e, e.to];
@@ -326,6 +330,8 @@ export function typeNumbers(program: Program, hints: LineHint[] = []): ProgramDi
         return [e, t === "flex" ? "i32" : t];
       }
       case "randomInt": e.bound = floor(e.bound, e.at); return [e, "i32"];
+      // (An address is 32 bits, whichever way they are read: nothing stops it at 0. What is there reads as the game's tables do.)
+      case "memoryRead": e.address = whole(e.address, e.at, "An address"); return [e, "i32"];
       case "taskHandle": return [e, "i32"];
       case "unitField": unit(e.unit); return [e, "i32"];
       case "unitDistance": unit(e.from); unit(e.to); return [e, "i32"];
@@ -554,6 +560,7 @@ export function typeNumbers(program: Program, hints: LineHint[] = []): ProgramDi
       case "tableWrite":
         s.value = isTextExpr(s.value) ? text(s.value) : s.boolean ? bool(s.value as BoolExpr) : floor(s.value as NumExpr, s.at);
         break;
+      case "memoryWrite": s.address = whole(s.address, s.at, "An address"); s.value = whole(s.value, s.at, "What is written to memory"); break;
       case "if": s.cond = bool(s.cond); s.then.forEach(stmt); s.else?.forEach(stmt); break;
       case "while": if (s.cond) s.cond = bool(s.cond); s.body.forEach(stmt); break;
       case "do": s.body.forEach(stmt); s.cond = bool(s.cond); break;

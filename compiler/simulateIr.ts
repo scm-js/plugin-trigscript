@@ -39,15 +39,16 @@
  */
 import { startCell } from "./numbers";
 import { fixedAtan2, fixedDiv, fixedMul, fixedSin, fixedSqrt, fixedText, fixedValue } from "./fixedMath";
-import { ActionType, Comparison, ConditionType, SWITCH_COUNT, SwitchAction, SwitchState, type ActionRecord, type ConditionRecord } from "../vendor/triggers";
+import { ActionType, Comparison, ConditionType, SetModifier, SWITCH_COUNT, SwitchAction, SwitchState, type ActionRecord, type ConditionRecord } from "../vendor/triggers";
 import { emptyAction } from "../vendor/triggers";
 import { CAST_ORDERS, GATHER_ORDERS, GATHER_WORKERS, ORDER_OF_VERB, STOP_ORDER } from "./orders";
 import { ATTACK_BY, BUILD_BYTES, ERROR_CODES, FIELD_AMONG, innerDeclarations, rowsOfColumns, isAmong, HEAP_CELLS, HEAP_SMALLEST, MORPH_ORDERS, NO_UNIT_TYPE, STACK_DEPTH, STACK_OVERFLOW_MESSAGE, NO_TEXT, asksForText, wholeText, TEXT_BYTES, TEXT_FIELD_BYTES, CENTRE_TEXT_BYTES, UNIT_FLAGS, eachStart, heapCells, isNumExpr, isUnitExpr, isTextExpr, programDeclarations, stackDepth, variableNamesOf } from "./ir";
 import type { ActionVariable, TextExpr, ArrayDecl, At, BoolExpr, Call, EventSource, KnownFilter, NumExpr, Program, ReadSource, Stmt, TableCell, TextPart, UnitAsk, UnitExpr, UnitFilter, UnitNumField, UnitVerb, VarDecl } from "./ir";
 import { cellMax, UNIT_DIMENSIONS } from "./tables";
 import { inputsOf, keyName, matchChat, parseChatPattern, type ChatPattern, type InputSource, type MouseButton } from "./input";
-import { Simulation, unmodelled, type SimulationOptions } from "./simulate";
+import { LAST_GROUP, Simulation, unmodelled, type SimulationOptions } from "./simulate";
 import { DAMAGE_DEFAULTS, TABLE_FIELDS } from "./tables";
+import { cellsInDword } from "./memoryCells";
 import { FOG_SHAPES } from "./fogShapes";
 
 /** The tiles across and down the simulator's fog keeps: the largest map's. */
@@ -57,6 +58,13 @@ import type { SimBounds, SimUnit, SimUnitInit, World } from "./world";
 export type { SimBounds, SimUnit, SimUnitInit, SimUnitProperties } from "./world";
 
 export const FRAMES_PER_SECOND = 24;
+/** The deaths table: a dword a player, twelve a unit type. A Deaths or a Set Deaths of a player past the groups (26) is of the dword that many after it, which is how `memory()` and `setMemory()` name any. */
+const DEATHS_AT = 0x58a364, DEATHS_CELLS = 12 * 228;
+const isMemory = (player: number, unitId: number): boolean => player > LAST_GROUP && unitId < 228;
+const memoryOf = (player: number, unitId: number): number => (DEATHS_AT + 4 * (12 * unitId + player)) % 2 ** 32;
+/** The mark a masked Deaths or Set Deaths carries ('SC'), its mask in its location field. */
+const MASKED = 0x4353;
+
 /** What Elapsed Time and the countdown count: a game second is sixteen frames (the slice 2 probe: 21 after 336 frames), not the twenty-four of a second at Fastest. */
 export const FRAMES_PER_GAME_SECOND = 16;
 const U32 = 0x1_0000_0000;
@@ -726,6 +734,7 @@ class ProgramRun {
       }
       case "unitPart": { const u = yield* this.unit(e.unit); return u ? (e.part === "uid" ? u.uid : u.slot + 1) : 0; }
       case "tableRead": return this.sim.tableRead(e.cell, e.at, this.player) | 0;
+      case "memoryRead": return this.sim.memoryRead(this.aligned((yield* this.num(e.address)) >>> 0, e.width, e.at), e.width, e.at, this.player) | 0;
       case "input": return this.sim.input(e.input) | 0;
       case "randomInt": {
         const n = (yield* this.num(e.bound)) >>> 0;
@@ -1090,6 +1099,13 @@ class ProgramRun {
     return "next";
   }
 
+  /** An address as the game takes it: of a dword or a word, the multiple of its width at or below it, which is said. */
+  private aligned(address: number, width: 1 | 2 | 4, at: At): number {
+    const over = address % width;
+    if (over) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `0x${address.toString(16).toUpperCase()} is no multiple of ${width}, and memory.u${8 * width} reads and writes only at those: this is 0x${(address - over).toString(16).toUpperCase()}, as it is in the game.` });
+    return address - over;
+  }
+
   private *stmt(s: Stmt, ctx: Ctx): Exec {
     // (What keeps and lets go of instances and closures is not the script's own.)
     if ((s as { label?: string }).label !== "(closures)") this.step();
@@ -1190,6 +1206,11 @@ class ProgramRun {
         if (isTextExpr(s.value)) { const v = yield* this.whole(s.value); this.sim.tableWrite(s.cell, 0, false, this.shown(v, s.at, "a unit type's name")); this.used(v); return "next"; }
         const value = s.boolean ? ((yield* this.bool(s.value as BoolExpr)) ? 1 : 0) : yield* this.amount(s.value as NumExpr);
         this.sim.tableWrite(s.cell, value, s.scaled === true);
+        return "next";
+      }
+      case "memoryWrite": {
+        const address = this.aligned((yield* this.num(s.address)) >>> 0, s.width, s.at);
+        this.sim.memoryWrite(address, yield* this.num(s.value), s.width);
         return "next";
       }
       case "copyCells": for (const c of s.cells) this.sim.tableCopy(c.from, c.to); return "next";
@@ -1643,6 +1664,11 @@ export class ProgramSimulation {
       players: options.players, forces: options.forces, units: options.units, locations: options.locations, unitClass: options.unitClass, properties: options.properties,
     });
     this.game = this.world.game;
+    // (The triggers beside the programs write and read the same memory: `setMemory()` in a trigger, `memory.u32[…]` here.)
+    this.world.memory = {
+      read: (player, unit) => this.dwordAt(memoryOf(player, unit)).value,
+      write: (player, unit, modifier, amount) => this.changeMemory(player, unit, modifier, amount),
+    };
     this.shared = options.world !== undefined;
     this.asksForText = asksForText(programs);
     // A world of the caller's gets the units and locations handed here, as it would have had them handed to itself.
@@ -1706,7 +1732,7 @@ export class ProgramSimulation {
       case ConditionType.Always: return true;
       case ConditionType.Never: return false;
       case ConditionType.Deaths: {
-        const v = this.world.death(c.player, c.unitId);
+        const v = this.deathsOf(c, at, player);
         const n = c.amount >>> 0;
         return c.comparison === Comparison.AtLeast ? v >= n : c.comparison === Comparison.AtMost ? v <= n : c.comparison === Comparison.Exactly ? v === n : false;
       }
@@ -1732,7 +1758,7 @@ export class ProgramSimulation {
   /** The quantity a comparing condition tests, where the simulation holds it. */
   private quantity(c: ConditionRecord): number | undefined {
     switch (c.type) {
-      case ConditionType.Deaths: return this.world.death(c.player, c.unitId);
+      case ConditionType.Deaths: return this.deathsOf(c);
       case ConditionType.ElapsedTime: return Math.floor((this.shared ? this.world.frame : this.cycle) / FRAMES_PER_GAME_SECOND);
       default: return this.game.quantity(c, this.world.current);
     }
@@ -1994,6 +2020,64 @@ export class ProgramSimulation {
     }
   }
 
+  /** The game's memory where a program wrote it and no cell the simulator knows by another name holds all of it: the dwords, by address. */
+  private readonly written = new Map<number, number>();
+  /** A dword of the game's memory as far as the simulator knows it, and which of its bits those are: the deaths, the tables as `stats()` has them, the locations, what a program wrote there. */
+  private dwordAt(address: number): { value: number; known: number } {
+    const death = (address - DEATHS_AT) / 4;
+    if (death >= 0 && death < DEATHS_CELLS) return { value: this.world.death(death % 12, Math.floor(death / 12)), known: 0xffffffff };
+    const held = this.written.get(address);
+    let value = held ?? 0, known = held === undefined ? 0 : 0xffffffff;
+    for (const { cell, shift, mask } of cellsInDword(address)) {
+      const n = this.storedIn(cell);
+      if (n === undefined) continue;
+      value = ((value & ~mask) | ((n * 2 ** shift) & mask)) >>> 0;
+      known = (known | mask) >>> 0;
+    }
+    return { value: value >>> 0, known };
+  }
+  /** What a cell of the tables holds, as the game stores it (not in the script's units); undefined when nobody said. */
+  private storedIn(c: TableCell): number | undefined {
+    if (c.name.startsWith("local.") || c.name.startsWith("location.") || c.name === "memory.game.frame" || c.name === "memory.vision.countdown") return this.tableRead(c);
+    const stored = this.tables.get(this.cellKey(c));
+    if (typeof stored === "number") return stored;
+    const start = stored === null ? undefined : this.tableOf?.(c);
+    if (typeof start === "number") return Math.max(0, Math.trunc(start * (c.scale ?? 1)));
+    return c.name.startsWith("damage.") ? this.tableRead(c) : undefined;
+  }
+  private writeDword(address: number, value: number, mask: number): void {
+    const now = this.dwordAt(address).value, next = ((now & ~mask) | (value & mask)) >>> 0;
+    const death = (address - DEATHS_AT) / 4;
+    if (death >= 0 && death < DEATHS_CELLS) { this.world.setDeath(death % 12, Math.floor(death / 12), next); return; }
+    const cells = cellsInDword(address);
+    // (The mouse, the camera and the count of frames are the simulator's own to say.)
+    if (cells.some((x) => x.cell.name.startsWith("local.") || x.cell.name === "memory.game.frame")) return;
+    this.written.set(address, next);
+    for (const x of cells) if (x.mask & mask) this.tableWrite(x.cell, ((next & x.mask) >>> 0) / 2 ** x.shift, true);
+  }
+  /** `memory.u32[address]`: an address that is a multiple of the width. */
+  memoryRead(address: number, width: 1 | 2 | 4, at?: At, player = this.player): number {
+    const low = address & 3, d = this.dwordAt((address - low) >>> 0), mask = width === 4 ? 0xffffffff : ((2 ** (8 * width) - 1) * 2 ** (8 * low)) >>> 0;
+    if (at && (d.known & mask) >>> 0 !== mask) this.note(`The simulator does not know what the game keeps at 0x${address.toString(16).toUpperCase()} before a program writes it: this reads 0. Run the tests in the game to see what is there.`, at, player);
+    return ((d.value & mask) >>> 0) / 2 ** (8 * low);
+  }
+  memoryWrite(address: number, value: number, width: 1 | 2 | 4): void {
+    const low = address & 3, mask = width === 4 ? 0xffffffff : ((2 ** (8 * width) - 1) * 2 ** (8 * low)) >>> 0;
+    this.writeDword((address - low) >>> 0, ((value >>> 0) * 2 ** (8 * low)) % 2 ** 32, mask);
+  }
+  /** A Set Deaths of a player past the groups: the dword it names set, added to or subtracted from (which stops at 0), or its bits of a mask. */
+  private changeMemory(player: number, unitId: number, modifier: number, amount: number, mask = 0xffffffff): void {
+    const address = memoryOf(player, unitId), now = (this.dwordAt(address).value & mask) >>> 0, by = amount >>> 0;
+    this.writeDword(address, modifier === SetModifier.SetTo ? by : modifier === SetModifier.Add ? now + by : Math.max(0, now - by), mask);
+  }
+  /** What a Deaths condition asks: a player's deaths, or (`memory()`, a player past the groups) the dword it names. */
+  private deathsOf(c: ConditionRecord, at?: At, player = this.player): number {
+    if (!isMemory(c.player, c.unitId)) return this.world.death(c.player, c.unitId);
+    const address = memoryOf(c.player, c.unitId), mask = c.mask === MASKED ? c.location >>> 0 : 0xffffffff, d = this.dwordAt(address);
+    if (at && (d.known & mask) >>> 0 !== mask) this.note(`The simulator does not know what the game keeps at 0x${address.toString(16).toUpperCase()} before a program writes it: this reads 0. Run the tests in the game to see what is there.`, at, player);
+    return (d.value & mask) >>> 0;
+  }
+
   /** What a program did to a unit, for the log: the game's nearest action, with the unit in words. */
   unitEvent(run: ProgramRun, type: number, u: SimUnit, at: At, extra: { location?: number; text?: string } = {}): void {
     const what = `unit ${u.slot} (type ${u.type}, P${u.owner + 1})`;
@@ -2016,6 +2100,7 @@ export class ProgramSimulation {
     if (a.type === ActionType.CenterView) this.centerCamera(run.player, a.location);
     switch (a.type) {
       case ActionType.SetDeaths:
+        if (isMemory(a.player, a.unitId)) { this.changeMemory(a.player, a.unitId, a.modifier, a.target, a.mask === MASKED ? a.location >>> 0 : undefined); return []; }
         this.world.changeDeath(a.player, a.unitId, a.modifier, a.target);
         return [];
       case ActionType.SetSwitch: {

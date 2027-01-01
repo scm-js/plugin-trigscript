@@ -1015,9 +1015,9 @@ ${kw}function not(condition: Condition): Condition;
 ${kw}function condition(${CONDITION_FIELDS.map((f) => `${f}?: number`).join(", ")}): Condition;
 /** An action by raw type number and record fields, for types the editor does not know. */
 ${kw}function action(${ACTION_FIELDS.map((f) => `${f}?: number`).join(", ")}): Action;
-/** EUD: compare the 32-bit value at a memory address (1.16.1 layout; Remastered emulates it). deaths at player EPD(address). */
+/** EUD: compare the 32-bit value at a memory address (1.16.1 layout; Remastered emulates part of it). The address and the value are known when the script is built; in a program, \`memory.u32[address]\` takes an address and gives a number worked out in the game. */
 ${kw}function memory(address: number, comparison: Comparison | number, value: number): Condition;
-/** EUD: set / add to / subtract from the 32-bit value at a memory address (1.16.1 layout; Remastered emulates it). */
+/** EUD: set / add to / subtract from the 32-bit value at a memory address (1.16.1 layout; Remastered emulates part of it). The address and the value are known when the script is built; in a program, \`memory.u32[address] = value\` takes any. */
 ${kw}function setMemory(address: number, modifier: Modifier | number, value: number): Action;
 /** Preserve Trigger: the trigger runs again next cycle instead of once. */
 ${kw}function preserve(): Action;
@@ -1099,7 +1099,7 @@ function memoryTypes(kw: string): string {
     lines.push("}");
     return lines.join("\n");
   });
-  return groups.join("\n");
+  return [...groups, `/** The game's memory by address: \`memory.u32[0x58A364]\`. */\n${kw}interface MemoryCells { [address: number]: number }`].join("\n");
 }
 
 /**
@@ -1116,6 +1116,26 @@ function memoryNamespace(kw: string): string {
     `${kw}namespace memory {`,
   ];
   for (const [group, [name, doc]] of Object.entries(MEMORY_GROUPS)) lines.push(`  /** ${doc} */`, `  export const ${group}: ${name};`);
+  for (const [name, what, holds] of [["u32", "The four bytes", "0 … 4 294 967 295"], ["u16", "The two bytes", "0 … 65 535"], ["u8", "The byte", "0 … 255"]] as const) {
+    lines.push(
+      `  /**`,
+      `   * ${what} of the game's memory at any address, which the program may work out while the map is played:`,
+      `   * \`memory.${name}[TABLE + ${name === "u32" ? "4 * " : name === "u16" ? "2 * " : ""}i] += 1;\` It holds ${holds}; of a larger number, or one below zero, the low bits are kept.`,
+      ...(name === "u32" ? [
+        `   * Compared as it is, it is never below zero. For a cell that holds a signed number, \`i32(memory.u32[address]) < 0\`; to print`,
+        `   * one from 2 147 483 648 up as it is, \`u32(memory.u32[address])\`, which else prints as the number below zero with the same bits.`,
+      ] : []),
+      ...(name === "u8" ? [] : [`   * The address is a multiple of ${name === "u32" ? 4 : 2}: of any other, the multiple below it.`]),
+      `   *`,
+      `   * **Nothing here is checked for you.** Addresses are StarCraft 1.16.1's, which StarCraft: Remastered emulates in part:`,
+      `   * outside that part the game ends with "EUD ERROR", and a wrong value in the right place can end it too. Some of it differs`,
+      `   * from computer to computer (the camera, the mouse, the selection, the local player): what changes the game by that`,
+      `   * splits it, unless it goes through sync() first. Where the address is known when the script is built, the`,
+      `   * editor warns of both. stats(), a unit's fields and the rest of \`memory\` are the same memory with the checks.`,
+      `   */`,
+      `  export const ${name}: MemoryCells;`,
+    );
+  }
   lines.push("}");
   return lines.join("\n");
 }

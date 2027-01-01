@@ -138,6 +138,8 @@ export interface LineHint {
   /** The short form the editor shows at the end of the line ("unrolled ×6"). */
   label: string;
   note: string;
+  /** Something that may go wrong in the game: the line is marked as a warning too, which stops no build. */
+  warning?: true;
 }
 
 const IS_13 = " is 13";
@@ -961,7 +963,7 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
       if ("endless" in d && faulty.has(`${d.at.file}:${d.at.line}`)) continue;
       diagnostics.push({ file: d.at.file, line: d.at.line, column: d.at.column, endLine: d.at.line, endColumn: d.at.column + 1, message: d.message, source: "compiler" });
     }
-    hints.push(...check.hints, ...currentPlayerHints(ts, checker, body.plan.body, entry.options.perPlayer));
+    hints.push(...check.hints, ...local.warnings, ...currentPlayerHints(ts, checker, body.plan.body, entry.options.perPlayer));
     });
   }
   const told = new Set<string>();

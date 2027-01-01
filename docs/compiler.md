@@ -20,6 +20,14 @@ transformer made for it. Strings are not interned here: text and WAV fields hold
 ids into `CompileResult.strings`, and the build resolves them through the map's string
 table.
 
+`memory.u32`, `memory.u16` and `memory.u8` are proxies. An index known when the script is built
+gives a cell with its address; with any other the front end reads the address as a number of
+the program's (`structured.ts`, `memoryPlace`). `memoryWarning.ts` says what is known of a fixed
+address, from `generated/verdicts.ts` (the allowlist as runs of bytes, written by `npm run
+embed`), as a hint with `warning` set, which the editor marks in yellow and which stops no build.
+In the simulator, `memoryCells.ts` finds the table cells in a dword, so an address and the
+word for the same cell agree.
+
 `compiler.ts` builds a real `ts.createProgram` over the files, the declarations and the
 standard library (in-memory host; `module: commonjs`, `moduleResolution: bundler`),
 collects every reference to the map's tables while the checker is there (so a rename can

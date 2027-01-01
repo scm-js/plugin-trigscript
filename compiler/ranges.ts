@@ -54,7 +54,7 @@ const UNIT_FIELD: Record<string, Range> = {
 };
 
 const STMT_KINDS = new Set(["declare", "assignText", "storeText", "releaseText", "textLoop", "assign", "declareArray", "store", "push", "pop", "setLength",
-  "assignBool", "assignUnit", "unitLoop", "unitWrite", "unitDo", "tableWrite", "copyCells", "if", "while", "do", "for", "unrolled", "switch", "break", "continue",
+  "assignBool", "assignUnit", "unitLoop", "unitWrite", "unitDo", "tableWrite", "memoryWrite", "copyCells", "if", "while", "do", "for", "unrolled", "switch", "break", "continue",
   "return", "sleep", "parallel", "start", "cancel", "action", "syncSend", "select", "centerLocation", "print", "buildText", "call", "block", "try",
   "throw", "uncaught", "remark"]);
 
@@ -243,6 +243,7 @@ export function rangeNumbers(program: Program): void {
       case "unitField": unit(e.unit, facts); return UNIT_FIELD[e.field] ?? ANY;
       case "unitDistance": unit(e.from, facts); unit(e.to, facts); return [0, 65535];
       case "tableRead": return ANY;
+      case "memoryRead": num(e.address, facts); return e.width === 4 ? ANY : [0, 2 ** (8 * e.width) - 1];
       case "input": return ANY;
       case "ternary": bool(e.cond, facts); return join(num(e.whenTrue, withFacts(facts, e.cond, true)), num(e.whenFalse, withFacts(facts, e.cond, false)))!;
       case "intrinsic": return intrinsic(e, facts);
@@ -461,6 +462,7 @@ export function rangeNumbers(program: Program): void {
       case "unitWrite": unit(s.unit, facts); if (FLAGS.has(s.field)) bool(s.value as BoolExpr, facts); else num(s.value as NumExpr, facts); return;
       case "unitDo": unit(s.unit, facts); if (s.verb.do === "damage" || s.verb.do === "heal") num(s.verb.amount, facts); if (s.verb.do === "gather" || s.verb.do === "cast") unit(s.verb.target, facts); return;
       case "tableWrite": if (isTextExpr(s.value as { kind: string })) text(s.value as TextExpr, facts); else if (s.boolean) bool(s.value as BoolExpr, facts); else num(s.value as NumExpr, facts); return;
+      case "memoryWrite": num(s.address, facts); num(s.value, facts); return;
       case "if": {
         if (holdsCall(s.cond, callCache)) forget(facts);
         bool(s.cond, facts);

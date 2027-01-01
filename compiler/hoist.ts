@@ -226,6 +226,8 @@ const READ_CALLS = new Set<string>([...READER_NAMES, ...UNIT_CALL_NAMES, ...INPU
 const isReadCall = (lib: string | null, args: number) => !!lib && (READ_CALLS.has(lib) || READ_ARITY.get(lib) === args);
 /** The library objects whose fields are cells of the game (`memory.vision.countdown`): a field is a value, but nothing around it is the script's. */
 const GAME_CELL_ROOTS = new Set(["memory", "local", "damageTable"]);
+/** `memory.u32[address]`, by its type, so that `const m = memory.u32` is known as well: a cell of the game's memory. */
+export const isMemoryElement = (ts: typeof TS, checker: TS.TypeChecker, n: TS.Node): boolean => ts.isElementAccessExpression(n) && checker.getTypeAtLocation(n.expression).symbol?.name === "MemoryCells";
 /**
  * The methods that take a function — `xs.map((x) => x * 2)`, `unitsOf(P1).forEach((u) => u.kill())`. Where such a call
  * is the program's, the function written in it is part of the program as a function declared in the body is: its
@@ -729,6 +731,7 @@ export function usesGame(ts: typeof TS, checker: TS.TypeChecker, fn: TS.Node, se
     if (clockCall(ts, checker, n)) { found = true; return; }
     if (beside && ts.isCallExpression(n) && libraryCallName(ts, checker, n) && checker.getTypeAtLocation(n).getProperty("__condition")) { n.arguments.forEach(look); return; }
     if (ts.isCallExpression(n) && givesUnit(ts, checker, n)) { found = true; return; }
+    if (isMemoryElement(ts, checker, n)) { found = true; return; }
     // (`squad.forEach((u) => { if (u) u.hp = 41; })`: a field of a unit made, which an action worked out here has not.)
     if (ts.isPropertyAccessExpression(n) && madeUnit(checker, checker.getTypeAtLocation(n.expression))) { found = true; return; }
     if (ts.isIdentifier(n)) {
@@ -1875,6 +1878,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
    * or an edge of a location, `bounds(…).left` and `b.left` with `const b = bounds(…)`.
    */
   const isGameCell = (n: TS.Node): boolean => {
+    if (isMemoryElement(ts, checker, n)) return true;
     if (ts.isPropertyAccessExpression(n) && ts.isIdentifier(n.expression) && libraryName(ts, checker, n.expression) === "local") return true;
     if (ts.isPropertyAccessExpression(n) && (isBoundsCall(n.expression) || (ts.isIdentifier(n.expression) && holdsBounds(n.expression)))) return true;
     if (ts.isIdentifier(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && isBoundsEdge(n)) return true;

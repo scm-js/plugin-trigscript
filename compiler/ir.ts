@@ -382,6 +382,11 @@ export type NumExpr =
   | { kind: "unitDistance"; from: UnitExpr; to: UnitExpr; at: At; label: string }
   /** A cell of the game's tables, unscaled: a flag reads 1 or 0. */
   | { kind: "tableRead"; cell: TableCell; at: At; label: string }
+  /**
+   * `memory.u32[address]` (`u16`, `u8`): the dword, word or byte of the game's memory at an address, which may be worked
+   * out while the map is played. An address that is no multiple of the width is the multiple below it.
+   */
+  | { kind: "memoryRead"; address: NumExpr; width: 1 | 2 | 4; at: At; label: string }
   /** What a player did, as it reached every computer (`input.ts`): a key or a click reads 1 on its frame, the mouse its place on the map, a typed line 1 or a value it carried. */
   | { kind: "input"; input: InputSource; at: At; label: string }
   | { kind: "ternary"; cond: BoolExpr; whenTrue: NumExpr; whenFalse: NumExpr; at: At; label: string }
@@ -682,6 +687,8 @@ export type Stmt =
   | { kind: "unitDo"; unit: UnitExpr; verb: UnitVerb; at: At; label: string }
   /** `stats(units.TerranMarine).minerals = 25`. `scaled`: the value is already what the cell stores (a fraction known when the script was built); `boolean`: the value is a truth value, stored 1 or 0. `shows`: a map of our own only, for a name made while the map is played: the block it was made into just before. */
   | { kind: "tableWrite"; cell: TableCell; value: NumExpr | BoolExpr | TextExpr; scaled?: boolean; boolean?: boolean; shows?: string; at: At; label: string }
+  /** `memory.u32[address] = value`: as `memoryRead` reads it. The value's low bits, as many as the width holds: nothing is stopped at a top or at 0. The address is worked out first. */
+  | { kind: "memoryWrite"; address: NumExpr; value: NumExpr; width: 1 | 2 | 4; at: At; label: string }
   /**
    * Cells of the game's tables copied into others as the game has them now, one after another (`defineWeapon`): one routine for all of
    * them, a cell each a few hundred bytes less than a read and a write. `low`: only so many of its lower bytes are, the rest set to 0.
@@ -797,7 +804,7 @@ export type Stmt =
    */
   | { kind: "uncaught"; at: At; label: string }
   /** A word for the editor about a line: a loop unrolled when the script was built. */
-  | { kind: "remark"; text: string; short?: string; at: At }
+  | { kind: "remark"; text: string; short?: string; /** Said as a warning: the line is marked as one. */ warning?: true; at: At }
   /**
    * A map of our own only (`compiler/backend/texts.ts`): `decl`, a number, declared as the EPD of block `block` — a
    * string of the map's `bytes` long, laid out for it (one block for every statement that names it), empty at first or
@@ -1042,7 +1049,7 @@ export const isNumExpr = (e: NumExpr | BoolExpr | UnitExpr | TextExpr): e is Num
     case "var": return false; // ambiguous by shape; callers know the variable's kind
     case "element": case "pop": return false; // ambiguous by shape, as a variable is
     case "length": case "unitPart": return true;
-    case "unary": case "cast": case "binary": case "intrinsic": case "read": case "randomInt": case "unitField": case "unitDistance": case "tableRead": case "input": case "taskHandle": return true;
+    case "unary": case "cast": case "binary": case "intrinsic": case "read": case "randomInt": case "unitField": case "unitDistance": case "tableRead": case "memoryRead": case "input": case "taskHandle": return true;
     case "ternary": return isNumExpr(e.whenTrue);
     case "call": return e.call.result?.kind === "number";
     default: return false;
@@ -1071,6 +1078,7 @@ export function declarations(body: Stmt[]): VarDecl[] {
       case "unitDo": unit(s.unit); if (s.verb.do === "damage" || s.verb.do === "heal") expr(s.verb.amount); if (s.verb.do === "gather" || s.verb.do === "cast") unit(s.verb.target); break;
       case "select": s.units.forEach(unit); break;
       case "tableWrite": init(s.value); break;
+      case "memoryWrite": expr(s.address); expr(s.value); break;
       case "if": init(s.cond); s.then.forEach(stmt); s.else?.forEach(stmt); break;
       case "while": if (s.cond) init(s.cond); s.body.forEach(stmt); break;
       case "do": s.body.forEach(stmt); init(s.cond); break;
@@ -1122,6 +1130,7 @@ export function declarations(body: Stmt[]): VarDecl[] {
       case "ternary": bool(e.cond); expr(e.whenTrue); expr(e.whenFalse); break;
       case "intrinsic": e.args.forEach(expr); break;
       case "randomInt": expr(e.bound); break;
+      case "memoryRead": expr(e.address); break;
       case "textLength": text(e.of); break;
       case "textIndexOf": text(e.of); text(e.find); if (e.from) expr(e.from); break;
       case "textCode": text(e.of); expr(e.index); break;

@@ -70,7 +70,8 @@ import { moduleOfFile } from "./link";
 import { Missing } from "./missing";
 import { Held } from "./held";
 import { Moved, type Move } from "./moved";
-import { hasTextMark, isAction, isBuilder, isChat, isCondition, isDuration, isGameFunction, isGameValue, isInput, isMouse, isPrint, isRead, isReader, isTable, isTrigger, isUnitPick, isUnitQuery, made, running, TEXTLESS, TEXTLESS_SAID, playerColor, READ_ARITY, ScriptError, textParts, type ConditionValue, type DurationValue, type GameFunctionValue, type InputValue, type ReadValue, type ScriptString, type TableValue, type UnitPickValue, type UnitQueryValue, isSelected, isSelectionCount, SELECTION_ADDRESS } from "./runtime";
+import { memoryWarning } from "./memoryWarning";
+import { hasTextMark, isAction, isBuilder, isChat, isCondition, isDuration, isGameFunction, isGameValue, isInput, isMemoryCell, isMemoryCells, isMouse, isPrint, isRead, isReader, isTable, isTrigger, isUnitPick, isUnitQuery, made, running, TEXTLESS, TEXTLESS_SAID, playerColor, READ_ARITY, ScriptError, textParts, type ConditionValue, type DurationValue, type GameFunctionValue, type InputValue, type ReadValue, type ScriptString, type TableValue, type UnitPickValue, type UnitQueryValue, isSelected, isSelectionCount, SELECTION_ADDRESS } from "./runtime";
 import { cellMax, PERCENT_MOST } from "./tables";
 import { weaponWrites } from "./weapons";
 import { markViewWrites, type View } from "./views";
@@ -244,6 +245,9 @@ const WRITTEN_OUT = `The program is more than ${MAX_STATEMENTS.toLocaleString("e
 const MADE_TEXT_ACTIONS: ReadonlySet<number> = new Set([ActionType.SetMissionObjectives, ActionType.Transmission, ActionType.LeaderboardControl, ActionType.LeaderboardControlAt, ActionType.LeaderboardResources, ActionType.LeaderboardKills, ActionType.LeaderboardPoints, ActionType.LeaderboardGoalControl, ActionType.LeaderboardGoalControlAt, ActionType.LeaderboardGoalResources, ActionType.LeaderboardGoalKills, ActionType.LeaderboardGoalPoints, ActionType.LeaderboardGreed]);
 const COUNT_ACTIONS: ReadonlySet<number> = new Set([ActionType.CreateUnit, ActionType.CreateUnitWithProperties, ActionType.KillUnitAt, ActionType.RemoveUnitAt, ActionType.GiveUnits]);
 
+/** A cell of the game's memory by its address (`memory.u32[…]`). */
+interface MemoryPlace { address: NumExpr; width: 1 | 2 | 4; ident: string }
+
 /** A value the run computed for a hoisted expression (or a parameter bound to one). */
 interface Hoisted { value: unknown }
 
@@ -253,7 +257,8 @@ function describe(v: unknown): string {
   if (isTrigger(v)) return "a trigger";
   if (isDuration(v)) return "a duration";
   if (isRead(v)) return `a value the game holds (${v.ident}())`;
-  if (isTable(v)) return `a value the game holds (${v.ident})`;
+  if (isTable(v) || isMemoryCell(v)) return `a value the game holds (${v.ident})`;
+  if (isMemoryCells(v)) return `the game's memory (${v.ident})`;
   if (isUnitQuery(v)) return `the units of the game (${v.ident}())`;
   if (isUnitPick(v)) return `a unit of the game (${v.ident}())`;
   if (isInput(v)) return `what a player does in the game (${v.ident})`;
@@ -567,7 +572,7 @@ function changedIn(stmts: Stmt[], making: string | undefined): { ids: Set<string
     const o = x as { kind?: string; array?: string; target?: string; fn?: string; body?: unknown };
     if (o.kind === "store" || o.kind === "push" || o.kind === "pop" || o.kind === "setLength" || o.kind === "declareArray") ids.add(o.array!);
     else if (o.kind === "assign" || o.kind === "assignBool" || o.kind === "assignUnit" || o.kind === "assignText") ids.add(o.target!);
-    else if (o.kind === "unitWrite" || o.kind === "unitDo" || o.kind === "action" || o.kind === "tableWrite" || o.kind === "storeText" || o.kind === "start") all = true;
+    else if (o.kind === "unitWrite" || o.kind === "unitDo" || o.kind === "action" || o.kind === "tableWrite" || o.kind === "memoryWrite" || o.kind === "storeText" || o.kind === "start") all = true;
     if (typeof o.fn === "string" && Array.isArray(o.body) && o.fn !== making) all = true;
     for (const v of Object.values(o)) if (v && typeof v === "object") look(v);
   };
@@ -9080,7 +9085,8 @@ export class Structured {
     if (isAction(v)) { this.emitAction(v.record, expr); return; }
     if (isPrint(v)) { this.emitPrint(textParts(v.text), v.to, v.position, expr); return; }
     if (isRead(v)) { this.c.error(expr, `${v.ident}() reads a value and does nothing on its own: assign it to a variable, or compare it in an if.`); return; }
-    if (isTable(v)) { this.c.error(expr, `${v.ident} reads a value and does nothing on its own: assign to it, or compare it in an if.`); return; }
+    if (isMemoryCells(v)) { this.c.error(expr, `${v.ident} is the game's memory: read or write a cell of it by its address, ${v.ident}[0x58A364].`); return; }
+    if (isTable(v) || isMemoryCell(v)) { this.c.error(expr, `${v.ident} reads a value and does nothing on its own: assign to it, or compare it in an if.`); return; }
     if (isUnitPick(v)) { this.c.error(expr, `${v.ident}() finds a unit and does nothing on its own: const u = ${v.ident}(…); if (u) u.kill();`); return; }
     if (isUnitQuery(v)) { this.c.error(expr, `${v.ident}() names units and does nothing on its own: for (const u of ${v.ident}(…)) { … }`); return; }
     if (isInput(v) || isMouse(v) || isChat(v)) { this.c.error(expr, "This asks what a player did and does nothing on its own: test it in an if, or keep it in a const."); return; }
@@ -11533,6 +11539,8 @@ export class Structured {
         if (member) { this.unitAssign(e, member, op); return; }
         const cell = this.evaluate(e.left)?.value;
         if (isTable(cell)) { this.tableAssign(e, cell, op); return; }
+        const memory = this.memoryPlace(e.left);
+        if (memory !== undefined) { if (memory) this.memoryAssign(e, memory, op); return; }
         const left = this.unwrap(e.left);
         if (ts.isPropertyAccessExpression(left) && left.name.text === "length") {
           const b = this.arrayOf(left.expression);
@@ -11713,6 +11721,13 @@ export class Structured {
     if ((ts.isPostfixUnaryExpression(e) || ts.isPrefixUnaryExpression(e)) && (e.operator === ts.SyntaxKind.PlusPlusToken || e.operator === ts.SyntaxKind.MinusMinusToken)) {
       const op = e.operator === ts.SyntaxKind.PlusPlusToken ? "+" : "-";
       const member = this.unitMember(e.operand);
+      const memory = member ? undefined : this.memoryPlace(e.operand);
+      if (memory === null) return;
+      if (memory) {
+        const at = this.memorySettled(memory, e.operand);
+        this.memoryWrite(e, at, this.mark<NumExpr>({ kind: "binary", op, left: this.memoryRead(at, e.operand), right: num(1), at: this.at(e), label: this.label(e) }, e));
+        return;
+      }
       const cell = member ? undefined : this.evaluate(e.operand)?.value;
       if (member || isTable(cell)) {
         // u.kills++, stats(units.TerranMarine).minerals--: the field read, moved by one, written back.
@@ -18392,6 +18407,8 @@ export class Structured {
       const from = this.unitExpr(e.expression.expression), to = this.unitExpr(other);
       return from && to ? this.mark<NumExpr>({ kind: "unitDistance", from, to, at: this.at(e), label: this.label(e) }, e) : null;
     }
+    const memory = this.memoryPlace(expr);
+    if (memory !== undefined) return memory && this.memoryRead(memory, e);
     const h = this.evaluate(expr);
     // No function: `let f: (() => void) | undefined = undefined`; no instance (B9): `let next: Node | null = null`.
     if (h && (h.value === undefined || h.value === null) && this.noFunction(expr)) return num(0);
@@ -19253,6 +19270,55 @@ export class Structured {
     }
   }
 
+  /**
+   * `memory.u32[address]`: the address, known when the script is built or worked out in the game. Undefined for anything
+   * else; null where the address is wrong, which has been said.
+   */
+  private memoryPlace(expr: TS.Expression): MemoryPlace | null | undefined {
+    const { ts } = this, e = this.unwrap(expr);
+    if (!ts.isElementAccessExpression(e)) { const v = ts.isIdentifier(e) ? this.evaluate(e)?.value : undefined; return isMemoryCell(v) ? { address: num(v.address), width: v.width, ident: v.ident } : undefined; }
+    // (Asked by its type first: what is worked out of an expression here may have something to say of its own.)
+    if (this.c.checker.getTypeAtLocation(e.expression).symbol?.name !== "MemoryCells") return undefined;
+    const known = this.evaluate(e)?.value;
+    if (isMemoryCell(known)) return { address: num(known.address), width: known.width, ident: known.ident };
+    const cells = this.evaluate(e.expression)?.value;
+    if (!isMemoryCells(cells)) { if (known === undefined && this.evaluate(e)) return null; this.c.error(e.expression, "Which of memory.u32, memory.u16 and memory.u8 this is has to be known when the script is built: write it out, in an if for each."); return null; }
+    const address = this.num(e.argumentExpression);
+    return address && { address, width: cells.width, ident: `${cells.ident}[…]` };
+  }
+  /** One to read and then write: its address worked out once. */
+  private memorySettled(m: MemoryPlace, at: TS.Node): MemoryPlace { return { ...m, address: this.temp(m.address, at, true) }; }
+  private memoryRead(m: MemoryPlace, at: TS.Node): NumExpr {
+    this.memoryWarned(m, false, at);
+    return this.mark<NumExpr>({ kind: "memoryRead", address: m.address, width: m.width, at: this.at(at), label: this.label(at) }, at);
+  }
+  private memoryWrite(e: TS.Node, m: MemoryPlace, value: NumExpr): void {
+    this.memoryWarned(m, true, e);
+    this.emit({ kind: "memoryWrite", address: m.address, value, width: m.width, at: this.at(e), label: this.label(e) }, e);
+  }
+  /** What is known of an address that is known: that Remastered ends the game there, or takes no write, or that each computer has its own. A word on the line, and no obstacle. */
+  private memoryWarned(m: MemoryPlace, write: boolean, at: TS.Node): void {
+    if (m.address.kind !== "const") return;
+    const said = memoryWarning(m.address.value >>> 0, m.width, write);
+    if (said) this.emit({ kind: "remark", short: said.short, text: said.text, warning: true, at: this.at(at) }, at);
+  }
+  /** `memory.u32[address] = value`, `+=` and the rest. */
+  private memoryAssign(e: TS.BinaryExpression, m: MemoryPlace, op: TS.SyntaxKind): void {
+    const { ts } = this;
+    if (op === ts.SyntaxKind.EqualsToken) {
+      // (The address before the value, as JavaScript has it, where the value may change what it reads.)
+      const to = this.does(e.right) ? this.memorySettled(m, e.left) : m, value = this.num(e.right);
+      if (value) this.memoryWrite(e, to, value);
+      return;
+    }
+    const arith = compoundOp(ts, op);
+    if (!arith) { this.c.error(e, "Only = += -= *= /= %= &= |= ^= <<= >>= >>>= assign a number."); return; }
+    const to = this.memorySettled(m, e.left);
+    // (And what is there before the right side is worked out, when that does something.)
+    const read = this.memoryRead(to, e.left), now = this.does(e.right) ? this.temp(read, e.left) : read, by = this.num(e.right);
+    if (by) this.memoryWrite(e, to, this.mark<NumExpr>({ kind: "binary", op: arith, left: now, right: by, at: this.at(e), label: this.label(e) }, e));
+  }
+
   /** A cell of the game's tables as a number: `stats(units.TerranMarine).minerals`. */
   private tableRead(v: TableValue, at: TS.Node): NumExpr | null {
     if (v.field.writeOnly) {
@@ -19425,6 +19491,7 @@ export class Structured {
     if (isCondition(v)) return this.conditionOf(v, at);
     if (isRead(v)) return this.readBool(v, at);
     if (isTable(v)) { const read = this.tableRead(v, at); return read ? this.mark<BoolExpr>({ kind: "test", expr: read, at: this.at(at), label: this.label(at) }, at) : FALSE; }
+    if (isMemoryCell(v)) return this.mark<BoolExpr>({ kind: "test", expr: this.memoryRead({ address: num(v.address), width: v.width, ident: v.ident }, at), at: this.at(at), label: this.label(at) }, at);
     if (isInput(v)) return this.inputBool(v, at);
     if (isChat(v)) return this.inputBool(v.matched, at);
     if (isMouse(v)) { this.c.error(at, "mouse() is a place on the map, not a condition: compare its x or its y."); return FALSE; }
