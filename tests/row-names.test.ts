@@ -17,6 +17,20 @@ type Right = readonly (readonly [string, string])[];
 describe.each([["lists", "number[]"], ["pairs", "[number, number]"]])("rows that are %s", (_, row) => {
   const of = (body: string, top = "", k = ""): string => `${BUMP.replaceAll("number[]", row)}${top.replaceAll("ROW", row)}\nprogram(() => { ${k}const P: ${row}[] = [[1, 2], [3, 4]]; ${body.replaceAll("ROW", row)} });`;
 
+  describe("in the records filter(), slice() and [...] give, changed under a test of the game:", () => {
+    const us = "const us: { n: number; at: ROW }[] = [{ n: 1, at: [1, 2] }, { n: 9, at: [3, 4] }]; ";
+    it.each([
+      ["const near = us.filter((u) => u.n < 5); if (k < 1) bump(us[0].at); print(`${near[0].at[0]}`);", "6"],
+      ["const near = us.filter((u) => u.n < 5); if (k < 1) run(us[0].at, (r) => { r[0] += 5; }); print(`${near[0].at[0]}`);", "6"],
+      ["const near = us.filter((u) => u.n < 5); if (k < 1) twice(near[0].at); print(`${us[0].at[0]}`);", "6"],
+      ["const near = [...us]; if (k < 1) bump(us[0].at); print(`${near[0].at[0]}`);", "6"],
+      ["const near = us.slice(); if (k < 1) bump(us[0].at); print(`${near[0].at[0]}`);", "6"],
+      ["const near = us.filter((u) => u.n < 5); const at = near[0].at; at[0] += 5; print(`${us[0].at[0]}`);", "6"],
+      ["for (const u of us.filter((u) => u.n < 5)) { const at = u.at; at[0] += 5; } print(`${us[0].at[0]} ${us[1].at[0]}`);", "6 3"],
+      ["const near = us.filter((u) => u.n < 5); if (k < 1) near[0].at[0] += 5; print(`${us[0].at[0]}`);", "6"],
+    ] as Right)("%s", (body, want) => prints(of(us + body, "", "let k = 0; "), [want]));
+  });
+
   describe("in a record under another name,", () => {
     const s = "const s = { at: [1, 2] as ROW }; const o = { who: s }; ";
     it.each([

@@ -828,10 +828,21 @@ export class Moved {
       }
       return false;
     };
+    // (`bump(f.at)`, `const at = f.at;`: a list of the record's under another name, and what may change it through that.)
+    let named = false;
+    const held: TS.Expression[] = [], isList = (e: TS.Node): boolean => { const t = checker.getNonNullableType(checker.getTypeAtLocation(e)); return checker.isArrayType(t) || checker.isTupleType(t); };
+    const other = (e: TS.Expression): void => {
+      let x = this.unwrap(e);
+      while (ts.isElementAccessExpression(x) && !this.isField(x)) x = this.unwrap(x.expression);
+      const d = ts.isIdentifier(x) ? declarationOf(ts, checker, x) : undefined;
+      if (d && isList(x) && !(ts.isVariableDeclaration(d) && d.initializer && this.fresh(d.initializer)) && kinds.some((k) => k.getProperties().some((p) => { const t = checker.getNonNullableType(checker.getTypeOfSymbol(p)); return (checker.isArrayType(t) || checker.isTupleType(t)) && checker.isTypeAssignableTo(t, checker.getNonNullableType(checker.getTypeAtLocation(x))); }))) held.push(e);
+    };
     const look = (n: TS.Node): void => {
-      this.targets(n, (x) => { if (field(x)) out.push(x); });
+      this.targets(n, (x) => { if (field(x)) out.push(x); else if (ts.isElementAccessExpression(x)) other(x.expression); });
       // (`f.log.push(3)`: a list the record has.)
-      if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && (MOVES.has(n.expression.name.text) || CHANGES.has(n.expression.name.text)) && field(n.expression.expression)) out.push(n.expression.expression);
+      if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && (MOVES.has(n.expression.name.text) || CHANGES.has(n.expression.name.text))) { if (field(n.expression.expression)) out.push(n.expression.expression); else other(n.expression.expression); }
+      if (ts.isExpression(n) && (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && !named && isList(n) && field(n)) { const up = n.parent; named = (ts.isCallExpression(up) && up.expression !== n) || ts.isVariableDeclaration(up) || ts.isArrowFunction(up) || ts.isReturnStatement(up); }
+      if (ts.isBindingElement(n) && ts.isIdentifier(n.name) && isList(n.name)) named = true;
       ts.forEachChild(n, look);
     };
     look(region);
@@ -839,7 +850,7 @@ export class Moved {
     const takes = (e: TS.Expression): boolean => checker.getSignaturesOfType(checker.getNonNullableType(checker.getTypeAtLocation(e)), ts.SignatureKind.Call).some((s) => s.getParameters().some((p) => { const t = checker.getNonNullableType(checker.getTypeOfSymbol(p)), of = checker.isArrayType(t) ? checker.getIndexTypeOfType(t, ts.IndexKind.Number)! : t; return kinds.some((k) => checker.isTypeAssignableTo(k, of)); }));
     for (const fn of this.calls(region, (e) => { if (takes(e)) out.push(e); })) look(fn.body!);
     if (this.waits(region)) for (const fn of this.beside()) look(fn.body!);
-    return out;
+    return named ? [...out, ...held] : out;
   }
 
   /** The first place in `region`, and in the functions it calls, that changes a record or a list of one of these types, or one in it; not one of a list the script made under that name. `counts`: whether what is changed may be the one asked about. */
