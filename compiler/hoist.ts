@@ -70,6 +70,8 @@ export interface ProgramPlan {
   anew: Set<TS.Node>;
   /** The records and lists of them made in an argument (`run([{ hp: 1 }])`) whose fields the function changes: the program's, made at each call. */
   madeAtCall: Set<TS.Node>;
+  /** Whether a record named in a list, `[a, b]`, is reached by another way than that list too, or the list is made of it more than once. */
+  apart?: (record: TS.Expression, list: TS.Node) => boolean;
 }
 
 export interface PlanOptions {
@@ -1495,6 +1497,12 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     const known = rowWriters.get(p);
     if (known !== undefined) return known;
     rowWriters.set(p, false);
+    const found = !rowWritesIn(fn, p, () => false, () => false);
+    rowWriters.set(p, found);
+    return found;
+  };
+  /** Goes over the places where a function writes such a field: of its own, and in a function it calls. False where one of the two says no. */
+  const rowWritesIn = (fn: TS.FunctionLikeDeclaration, p: TS.ParameterDeclaration, own: () => boolean, called: (by: TS.CallExpression) => boolean): boolean => {
     let found = false;
     const names = new Set<TS.Node>([p]);
     const of = (e: TS.Expression): boolean => { let is = false; rowsGiven(e, (id) => { const d = declarationOf(ts, checker, id); is ||= !!d && names.has(owningDeclaration(ts, d)); }); return is; };
@@ -1506,23 +1514,26 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
         : (ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken) ? n.operand : undefined;
       // (`[a.hp, b.hp] = [b.hp, a.hp]` writes to each place in the pattern.)
       const places = (x: TS.Expression): boolean => (ts.isArrayLiteralExpression(x) ? x.elements.some(places) : (ts.isPropertyAccessExpression(x) || ts.isElementAccessExpression(x)) && of(x));
-      if (t && places(t)) found = true;
+      if (t && places(t)) found ||= !own();
       // (`let top = l[0]; for (const m of l) if (…) top = m;`)
       if (t && ts.isIdentifier(t) && ts.isBinaryExpression(n) && of(n.right)) { const d = declarationOf(ts, checker, t); if (d) names.add(owningDeclaration(ts, d)); }
       if (ts.isCallExpression(n)) {
-        handedRows(n, (e) => { found ||= of(e); });
+        let hands = false;
+        handedRows(n, (e) => { hands ||= of(e); });
+        if (hands) found ||= !called(n);
         // (`l.sort(…)` puts the list itself in order; and `Object.assign(l[0], { … })`.)
         if (ts.isPropertyAccessExpression(n.expression)) {
           const on = n.expression.expression, { text } = n.expression.name;
-          if ((text === "sort" || text === "reverse") && !ts.isCallExpression(on) && !ts.isArrayLiteralExpression(on) && of(on)) found = true;
-          if (text === "assign" && ts.isIdentifier(on) && on.text === "Object" && n.arguments.length && of(n.arguments[0])) found = true;
+          if ((text === "sort" || text === "reverse") && !ts.isCallExpression(on) && !ts.isArrayLiteralExpression(on) && of(on)) found ||= !own();
+          // (`m.tags.push(4)`: a list in the record.)
+          if ((ARRAY_WRITERS.has(text) || text === "sort" || text === "reverse") && ts.isPropertyAccessExpression(on) && of(on)) found ||= !own();
+          if (text === "assign" && ts.isIdentifier(on) && on.text === "Object" && n.arguments.length && of(n.arguments[0])) found ||= !own();
         }
       }
       ts.forEachChild(n, look);
     };
-    look(fn.body);
-    rowWriters.set(p, found);
-    return found;
+    look(fn.body!);
+    return !found;
   };
   const COMPARES = new Set([ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken, ts.SyntaxKind.LessThanToken, ts.SyntaxKind.LessThanEqualsToken, ts.SyntaxKind.GreaterThanToken, ts.SyntaxKind.GreaterThanEqualsToken]);
   /** The lists whose rows a function a call hands them to writes, and those calls. */
@@ -1584,6 +1595,16 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     for (let p = u.parent; p; p = p.parent) { if (p === plan.root) return u.pos > list.pos; if (ts.isFunctionLike(p)) return true; }
     return true;
   });
+  plan.apart = (record, list) => {
+    let root = record;
+    while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root) || ts.isParenthesizedExpression(root) || ts.isNonNullExpression(root) || ts.isAsExpression(root) || ts.isSatisfiesExpression(root)) root = root.expression;
+    const d = ts.isIdentifier(root) ? declarationOf(ts, checker, root) : undefined;
+    if (!d || !ts.isVariableDeclaration(d)) return false;
+    if (readElsewhere(root as TS.Identifier, list)) return true;
+    // (Made anew each time as well, `while (…) { const a = make(); const l = [a]; }`, it is one list of it each time.)
+    for (let p = list.parent; p && !(p.pos <= d.pos && d.end <= p.end); p = p.parent) if (ts.isIterationStatement(p, false) || ts.isFunctionLike(p)) return comesAgain(list);
+    return false;
+  };
   /** Whether something of the one type may be a record in a list of the other, or that record or list itself. */
   const isRowOf = (t: TS.Type, list: TS.Type): boolean => {
     const row = (x: TS.Type): TS.Type => { const y = checker.getNonNullableType(x); return checker.isArrayType(y) ? checker.getIndexTypeOfType(y, ts.IndexKind.Number) ?? y : y; }, a = row(t), b = row(list);
@@ -1679,7 +1700,11 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
   written(plan.root);
   // (And in the functions of the body, which are planned where they stand.)
   const inFunctions = (n: TS.Node, within: boolean): void => {
-    if (within && ts.isCallExpression(n)) handsRows(n);
+    if (within && ts.isCallExpression(n)) {
+      // (`const h = party[0]; const setup = () => { give(h, "bow"); };`, where give() pushes to a list of its record.)
+      n.arguments.forEach((arg, i) => { if (ts.isIdentifier(arg) && !checker.isArrayType(checker.getTypeAtLocation(arg)) && parameterWrite(n, i)) writeBehind(arg, true, undefined, false, n); });
+      handsRows(n);
+    }
     ts.forEachChild(n, (c) => inFunctions(c, within || isFunctionValue(c)));
   };
   inFunctions(plan.root, false);
@@ -1894,7 +1919,10 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     let out = usesOf.get(d);
     if (!out) {
       const found: TS.Identifier[] = [], look = (n: TS.Node): void => { if (ts.isTypeNode(n)) return; if (ts.isIdentifier(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && !(ts.isBindingElement(n.parent) && n.parent.initializer !== n) && n !== (d as TS.NamedDeclaration).name && nameOf(n) === d) found.push(n); ts.forEachChild(n, look); };
-      look(plan.root);
+      // (Of a name of a function outside: in that one.)
+      let of: TS.Node = plan.root;
+      if (!within(d, plan.root) && (ts.isParameter(d) || ts.isVariableDeclaration(d))) for (let p: TS.Node = d.parent; p; p = p.parent) if (ts.isFunctionLike(p)) { of = p; break; }
+      look(of);
       usesOf.set(d, out = found);
     }
     return out;
@@ -1908,10 +1936,10 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
    * does: each write stands where the program comes to every time and as often as it is walked, with what it is given known; and what reads
    * the list before the last of them can be worked out there and then. After it the list is one like any other. Any other list is the program's.
    */
-  const writtenAsBuilt = (list: TS.VariableDeclaration, writes: readonly TS.CallExpression[]): boolean => {
+  const writtenAsBuilt = (list: TS.VariableDeclaration, writes: readonly TS.CallExpression[], once_ = false): boolean => {
     // (The records of a list outside, which would be changed once for every walk of the program.)
-    if (outsideRows(list.initializer!)) return false;
-    const names = new Set<TS.Node>([list]), home = list.parent.parent.parent, asking = new Set<TS.Node>();
+    if (!once_ && outsideRows(list.initializer!)) return false;
+    const names = new Set<TS.Node>([list]), home = inside(list) ? list.parent.parent.parent : plan.root, asking = new Set<TS.Node>();
     // (One that is made and read in a function that runs whole when the script is built is JavaScript's own.)
     for (let p: TS.Node = home; p !== plan.root && p.parent; p = p.parent) if (functionWritten(p) && named(p) && runsWhole(p) && uses(named(p)!).every((u) => !!called(u)?.arguments.every(sure))) return true;
     /** Whether a function of the body's is run whole when the script is built, where it is called: it names nothing of the program's. */
@@ -1929,8 +1957,10 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       for (let p: TS.Node = line.parent.parent; p !== home; p = p.parent) { if (p === plan.root) return undefined; if (ts.isFunctionLike(p) ? !once(p) : !ts.isBlock(p)) return undefined; if (ts.isFunctionLike(p)) break; }
       return call;
     }
+    /** Whether a name is of a function outside that is walked at its one call. */
+    function inOnceCalled(d: TS.Node): boolean { for (let p: TS.Node = d.parent; p; p = p.parent) if (ts.isFunctionLike(p) && !isCallback(p)) return ts.isFunctionDeclaration(p) || named(p) ? !!once(p) : false; return false; }
     /** Whether a list is one made on the spot, which may be put in order without a word to any other: `[...ms]`, `ms.filter(…)`. */
-    function fresh(e: TS.Expression): boolean { while (ts.isParenthesizedExpression(e)) e = e.expression; return ts.isArrayLiteralExpression(e) || (ts.isCallExpression(e) && ["filter", "map", "slice", "concat", "toSorted", "toReversed", "toSpliced", "from"].includes(methodOf(e) ?? "")) || (ts.isCallExpression(e) && SORTERS.has(methodOf(e) ?? "") && fresh((e.expression as TS.PropertyAccessExpression).expression)); }
+    function fresh(e: TS.Expression): boolean { while (ts.isParenthesizedExpression(e)) e = e.expression; return ts.isArrayLiteralExpression(e) || ((ts.isNewExpression(e) || ts.isCallExpression(e)) && ts.isIdentifier(e.expression) && e.expression.text === "Array") || (ts.isCallExpression(e) && ["filter", "map", "slice", "concat", "toSorted", "toReversed", "toSpliced", "from"].includes(methodOf(e) ?? "")) || (ts.isCallExpression(e) && (SORTERS.has(methodOf(e) ?? "") || methodOf(e) === "fill") && fresh((e.expression as TS.PropertyAccessExpression).expression)); }
     /** Whether something is worked out when the script is built, where the walk comes to it, and is the same for every player. */
     function sure(n: TS.Node): boolean {
       while (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isNonNullExpression(n) || ts.isSatisfiesExpression(n) || ts.isSpreadElement(n)) n = n.expression;
@@ -1943,7 +1973,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       if (ts.isIdentifier(n)) {
         const d = nameOf(n);
         if (d === list) return true;
-        if (!d || !within(d, plan.root)) return n.text === "undefined" || (hoistable(n) && !(d && ts.isVariableDeclaration(d) && d.initializer && ts.isNewExpression(d.initializer)));
+        if (!d || (!within(d, plan.root) && !inOnceCalled(d))) return n.text === "undefined" || (hoistable(n) && !(d && ts.isVariableDeclaration(d) && d.initializer && ts.isNewExpression(d.initializer)));
         if (asking.has(d)) return false;
         asking.add(d);
         try { return known(d); } finally { asking.delete(d); }
@@ -1956,11 +1986,18 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       if (ts.isArrayLiteralExpression(n)) return n.elements.every(sure);
       if (ts.isObjectLiteralExpression(n)) return n.properties.every((x) => (ts.isPropertyAssignment(x) ? (ts.isIdentifier(x.name) || ts.isStringLiteralLike(x.name)) && sure(x.initializer) : ts.isShorthandPropertyAssignment(x) ? sure(x.name) : ts.isSpreadAssignment(x) && sure(x.expression)));
       if (ts.isBinaryExpression(n)) { const k = n.operatorToken.kind; return !(k >= ts.SyntaxKind.FirstAssignment && k <= ts.SyntaxKind.LastAssignment) && k !== ts.SyntaxKind.CommaToken && k !== ts.SyntaxKind.InstanceOfKeyword && k !== ts.SyntaxKind.InKeyword && sure(n.left) && sure(n.right); }
+      // (`new Array(3)`, `Array(3)`)
+      if ((ts.isNewExpression(n) || ts.isCallExpression(n)) && ts.isIdentifier(n.expression) && n.expression.text === "Array" && declarationOf(ts, checker, n.expression)?.getSourceFile().isDeclarationFile) return (n.arguments ?? []).every(sure);
       if (!ts.isCallExpression(n) || n.expression.kind === ts.SyntaxKind.SuperKeyword) return false;
       const own = functionOf(n), method = methodOf(n);
-      if (own ? !plainly(own) || !runsWhole(own) : ts.isIdentifier(n.expression) ? !hoistable(n.expression) || !!libraryName(ts, checker, n.expression) : !method || (CHANGERS.has(method) && !(SORTERS.has(method) && fresh((n.expression as TS.PropertyAccessExpression).expression)))) return false;
-      if (ts.isPropertyAccessExpression(n.expression) && !sure(n.expression.expression)) return false;
+      if (own ? !plainly(own) || !runsWhole(own) : ts.isIdentifier(n.expression) ? !hoistable(n.expression) || !!libraryName(ts, checker, n.expression) : !method || (CHANGERS.has(method) && !((SORTERS.has(method) || method === "fill") && fresh((n.expression as TS.PropertyAccessExpression).expression)))) return false;
+      if (ts.isPropertyAccessExpression(n.expression) && !(own ? calledOn(n) : sure(n.expression.expression))) return false;
       return n.arguments.every((a) => { const fn = functionNamed(a); return fn ? plainly(fn) && (!within(a, plan.root) || hoistable(a)) : sure(a); });
+    }
+    /** Whether what a method of the script's is called on is known: also an instance made outside, `const lab = new Upgrades(3)`. */
+    function calledOn(call: TS.CallExpression): boolean {
+      const of = ts.isPropertyAccessExpression(call.expression) ? call.expression.expression : undefined, d = of && ts.isIdentifier(of) ? nameOf(of) : undefined;
+      return !of || of.kind === ts.SyntaxKind.ThisKeyword || sure(of) || (!!d && !within(d, plan.root) && ts.isVariableDeclaration(d) && !!(d.parent.flags & ts.NodeFlags.Const) && hoistable(of));
     }
     /** The same of a name of the body's: a constant, what a loop that is written out goes over, what a function called at one place is given. */
     function known(d: TS.Node): boolean {
@@ -2002,7 +2039,8 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       const { body, parameters } = fn as TS.FunctionLikeDeclaration;
       if (!body || (fn as TS.FunctionLikeDeclaration).asteriskToken || usesGame(ts, checker, fn) || answersInGame(ts, checker, fn) || actsInGame(ts, checker, fn) || keepsState(ts, checker, fn)) return false;
       const look = (n: TS.Node): boolean => {
-        if (n.kind === ts.SyntaxKind.ThisKeyword || ts.isAwaitExpression(n) || (ts.isIdentifier(n) && libraryName(ts, checker, n) === "CurrentPlayer")) return false;
+        // (`this` of a method is what it is called on, which the call is asked for.)
+        if ((n.kind === ts.SyntaxKind.ThisKeyword && !ts.isMethodDeclaration(fn)) || ts.isAwaitExpression(n) || (ts.isIdentifier(n) && libraryName(ts, checker, n) === "CurrentPlayer")) return false;
         const d = ts.isIdentifier(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) ? nameOf(n) : undefined, to = ts.isCallExpression(n) ? functionOf(n) : undefined;
         if (d && !within(d, fn) && within(d, plan.root) && !ts.isFunctionLike(d) && !(ts.isVariableDeclaration(d) && d.initializer && functionWritten(d.initializer)) && !sure(n)) return false;
         return (!to || plainly(to, seen)) && !ts.forEachChild(n, (c) => !look(c) || undefined);
@@ -2042,13 +2080,24 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
           if (one) { const { body } = p as TS.FunctionLikeDeclaration; return (!body || !ts.isBlock(body) || (endsLast(body) && !holds(body, ts.isThrowStatement))) && straight(one); }
           return !!d && runsWhole(p) && uses(d).every((u) => { const call = called(u); return !!call && !within(call, p) && call.arguments.every(sure) && straight(call); });
         } else if (ts.isBinaryExpression(p)) { if (n === p.right && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(p.operatorToken.kind)) return false; }
-        else if (ts.isConditionalExpression(p)) { if (n !== p.condition || !plainTest(p.condition)) return false; }
+        else if (ts.isConditionalExpression(p)) { if ((n !== p.condition && !ts.isExpressionStatement(p.parent)) || !plainTest(p.condition)) return false; }
+        // (A switch on something known: the one case is walked, where nothing but the end of a case leaves it.)
+        else if (ts.isSwitchStatement(p)) { if (n !== p.expression && !(sure(p.expression) && p.caseBlock.clauses.every((c) => ts.isDefaultClause(c) || sure(c.expression)) && !breaksOff(p.caseBlock))) return false; }
+        else if (ts.isTryStatement(p)) { if (n !== p.tryBlock || !calm(p.tryBlock)) return false; }
         else if (ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p) || ts.isCallExpression(p)) { if (p.flags & ts.NodeFlags.OptionalChain) return false; }
         else if (!ts.isBlock(p) && !ts.isCaseBlock(p) && !ts.isCaseOrDefaultClause(p) && !ts.isExpressionStatement(p) && !ts.isReturnStatement(p) && !ts.isTemplateSpan(p) && !ts.isTemplateExpression(p) && !ts.isVariableDeclaration(p) && !ts.isVariableDeclarationList(p) && !ts.isVariableStatement(p)
           && !ts.isParenthesizedExpression(p) && !ts.isNonNullExpression(p) && !ts.isAsExpression(p) && !ts.isPrefixUnaryExpression(p) && !ts.isArrayLiteralExpression(p) && !ts.isObjectLiteralExpression(p) && !ts.isPropertyAssignment(p) && !ts.isAwaitExpression(p) && !ts.isSpreadElement(p)) return false;
       }
       return true;
     };
+    /** Whether a break leaves a case on the way, `if (…) break;`. */
+    const breaksOff = (block: TS.Node): boolean => holds(block, (n) => ts.isBreakStatement(n) && !(ts.isCaseOrDefaultClause(n.parent) || (ts.isBlock(n.parent) && ts.isCaseOrDefaultClause(n.parent.parent))), (n) => ts.isFunctionLike(n) || ts.isIterationStatement(n, false) || ts.isSwitchStatement(n));
+    /** Whether nothing in it throws, nor in what it calls. */
+    const calm = (n: TS.Node, seen = new Set<TS.Node>()): boolean => !holds(n, (x) => {
+      if (ts.isThrowStatement(x)) return true;
+      const fn = ts.isCallExpression(x) ? functionOf(x) : undefined;
+      return !!fn && !seen.has(fn) && !calm(fn.body!, seen.add(fn));
+    }, () => false);
     const endsLast = (body: TS.Block): boolean => { const last = body.statements[body.statements.length - 1]; return !holds(body, (n) => ts.isReturnStatement(n) && n !== last) || toItsEnd(body, false); };
     /** When a place is run: where it stands in the list's block, or where the one call it is in does and then where in that body. */
     const when = (n: TS.Node, at: number): number[] | undefined => {
@@ -2070,7 +2119,17 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       }
       return [end];
     };
+    // `prep(ts)`, called once as a line of its own, that changes the rows by helpers and does something in the game too: its lines are walked where it is called.
+    const inOnce = (w: TS.CallExpression): boolean => {
+      const fn = functionOf(w);
+      if (!fn || runsWhole(fn) || once(fn) !== w) { lines.push(w); return true; }
+      return fn.parameters.every((p, i) => !writesRow(fn, i) || (ts.isIdentifier(p.name) && !p.initializer && !p.dotDotDotToken && rowWritesIn(fn, p, () => false, inOnce)));
+    };
+    const lines: TS.CallExpression[] = [];
+    if (once_ || !writes.every(inOnce)) lines.splice(0, lines.length, ...writes);
+    writes = lines;
     if (!writes.every((w) => straight(w))) return false;
+    if (once_) return true;
     const last = latest(writes.map(lastOf));
     // (A list that is made again, in each turn of a loop or at each call, is another one for the functions around that read it.)
     let anew = false;
@@ -2119,7 +2178,8 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
           continue;
         }
         if (ts.isCallExpression(p) && p.expression !== e) {
-          const fn = functionOf(p);
+          const fn = functionOf(p), at = p.arguments.indexOf(e as TS.Expression);
+          if (fn && !runsWhole(fn) && once(fn) === p && at >= 0 && ts.isIdentifier(fn.parameters[at]?.name)) return sure(e) && readAll(fn.parameters[at]);
           if (!(fn ? plainly(fn) && runsWhole(fn) : sure(p))) return false;
           if (ts.isExpressionStatement(p.parent)) return sure(p);
           continue;
@@ -2145,7 +2205,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     return writes.every((w) => {
       const [given] = w.arguments, fn = functionOf(w), hands = !fn && given ? functionNamed(given) : undefined, does = hands ?? fn;
       if (!does || !plainly(does) || !w.arguments.every((a) => (functionNamed(a) ? plainly(functionNamed(a)!) : sure(a)))) return false;
-      return hands ? (!within(given, plan.root) || hoistable(given)) && sure((w.expression as TS.PropertyAccessExpression).expression) : runsWhole(does);
+      return hands ? (!within(given, plan.root) || hoistable(given)) && sure((w.expression as TS.PropertyAccessExpression).expression) : runsWhole(does) && calledOn(w);
     });
   };
   const CHANGERS = new Set([...ARRAY_WRITERS, "sort", "reverse", "copyWithin", "set", "add", "delete", "clear"]);
@@ -2165,6 +2225,56 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
   }
   for (const list of waiting.keys()) { asBuilt.add(list); plan.builtLists.add(list); }
   rowWrites = undefined;
+  const isTop = (d: TS.Node): boolean => { for (let p = d.parent; p; p = p.parent) if (ts.isFunctionLike(p)) return false; return true; };
+  // Any other record or list the script knows, that a helper changes: `const h = make(); heal(h);`, `heal(HERO)`. That is done once, as the script is
+  // built, so only where the program comes to the call every time, and once. Else it is the program's, where a function of the script's made it.
+  const knownRows = (n: TS.Node): void => {
+    if (ts.isCallExpression(n)) {
+      const given = new Set<TS.Expression>();
+      handedRows(n, (e) => given.add(e));
+      // (`add(bag.items, "bow")`: a list in one, which is pushed to.)
+      n.arguments.forEach((a, i) => { if (ts.isPropertyAccessExpression(a) && parameterWrite(n, i)) given.add(a); });
+      for (const e of given) knownBehind(e, n);
+    }
+    ts.forEachChild(n, knownRows);
+  };
+  /** Whether a place stands in a loop, by itself or by a call of the function it is in. */
+  const turns = (n: TS.Node, seen = new Set<TS.Node>()): boolean => {
+    for (let p = n.parent; p && n !== plan.root; n = p, p = p.parent) {
+      if (ts.isIterationStatement(p, false) && !(ts.isForOfStatement(p) && n === p.expression)) return true;
+      const d = ts.isFunctionLike(p) ? named(p) : undefined;
+      if (!ts.isFunctionLike(p) || seen.has(p)) continue;
+      seen.add(p);
+      return !d ? p !== plan.root.parent : uses(d).some((u) => !within(u, p) && turns(u, seen));
+    }
+    return false;
+  };
+  const knownBehind = (e: TS.Expression, by: TS.CallExpression, seen = new Set<TS.Node>()): boolean => {
+    let said = false;
+    rowsGiven(e, (name) => {
+      const d = declarationOf(ts, checker, name);
+      if (said || !d || !ts.isVariableDeclaration(d) || !ts.isIdentifier(d.name) || seen.has(d) || d.getSourceFile().isDeclarationFile || isTopShared(ts, checker, d) || (!inside(d) && !isTop(d))) return;
+      seen.add(d);
+      const from = ts.isForOfStatement(d.parent.parent) ? d.parent.parent.expression : d.initializer;
+      // (`let pos = START`: the program's own from there on.)
+      if (!from || (from === d.initializer && plan.game.has(d))) return;
+      if (knownBehind(from, by, seen)) { said = true; return; }
+      if (from !== d.initializer || asBuilt.has(d) || !hoistable(name) || !hoistable(from)) return;
+      // (One made outside is changed for good, so the call is worked out once however often it is walked.)
+      let init: TS.Expression = from;
+      while (ts.isParenthesizedExpression(init) || ts.isAsExpression(init) || ts.isSatisfiesExpression(init) || ts.isNonNullExpression(init)) init = init.expression;
+      const mine = inside(d) && ts.isCallExpression(init) && !!functionOf(init);
+      if (!(mine && by.arguments.some((a) => !functionNamed(a) && !hoistable(a))) && writtenAsBuilt(d, [by], true) && (inside(d) || !hoistable(by) || !turns(by))) { if (inside(d)) plan.builtLists.add(d); return; }
+      if (mine) declare(d); else writeTo(name, false, undefined, false);
+      memo.clear();
+      // (A name for another of the program's, `const g = foes[1]`, is judged by that one.)
+      if (plan.game.has(d) || (inside(d) && holds(from, (n) => { const to = ts.isIdentifier(n) ? nameOf(n) : undefined; return !!to && inside(to) && ts.isVariableDeclaration(to) && !within(to, from); }, () => false))) return;
+      said = true;
+      error(by, `${inside(d) ? `What ${d.name.text} is` : d.name.text} was made when the script was built, and a program cannot change it while the map is played: what ${by.expression.getText()}() does to it is done once, then, and not in the game. Make ${inside(d) ? "it" : d.name.text} inside the program.`);
+    });
+    return said;
+  };
+  knownRows(plan.root);
   for (const decl of forced) declare(decl);
   memo.clear();
 
@@ -2236,7 +2346,6 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       return !!to && ((!usesGame(ts, checker, to) && !actsInGame(ts, checker, to) && !answersInGame(ts, checker, to) && !keepsState(ts, checker, to)) || changesInTurn(to, around));
     });
   };
-  const isTop = (d: TS.Node): boolean => { for (let p = d.parent; p; p = p.parent) if (ts.isFunctionLike(p)) return false; return true; };
   /** Whether an argument makes a record, or a list of them, that the function changes: `run([{ hp: 1 }])`, `run(FOES.filter(…))`, `run(mk(1))`; not one that has a name. */
   const madeFor = (call: TS.CallExpression, a: TS.Expression): TS.Expression | undefined => {
     while (ts.isParenthesizedExpression(a) || ts.isAsExpression(a) || ts.isSatisfiesExpression(a) || ts.isNonNullExpression(a)) a = a.expression;

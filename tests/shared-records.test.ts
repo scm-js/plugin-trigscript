@@ -1,0 +1,564 @@
+/**
+ * Records that have more than one name, or are changed by a helper: in a field, by map(), out of a sorted copy, made outside or by a function.
+ * Right in the three that must agree, or refused with what to write.
+ */
+import { describe, expect, it } from "vitest";
+import { messages, three } from "./allThree";
+
+/** A whole script prints the same in all three, and this. */
+async function prints(src: string, want: string[]): Promise<void> {
+  expect(await three(src)).toEqual({ js: want, sim: want, map: want, faults: [] });
+}
+
+describe("an argument that is looked up, for a method each class has its own of,", () => {
+  it("a place", () => prints([
+    "class U { constructor(public hp: number) {} hurt(n: number) { this.hp -= n; } }",
+    "class Boss extends U { rage = 0; hurt(n: number) { super.hurt(n); this.rage += 1; } }",
+    "program(() => { const us: U[] = [new Boss(3), new U(4)]; us[0].hurt((us.find((u) => u.hp > 0) ?? us[0]).hp); print(`${us[0].hp} ${us[1].hp}`); });",
+  ].join("\n"), ["0 4"]));
+  it("a row found", () => prints([
+    "class U { constructor(public id: number, public hp: number) {} hurt(n: number) { this.hp -= n; } }",
+    "class Boss extends U { hurt(n: number) { this.hp -= Math.max(0, n - 1); } }",
+    "program(() => { const us: U[] = [new Boss(1, 9), new U(2, 4)];",
+    "const hit = (id: number) => { const who = us.find((u) => u.id === id) ?? us[0]; who.hurt((us.find((u) => u.id !== id) ?? who).hp); print(`${who.hp}`); }; hit(1); hit(2); });",
+  ].join("\n"), ["6", "-2"]));
+  it("one taken out", () => prints([
+    "class U { constructor(public hp: number) {} hurt(n: number) { this.hp -= n; } }",
+    "class Boss extends U { rage = 0; hurt(n: number) { super.hurt(n); this.rage += 1; } }",
+    "program(() => { const us: U[] = [new Boss(3), new U(4)]; us[0].hurt(us.find((u) => u.hp > 0)!.hp); us[1].hurt(us.find((u) => u.hp > 0)!.hp); print(`${us[0].hp} ${us[1].hp}`); });",
+  ].join("\n"), ["0 0"]));
+  it("of three classes", () => prints([
+    "class U { constructor(public hp: number) {} get(n: number) { return this.hp + n; } }",
+    "class Boss extends U { get(n: number) { return this.hp * n; } }",
+    "program(() => { const us: U[] = [new Boss(3), new U(4)]; let i = 0; const next = () => { i++; return i; }; print(`${us[i].get(next())} ${us[i].get(next())}`); print(`${us[0].get([5, 6][i - 1])}`); print(`${i}`); });",
+  ].join("\n"), ["3 6", "18", "2"]));
+});
+
+describe("a name for a row that a helper takes out, or that goes last after a sort,", () => {
+  it("a helper that shifts", () => expect(messages([
+    "interface C { id: number; n: number }",
+    "const rot = (q: C[]) => { q.push(q.shift()!); };",
+    "program(() => { const q: C[] = [{ id: 1, n: 5 }, { id: 2, n: 5 }]; for (let t = 1; t < 5; t++) { const cur = q[0]; rot(q); cur.n -= t; } for (const x of q) print(`${x.id} ${x.n}`); });",
+  ].join("\n"))[0]).toMatch(/may be the record q\.shift\(\) takes out/));
+  it("a helper that pops", () => expect(messages([
+    "interface C { id: number; n: number }",
+    "const deal = (from: C[], to: C[]) => { to.push(from.pop()!); };",
+    "program(() => { const deck: C[] = [{ id: 1, n: 5 }, { id: 2, n: 4 }, { id: 3, n: 8 }]; const hand: C[] = []; const top = deck[2]; deal(deck, hand); top.n = 9; print(`${hand[0].n}`); });",
+  ].join("\n"))[0]).toMatch(/may be the record from\.pop\(\) takes out/));
+  it("after a sort", () => expect(messages([
+    "interface C { id: number; n: number }",
+    "program(() => { const l: C[] = [{ id: 1, n: 5 }, { id: 2, n: 4 }, { id: 3, n: 2 }]; const keep = l[2]; l.sort((a, b) => a.n - b.n); const t = l.shift()!; t.n = 9; print(`${keep.id} ${keep.n}`); });",
+  ].join("\n"))[0]).toMatch(/takes out/));
+  it("after a swap", () => expect(messages([
+    "interface C { id: number; n: number }",
+    "program(() => { const l: C[] = [{ id: 1, n: 5 }, { id: 2, n: 4 }, { id: 3, n: 2 }]; const keep = l[2]; l.reverse(); const t = l.shift()!; keep.n = 9; print(`${t.id} ${t.n}`); });",
+  ].join("\n"))[0]).toMatch(/takes out/));
+  it("only read, it is right", () => prints([
+    "interface C { id: number; n: number }",
+    "const rot = (q: C[]) => { q.push(q.shift()!); };",
+    "program(() => { const q: C[] = [{ id: 1, n: 5 }, { id: 2, n: 6 }]; for (let t = 1; t < 5; t++) { const cur = q[0]; rot(q); print(`${cur.id} ${cur.n}`); } });",
+  ].join("\n"), ["1 5", "2 6", "1 5", "2 6"]));
+  it("changed before, it is right", () => prints([
+    "interface C { id: number; n: number }",
+    "const rot = (q: C[]) => { q.push(q.shift()!); };",
+    "program(() => { const q: C[] = [{ id: 1, n: 5 }, { id: 2, n: 6 }]; const cur = q[0]; cur.n -= 2; rot(q); print(`${cur.id} ${cur.n} ${q[1].n}`); });",
+  ].join("\n"), ["1 3 3"]));
+});
+
+describe("two names for one record, which a function changes,", () => {
+  it("the let", () => expect(messages([
+    "type F = { hp: number };",
+    "const strike = (d: F) => { d.hp -= 1; };",
+    "program(() => { const a: F = { hp: 9 }, b: F = { hp: 17 }; let who = a; strike(who); who = b; strike(who); print(`${a.hp} ${b.hp}`); });",
+  ].join("\n"))[0]).toMatch(/a second name for the same record as a/));
+  it("the other", () => expect(messages([
+    "type F = { hp: number };",
+    "const strike = (d: F) => { d.hp -= 1; };",
+    "program(() => { const a: F = { hp: 9 }, b: F = { hp: 17 }; let n = 0; let cur = a; while (n < 3) { n++; strike(a); print(`${cur.hp}`); if (n > 1) cur = b; } });",
+  ].join("\n"))[0]).toMatch(/a second name for the same record as a/));
+  it("in a loop", () => expect(messages([
+    "type F = { hp: number };",
+    "const buff = (d: F) => ({ hp: d.hp + 1 });",
+    "const strike = (x: F, d: F) => { d.hp -= x.hp > 3 ? 2 : 1; };",
+    "program(() => { const a: F = { hp: 9 }, b: F = { hp: 17 }; const c = buff(a); let who = a, other = b; let n = 0; while (n < 5) { n++; strike(who, other); const t = who; who = other; other = t; } print(`${a.hp} ${b.hp} ${c.hp}`); });",
+  ].join("\n"))[0]).toMatch(/hold numbers/));
+  it("copies that are never seen apart", () => prints([
+    "interface P { x: number; y: number }",
+    "const move = (p: P, n: number) => { p.x += n; };",
+    "program(() => { let k = 1; k++; let a = { x: 0, y: k }; let b = { x: k, y: 2 }; const t = { ...a }; a = { ...b }; b = t; move(a, 3); print(`${a.x} ${b.x}`); });",
+  ].join("\n"), ["5 0"]));
+  it("a parameter", () => prints([
+    "type F = { hp: number };",
+    "const duel = (x: F, y: F, n: number) => { let who = x; if (n > 0) who = y; print(`${who.hp}`); };",
+    "program(() => { let k = 0; k++; const a: F = { hp: 9 + k }, b: F = { hp: 17 }; duel(a, b, 0); a.hp--; duel(a, b, k); print(`${a.hp} ${b.hp}`); });",
+  ].join("\n"), ["10", "17", "9 17"]));
+});
+
+describe("a record spread out of what a function gives", () => {
+  it("in push()", () => prints([
+    "interface F { hp: number; id: number }",
+    "const by = (l: F[], id: number) => l.find((f) => f.id === id)!;",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "program(() => { const fs: F[] = [{ hp: 3, id: 1 }, { hp: 5, id: 2 }]; const boss = { ...by(fs, 2), id: 9 }; hurt(boss, 1); const go = (n: number) => { hurt(by(fs, n), 1); print(`${by(fs, n).hp}`); }; go(1); go(2); print(`${boss.id} ${boss.hp}`); });",
+  ].join("\n"), ["2", "4", "9 4"]));
+  it("in a name", () => prints([
+    "interface F { hp: number; id: number }",
+    "const best = (l: F[]) => l.reduce((a, b) => (b.hp > a.hp ? b : a));",
+    "const at = (l: F[], i: number) => l[i];",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "program(() => { const fs: F[] = [{ hp: 3, id: 1 }, { hp: 5, id: 2 }]; const go = (n: number) => { hurt(at(fs, n), 1); print(`${at(fs, n).hp}`); }; go(1); go(0); const b = { ...best(fs) }; const c = { ...at(fs, 1), hp: 7 }; hurt(b, 1); go(1); print(`${b.id} ${b.hp} ${c.id} ${c.hp}`); });",
+  ].join("\n"), ["4", "2", "3", "2 3 2 7"]));
+  it("one that may be nothing", () => expect(messages([
+    "interface F { hp: number; id: number }",
+    "const by = (l: F[], id: number) => l.find((f) => f.id === id);",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "program(() => { const fs: F[] = [{ hp: 3, id: 1 }, { hp: 5, id: 2 }]; const go = (n: number) => { hurt(by(fs, n)!, 1); }; go(1); go(2); let k = 3; k++; const b2 = { id: 9, hp: 8, ...by(fs, k) }; print(`${b2.id} ${b2.hp}`); });",
+  ].join("\n"))[0]).toMatch(/may be nothing, which JavaScript leaves out/));
+});
+
+describe("map() that makes a record of each", () => {
+  it("with a record in it", () => prints([
+    "interface F { hp: number; pos: { x: number } }",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "program(() => { const fs: F[] = [{ hp: 3, pos: { x: 1 } }, { hp: 5, pos: { x: 2 } }]; const round = () => { for (const f of fs) hurt(f, 1); print(\"r\"); }; round(); round(); const cp = fs.map((f) => ({ hp: f.hp, pos: { x: f.pos.x } })); cp[1].pos.x += 5; cp[0].hp = 8; print(`${cp[0].hp} ${cp[1].pos.x} ${fs[0].hp} ${fs[1].pos.x}`); });",
+  ].join("\n"), ["r", "r", "8 7 1 2"]));
+  it("by a function of its name", () => prints([
+    "interface F { hp: number; pos: { x: number } }",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "program(() => { const fs: F[] = [{ hp: 3, pos: { x: 1 } }, { hp: 5, pos: { x: 2 } }]; const round = () => { for (const f of fs) hurt(f, 1); print(\"r\"); }; round(); round(); const cp = fs.map((f) => ({ ...f, pos: { ...f.pos } })); cp[1].pos.x += 5; print(`${cp[0].hp} ${cp[1].pos.x} ${fs[1].pos.x}`); });",
+  ].join("\n"), ["r", "r", "1 7 2"]));
+  it("with a list in it", () => prints([
+    "interface F { hp: number; pos: { x: number } }",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "const clone = (f: F): F => ({ hp: f.hp, pos: { ...f.pos } });",
+    "program(() => { const fs: F[] = [{ hp: 3, pos: { x: 1 } }, { hp: 5, pos: { x: 2 } }]; const round = () => { for (const f of fs) hurt(f, 1); print(\"r\"); }; round(); round(); const cp = fs.map(clone); const cq = fs.map((f) => clone(f)); cp[1].pos.x += 5; cq[0].hp += 3; print(`${cp[0].hp} ${cp[1].pos.x} ${fs[1].pos.x} ${cq[0].hp} ${fs[0].hp}`); });",
+  ].join("\n"), ["r", "r", "1 7 2 4 1"]));
+  it("by a function that is called", () => prints([
+    "interface F { hp: number; id: number }",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "const clone = (f: F): F => ({ hp: f.hp, id: f.id });",
+    "program(() => { const fs: F[] = [{ hp: 3, id: 1 }, { hp: 5, id: 2 }]; const round = () => { for (const f of fs) hurt(f, 1); print(\"r\"); }; round(); round(); const cp = fs.map((f) => clone(f)); cp[0].hp += 9; print(`${cp[0].hp} ${cp[1].id} ${fs[0].hp}`); });",
+  ].join("\n"), ["r", "r", "10 2 1"]));
+  it("with a record written out", () => prints([
+    "interface F { hp: number; id: number }",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "program(() => { const fs: F[] = [{ hp: 3, id: 1 }, { hp: 5, id: 2 }]; const round = () => { for (const f of fs) hurt(f, 1); print(\"r\"); }; round(); round(); const cp = fs.map((f) => ({ f: f.id, bar: { from: 0, to: f.hp * 2 } })); print(`${cp[0].bar.to} ${cp[1].bar.to} ${cp[1].f}`); });",
+  ].join("\n"), ["r", "r", "2 6 2"]));
+  it("which are copies", () => prints([
+    "interface F { hp: number; pos: { x: number }; l: number[] }",
+    "const clone = (f: F): F => ({ ...f, pos: { ...f.pos }, l: [...f.l] });",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "program(() => { let k = 1; const fs: F[] = [{ hp: 3, pos: { x: 1 }, l: [1] }, { hp: 5, pos: { x: 2 }, l: [] }]; hurt(fs[k], 1); const cp = fs.map((m) => clone(m)); cp[1].pos.x = 7; cp[0].l.push(4); hurt(cp[1], 1); print(`${cp[1].hp} ${cp[1].pos.x} ${cp[0].l.length} ${fs[1].hp} ${fs[1].pos.x} ${fs[0].l.length}`); });",
+  ].join("\n"), ["3 7 2 4 2 1"]));
+  it("of a function with several returns, a list in a row asked without a name", () => expect(messages([
+    "interface F { hp: number; items: number[] }",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "program(() => { const fs: F[] = [{ hp: 3, items: [1, 2] }, { hp: 5, items: [4] }]; const round = () => { for (const f of fs) hurt(f, 1); print(\"r\"); }; round(); round(); const cp = fs.map((f, i) => { const n = f.hp * 2; if (i === 1) return { n, i, l: [n, i] }; const l = f.items.filter((x) => x > 1); l.push(8); return { n: 0, i, l }; }); cp[1].l.push(7); print(`${cp[0].n} ${cp[0].l.join(\"+\")} ${cp[1].n} ${cp[1].l.join(\"+\")} ${fs[1].items.join(\"+\")}`); });",
+  ].join("\n"))[0]).toMatch(/Give the list a name first/));
+  it("of a copy that has a name", () => prints([
+    "interface F { hp: number; id: number }",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "program(() => { const fs: F[] = [{ hp: 3, id: 1 }, { hp: 5, id: 2 }]; const round = () => { for (const f of fs) hurt(f, 1); print(\"r\"); }; round(); round(); const cp = fs.map((f) => { const c = { ...f }; c.hp += 10; return c; }); print(`${cp[0].hp} ${cp[1].hp} ${fs[0].hp}`); });",
+  ].join("\n"), ["r", "r", "11 13 1"]));
+  it("from texts", () => prints([
+    "interface F { name: string; hp: number }",
+    "const mk = (n: string, hp: number): F => ({ name: `${n}!`, hp });",
+    "program(() => { const ns = [\"Kim\", \"Lee\"]; ns.push(\"Ann\"); const fs = ns.map((n, i) => mk(n, i * 2)); fs[2].hp++; print(fs.map((f) => `${f.name}${f.hp}`).join(\" \")); });",
+  ].join("\n"), ["Kim!0 Lee!2 Ann!5"]));
+  it("that share a record nobody changes after", () => prints([
+    "interface F { hp: number; pos: { x: number } }",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "program(() => { let k = 1; const fs: F[] = [{ hp: 3, pos: { x: 1 } }, { hp: 5, pos: { x: 2 } }]; fs[k].pos.x += 4; hurt(fs[k], 1); const cp = fs.map((f) => ({ ...f, hp: 9 })); cp[1].hp += 5; print(`${cp[1].hp} ${cp[1].pos.x} ${fs[1].hp}`); });",
+  ].join("\n"), ["14 6 4"]));
+  it("that share one which is changed", () => expect(messages([
+    "interface F { hp: number; pos: { x: number } }",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "program(() => { const fs: F[] = [{ hp: 3, pos: { x: 1 } }, { hp: 5, pos: { x: 2 } }]; const round = () => { for (const f of fs) hurt(f, 1); print(\"r\"); }; round(); round(); const cp = fs.map((f) => ({ ...f, hp: 9 })); cp[1].pos.x += 5; print(`${cp[0].hp} ${cp[1].pos.x} ${fs[1].pos.x}`); });",
+  ].join("\n"))[0]).toMatch(/pos is the same one in both records in TypeScript.*Write a copy: pos: \{ \.\.\.f\.pos \}/));
+  it("that share a list which is changed", () => expect(messages([
+    "interface F { hp: number; items: number[] }",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "program(() => { const log: number[] = []; const fs: F[] = [{ hp: 3, items: [1, 2] }, { hp: 5, items: [4] }]; const round = () => { for (const f of fs) hurt(f, 1); log.push(1); print(\"r\"); }; round(); round(); const cp = fs.map((f) => ({ ...f, hp: 1 })); const l = cp[1].items; l.push(3); print(`${fs[1].items.length} ${l.length}`); });",
+  ].join("\n"))[0]).toMatch(/items is the same one in both records.*Write a copy: items: \[\.\.\.f\.items\]/));
+  it("that gives the rows themselves", () => expect(messages([
+    "interface F { hp: number; id: number }",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "program(() => { const fs: F[] = [{ hp: 3, id: 1 }, { hp: 5, id: 2 }]; const round = () => { for (const f of fs) hurt(f, 1); print(\"r\"); }; round(); round(); const cp = fs.map((f) => f); hurt(cp[0], 1); print(`${cp[0].hp} ${fs[0].hp}`); });",
+  ].join("\n"))[0]).toMatch(/use filter\(\), slice\(\) or \[\.\.\.fs\]/));
+});
+
+describe("const [a, b] of a sorted copy", () => {
+  it("gives the records themselves", () => prints([
+    "interface F { hp: number; id: number }",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "program(() => { const fs: F[] = [{ hp: 3, id: 1 }, { hp: 5, id: 2 }]; const round = () => { for (const f of fs) hurt(f, 1); print(\"r\"); }; round(); round(); const [a, b] = [...fs].sort((x, y) => y.hp - x.hp); print(`${a.id} ${b.id}`); });",
+  ].join("\n"), ["r", "r", "2 1"]));
+  it("of one that has a name", () => prints([
+    "interface F { hp: number; id: number }",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "program(() => { const fs: F[] = [{ hp: 3, id: 1 }, { hp: 5, id: 2 }]; const round = () => { for (const f of fs) hurt(f, 1); print(\"r\"); }; round(); round(); const s = [...fs].sort((x, y) => y.hp - x.hp); const [a, b] = s; print(`${a.id} ${b.id}`); });",
+  ].join("\n"), ["r", "r", "2 1"]));
+  it("which are changed", () => prints([
+    "interface F { hp: number; id: number }",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "program(() => { const fs: F[] = [{ hp: 3, id: 1 }, { hp: 5, id: 2 }]; const round = () => { for (const f of fs) hurt(f, 1); print(\"r\"); }; round(); round(); const [a, b] = [...fs].sort((x, y) => y.hp - x.hp); hurt(a, 2); round(); print(`${a.id} ${a.hp} ${b.id} ${b.hp} ${fs[1].hp}`); });",
+  ].join("\n"), ["r", "r", "r", "2 0 1 0 0"]));
+  it("put in another order after", () => prints([
+    "interface F { hp: number; id: number }",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "program(() => { const fs: F[] = [{ hp: 3, id: 1 }, { hp: 5, id: 2 }]; const round = () => { for (const f of fs) hurt(f, 1); print(\"r\"); }; round(); round(); const s = [...fs].sort((x, y) => y.hp - x.hp); const [a, b] = s; s.reverse(); hurt(a, 3); print(`${a.id} ${b.id} ${s[0].id} ${fs[1].hp}`); });",
+  ].join("\n"), ["r", "r", "2 1 1 0"]));
+  it("in a loop, and in a function", () => prints([
+    "interface F { hp: number; id: number }",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "const top2 = (l: F[]) => { const [a, b] = [...l].sort((x, y) => y.hp - x.hp); return a.hp * 10 + b.hp; };",
+    "program(() => { const fs: F[] = [{ hp: 3, id: 1 }, { hp: 9, id: 2 }, { hp: 6, id: 3 }]; for (let k = 0; k < 3; k++) { const [a, b] = fs.toSorted((x, y) => y.hp - x.hp); hurt(a, 4); hurt(b, 1); print(`${a.id} ${a.hp} ${b.id} ${b.hp} ${top2(fs)}`); } });",
+  ].join("\n"), ["2 5 3 5 55", "2 1 3 4 43", "3 0 1 2 21"]));
+  it("whose rows move", () => expect(messages([
+    "interface F { hp: number; id: number }",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "program(() => { const fs: F[] = [{ hp: 3, id: 1 }, { hp: 5, id: 2 }]; const round = () => { for (const f of fs) hurt(f, 1); print(\"r\"); }; round(); round(); const [a, b] = [...fs].sort((x, y) => y.hp - x.hp); fs.shift(); hurt(a, 3); print(`${a.id} ${b.id} ${b.hp} ${fs[0].hp}`); });",
+  ].join("\n"))[0]).toMatch(/holds the records of fs themselves/));
+});
+
+describe("a record in a field of another", () => {
+  it("is the row", () => prints([
+    "interface F { hp: number; id: number }",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "program(() => { const fs: F[] = [{ hp: 3, id: 1 }, { hp: 5, id: 2 }]; const st = { boss: fs[1], turn: 0 }; const round = () => { for (const f of fs) hurt(f, 1); print(\"r\"); }; round(); round(); print(`${st.boss.hp} ${st.turn}`); });",
+  ].join("\n"), ["r", "r", "3 0"]));
+  it("by a name for it", () => prints([
+    "interface F { hp: number; id: number }",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "program(() => { const fs: F[] = [{ hp: 3, id: 1 }, { hp: 5, id: 2 }]; const f = fs[1]; const st = { boss: f, turn: 0 }; const round = () => { for (const f of fs) hurt(f, 1); st.turn++; print(\"r\"); }; round(); round(); hurt(st.boss, 1); print(`${st.boss.hp} ${st.turn} ${fs[1].hp}`); });",
+  ].join("\n"), ["r", "r", "2 2 2"]));
+  it("one a function gives", () => prints([
+    "interface F { hp: number; id: number }",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "const best = (l: F[]) => l.reduce((a, b) => (b.hp > a.hp ? b : a));",
+    "program(() => { const fs: F[] = [{ hp: 3, id: 1 }, { hp: 5, id: 2 }]; const round = () => { for (const f of fs) hurt(f, 1); print(\"r\"); }; round(); round(); const st = { best: best(fs), low: 2 }; round(); print(`${st.best.hp} ${st.low}`); });",
+  ].join("\n"), ["r", "r", "r", "2 2"]));
+  it("by a variable that goes on", () => prints([
+    "interface F { hp: number; id: number }",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "program(() => { const fs: F[] = [{ hp: 3, id: 1 }, { hp: 5, id: 2 }, { hp: 9, id: 3 }]; let i = 1; const st = { boss: fs[i], turn: 0 }; i++; const round = () => { for (const f of fs) hurt(f, 1); print(\"r\"); }; round(); round(); hurt(st.boss, 1); print(`${st.boss.id} ${st.boss.hp} ${fs[1].hp}`); });",
+  ].join("\n"), ["r", "r", "2 2 2"]));
+  it("a record that is in no list", () => prints([
+    "interface F { hp: number; id: number }",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "program(() => { const a: F = { hp: 5, id: 1 }; const st = { who: a, n: 0 }; let k = 0; while (k < 2) { hurt(a, 1); k++; } hurt(st.who, 1); print(`${a.hp} ${st.who.hp}`); });",
+  ].join("\n"), ["2 2"]));
+  it("given another", () => expect(messages([
+    "interface F { hp: number; id: number }",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "program(() => { const fs: F[] = [{ hp: 3, id: 1 }, { hp: 5, id: 2 }]; const st = { boss: fs[1], turn: 0 }; const round = () => { for (const f of fs) hurt(f, 1); st.turn++; if (st.turn === 1) st.boss = fs[0]; print(\"r\"); }; round(); round(); print(`${st.boss.hp} ${st.turn}`); });",
+  ].join("\n"))[0]).toMatch(/it is given another later\. Keep its place in the list instead: boss: 1, and write fs\[st\.boss\]/));
+  it("in a list whose rows move", () => expect(messages([
+    "interface F { hp: number; id: number }",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "program(() => { const fs: F[] = [{ hp: 3, id: 1 }, { hp: 5, id: 2 }]; const st = { boss: fs[1], turn: 0 }; const round = () => { for (const f of fs) hurt(f, 1); print(\"r\"); }; round(); fs.shift(); round(); print(`${st.boss.hp} ${st.turn}`); });",
+  ].join("\n"))[0]).toMatch(/a list of such records has its rows moved/));
+  it("handed on", () => expect(messages([
+    "interface F { hp: number; id: number }",
+    "interface S { boss: F; turn: number }",
+    "const tick = (s: S) => { s.boss.hp--; s.turn++; };",
+    "program(() => { const fs: F[] = [{ hp: 3, id: 1 }, { hp: 5, id: 2 }]; const st: S = { boss: fs[1], turn: 0 }; for (let k = 0; k < 2; k++) tick(st); print(`${fs[1].hp} ${st.turn}`); });",
+  ].join("\n"))[0]).toMatch(/st is handed on, or copied, whole/));
+  it("of a let", () => expect(messages([
+    "interface F { hp: number; id: number }",
+    "const hurt = (f: F, n: number) => { f.hp -= n; };",
+    "program(() => { let a: F = { hp: 5, id: 1 }; const st = { who: a, n: 0 }; let k = 0; while (k < 2) { hurt(a, 1); k++; } a = { hp: 1, id: 7 }; print(`${a.hp} ${st.who.hp}`); });",
+  ].join("\n"))[0]).toMatch(/a may be another later/));
+});
+
+describe("a record made when the script is built, which a helper changes,", () => {
+  it("in a loop, by one that gives it", () => prints([
+    "const make = () => ({ hp: 10 });",
+    "const heal = (h: { hp: number }) => { h.hp += 5; return h; };",
+    "program(() => { const h = make(); let k = 0; while (k < 3) { heal(h); k++; } print(`${h.hp}`); });",
+  ].join("\n"), ["25"]));
+  it("under an if", () => prints([
+    "const make = () => ({ hp: 10 });",
+    "const heal = (h: { hp: number }) => { h.hp += 5; return h; };",
+    "program(() => { const h = make(); let k = 0; if (k > 3) heal(h); print(`${h.hp}`); });",
+  ].join("\n"), ["10"]));
+  it("with a text", () => prints([
+    "const make = (n: string) => { const x = { name: n, hp: 1 }; x.name += \"!\"; return x; };",
+    "const heal = (h: { hp: number }) => { h.hp += 5; };",
+    "program(() => { const h = make(\"Kim\"); let k = 0; while (k < 3) { heal(h); k++; } print(`${h.name} ${h.hp}`); });",
+  ].join("\n"), ["Kim! 16"]));
+  it("by one that gives nothing", () => prints([
+    "const make = () => ({ hp: 10 });",
+    "const heal = (h: { hp: number }) => { h.hp += 5; };",
+    "program(() => { const h = make(); let k = 0; while (k < 3) { heal(h); k++; } print(`${h.hp}`); });",
+  ].join("\n"), ["25"]));
+  it("an instance", () => prints([
+    "class H { hp = 10; }",
+    "const make = () => new H();",
+    "const heal = (h: H) => { h.hp += 5; };",
+    "program(() => { const h = make(); let k = 0; if (k > 3) heal(h); while (k < 3) { heal(h); k++; } print(`${h.hp}`); });",
+  ].join("\n"), ["25"]));
+  it("in a function called twice", () => prints([
+    "const make = () => ({ hp: 10 });",
+    "const heal = (h: { hp: number }) => { h.hp += 5; };",
+    "program(() => { const h = make(); const round = () => { heal(h); print(\"r\"); }; round(); round(); print(`${h.hp}`); });",
+  ].join("\n"), ["r", "r", "20"]));
+  it("two, and a record in one", () => prints([
+    "const make = (n: number) => ({ hp: n, pos: { x: n } });",
+    "const heal = (h: { hp: number }) => { h.hp += 5; };",
+    "const move = (p: { x: number }) => { p.x++; };",
+    "program(() => { const a = make(1), b = make(2); let k = 0; while (k < 3) { heal(a); if (k) heal(b); move(a.pos); k++; } print(`${a.hp} ${b.hp} ${a.pos.x} ${b.pos.x}`); });",
+  ].join("\n"), ["16 12 4 2"]));
+  it("by a second name", () => prints([
+    "const make = () => ({ hp: 10 });",
+    "const heal = (h: { hp: number }) => { h.hp += 5; };",
+    "program(() => { const h = make(); const g = h; let k = 0; while (k < 3) { heal(g); k++; } print(`${h.hp} ${g.hp}`); });",
+  ].join("\n"), ["25 25"]));
+  it("n a loop that is written out", () => prints([
+    "const make = () => ({ hp: 10 });",
+    "const heal = (h: { hp: number }, n: number) => { h.hp += n; };",
+    "program(() => { const l = make(); for (let i = 1; i < 3; i++) heal(l, i); print(`${l.hp}`); });",
+  ].join("\n"), ["13"]));
+  it("a list of texts in a record", () => prints([
+    "const add = (l: string[], s: string) => { l.push(s); return l; };",
+    "program(() => { const bag = { items: [\"axe\"] }; let k = 0; if (k > 3) add(bag.items, \"bow\"); print(bag.items.join()); });",
+  ].join("\n"), ["axe"]));
+  it("by a number of the program's", () => prints([
+    "const make = () => ({ hp: 10 });",
+    "const heal = (h: { hp: number }, n: number) => { h.hp += n; };",
+    "program(() => { const h = make(); let k = 2; heal(h, k); heal(h, 1); print(`${h.hp}`); });",
+  ].join("\n"), ["13"]));
+  it("a list in a record of a list", () => prints([
+    "interface M { hp: number; tags: number[] }",
+    "const tag = (m: M, n: number) => { m.tags.push(n); };",
+    "program(() => { let k = 0; const ms: M[] = [{ hp: 1, tags: [3] }, { hp: 2, tags: [] }]; if (k > 2) tag(ms[0], 5); while (k < 2) { tag(ms[1], 4); k++; } print(`${ms[0].tags.length} ${ms[1].tags.length}`); });",
+  ].join("\n"), ["1 2"]));
+});
+
+describe("a record made outside, which a helper changes,", () => {
+  it("each time, at build", () => prints([
+    "const make = () => ({ hp: 10 });",
+    "const heal = (h: { hp: number }) => { h.hp += 5; return h; };",
+    "program(() => { const h = make(); heal(h); heal(h); print(`${h.hp}`); });",
+  ].join("\n"), ["20"]));
+  it("a list, at build", () => prints([
+    "const FOES = [{ hp: 3 }, { hp: 5 }];",
+    "const weaken = (l: { hp: number }[]) => { for (const f of l) f.hp--; };",
+    "program(() => { let k = 0; weaken(FOES); while (k < 2) { print(`${FOES[0].hp}`); k++; } });",
+  ].join("\n"), ["2", "2"]));
+  it("handed on to another", () => prints([
+    "const hero = { hp: 10 };",
+    "const heal = (h: { hp: number }) => { h.hp += 5; };",
+    "program(() => { const setup = (h: { hp: number }) => { heal(h); print(\"s\"); }; setup(hero); setup(hero); print(`${hero.hp}`); });",
+  ].join("\n"), ["s", "s", "20"]));
+  it("once, however often it is walked", () => prints([
+    "class N { constructor(public v: number, public next: N | null) {} }",
+    "const hero = { hp: 10 };",
+    "const heal = (h: { hp: number }) => { h.hp += 5; };",
+    "program(() => { heal(hero); let n: N | null = null; let k = 0; while (k < 3) { n = new N(k, n); k++; } heal(hero); print(`${hero.hp} ${n!.next!.v}`); });",
+  ].join("\n"), ["20 1"]));
+  it("in a loop", () => expect(messages([
+    "const h = { hp: 10 };",
+    "const heal = (h: { hp: number }) => { h.hp += 5; };",
+    "program(() => { let k = 0; while (k < 3) { heal(h); k++; } print(`${h.hp}`); });",
+  ].join("\n"))[0]).toMatch(/h was made when the script was built, and a program cannot change it while the map is played: what heal\(\) does to it is done once/));
+  it("out of a Map", () => expect(messages([
+    "const m = new Map([[\"a\", { hp: 10 }]]);",
+    "const heal = (h: { hp: number }) => { h.hp += 5; };",
+    "program(() => { const h = m.get(\"a\")!; let k = 0; while (k < 3) { heal(h); k++; } print(`${h.hp}`); });",
+  ].join("\n"))[0]).toMatch(/What h is was made when the script was built/));
+  it("a list of texts in one", () => expect(messages([
+    "const bag = { items: [\"axe\"] }; const add = (l: string[], s: string) => { l.push(s); return l; };",
+    "program(() => { let k = 0; if (k > 3) add(bag.items, \"bow\"); print(bag.items.join()); });",
+  ].join("\n"))[0]).toMatch(/bag was made when the script was built/));
+  it("a list, under an if", () => expect(messages([
+    "const FOES = [{ hp: 3 }, { hp: 5 }];",
+    "const weaken = (l: { hp: number }[]) => { for (const f of l) f.hp--; };",
+    "program(() => { let k = 0; if (k > 5) weaken(FOES); print(`${FOES[0].hp}`); });",
+  ].join("\n"))[0]).toMatch(/FOES was made when the script was built/));
+  it("in a loop that is written out", () => expect(messages([
+    "const hero = { hp: 10 };",
+    "const heal = (h: { hp: number }) => { h.hp += 5; };",
+    "program(() => { heal(hero); heal(hero); print(`${hero.hp}`); for (let i = 0; i < 2; i++) heal(hero); print(`${hero.hp}`); });",
+  ].join("\n"))[0]).toMatch(/hero was made when the script was built/));
+});
+
+describe("a method of an object made outside, which changes the program's list,", () => {
+  it("of an object", () => prints([
+    "interface T { name: string; dmg: number }",
+    "const lab = { step: 3, all(l: T[]) { for (const t of l) t.dmg += this.step; } };",
+    "program(() => { const ts: T[] = [{ name: \"Gun\", dmg: 4 }, { name: \"Ice\", dmg: 1 }]; lab.all(ts); let hp = 50, n = 0; while (hp > 0) { for (const t of ts) hp -= t.dmg; n++; } print(`${n} ${ts[1].dmg}`); });",
+  ].join("\n"), ["5 4"]));
+  it("of an instance", () => prints([
+    "interface T { name: string; dmg: number }",
+    "class Upgrades { constructor(private step: number) {} apply(t: T, n: number) { t.dmg += this.step * n; } }",
+    "const lab = new Upgrades(3);",
+    "program(() => { const ts: T[] = [{ name: \"Gun\", dmg: 4 }, { name: \"Ice\", dmg: 1 }]; lab.apply(ts[0], 2); let hp = 50, n = 0; while (hp > 0) { for (const t of ts) hp -= t.dmg; n++; } print(`${n} ${ts[0].dmg}`); });",
+  ].join("\n"), ["5 10"]));
+  it("of one without fields", () => prints([
+    "interface T { name: string; dmg: number }",
+    "class Medic { heal(t: T) { t.dmg += 2; } }",
+    "const doc = new Medic();",
+    "program(() => { const ts: T[] = [{ name: \"Gun\", dmg: 4 }, { name: \"Ice\", dmg: 1 }]; doc.heal(ts[0]); let hp = 50, n = 0; while (hp > 0) { for (const t of ts) hp -= t.dmg; n++; } print(`${n} ${ts[0].dmg}`); });",
+  ].join("\n"), ["8 6"]));
+  it("in a loop", () => expect(messages([
+    "interface T { name: string; dmg: number }",
+    "const lab = { step: 3, up(t: T) { t.dmg += this.step; } };",
+    "program(() => { const ts: T[] = [{ name: \"Gun\", dmg: 4 }, { name: \"Ice\", dmg: 1 }]; let k = 0; while (k < 3) { lab.up(ts[0]); k++; } if (k > 5) lab.up(ts[1]); print(`${ts[0].dmg} ${ts[1].dmg}`); });",
+  ].join("\n"))[0]).toMatch(/lab was made when the script was built, and what lab\.up\(\) is given has to be known then too.*Make lab inside the program, or make up\(\) a function of its own/));
+});
+
+describe("a list written out in the program that stays known when the script is built", () => {
+  it("made by new Array(3)", () => prints([
+    "interface M { hp: number; name: string }",
+    "const BONUS: Record<string, number> = { a: 3, c: 5 };",
+    "const reg = (l: M[]) => { for (const m of l) m.hp += BONUS[m.name] ?? 0; };",
+    "program(() => { const ms: M[] = new Array(3).fill(0).map((_, i) => ({ hp: 4 + i, name: \"abc\"[i] })); reg(ms); for (const m of ms) print(`${m.name}${m.hp}`); });",
+  ].join("\n"), ["a7", "b5", "c11"]));
+  it("made by Array(3)", () => prints([
+    "interface M { hp: number; name: string }",
+    "const BONUS: Record<string, number> = { a: 3, c: 5 };",
+    "const reg = (l: M[]) => { for (const m of l) m.hp += BONUS[m.name] ?? 0; };",
+    "program(() => { const ms: M[] = Array(3).fill(0).map((_, i) => ({ hp: 4 + i, name: \"abc\"[i] })); reg(ms); for (const m of ms) print(`${m.name}${m.hp}`); });",
+  ].join("\n"), ["a7", "b5", "c11"]));
+  it("changed in a function that also prints", () => prints([
+    "interface T { name: string; dmg: number }",
+    "const ADD: Record<string, number> = { gun: 3, ice: 5 };",
+    "const up = (t: T) => { t.dmg += ADD[t.name]; };",
+    "const prep = (l: T[]) => { for (const t of l) up(t); print(\"ready\"); };",
+    "program(() => { const ts: T[] = [{ name: \"gun\", dmg: 4 }, { name: \"ice\", dmg: 1 }]; prep(ts); print(`${ts[1].dmg}`); });",
+  ].join("\n"), ["ready", "6"]));
+  it("in a switch on something known", () => prints([
+    "interface T { name: string; dmg: number }",
+    "const LEVEL: number = 2;",
+    "const ADD: Record<string, number> = { gun: 3, ice: 5 };",
+    "const up = (t: T) => { t.dmg += ADD[t.name]; };",
+    "program(() => { const ts: T[] = [{ name: \"gun\", dmg: 4 }, { name: \"ice\", dmg: 1 }]; switch (LEVEL) { case 1: up(ts[0]); break; case 2: up(ts[1]); break; } print(`${ts[1].dmg}`); });",
+  ].join("\n"), ["6"]));
+  it("in a try", () => prints([
+    "interface T { name: string; dmg: number }",
+    "const ADD: Record<string, number> = { gun: 3, ice: 5 };",
+    "const up = (t: T) => { t.dmg += ADD[t.name]; };",
+    "const upAll = (l: T[]) => { for (const t of l) up(t); };",
+    "program(() => { const ts: T[] = [{ name: \"gun\", dmg: 4 }, { name: \"ice\", dmg: 1 }]; try { upAll(ts); } finally { print(\"ok\"); } print(`${ts[1].dmg}`); });",
+  ].join("\n"), ["ok", "6"]));
+  it("by a name for a row, in a function of the body", () => prints([
+    "interface H { name: string; items: string[] }",
+    "const give = (h: H, i: string) => { h.items.push(i); };",
+    "program(() => { const party: H[] = [{ name: \"Kim\", items: [\"axe\"] }]; const h = party[0]; const setup = () => { give(h, \"bow\"); }; setup(); print(h.items.join(\"+\")); });",
+  ].join("\n"), ["axe+bow"]));
+  it("the function changes it in a loop of the game", () => prints([
+    "interface T { name: string; dmg: number }",
+    "const up = (t: T) => { t.dmg += 2; };",
+    "const prep = (l: T[]) => { let k = 0; while (k < 2) { up(l[0]); k++; } if (k > 5) up(l[1]); print(\"ready\"); };",
+    "program(() => { const ts: T[] = [{ name: \"gun\", dmg: 4 }, { name: \"ice\", dmg: 1 }]; prep(ts); print(`${ts[0].dmg} ${ts[1].dmg}`); });",
+  ].join("\n"), ["ready", "8 1"]));
+  it("the function is called in a loop", () => prints([
+    "interface T { name: string; dmg: number }",
+    "const up = (t: T) => { t.dmg += 2; };",
+    "const prep = (l: T[]) => { for (const t of l) up(t); print(\"ready\"); };",
+    "program(() => { const ts: T[] = [{ name: \"gun\", dmg: 4 }, { name: \"ice\", dmg: 1 }]; let k = 0; while (k < 2) { prep(ts); k++; } print(`${ts[1].dmg}`); });",
+  ].join("\n"), ["ready", "ready", "5"]));
+  it("a case is left on the way", () => prints([
+    "interface T { dmg: number }",
+    "const LEVEL: number = 2;",
+    "const up = (t: T) => { t.dmg += 2; };",
+    "program(() => { const ts: T[] = [{ dmg: 4 }, { dmg: 1 }]; let k = 0; switch (LEVEL) { case 1: up(ts[0]); case 2: if (k < 1) break; up(ts[1]); break; default: up(ts[0]); } print(`${ts[0].dmg} ${ts[1].dmg}`); });",
+  ].join("\n"), ["4 1"]));
+  it("the try throws", () => prints([
+    "interface T { dmg: number }",
+    "const up = (t: T) => { t.dmg += 2; };",
+    "const chk = (n: number) => { if (n > 0) throw new Error(\"x\"); };",
+    "program(() => { const ts: T[] = [{ dmg: 4 }, { dmg: 1 }]; let k = 1; try { chk(k); up(ts[0]); } catch (e) { up(ts[1]); } print(`${ts[0].dmg} ${ts[1].dmg}`); });",
+  ].join("\n"), ["4 3"]));
+  it("in a finally", () => prints([
+    "interface T { dmg: number }",
+    "const up = (t: T) => { t.dmg += 2; };",
+    "program(() => { const ts: T[] = [{ dmg: 4 }, { dmg: 1 }]; try { up(ts[0]); } catch (e) { up(ts[1]); } finally { up(ts[1]); } print(`${ts[0].dmg} ${ts[1].dmg}`); });",
+  ].join("\n"), ["6 3"]));
+  it("the function returns ahead of it", () => prints([
+    "interface T { name: string; dmg: number }",
+    "const up = (t: T, n: number) => { t.dmg += n; };",
+    "const prep = (l: T[], n: number) => { if (n > 3) return; up(l[0], 1); print(\"ready\"); };",
+    "program(() => { const ts: T[] = [{ name: \"gun\", dmg: 4 }, { name: \"ice\", dmg: 1 }]; let k = 0; k += 4; prep(ts, k); print(`${ts[0].dmg} ${ts[1].dmg}`); });",
+  ].join("\n"), ["4 1"]));
+});
+
+describe("&&, || and ?: as a line", () => {
+  it("with a constant", () => prints([
+    "interface T { dmg: number }",
+    "const HARD = true;",
+    "const up = (t: T, n: number) => { t.dmg += n; };",
+    "program(() => { const ts: T[] = [{ dmg: 4 }, { dmg: 1 }]; HARD && up(ts[0], 5); print(`${ts[0].dmg}`); });",
+  ].join("\n"), ["9"]));
+  it("one or the other", () => prints([
+    "interface T { dmg: number }",
+    "const HARD: boolean = false;",
+    "const up = (t: T, n: number) => { t.dmg += n; };",
+    "program(() => { const ts: T[] = [{ dmg: 4 }, { dmg: 1 }]; HARD ? up(ts[0], 5) : up(ts[1], 6); print(`${ts[0].dmg} ${ts[1].dmg}`); });",
+  ].join("\n"), ["4 7"]));
+  it("by the program's variables", () => prints([
+    "interface T { dmg: number }",
+    "const up = (t: T, n: number) => { t.dmg += n; };",
+    "program(() => { const ts: T[] = [{ dmg: 4 }, { dmg: 1 }]; let k = 0; while (k < 3) { k > 0 && up(ts[0], 5); k < 1 || up(ts[1], 1); k ? up(ts[1], 1) : up(ts[0], 2); k++; } print(`${ts[0].dmg} ${ts[1].dmg}`); });",
+  ].join("\n"), ["16 5"]));
+  it("of each kind", () => prints([
+    "interface T { dmg: number }",
+    "const HARD: boolean = false;",
+    "const up = (t: T) => { t.dmg += 2; return t.dmg > 3; };",
+    "program(() => { const ts: T[] = [{ dmg: 4 }, { dmg: 1 }]; let k = 0; HARD || up(ts[0]); HARD && up(ts[1]); k > 0 || up(ts[1]); HARD || k > 5 || up(ts[1]); up(ts[0]) && up(ts[1]); print(`${ts[0].dmg} ${ts[1].dmg}`); });",
+  ].join("\n"), ["8 7"]));
+  it("that prints", () => prints([
+    "program(() => { let k = 0; while (k < 3) { k === 1 && print(\"one\"); k === 2 ? print(\"two\") : k === 0 ? print(\"zero\") : (k += 0); k++; } });",
+  ].join("\n"), ["zero", "one", "two"]));
+});
+
+describe("a list written out by the names of its records", () => {
+  it("changed by a function that is handed a place of it, refused where the record is asked elsewhere", () => expect(messages([
+    "interface F { id: number; hp: number }",
+    "const make = (n: number): F => ({ id: n, hp: n });",
+    "const heal = (f: F, n: number) => { f.hp += n; };",
+    "program(() => { let k = 0; const a = make(1), b = make(2); const l = [a, b]; while (k < 2) { heal(l[k], 1); k++; } print(`${a.hp} ${b.hp}`); });",
+  ].join("\n"))[0]).toMatch(/is in l itself in TypeScript, and here l holds a copy of it: .* changes a field of such a record\. Write the records out in the list/));
+  it("changed in a for…of, refused where the record is asked elsewhere", () => expect(messages([
+    "interface F { id: number; hp: number }",
+    "const make = (n: number): F => ({ id: n, hp: n });",
+    "const heal = (f: F, n: number) => { f.hp += n; };",
+    "program(() => { let k = 0; const a = make(1), b = make(2); const l = [a, b]; while (k < 2) { for (const f of l) heal(f, 1); k++; } print(`${a.hp} ${b.hp} ${l[0].hp}`); });",
+  ].join("\n"))[0]).toMatch(/is in l itself in TypeScript, and here l holds a copy of it: .* changes a field of such a record\. Write the records out in the list/));
+  it("changed where it stands, refused where the record is asked elsewhere", () => expect(messages([
+    "interface F { id: number; hp: number }",
+    "const make = (n: number): F => ({ id: n, hp: n });",
+    "program(() => { let k = 0; const a = make(1), b = make(2); const l = [a, b]; while (k < 2) { l[k].hp += 1; k++; } print(`${a.hp} ${b.hp}`); });",
+  ].join("\n"))[0]).toMatch(/is in l itself in TypeScript, and here l holds a copy of it: .* changes a field of such a record\. Write the records out in the list/));
+  it("the same one twice, refused where the record is asked elsewhere", () => expect(messages([
+    "interface F { id: number; hp: number }",
+    "const ZERG: F = { id: 1, hp: 4 };",
+    "program(() => { let k = 0; const l = [ZERG, ZERG]; while (k < 1) { l[k].hp -= 1; k++; } print(`${l[0].hp} ${l[1].hp}`); });",
+  ].join("\n"))[0]).toMatch(/is in l itself in TypeScript, and here l holds a copy of it: .* changes a field of such a record\. Write the records out in the list/));
+  it("made again in a loop, refused where the record is asked elsewhere", () => expect(messages([
+    "interface F { id: number; hp: number }",
+    "const make = (n: number): F => ({ id: n, hp: n });",
+    "program(() => { let k = 0; const a = make(1); while (k < 2) { const l = [a, make(2)]; l[0].hp += 1; k++; print(`${l[0].hp}`); } });",
+  ].join("\n"))[0]).toMatch(/is in l itself in TypeScript, and here l holds a copy of it: .* changes a field of such a record\. Write the records out in the list/));
+  it("that is pushed to", () => prints([
+    "interface F { id: number; hp: number }",
+    "const make = (n: number): F => ({ id: n, hp: n });",
+    "program(() => { let k = 0; const a = make(1), b = make(2); const l = [a, b]; while (k < 2) { l.push({ id: 5, hp: k }); k++; } print(`${a.hp} ${l[1].hp} ${l.length}`); });",
+  ].join("\n"), ["1 2 4"]));
+  it("asked through the list alone", () => prints([
+    "interface F { id: number; hp: number }",
+    "const ZERG: F = { id: 1, hp: 4 }, HYDRA: F = { id: 2, hp: 8 };",
+    "program(() => { let k = 0; const l = [ZERG, HYDRA]; while (k < 2) { l[k].hp -= 1; k++; } print(`${l[0].hp} ${l[1].hp}`); });",
+  ].join("\n"), ["3 7"]));
+  it("which are copies", () => prints([
+    "interface F { id: number; hp: number }",
+    "const ZERG: F = { id: 1, hp: 4 };",
+    "program(() => { let k = 0; const l = [{ ...ZERG }, { ...ZERG }]; while (k < 1) { l[k].hp -= 1; k++; } print(`${l[0].hp} ${l[1].hp}`); });",
+  ].join("\n"), ["3 4"]));
+  it("made in the same turn of a loop", () => prints([
+    "interface F { id: number; hp: number }",
+    "const make = (n: number): F => ({ id: n, hp: n });",
+    "program(() => { let k = 0; while (k < 2) { const a = make(1); const l = [a, make(2)]; l[k].hp += 1; k++; print(`${l[0].hp} ${l[1].hp}`); } });",
+  ].join("\n"), ["2 2", "1 3"]));
+});
