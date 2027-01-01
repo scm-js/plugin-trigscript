@@ -3998,8 +3998,11 @@ the ledger is the list it can be written again from at 4.0.
   - *A record with a field that may be missing, beside a named one*: `const ms = [st.one, { hp: 2 }]` with `one: { hp: 9, armor: 1 }`, and `for (const m of ms.filter((q) => q.hp > 4)) heal(m, 1)`: the
     hits are not in `ms`. Found on 2026-12-31 and not looked into.
   *Silently not JavaScript's, older, all as on 4.8.0:*
+  - *A list known at build, changed under a test through a parameter*: `const f = (y: number[]) => { if (k > 0) bump(y); }; f(a);` changes `a` once, when the map is built. Records are right. In the
+    same way `if (k > 0) heal(p().z, 1)` with `p = () => ({ z: T.a })`. Found on 2026-12-31; both were so before this round.
+  - *A list behind a function in an object that a call gave*: `const mk = (l: number[][]) => ({ get: () => l })`, and `mk(P).get()[0][0] += 5` changes a copy. So before this round too.
   - *Copies of records.* A record put into a row (`rows.push({ pos })`),
-    `const ys = SRC; ys.push(4)` or `ys[0] = 4` of a list made outside. `out.push({ id: f.id, pos: f.pos })` copies `pos`, where TypeScript shares it. `l.map((m) => ({ m }))` in a helper holds copies
+    `out.push({ id: f.id, pos: f.pos })` copies `pos`, where TypeScript shares it. `l.map((m) => ({ m }))` in a helper holds copies
     of the rows, and what is changed through them is changed once, when the map is built. `let l = v` between two names of one row, given again later, does not see the row changed as `q[k].hp`. In
     random scripts with long chains of names, about one in a hundred that build says something else than JavaScript, nearly always where a record inside a row (`f.pos`) was given anew or rows changed
     places under several names.
@@ -8298,8 +8301,12 @@ The rule in all of it: a script means what it means in JavaScript, or it is refu
   (`const r = grid[i]`, a parameter, the variable of a loop) is the row's place, and a change through it is right. A row put into another list, a field, or another place of its list, by whatever way
   (a list written out, `push()`, `=`, `filter()`, `concat()`, a function or a method that does one of these) has cells of its own there. `Held` goes through the program in the order it runs, into each call
   anew, notes where a row is put, changed and read, and asks one question of every such place: may one of the two be changed and the other be read after? If so it is refused there.
+  A list written out (`{ l: [a] }`) is asked about for the rows in it. A call `Held` has no rule for (`new Set(P)`, `Object.values(o)`, `flat()`, a function given back) counts as putting everything it was handed
+  into what it gives, as far as the types allow. A name that got cells of its own from a list known at build (`const q = Q[0]`, `const ys = SRC`) counts as a second place. What a function changes at build
+  (`bump(Q[0])`) is left out only where the row was put at build too.
   A copy that is only read, or was asked for (`[...row]`), is accepted. So is one changed where nobody asks for the other after it.
-  A field goes by its name, of whatever record: `{ n: 1, at: P[0].at }` counts as sharing with every other `at`, and is refused where any `at` is changed and read after, though the two may be never compared.
+  A field goes by its name, of whatever record: `{ n: 1, at: P[0].at }` counts as sharing with every other `at`, and is refused where any `at` is changed and read after, though the two may be never compared. Its own are only those of
+  `const me = { hp: 5, at: [1, 1] }` in a function, without a spread, `this` or a function in it, and only ever named as `me.…`.
   *A name after the rows moved* (`Held.movedOn`): refused where the row may have another in its place, or none: also after `pop()`, and under an `if`. A place written as a number, `P[0]`, is told from
   another, `P[1] = …`. *The list in a record's row*, `c.at` after `fs.shift()`, is refused where the row may have left (`mayTakeOut`); its numbers and texts are kept as before.
   A program that would be gone through past 150,000 places (a function that calls four others, eight deep) is refused if it puts such a row somewhere or names one. The largest in the tests has 11,000.

@@ -308,7 +308,9 @@ Records and lists:
   `grid.filter(…)` hold the row itself. In the map each holds a copy. Reading such a copy works.
   Changing one and reading the other after it is now an error. If you want a copy, write
   `[...grid[0]]`. If you want the same row, keep its place: `const l = grid.map((_, i) => i)`,
-  and `grid[l[0]][1]++`.
+  and `grid[l[0]][1]++`. The same holds for `{ rows: [grid[0]] }`, for `const row = GRID[0]` of a
+  list made outside the program, and for rows that go through `new Set(grid)`, `Object.values()`,
+  `flat()` and the like.
 - `const r = grid[0]` is the first place of `grid`. If the rows may have moved since (`sort()`,
   `pop()`, `grid[i] = …`), reading `r` is an error. Take a copy first:
   `const r = [...grid[0]]`. In the same way, `f.at` is an error after `foes.shift()` or `pop()`

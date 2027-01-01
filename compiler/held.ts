@@ -25,7 +25,7 @@ interface Env { id: number; fn: Fn | undefined; up: Env | undefined; path: reado
 interface Closure { fn: Fn; env: Env }
 interface Event { node: TS.Node; steps: readonly Step[]; slots: readonly Slot[]; /** Done outside the program, before it. */ before: boolean; /** Worked out as the script is built, on the lists themselves. */ built: boolean }
 /** A row put into a slot. `turn`: the loop, or the call, that gives another row each time (`for (const r of grid) c.push(r)`). */
-interface Put extends Event { to: Slot; turn?: TS.Node; from?: TS.Expression }
+interface Put extends Event { to: Slot; turn?: TS.Node; from?: TS.Expression; /** Put there as the script is built, and not only known then. */ early: boolean }
 
 /** Where a row stands: in a list, at `place` where that is written; or in a field of a record. */
 interface Stand { in: Slot; place?: number }
@@ -35,13 +35,15 @@ interface Name extends Event { d: TS.Node; stands: readonly Stand[]; uses: Event
 export interface MovedOn { name: TS.VariableDeclaration | TS.ParameterDeclaration | TS.BindingElement; use: TS.Node; move: TS.Node }
 
 /** `row` is put somewhere at `at`, and is the same list there in JavaScript; `write` changes it in one of the places, and `read` asks the other after. */
-export interface HeldTwice { at: TS.Node; row: TS.Expression | undefined; write: TS.Node; read: TS.Node }
+export interface HeldTwice { at: TS.Node; row: TS.Expression | undefined; write: TS.Node; read: TS.Node; /** Not the list itself: a row in it. */ inside?: true }
 
 const key = (s: Slot, more = 0): string => `${s.root.id}:${s.depth + more}`;
 const CELLS: ReadonlySet<string> = new Set(["push", "unshift", "splice", "fill", "pop", "shift", "sort", "reverse", "copyWithin"]);
 const COPIES: ReadonlySet<string> = new Set(["filter", "slice", "concat", "toSorted", "toReversed", "toSpliced", "with"]);
 const TAKES: ReadonlySet<string> = new Set(["pop", "shift", "splice"]);
 const GIVES: ReadonlySet<string> = new Set(["at", "find", "findLast"]);
+/** The methods whose result is followed by itself. (Of any other, what it gives may be the rows of all it was handed.) */
+const TELLS: ReadonlySet<string> = new Set([...COPIES, ...GIVES, "get", "sort", "reverse", "fill", "values", "reduce", "reduceRight", "map", "flatMap", "push", "unshift", "set", "add"]);
 
 export class Held {
   private readonly ts: typeof TS;
@@ -49,11 +51,15 @@ export class Held {
   private readonly root: TS.Node;
   private readonly workedOut: ReadonlySet<TS.Node>;
   private readonly madeBuilt: ReadonlySet<TS.Node>;
+  private readonly ownCells: ReadonlySet<TS.Node>;
+  private readonly constants: ReadonlySet<TS.Node>;
   private left = FAR;
   private readonly module: Env;
   private envs = 0;
   private readonly made = new Map<TS.Node, Map<string, Env>>();
   private readonly ids = new Map<TS.Node, number>();
+  private readonly ownFields = new Map<TS.Node, string>();
+  private readonly files: readonly TS.SourceFile[];
   private readonly roots = new Map<string, Root>();
   private readonly puts: Put[] = [];
   private readonly writes: Event[] = [];
@@ -65,9 +71,9 @@ export class Held {
   private readonly names = new Map<string, Name>();
   private readonly moves: (Event & { row?: number; from?: number })[] = [];
 
-  /** `root`: the program's body; `workedOut`: what is worked out as the script is built, `builtLists` the lists changed then alone; `reached`: every function it may come to. */
-  constructor(ts: typeof TS, checker: TS.TypeChecker, files: readonly TS.SourceFile[], root: TS.Node, workedOut: ReadonlySet<TS.Node>, builtLists: ReadonlySet<TS.Node>, reached: readonly TS.Node[], beside: boolean) {
-    this.ts = ts; this.checker = checker; this.root = root; this.workedOut = workedOut;
+  /** `root`: the program's body; `workedOut`: what is worked out as the script is built, `builtLists` the lists changed then alone; `reached`: every function it may come to; `ownCells`: the names whose list, known as the script is built, was given cells of its own; `constants`: what the constants are made of. */
+  constructor(ts: typeof TS, checker: TS.TypeChecker, files: readonly TS.SourceFile[], root: TS.Node, workedOut: ReadonlySet<TS.Node>, builtLists: ReadonlySet<TS.Node>, reached: readonly TS.Node[], beside: boolean, ownCells: ReadonlySet<TS.Node>, constants: ReadonlySet<TS.Node>) {
+    this.ts = ts; this.ownCells = ownCells; this.constants = constants; this.checker = checker; this.files = files; this.root = root; this.workedOut = workedOut;
     this.madeBuilt = new Set([...builtLists].flatMap((d) => (ts.isVariableDeclaration(d) && d.initializer ? [this.unwrap(d.initializer)] : [])));
     this.module = this.env(undefined, undefined, [], true, true);
     for (const f of files) for (const s of f.statements) if (!this.within(root, s)) this.walk(s, this.module);
@@ -79,7 +85,7 @@ export class Held {
 
   /** A place where a row is put somewhere, or gets a name, in a program there was more of than is gone through. */
   get lost(): TS.Node | undefined { return this.left < 0 ? this.puts.find((p) => !this.isFresh(p))?.node ?? [...this.names.values()].find((n) => n.uses.length)?.d : undefined; }
-  /** `l.push([1, 2])`: a row written there is nowhere else. */
+  /** `l.push([1, 2])`: a row written there is nowhere else. (The rows in it may be: `{ l: [a] }`.) */
   private isFresh(p: Put): boolean { return !!p.from && p.slots.every((s) => !s.depth && s.root.at?.at(-1)?.node === this.unwrap(p.from!)); }
 
   private env(fn: Fn | undefined, up: Env | undefined, path: readonly Step[], built: boolean, before = false): Env { return { id: ++this.envs, fn, up, path, built, before, slots: new Map(), fns: new Map(), stands: new Map(), known: new Map() }; }
@@ -119,6 +125,26 @@ export class Held {
     return { root: this.rootNamed(`${num}@${env.id}`, [...env.path, { node: n }]), depth: 0 };
   }
   private field(name: string): Slot { return { root: this.rootNamed(`.${name}`, undefined), depth: 0 }; }
+  /** `me.at`: of a record nobody else has, its own; else that of any record with such a field. */
+  private fieldOf(on: TS.Expression, name: string): Slot { const x = this.unwrap(on), d = this.ts.isIdentifier(x) ? declarationOf(this.ts, this.checker, x) : undefined; return this.field(name + this.alone(d)); }
+  /** The variable an object written out is the value of. */
+  private declaredBy(o: TS.Expression): TS.Node { let up = o.parent; while (this.ts.isAsExpression(up) || this.ts.isParenthesizedExpression(up) || this.ts.isSatisfiesExpression(up)) up = up.parent; return up; }
+  /** `const me = { hp: 5, at: [1, 1] };` in a function, only ever named as `me.…`: what its fields are told by, "" of any other. */
+  private alone(d: TS.Node | undefined): string {
+    const { ts } = this;
+    if (!d || !ts.isVariableDeclaration(d) || !ts.isIdentifier(d.name) || !d.initializer || !(d.parent.flags & ts.NodeFlags.Const) || !ts.isVariableStatement(d.parent.parent) || ts.isSourceFile(d.parent.parent.parent)) return "";
+    const had = this.ownFields.get(d), { name } = d, made = this.unwrap(d.initializer);
+    if (had !== undefined) return had;
+    const handed = (n: TS.Node): boolean => {
+      if (!ts.isIdentifier(n) || n === name || n.text !== name.text) return !!ts.forEachChild(n, (c) => handed(c) || undefined);
+      return !(ts.isPropertyAccessExpression(n.parent) && (n.parent.expression === n || n.parent.name === n)) && (ts.isShorthandPropertyAssignment(n.parent) || declarationOf(ts, this.checker, n) === d);
+    };
+    const by = ts.isObjectLiteralExpression(made) && made.properties.every((p) => ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && !this.runsCode(p.initializer)) && !this.files.some(handed) ? `@${this.ownFields.size + 1}` : "";
+    this.ownFields.set(d, by);
+    return by;
+  }
+  /** Whether there is a function in something, or `this`. */
+  private runsCode(n: TS.Node): boolean { return this.ts.isFunctionLike(n) || n.kind === this.ts.SyntaxKind.ThisKeyword || !!this.ts.forEachChild(n, (c) => this.runsCode(c) || undefined); }
   private rootNamed(id: string, at: readonly Step[] | undefined): Root { let r = this.roots.get(id); if (!r) this.roots.set(id, r = { id, at }); return r; }
   private inside(slots: readonly Slot[]): Slot[] { return slots.map((s) => ({ root: s.root, depth: s.depth + 1 })); }
   private all(...many: readonly (readonly Slot[])[]): Slot[] { const by = new Map(many.flat().map((s) => [`${key(s)}/${s.at ?? ""}`, s])); return [...by.values()]; }
@@ -153,7 +179,8 @@ export class Held {
       if (d && ts.isVariableDeclaration(d)) return this.named(d, env);
       // (`get rows() { return this.all; }`)
       if (d && ts.isGetAccessor(d) && d.body) return this.all(...this.returned(d as Fn).map((r) => this.of(r, this.env(d as Fn, this.home(d, env), env.path, env.built, env.before))));
-      return [this.field(f.key)];
+      // (`o.a` of an object made of pairs: whatever was put in it.)
+      return f.symbol ? [this.fieldOf(f.on, f.key)] : [this.field(f.key), ...this.inside(this.of(f.on, env))];
     }
     if (ts.isElementAccessExpression(x)) {
       const on = this.unwrap(x.expression), at = this.unwrap(x.argumentExpression);
@@ -177,7 +204,7 @@ export class Held {
     if (ts.isBindingElement(d)) return this.taken(d, env);
     if (!ts.isVariableDeclaration(d)) return [this.slot(d, home)];
     if (ts.isForOfStatement(d.parent.parent)) return this.each(d.parent.parent.expression, home);
-    if (!d.initializer || this.givenAgain(d)) return [this.slot(d, home)];
+    if (!d.initializer || this.ownList(d, home)) return [this.slot(d, home)];
     return this.of(d.initializer, home);
   }
 
@@ -212,6 +239,13 @@ export class Held {
     return is;
   }
 
+  /** Whether a name has cells of its own: given another list whole, or `const q = P[0]` of what the script knew, changed through `q`. */
+  private ownList(d: TS.VariableDeclaration, env: Env): boolean {
+    if (this.givenAgain(d)) return true;
+    const made = d.initializer && this.unwrap(d.initializer);
+    return !!made && this.ownCells.has(d) && this.of(made, env).some((s) => { const by = s.root.at?.at(-1)?.node; return !by || !this.within(by, made); });
+  }
+
   /** The places an assignment gives something, each of a pattern too. */
   private places(e: TS.Expression): TS.Expression[] {
     const { ts } = this, x = this.unwrap(e);
@@ -237,6 +271,10 @@ export class Held {
     if (ts.isArrowFunction(x) || ts.isFunctionExpression(x)) return [{ fn: x, env }];
     if (depth > 8) return undefined;
     if (ts.isConditionalExpression(x)) { const a = this.closures(x.whenTrue, env, depth + 1), b = this.closures(x.whenFalse, env, depth + 1); return a && b && [...a, ...b]; }
+    if (ts.isCallExpression(x)) {
+      const own = this.runs(x, env)?.map((c) => { const inner = this.deep(c.fn, env) ? undefined : this.enteredBy(c, x, env); return inner && this.returned(c.fn).map((r) => this.closures(r, inner, depth + 1)); });
+      return own?.every((all) => all?.length && all.every((y) => y)) ? own.flatMap((all) => all!.flatMap((y) => y!)) : undefined;
+    }
     const d = ts.isIdentifier(x) ? declarationOf(ts, this.checker, x) : undefined;
     if (!d) return undefined;
     const home = this.home(d, env);
@@ -247,6 +285,9 @@ export class Held {
 
   private runs(call: TS.CallExpression, env: Env): Closure[] | undefined {
     const fn = this.target(call);
+    // (`rowsOf(P)()`, and `get()` of `const get = rowsOf(P)`: the function given back, with what the one that gave it was handed.)
+    const by = fn && !this.ts.isPropertyAccessExpression(call.expression) ? this.closures(call.expression, env) : undefined;
+    if (by) return by;
     // (Of a parameter that is a function, `g(r)`, the signature names its type, and no body.)
     return fn ? [{ fn, env: this.home(this.ts.isVariableDeclaration(fn.parent) ? fn.parent : fn, env) }] : this.closures(call.expression, env);
   }
@@ -274,7 +315,7 @@ export class Held {
       if (p.dotDotDotToken) return { slots: [this.slot(p, env)] };
       const spread = args.findIndex((a) => ts.isSpreadElement(a)), a = args[i];
       if (spread >= 0 && i >= spread) return { slots: this.inside(this.of((args[spread] as TS.SpreadElement).expression, env)) };
-      return a ? { slots: this.of(a, env), fns: this.closures(a, env), stands: this.stands(a, env) } : {};
+      return a ? { slots: this.of(a, env), fns: this.closures(a, env), stands: ts.isArrayBindingPattern(p.name) ? this.laidOut(a, env) : this.stands(a, env) } : {};
     });
   }
 
@@ -321,7 +362,7 @@ export class Held {
     const on = ts.isPropertyAccessExpression(call.expression) ? call.expression.expression : undefined, method = on && (call.expression as TS.PropertyAccessExpression).name.text;
     if (on && method && !libraryCallName(ts, this.checker, call)) {
       if (GIVES.has(method) || method === "get") return this.inside(this.of(on, env));
-      if (method === "sort" || method === "reverse" || method === "fill" || method === "values") return this.of(on, env);
+      if (method === "sort" || method === "reverse" || method === "fill" || (method === "values" && !this.isGlobal(on))) return this.of(on, env);
       if (method === "reduce" || method === "reduceRight") {
         const by = this.handed(call, env);
         return this.all(call.arguments[1] ? this.of(call.arguments[1], env) : this.inside(this.of(on, env)), ...(by?.closures ?? []).flatMap((c) => this.returned(c.fn).map((r) => this.of(r, by!.enter(c)))));
@@ -333,6 +374,8 @@ export class Held {
   /* ── What is done, in the order it is done ── */
 
   private isBuilt(n: TS.Node): boolean { for (let p: TS.Node | undefined = n; p && p !== this.root && !this.ts.isFunctionLike(p); p = p.parent) if (this.workedOut.has(p)) return true; return false; }
+  /** Whether what is put somewhere at a place is put there as the script is built: in a constant, by a line that is worked out whole. (`c.push({ at: P[0] })` puts what is known then, in the game.) */
+  private madeEarly(n: TS.Node): boolean { for (let p: TS.Node | undefined = n; p && p !== this.root && !this.ts.isFunctionLike(p); p = p.parent) if (this.workedOut.has(p) && (this.constants.has(p) || this.ts.isExpressionStatement(p.parent))) return true; return false; }
   private event(n: TS.Node, env: Env, slots: readonly Slot[]): Event { return { node: n, steps: [...env.path, { node: n }], slots, before: env.before, built: env.built || this.isBuilt(n) }; }
 
   private read(e: TS.Node, slots: readonly Slot[], env: Env): void { if (slots.length) this.reads.push(this.event(e, env, slots)); }
@@ -347,7 +390,7 @@ export class Held {
     if (!from.length) return;
     this.read(at, this.all(from, this.inside(from), this.inside(this.inside(from))), env);
     for (const t of to) {
-      this.puts.push({ ...this.event(at, env, from), to: t, ...(turn ? { turn } : {}), ...(row ? { from: row } : {}) });
+      this.puts.push({ ...this.event(at, env, from), early: env.built || this.madeEarly(at), to: t, ...(turn ? { turn } : {}), ...(row ? { from: row } : {}) });
       for (const s of from) for (const d of DEEP) { const a = key(s, d), b = key(t, d); let set = this.edges.get(a); if (!set) this.edges.set(a, set = new Set()); set.add(b); }
     }
   }
@@ -389,7 +432,7 @@ export class Held {
     if (ts.isVariableDeclaration(n)) {
       const e = n.initializer;
       if (!e) { if (ts.isForOfStatement(n.parent.parent)) this.name(n.name, env); return; }
-      if (ts.isIdentifier(n.name) && this.givenAgain(n) && this.mayList(n.name)) this.store(e, this.named(n, env), env);
+      if (ts.isIdentifier(n.name) && this.ownList(n, env) && this.mayList(n.name)) this.store(e, this.named(n, env), env);
       else { this.pass(e, env); if (ts.isArrayBindingPattern(n.name)) this.read(e, this.of(e, env), env); }
       this.name(n.name, env);
       return;
@@ -400,7 +443,7 @@ export class Held {
     if (ts.isArrayLiteralExpression(n)) { this.literal(n, env); return; }
     if (ts.isObjectLiteralExpression(n)) {
       for (const p of n.properties) {
-        if (ts.isPropertyAssignment(p)) { if (this.mayList(p.initializer) && !ts.isComputedPropertyName(p.name)) this.store(p.initializer, [this.field(p.name.getText().replace(/^["']|["']$/g, ""))], env); else this.walk(p.initializer, env); }
+        if (ts.isPropertyAssignment(p)) { if (this.mayList(p.initializer) && !ts.isComputedPropertyName(p.name)) this.store(p.initializer, [this.field(p.name.getText().replace(/^["']|["']$/g, "") + this.alone(this.declaredBy(n)))], env); else this.walk(p.initializer, env); }
         else if (ts.isShorthandPropertyAssignment(p)) { if (this.mayList(p.name)) this.store(p.name, [this.field(p.name.text)], env); else this.used(p.name, env); }
         else if (ts.isSpreadAssignment(p)) this.pass(p.expression, env);
       }
@@ -421,7 +464,7 @@ export class Held {
     const { ts } = this;
     if (!ts.isIdentifier(n)) { for (const el of n.elements) if (ts.isBindingElement(el)) { this.name(el.name, env); if (el.initializer) this.walk(el.initializer, env); } return; }
     const d = n.parent;
-    if (!(ts.isVariableDeclaration(d) || ts.isBindingElement(d) || ts.isParameter(d)) || !this.mayList(n) || (ts.isVariableDeclaration(d) && this.givenAgain(d))) return;
+    if (!(ts.isVariableDeclaration(d) || ts.isBindingElement(d) || ts.isParameter(d)) || !this.mayList(n) || (ts.isVariableDeclaration(d) && this.ownList(d, env))) return;
     const stands = this.rows(n, this.named(d, env)).length ? this.standsOf(d, env) : [], id = `${this.ids.get(d) ?? this.ids.set(d, this.ids.size).get(d)}@${env.id}`;
     if (stands.length) this.names.set(id, { ...this.event(d, env, []), d, stands, uses: [] });
   }
@@ -435,7 +478,7 @@ export class Held {
     const { ts, checker } = this, x = this.unwrap(e), f = fieldAt(ts, checker, x), next = (y: TS.Expression, of = env): Stand[] => this.stands(y, of, depth + 1);
     if (depth > 10) return [];
     if (ts.isIdentifier(x)) { const d = declarationOf(ts, checker, x); return d ? this.standsOf(d, env, depth + 1) : []; }
-    if (f && !(this.mayList(f.on) && /^\d+$/.test(f.key))) return [{ in: this.field(f.key) }, ...next(f.on)];
+    if (f && !(this.mayList(f.on) && /^\d+$/.test(f.key))) return [{ in: this.fieldOf(f.on, f.key) }, ...next(f.on)];
     if (ts.isElementAccessExpression(x)) { const at = this.unwrap(x.argumentExpression); return [...this.of(x.expression, env).map((s) => ({ in: s, ...(ts.isNumericLiteral(at) ? { place: +at.text } : {}) })), ...next(x.expression)]; }
     if (ts.isConditionalExpression(x)) return [...next(x.whenTrue), ...next(x.whenFalse)];
     if (ts.isBinaryExpression(x) && x.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken) return [...next(x.left), ...next(x.right)];
@@ -445,17 +488,23 @@ export class Held {
     const on = ts.isPropertyAccessExpression(x.expression) && GIVES.has(x.expression.name.text) ? x.expression.expression : undefined;
     return on ? [...this.of(on, env).map((s) => ({ in: s })), ...next(on)] : [];
   }
+  /** `[P[0], P[1]]`, taken apart by a pattern: where the rows written there stand. */
+  private laidOut(e: TS.Expression, env: Env, depth = 0): Stand[] {
+    const { ts } = this, x = this.unwrap(e);
+    return ts.isArrayLiteralExpression(x) && depth < 6 ? x.elements.flatMap((y) => this.laidOut(ts.isSpreadElement(y) ? y.expression : y, env, depth + 1)) : this.stands(x, env, depth);
+  }
   private standsOf(d: TS.Node, env: Env, depth = 0): Stand[] {
     const { ts } = this, home = this.home(d, env);
     if (ts.isParameter(d)) return home.stands.get(d) ?? [];
     if (ts.isVariableDeclaration(d)) {
       const loop = ts.isForOfStatement(d.parent.parent) ? d.parent.parent.expression : undefined;
-      return loop ? (this.entries(loop) ? [] : [...this.of(loop, home).map((s) => ({ in: s })), ...this.stands(loop, home, depth + 1)]) : d.initializer && !this.givenAgain(d) ? this.stands(d.initializer, home, depth + 1) : [];
+      return loop ? (this.entries(loop) ? [] : [...this.of(loop, home).map((s) => ({ in: s })), ...this.stands(loop, home, depth + 1)]) : d.initializer && !this.ownList(d, home) ? this.stands(d.initializer, home, depth + 1) : [];
     }
     if (!ts.isBindingElement(d) || d.dotDotDotToken) return [];
     const of = d.parent.parent, i = d.parent.elements.indexOf(d as never), loop = ts.isVariableDeclaration(of) && ts.isForOfStatement(of.parent.parent) ? of.parent.parent.expression : undefined, over = loop && this.entries(loop);
     if (over) return i === 1 ? this.of(over, home).map((s) => ({ in: s })) : [];
-    const outer = this.standsOf(of, env, depth + 1);
+    const made = ts.isVariableDeclaration(of) ? loop ?? of.initializer : undefined, laid = made && this.unwrap(made);
+    const outer = laid && ts.isArrayLiteralExpression(laid) ? this.laidOut(!loop && laid.elements[i] && !laid.elements.slice(0, i + 1).some((y) => ts.isSpreadElement(y)) ? laid.elements[i] : laid, home) : this.standsOf(of, env, depth + 1);
     if (ts.isObjectBindingPattern(d.parent)) return [{ in: this.field((d.propertyName ?? d.name).getText().replace(/^["']|["']$/g, "")) }, ...outer];
     const list = ts.isParameter(of) ? home.slots.get(of) ?? [] : ts.isBindingElement(of) ? this.taken(of, env) : loop ? this.each(loop, home) : of.initializer ? this.of(of.initializer, home) : [];
     return [...list.map((s) => ({ in: s, place: i })), ...outer];
@@ -512,7 +561,7 @@ export class Held {
 
   private fresh(n: TS.NewExpression, env: Env): void {
     const { ts } = this, d = this.checker.getSymbolAtLocation(n.expression), cls = d?.declarations?.find((x) => ts.isClassLike(x)) as TS.ClassLikeDeclaration | undefined;
-    if (!cls || cls.getSourceFile().isDeclarationFile) { n.arguments?.forEach((a) => this.walk(a, env)); return; }
+    if (!cls || cls.getSourceFile().isDeclarationFile) { n.arguments?.forEach((a) => this.walk(a, env)); this.passedOn(n, n.arguments ?? [], env); return; }
     const by = this.checker.getResolvedSignature(n)?.declaration as Fn | undefined;
     this.args(n, env);
     this.fields(cls, env);
@@ -562,18 +611,23 @@ export class Held {
         this.walk(a, env);
       }
       if (ts.isPropertyAccessExpression(n.expression)) this.pass(n.expression.expression, env);
+      this.passedOn(n, n.arguments, env);
       return;
     }
     const on = ts.isPropertyAccessExpression(n.expression) ? n.expression.expression : undefined, method = on && (n.expression as TS.PropertyAccessExpression).name.text;
-    if (!on || !method) { this.unknown(n, env); return; }
+    // (`f.call(null, P)`)
+    if (!on || !method || (["call", "apply", "bind"].includes(method) && checker.getTypeAtLocation(on).getCallSignatures().length)) { this.unknown(n, env); return; }
     const array = ts.isIdentifier(on) && on.text === "Array", list = this.mayList(on), slots = list ? this.of(on, env) : [], to = [this.slot(n, env)];
     this.pass(on, env);
     if (list && !TAKES.has(method)) this.read(n, slots, env);
     const by = this.handed(n, env);
     if (by) {
+      if (array) this.pass(n.arguments[0], env);
       if (!by.closures) this.unknown(n, env, slots);
       for (const c of by.closures ?? []) if (!this.deep(c.fn, env)) {
-        const inner = by.enter(c);
+        const inner = by.enter(c), rest = c.fn.parameters.find((p) => p.dotDotDotToken);
+        // (`map((...a) => a[0])`)
+        if (rest) this.put(n, this.all(slots, this.inside(slots)), this.inside(inner.slots.get(rest) ?? []), env, on);
         this.enter(c.fn, inner);
         // (`map((r) => r)`: the rows themselves.)
         if (method === "map" || method === "flatMap" || (array && method === "from")) for (const r of this.returned(c.fn)) if (this.mayList(r)) this.put(r, method === "flatMap" ? this.inside(this.of(r, inner)) : this.rows(r, this.of(r, inner)), this.inside(to), inner, r, this.turnOf(r, inner));
@@ -586,7 +640,7 @@ export class Held {
       const into = this.inside(["with", "toSpliced", "concat"].includes(method) || array ? to : this.of(on, env)), from = array && method === "from";
       n.arguments.forEach((a, i) => {
         if (by && i > 0) return;
-        if (ts.isSpreadElement(a)) { this.pass(a.expression, env); const s = this.of(a.expression, env); this.read(a.expression, s, env); this.put(a, this.inside(s), into, env, a.expression, a); }
+        if (ts.isSpreadElement(a)) { this.pass(a.expression, env); const s = this.of(a.expression, env), rows = this.inside(s); this.read(a.expression, s, env); this.put(a, method === "concat" ? this.all(rows, this.inside(rows)) : rows, into, env, a.expression, a); }
         else if (from || (method === "concat" && checker.isArrayType(checker.getTypeAtLocation(on)) && checker.isTypeAssignableTo(checker.getTypeAtLocation(a), checker.getTypeAtLocation(on)))) { this.pass(a, env); if (!by) this.put(a, this.inside(this.of(a, env)), into, env, a, a); }
         else if (this.mayList(a)) { this.pass(a, env); this.put(a, this.rows(a, this.of(a, env)), into, env, a, method === "fill" ? undefined : this.turnOf(a, env)); if (method === "fill") this.put(a, into, into, env, a); }
         else this.walk(a, env);
@@ -598,6 +652,8 @@ export class Held {
       this.writes.push(this.event(n, env, slots));
       if (method !== "push") this.move(n, slots, env, method === "splice" && first !== undefined && count ? { from: first } : {});
     }
+    // (Of a list with a name, what is taken out is in it no more.)
+    if ((!TELLS.has(method) || this.isGlobal(on)) && (!TAKES.has(method) || slots.every((s) => s.root.at && this.within(s.root.at.at(-1)!.node, on)))) this.passedOn(n, [on, ...n.arguments], env);
     if (list && !by && !CELLS.has(method) && !COPIES.has(method) && !GIVES.has(method)) this.read(n, this.all(this.inside(slots), this.inside(this.inside(slots))), env);
   }
 
@@ -606,7 +662,44 @@ export class Held {
     this.args(n, env);
     const s = [...more, ...n.arguments.flatMap((a) => (this.mayList(a) ? this.of(this.ts.isSpreadElement(a) ? a.expression : a, env) : []))], all = this.all(s, this.inside(s), this.inside(this.inside(s)));
     if (all.length) { this.reads.push(this.event(n, env, all)); this.writes.push(this.event(n, env, all)); }
-    if (this.ts.isPropertyAccessExpression(n.expression)) this.pass(n.expression.expression, env);
+    const { expression: by } = n;
+    if (this.ts.isPropertyAccessExpression(by)) this.pass(by.expression, env); else if (this.ts.isCallExpression(this.unwrap(by))) this.pass(by, env);
+    // (`rowsOf(P)()`: what the function that was given back has from the call that made it.)
+    const made = this.unwrap(by);
+    this.passedOn(n, [...n.arguments, ...(this.ts.isCallExpression(made) ? made.arguments : [])], env, true);
+  }
+
+  /** `new Set(P)`, `Object.values(o)`, `[P, Q].flat()`: a list, or anything that may hold one, of whatever was handed over. `itself`: or that very list. */
+  private passedOn(n: TS.CallExpression | TS.NewExpression, given: readonly TS.Expression[], env: Env, itself = false): void {
+    const { ts, checker } = this, made = checker.getTypeAtLocation(n), rows = this.listsIn(made), one = this.slot(n, env), to = [...this.inside([one]), ...this.inside(this.inside([one]))];
+    const like = (t: TS.Type | undefined, of: readonly TS.Type[]): boolean => !t || of.some((x) => checker.isTypeAssignableTo(t, x) || checker.isTypeAssignableTo(x, t)) || (t.isUnion() && t.types.some((x) => like(x, of)));
+    for (const a of given) {
+      const x = ts.isSpreadElement(a) ? a.expression : a, type = checker.getNonNullableType(checker.getTypeAtLocation(x));
+      if (!(type.flags & (ts.TypeFlags.Object | ts.TypeFlags.Any | ts.TypeFlags.TypeParameter)) && !type.isUnion()) continue;
+      if (type.getCallSignatures().length || this.isGlobal(x)) continue;
+      const list = this.listType(type), held: Slot[] = [];
+      let slots = list || !this.isRecord(type) ? this.of(x, env) : [], t: TS.Type | undefined = list ? type : undefined;
+      if (itself && list && like(t, [made])) this.put(n, slots, [one], env, x);
+      for (const p of list || !this.isRecord(type) ? [] : type.getProperties()) { const of = checker.getTypeOfSymbol(p); if (this.listType(of)) { held.push(...[this.field(p.name)].filter(() => like(of, rows))); const row = checker.getIndexTypeOfType(checker.getNonNullableType(of), ts.IndexKind.Number); if (row && this.listType(row) && like(row, rows)) held.push(...this.inside([this.field(p.name)])); } }
+      for (let d = 0; d < 3; d++) {
+        if ((list || d) && (!t || (this.listType(t) && !(t.flags & ts.TypeFlags.Any))) && like(t, rows)) held.push(...slots);
+        t = t && checker.getIndexTypeOfType(checker.getNonNullableType(t), ts.IndexKind.Number); slots = this.inside(slots);
+        if (list && !t) break;
+      }
+      if (rows.length && held.length) this.put(n, this.all(held), to, env, x);
+    }
+  }
+  /** `Object`, `Array`: no list. */
+  private isGlobal(on: TS.Expression): boolean { const { ts } = this, d = ts.isIdentifier(on) ? declarationOf(ts, this.checker, on) : undefined; return !!d && d.getSourceFile().isDeclarationFile && !this.mayList(on); }
+  private isRecord(t: TS.Type): boolean { return !this.checker.getIndexInfosOfType(t).length && !t.symbol?.declarations?.some((d) => d.getSourceFile().isDeclarationFile); }
+  /** The lists something of a type may hold: of a `Set<number[]>`, of an `[string, number[]][]`. */
+  private listsIn(t: TS.Type, depth = 0, out: TS.Type[] = []): TS.Type[] {
+    const { ts, checker } = this, type = checker.getNonNullableType(t), on = (x: TS.Type | undefined): void => { if (!x) return; if (this.listType(x)) out.push(checker.getNonNullableType(x)); this.listsIn(x, depth + 1, out); };
+    if (depth > 3 || !(type.flags & (ts.TypeFlags.Object | ts.TypeFlags.Union))) return out;
+    if (type.isUnion()) { type.types.forEach((x) => (depth ? on(x) : void this.listsIn(x, depth + 1, out))); return out; }
+    checker.getIndexInfosOfType(type).forEach((x) => on(x.type));
+    if (type.symbol?.declarations?.some((d) => d.getSourceFile().isDeclarationFile) && !checker.isArrayType(type) && !checker.isTupleType(type)) checker.getTypeArguments(type as TS.TypeReference)?.forEach(on);
+    return out;
   }
 
   /* ── What comes after what ── */
@@ -680,26 +773,34 @@ export class Held {
 
   /** The places a row is put where, in JavaScript, it is one with another that is changed, or read, after: each once. */
   twice(): HeldTwice[] {
-    const out: HeldTwice[] = [], said = new Set<TS.Node>(), writes = this.writes.filter((w) => !w.built && !w.slots.every((s) => this.madeBuilt.has(s.root.at?.at(-1)?.node as TS.Node))), { reads } = this;
+    const out: HeldTwice[] = [], said = new Set<TS.Node>(), { writes, reads } = this;
     if (!this.puts.length || !writes.length) return out;
+    const built = new Set(writes.filter((w) => w.built || w.slots.every((s) => this.madeBuilt.has(s.root.at?.at(-1)?.node as TS.Node))));
     const lists = this.lists();
     for (const p of this.puts) {
-      if (said.has(p.node) || this.isFresh(p)) continue;
+      if (said.has(p.node)) continue;
+      const fresh = this.isFresh(p), known = p.early;
       for (const d of DEEP) {
-        const to = key(p.to, d), rows = new Set(p.slots.flatMap((s) => [...lists.get(key(s, d)) ?? []])), others = this.holders(rows, to), many = this.manyIn(p, rows, d, lists);
+        if (fresh && !d) continue;
+        const to = key(p.to, d), rows: ReadonlySet<string> = new Set(p.slots.flatMap((s) => [...lists.get(key(s, d)) ?? []]));
+        // (`rows = [[1, 2]]`: made there, all of them.)
+        if (fresh && [...rows].every((k) => { const made = this.rootOf(k).at; return made && this.within(made.at(-1)!.node, p.from!); }) && !this.sameTwice(p, d, lists)) continue;
+        const others = this.holders(rows, to), many = this.manyIn(p, rows, d, lists, fresh) || this.sameTwice(p, d, lists);
         const mine = (e: Event): Slot[] => e.slots.filter((s) => { const k = key(s); return k === to || others.has(k); });
-        const changed = writes.map((w) => ({ w, slots: mine(w) })).filter((x) => x.slots.length), asked = changed.length ? reads.map((r) => ({ r, slots: mine(r) })).filter((x) => x.slots.length) : [];
+        // (What is changed as the script is built is seen by what is made of it then alone.)
+        const changed = (known ? writes.filter((w) => !built.has(w)) : writes).map((w) => ({ w, slots: mine(w) })).filter((x) => x.slots.length), asked = changed.length ? reads.map((r) => ({ r, slots: mine(r) })).filter((x) => x.slots.length) : [];
         const apart = (w: Event, a: Slot, r: Event, b: Slot): boolean => {
           const one = key(a) === key(b);
           if (key(a) !== to && key(b) !== to) return false;
-          if (one && (!many || (a.at !== undefined && a.at === b.at))) return false;
+          // (A field is one slot whoever's it is: `x.rows[0]` and `y.rows[0]` are two places.)
+          if (one && (!many || (a.at !== undefined && a.at === b.at && !!a.root.at))) return false;
           const la = this.life(a.root), lb = this.life(b.root);
           return this.follows(p, w, la, lb) && this.follows(w, r, lb) && this.follows(p, r, lb);
         };
         const found = changed.flatMap(({ w, slots }) => asked.filter(({ r, slots: theirs }) => r !== w && slots.some((a) => theirs.some((b) => apart(w, a, r, b)))).slice(0, 1).map(({ r }) => ({ w, r })))[0];
         if (!found) continue;
         said.add(p.node);
-        out.push({ at: p.node, row: p.from, write: found.w.node, read: found.r.node });
+        out.push({ at: p.node, row: p.from, write: found.w.node, read: found.r.node, ...(d ? { inside: true as const } : {}) });
         break;
       }
     }
@@ -731,11 +832,21 @@ export class Held {
     return out;
   }
 
+  private rootOf(k: string): Root { return this.roots.get(k.slice(0, k.lastIndexOf(":")))!; }
+  /** `[a, a]`: one row in two places of a list written out, which is put somewhere whole. */
+  private sameTwice(p: Put, d: number, lists: Map<string, Set<string>>): boolean {
+    if (!d) return false;
+    const { ts } = this, into = new Set(p.slots.map((s) => key(s, d))), all = this.puts.filter((q) => into.has(key(q.to)) && ts.isArrayLiteralExpression(q.node.parent)), rowsOf = (q: Put) => q.slots.flatMap((s) => [...lists.get(key(s)) ?? []]);
+    return all.some((q, i) => { const rows = new Set(rowsOf(q)); return all.slice(i + 1).some((z) => z.node !== q.node && z.node.parent === q.node.parent && !this.twoRows(q, z) && rowsOf(z).some((k) => rows.has(k))); });
+  }
+
   /** Whether one row may be in two places of the slot it is put into: put there again, from there, or by another line. */
-  private manyIn(p: Put, rows: ReadonlySet<string>, d: number, lists: Map<string, Set<string>>): boolean {
+  private manyIn(p: Put, rows: ReadonlySet<string>, d: number, lists: Map<string, Set<string>>, fresh: boolean): boolean {
     const to = key(p.to, d);
     if (p.slots.some((s) => key(s, d) === to)) return true;
-    const own = new Set(p.slots.flatMap((s) => [...this.life(s.root)])), kept = this.life(p.to.root);
+    // (Of a list written out there: how long the rows in it live.)
+    const of = fresh ? [...rows].map((k) => this.rootOf(k)) : p.slots.map((s) => s.root), lives = of.map((r) => this.life(r)), kept = this.life(p.to.root);
+    const own = fresh ? new Set([...lives[0] ?? []].filter((l) => lives.every((x) => x.has(l)))) : new Set(lives.flatMap((x) => [...x]));
     const turns = p.steps.flatMap((s) => [...this.around(s.node), ...(s.again ? [s.node] : [])]);
     if (turns.some((l) => l !== p.turn && !own.has(l) && !kept.has(l))) return true;
     return this.puts.some((q) => q !== p && DEEP.some((k) => key(q.to, k) === to && !this.twoRows(p, q) && q.slots.some((s) => { for (const o of lists.get(key(s, k)) ?? []) if (rows.has(o)) return true; return false; })));
