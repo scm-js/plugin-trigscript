@@ -1225,8 +1225,13 @@ var MODULE_NAME = "trigscript";
 
 // compiler/world.ts
 var UNIT_SLOTS = 1700;
-var FACTORIES = /* @__PURE__ */ new Set([106, 111, 113, 114, 131, 132, 133, 154, 155, 160, 167]);
-var inClass = (type, cls) => cls === 229 ? true : cls === 230 ? type < 106 : cls === 231 ? type >= 106 && type <= 202 : FACTORIES.has(type);
+var U32 = 4294967296;
+var share = (maxHp, percent) => Math.max(1, Math.floor(maxHp * 256 * Math.min(100, Math.max(0, percent)) / 100));
+var FACTORIES = /* @__PURE__ */ new Set([106, 111, 113, 114, 130, 131, 132, 133, 154, 155, 160, 167]);
+var NEITHER = /* @__PURE__ */ new Set([33, 35, 36, 59, 85, 97, 101, 105, 128, 129, 176, 177, 178, 188, 191, 192, 193, 194, 195, 196, 197, 198, 199, 202]);
+var inClass = (type, cls) => cls === 229 ? true : cls === 230 ? type < 106 && !NEITHER.has(type) : cls === 231 ? type >= 106 && type <= 202 && !NEITHER.has(type) : FACTORIES.has(type);
+var DYING_FRAMES = 8;
+var BROODLING = 40;
 var Players = class {
   /** The slots in the game, in order. */
   slots;
@@ -1295,6 +1300,10 @@ var World = class {
   properties;
   /** Kills by player and type of what was killed. */
   killed = /* @__PURE__ */ new Map();
+  /** Units lost in fights, by player and type: the same deaths the caller counts, which a script can set, kept as the game keeps them. */
+  lost = /* @__PURE__ */ new Map();
+  /** Ore and gas by player slot, 0 at the start, as Set Resources leaves them. */
+  stocks = /* @__PURE__ */ new Map();
   constructor(options, only) {
     this.players = new Players(options, only);
     this.classOf = options.unitClass ?? inClass;
@@ -1375,16 +1384,15 @@ var World = class {
     const s = this.stats(type) ?? {};
     const maxHp = Math.max(1, s.hp ?? 1);
     const maxShields = this.shieldsOf(type);
-    const part = (max, percent, least) => percent === void 0 ? max : Math.max(least, Math.ceil(max * Math.min(100, Math.max(0, percent)) / 100));
-    return this.make({
+    const { hpPercent, shieldPercent } = properties ?? {};
+    const unit = this.make({
       type,
       owner,
       x,
       y,
       maxHp,
       maxShields,
-      hp: part(maxHp, properties?.hpPercent, 1),
-      shields: part(maxShields, properties?.shieldPercent, 0),
+      shields: shieldPercent === void 0 ? maxShields : Math.floor(maxShields * Math.min(100, Math.max(0, shieldPercent)) / 100),
       energy: properties?.energyPercent === void 0 ? s.energy ?? 0 : Math.floor(200 * Math.min(100, Math.max(0, properties.energyPercent)) / 100),
       resources: properties?.resources ?? 0,
       cloaked: properties?.cloaked ?? false,
@@ -1392,6 +1400,8 @@ var World = class {
       hallucinated: properties?.hallucinated ?? false,
       invincible: properties?.invincible ?? false
     });
+    if (unit && hpPercent !== void 0) this.setPoints(unit, share(maxHp, hpPercent));
+    return unit;
   }
   /**
    * Off the map, its place free for the next unit made. `killed`: it died. `fought`: it died in the game — shot, or
@@ -1402,6 +1412,8 @@ var World = class {
   gone(unit, killed, by, fought = true) {
     if (!unit.alive) return;
     unit.alive = false;
+    unit.left = { frame: this.now(), died: killed };
+    unit.orderId = 0;
     if (this.table[unit.slot] === unit) {
       this.table[unit.slot] = null;
       this.free.splice(Math.min(1, this.free.length), 0, unit.slot);
@@ -1411,7 +1423,20 @@ var World = class {
     if (by === unit.owner) by = void 0;
     if (by !== void 0) unit.killedBy = by;
     this.onDeath(unit);
+    this.lost.set(unit.type * 4096 + unit.owner, (this.lost.get(unit.type * 4096 + unit.owner) ?? 0) + 1);
     if (by !== void 0) this.killed.set(unit.type * 4096 + by, (this.killed.get(unit.type * 4096 + by) ?? 0) + 1);
+  }
+  /** The game's frame, for what goes by how long ago something was. The caller's to give. */
+  now = () => 0;
+  /**
+   * Whether a unit's record still has its numbers: while it is on the map, in the frame it is killed or removed (it goes in the
+   * units' next turn), and for some frames more while it is dying. The 1.16.1 game keeps those for as long as the type's death is
+   * shown: 13 to 27 frames for most types, 8 for a Defiler, none for a Broodling (measured). Here it is the 8 for all but that one.
+   */
+  recorded(unit) {
+    if (unit.alive || !unit.left) return unit.alive;
+    const since = this.now() - unit.left.frame;
+    return since <= 0 || unit.left.died && unit.type !== BROODLING && since <= DYING_FRAMES;
   }
   /**
    * An attack of `by`'s reached a unit: the mark the game leaves (+0x90), none for a unit of the player's own. The pass of
@@ -1516,6 +1541,19 @@ var World = class {
   matching(owners, type, location) {
     return this.living().filter((u) => this.fits(u, owners, type, location));
   }
+  /**
+   * The same as the game's conditions and actions at a location take them: a unit whose box touches the location is in it,
+   * edges included, where a program's loop goes by the unit's centre. (Measured in the 1.16.1 game: Bring, Kill, Remove, Give, Move,
+   * Modify and Move Location.) Without the type's size, its centre is all there is to go by.
+   */
+  touching(owners, type, location) {
+    const box = location === void 0 || location === 0 ? void 0 : this.locations.get(location);
+    if (!box) return this.matching(owners, type, location);
+    return this.matching(owners, type).filter((u) => {
+      const [left, up, right, down] = this.stats(u.type)?.size ?? [0, 0, 0, 0];
+      return u.x + right >= box.left && u.x - left <= box.right && u.y + down >= box.top && u.y - up <= box.bottom;
+    });
+  }
   /** The living units a program's loop comes to (TrigScript 4): oldest first, as `living` says. */
   listed(owners, type, location) {
     return this.matching(owners, type, location);
@@ -1539,26 +1577,58 @@ var World = class {
   }
   /** The kills these players have of a type or a class. */
   kills(owners, type) {
+    return this.tally(this.killed, owners, type);
+  }
+  /** The units of a class these players lost in fights: what the game answers Deaths of Men and the like from, whatever Set Deaths wrote. */
+  losses(owners, cls) {
+    return this.tally(this.lost, owners, cls);
+  }
+  /** Of a class, the game has a total of men, one of buildings and one of factories; Any Unit is the first two together. */
+  tally(counts2, owners, asked) {
+    const counted = (type) => asked === 229 ? this.classOf(type, 230) || this.classOf(type, 231) : asked >= 230 && asked <= 232 ? this.classOf(type, asked) : type === asked;
     let n = 0;
-    for (const [key2, count] of this.killed) if (owners.includes(key2 % 4096) && (type >= 229 && type <= 232 ? this.classOf(Math.floor(key2 / 4096), type) : Math.floor(key2 / 4096) === type)) n += count;
+    for (const [key2, count] of counts2) if (owners.includes(key2 % 4096) && counted(Math.floor(key2 / 4096))) n += count;
     return n;
   }
+  /** A slot's ore and gas, to read or to write. */
+  stockOf(slot) {
+    let r = this.stocks.get(slot);
+    if (!r) {
+      r = [0, 0];
+      this.stocks.set(slot, r);
+    }
+    return r;
+  }
+  /** The ore and gas of these players together. */
+  resources(owners) {
+    let ore = 0, gas = 0;
+    for (const p of owners) if (p < 12) {
+      const s = this.stockOf(p);
+      ore += s[0];
+      gas += s[1];
+    }
+    return [ore % U32, gas % U32];
+  }
   /* ── conditions ── */
-  /** The number a unit condition compares, as `current` asks it; undefined for a condition that is not about units. */
+  /** The number a condition about units or resources compares, as `current` asks it; undefined for one about anything else. */
   quantity(c2, current2) {
     const owners = this.players.of(c2.player, current2);
     switch (c2.type) {
       case ConditionType.Bring:
-        return this.matching(owners, c2.unitId, c2.location).length;
+        return this.touching(owners, c2.unitId, c2.location).length;
       case ConditionType.Command:
         return this.matching(owners, c2.unitId).length;
       case ConditionType.Kill:
         return this.kills(owners, c2.unitId);
+      case ConditionType.Accumulate: {
+        const [ore, gas] = this.resources(owners);
+        return c2.resource === ResourceType.Ore ? ore : c2.resource === ResourceType.Gas ? gas : (ore + gas) % U32;
+      }
       default:
         return void 0;
     }
   }
-  /** Whether a unit condition holds; undefined for a condition that is not about units. */
+  /** Whether a condition about units or resources holds; undefined for one about anything else. */
   holds(c2, current2) {
     const n = this.quantity(c2, current2);
     if (n !== void 0) return compare(n, c2.comparison, c2.amount);
@@ -1566,19 +1636,30 @@ var World = class {
     const least = c2.type === ConditionType.CommandTheLeast || c2.type === ConditionType.CommandTheLeastAt;
     if (!most && !least) return void 0;
     const at = c2.type === ConditionType.CommandTheMostAt || c2.type === ConditionType.CommandTheLeastAt ? c2.location : void 0;
-    const mine = this.matching([current2], c2.unitId, at).length;
+    const mine = this.touching([current2], c2.unitId, at).length;
     return this.players.slots.filter((p) => p !== current2).every((p) => {
-      const theirs = this.matching([p], c2.unitId, at).length;
+      const theirs = this.touching([p], c2.unitId, at).length;
       return most ? mine >= theirs : mine <= theirs;
     });
   }
   /* ── actions ── */
-  /** The first `count` of a list; 0 is all of them. */
-  some(list, count) {
-    return count > 0 ? list.slice(0, count) : list;
+  /**
+   * The units of these owners an action at a location takes, `count` of them (0: all). The game goes through the edges of the units' boxes from the
+   * left of the location to its right, so whose left edge comes first is first (one that sticks out on the left goes by its right edge), whatever
+   * their age, and of several at the same place the newest.
+   */
+  taken(owners, a2, count = a2.modifier) {
+    const list = this.touching(owners, a2.unitId, a2.location);
+    if (!(count > 0)) return list;
+    const from = this.locations.get(a2.location)?.left ?? 0;
+    const edge = (u) => {
+      const [left, , right] = this.stats(u.type)?.size ?? [0, 0, 0];
+      return u.x - left >= from ? u.x - left : u.x + right;
+    };
+    return list.reverse().sort((a3, b) => edge(a3) - edge(b)).slice(0, count);
   }
   /**
-   * An action on units, done as `current`. True when it was one of the world's — the caller
+   * An action on units or resources, done as `current`. True when it was one of the world's — the caller
    * logs it either way. `made`, when given, receives the units a Create Unit made.
    */
   act(a2, current2, made2) {
@@ -1602,44 +1683,54 @@ var World = class {
         for (const u of this.matching(owners, a2.unitId)) this.gone(u, false);
         return true;
       case ActionType.KillUnitAt:
-        for (const u of this.some(this.matching(owners, a2.unitId, a2.location), a2.modifier)) this.gone(u, true, void 0, false);
+        for (const u of this.taken(owners, a2)) this.gone(u, true, void 0, false);
         return true;
       case ActionType.RemoveUnitAt:
-        for (const u of this.some(this.matching(owners, a2.unitId, a2.location), a2.modifier)) this.gone(u, false);
+        for (const u of this.taken(owners, a2)) this.gone(u, false);
         return true;
       case ActionType.GiveUnits: {
         const to = this.players.of(a2.target, current2)[0];
-        if (to !== void 0 && to < 12) for (const u of this.some(this.matching(owners, a2.unitId, a2.location), a2.modifier)) this.setOwner(u, to);
+        if (to !== void 0 && to < 12) for (const u of this.taken(owners, a2)) this.setOwner(u, to);
         return true;
       }
       case ActionType.MoveUnit: {
         const { x, y } = this.centreOf(a2.target);
-        for (const u of this.some(this.matching(owners, a2.unitId, a2.location), a2.modifier)) {
+        for (const u of this.taken(owners, a2)) {
           u.x = x;
           u.y = y;
         }
         return true;
       }
       case ActionType.MoveLocation: {
-        const u = this.matching(owners, a2.unitId, a2.location)[0];
+        const u = this.taken(owners, a2, 1)[0];
         const p = u ?? this.centreOf(a2.location);
         this.centre(a2.target, p.x, p.y);
         return true;
       }
       case ActionType.ModifyHitPoints:
-        for (const u of this.some(this.matching(owners, a2.unitId, a2.location), a2.modifier)) u.hp = Math.max(1, Math.ceil(u.maxHp * Math.min(100, a2.target) / 100));
+        for (const u of this.taken(owners, a2)) this.setPoints(u, share(u.maxHp, a2.target));
         return true;
       case ActionType.ModifyShields:
-        for (const u of this.some(this.matching(owners, a2.unitId, a2.location), a2.modifier)) u.shields = Math.ceil(u.maxShields * Math.min(100, a2.target) / 100);
+        for (const u of this.taken(owners, a2)) u.shields = Math.floor(u.maxShields * Math.min(100, a2.target) / 100);
         return true;
       case ActionType.ModifyEnergy:
-        for (const u of this.some(this.matching(owners, a2.unitId, a2.location), a2.modifier)) u.energy = Math.floor(200 * Math.min(100, a2.target) / 100);
+        for (const u of this.taken(owners, a2)) u.energy = Math.floor(200 * Math.min(100, a2.target) / 100);
         return true;
       case ActionType.ModifyResourceAmount:
-        for (const u of this.some(this.matching(owners, a2.unitId, a2.location), a2.modifier)) u.resources = Math.min(65535, a2.target >>> 0);
+        for (const u of this.taken(owners, a2)) u.resources = Math.min(65535, a2.target >>> 0);
         return true;
+      case ActionType.SetResources: {
+        const n = a2.target >>> 0;
+        const set = (cur) => a2.modifier === SetModifier.SetTo ? n : a2.modifier === SetModifier.Add ? (cur + n) % U32 : Math.max(0, cur - n);
+        for (const slot of owners) if (slot < 12) {
+          const stock = this.stockOf(slot);
+          if (a2.unitId === ResourceType.Ore || a2.unitId === ResourceType.OreAndGas) stock[0] = set(stock[0]);
+          if (a2.unitId === ResourceType.Gas || a2.unitId === ResourceType.OreAndGas) stock[1] = set(stock[1]);
+        }
+        return true;
+      }
       case ActionType.SetInvincibility:
-        for (const u of this.matching(owners, a2.unitId, a2.location)) u.invincible = a2.modifier === UnitState.Enable ? true : a2.modifier === UnitState.Disable ? false : !u.invincible;
+        for (const u of this.touching(owners, a2.unitId, a2.location)) u.invincible = a2.modifier === UnitState.Enable ? true : a2.modifier === UnitState.Disable ? false : !u.invincible;
         return true;
       default:
         return false;
@@ -1648,6 +1739,18 @@ var World = class {
 };
 
 // compiler/simulate.ts
+var UNMODELLED = {
+  [ConditionType.CountdownTimer]: "the countdown timer",
+  [ConditionType.Opponents]: "how many opponents are left",
+  [ConditionType.Score]: "a player's score",
+  [ConditionType.HighestScore]: "who has the highest score",
+  [ConditionType.LowestScore]: "who has the lowest score",
+  [ConditionType.MostKills]: "who has the most kills",
+  [ConditionType.LeastKills]: "who has the least kills",
+  [ConditionType.MostResources]: "who has the most resources",
+  [ConditionType.LeastResources]: "who has the least resources"
+};
+var unmodelled = (type, then) => UNMODELLED[type] ? `The simulator does not know ${UNMODELLED[type]}: ${then}.` : void 0;
 var FOREVER = 4294967295;
 var Simulation = class {
   triggers;
@@ -1659,6 +1762,8 @@ var Simulation = class {
   game;
   events = [];
   switches = new Uint8Array(SWITCH_COUNT);
+  /** The triggers' conditions nothing here answers (the countdown, scores), once each: they were taken as false. */
+  notes = [];
   deaths = /* @__PURE__ */ new Map();
   /** Trigger × player, for the triggers that ran without Preserve. */
   done = /* @__PURE__ */ new Set();
@@ -1681,8 +1786,9 @@ var Simulation = class {
     this.game = new World(options, this.player);
     this.game.onDeath = (u) => this.deaths.set(u.type * 4096 + u.owner, (this.deaths.get(u.type * 4096 + u.owner) ?? 0) + 1 >>> 0);
   }
-  /** A player's deaths of a unit; a group's are its players' together. */
+  /** A player's deaths of a unit; a group's are its players' together. Of a class (Any Unit, Men, Buildings, Factories), the units lost in fights. */
   death(player3, unit) {
+    if (unit >= 229 && unit <= 232) return this.game.losses(this.game.players.of(player3, this.current), unit);
     let n = 0;
     for (const p of this.game.players.of(player3, this.current)) n += this.deaths.get(unit * 4096 + p) ?? 0;
     return n >>> 0;
@@ -1747,7 +1853,7 @@ var Simulation = class {
         if (!this.game.players.owns(t.players, player3)) continue;
         let copy = this.copies.get(key2);
         if (!copy?.executing) {
-          if (!t.conditions.every((c2) => this.condition(c2))) continue;
+          if (!t.conditions.every((c2) => this.condition(c2, i))) continue;
           if (++runs > limit) throw new Error(`More than ${limit} trigger runs in one cycle.`);
           copy = { executing: true, at: 0, preserved: copy?.preserved || (t.flags & TriggerFlag.Preserve) !== 0, started: /* @__PURE__ */ new Set() };
           this.copies.set(key2, copy);
@@ -1774,7 +1880,7 @@ var Simulation = class {
     this.cycle++;
     if (this.options.everyFrame) this.countdown = 0;
   }
-  condition(c2) {
+  condition(c2, trigger) {
     if (c2.flags & ConditionFlag.Disabled) return true;
     switch (c2.type) {
       case ConditionType.Always:
@@ -1787,8 +1893,12 @@ var Simulation = class {
         return c2.comparison === SwitchState.Set ? this.switches[c2.resource] === 1 : this.switches[c2.resource] === 0;
       case ConditionType.ElapsedTime:
         return this.options.condition?.(c2, this) ?? compare2(Math.floor(this.frame / 16), c2.comparison, c2.amount);
-      default:
-        return this.options.condition?.(c2, this) ?? this.game.holds(c2, this.current) ?? false;
+      default: {
+        const held = this.options.condition?.(c2, this) ?? this.game.holds(c2, this.current);
+        const message = held === void 0 ? unmodelled(c2.type, "this is false here, and the game has an answer of its own") : void 0;
+        if (message && !this.notes.some((n) => n.trigger === trigger && n.message === message)) this.notes.push({ trigger, frame: this.frame, player: this.current, message });
+        return held ?? false;
+      }
     }
   }
   /** Runs an action of a copy; false when it holds the trigger there (a Wait or a Transmission with its time to run). */
@@ -1899,6 +2009,16 @@ var NO_UNIT_TYPE = 228;
 var UNIT_FLAGS2 = ["hallucinated", "cloaked", "burrowed", "invincible", "underAttack", "speedUpgrade", "hasTarget", "inTransport", "opticalFlare"];
 var TEXT_BYTES = 1023;
 var TEXT_FIELD_BYTES = 255;
+var CENTRE_TEXT_BYTES = 217;
+var NO_TEXT = "\0no text\0";
+var wholeText = (s) => s === NO_TEXT ? "" : s;
+function asksForText(x, seen = /* @__PURE__ */ new Set()) {
+  if (!x || typeof x !== "object" || seen.has(x)) return false;
+  seen.add(x);
+  const o = x;
+  if (o.told || o.kind === "textCompare" && (o.none || o.left?.text === NO_TEXT || o.right?.text === NO_TEXT)) return true;
+  return Object.values(o).some((v) => asksForText(v, seen));
+}
 var TEXT_KINDS = /* @__PURE__ */ new Set(["text", "textVar", "textOf", "textAt", "template", "textTernary", "textSlice", "textPad", "textRepeat", "textCall", "built"]);
 var isTextExpr = (e) => TEXT_KINDS.has(e.kind);
 var innerText = (t, f) => f.text ? f.text(t) : mapText(t, f);
@@ -1949,6 +2069,37 @@ var ERROR_CODES = { Error: 1, RangeError: 2, TypeError: 3 };
 var STACK_OVERFLOW_MESSAGE = "Maximum call stack size exceeded";
 function bodiesOf(program) {
   return [program.body, ...(program.functions ?? []).map((f) => f.body)];
+}
+function variableNamesOf(ids) {
+  const out = /* @__PURE__ */ new Set();
+  for (const { id } of ids) {
+    const name = /^[\p{L}_$][\p{L}\p{N}_$]*(?=$|[.#]| \(ptr\)#)/u.exec(id)?.[0];
+    if (name) out.add(name);
+  }
+  return [...out];
+}
+function rowsOfColumns(name, columns, text, unit) {
+  const of = /* @__PURE__ */ new Map();
+  for (const { id, cells } of columns) {
+    const unitPart = id.startsWith(`${name} (`) ? /^ \((ptr|epd|uid)\)#/.exec(id.slice(name.length)) : null;
+    const field = id.startsWith(`${name}.`) ? id.slice(name.length + 1) : unitPart ? `(unit).${unitPart[1]}` : void 0;
+    if (field !== void 0) of.set(field.split("#")[0], cells);
+  }
+  if (!of.size) return void 0;
+  const parts = (field, names) => {
+    const base = names.reduce((b, n) => field.endsWith(`.${n}`) ? field.slice(0, -n.length - 1) : b, "");
+    return base && names.every((n) => of.has(`${base}.${n}`)) ? base : void 0;
+  };
+  const rows = [];
+  for (const [field, cells] of of) {
+    const said = parts(field, ["addr", "block", "chars"]), held = parts(field, ["ptr", "epd", "uid"]), first = said ? `${said}.addr` : held ? `${held}.ptr` : field;
+    if (first !== field) continue;
+    const other = said ? of.get(`${said}.chars`) : held ? of.get(`${held}.uid`) : cells;
+    cells.forEach((cell, i) => {
+      (rows[i] ??= {})[said ?? held ?? field] = said ? text(cell, other[i]) : held ? unit(cell, other[i]) : cell;
+    });
+  }
+  return of.has("(text).addr") ? rows.map((r) => r["(text)"]) : of.has("(unit).ptr") ? rows.map((r) => r["(unit)"]) : rows;
 }
 function programDeclarations(program) {
   return [...(program.sharedVars ?? []).map((s) => s.decl), ...declarations(program.body), ...functionDeclarations(program)];
@@ -2333,9 +2484,9 @@ function declarations(body2) {
 }
 
 // compiler/fixedMath.ts
-var U32 = 0x100000000n;
+var U322 = 0x100000000n;
 var magnitude = (v) => BigInt(v < 0 ? -v : v);
-var signedCell = (m, negative) => Number(BigInt.asIntN(32, (negative ? U32 - m % U32 : m) % U32));
+var signedCell = (m, negative) => Number(BigInt.asIntN(32, (negative ? U322 - m % U322 : m) % U322));
 function fixedMul(a2, b) {
   return signedCell(magnitude(a2) * magnitude(b) >> 16n, a2 < 0 !== b < 0);
 }
@@ -2354,6 +2505,14 @@ function fixedSqrt(v, whole2 = false) {
   if (whole2) return v >>> 0 >= 2 ** 30 ? 2147483647 : signedCell(isqrt(BigInt(v >>> 0) << 32n), false);
   if (v <= 0) return 0;
   return signedCell(isqrt(BigInt(v) << 16n), false);
+}
+function fixedValue(raw) {
+  const exact = raw / 65536;
+  for (let places = 0; places < 6; places++) {
+    const v = Number(exact.toFixed(places));
+    if (Math.round(v * 65536) === raw) return v;
+  }
+  return exact;
 }
 var FIXED_PI = Math.round(Math.PI * 65536);
 var FIXED_HALF_PI = Math.round(Math.PI / 2 * 65536);
@@ -2390,6 +2549,10 @@ function fixedText(v) {
   const sign = v < 0 && (whole2 || places) ? "-" : "";
   return sign + String(whole2) + (places ? "." + String(places).padStart(4, "0").replace(/0+$/, "") : "");
 }
+
+// compiler/rounding.ts
+var DENOMINATORS = Array.from({ length: 1e4 }, (_, i) => i + 1).filter((d) => 1e4 % d === 0);
+var MOST = 2 ** 29;
 
 // compiler/numbers.ts
 var FIXED_ONE = 65536;
@@ -2791,7 +2954,7 @@ var FOG_SHAPES = [
 var FOG_SIZE = 256;
 var FRAMES_PER_SECOND = 24;
 var FRAMES_PER_GAME_SECOND = 16;
-var U322 = 4294967296;
+var U323 = 4294967296;
 var noSuch = (what, value, then) => `The ${what} here is ${(value | 0).toLocaleString("en-US")}, and there is no such ${what} (${what === "player" ? "P1 is 0, P12 is 11, CurrentPlayer is 13" : "locations go from 1 to 255"}): ${then}.`;
 var HELD_GRACE = 2;
 var SLOT_COLOR_CODES = [8, 14, 15, 16, 17, 21, 22, 23];
@@ -2822,6 +2985,7 @@ function cutTo(s, bytes2) {
   return out;
 }
 function compareTexts(a2, b) {
+  if (a2 === NO_TEXT || b === NO_TEXT) return Number(a2 !== NO_TEXT) - Number(b !== NO_TEXT);
   const x = [...a2], y = [...b];
   for (let i = 0; i < x.length && i < y.length; i++) {
     const d = x[i].codePointAt(0) - y[i].codePointAt(0);
@@ -2890,6 +3054,8 @@ var ProgramRun = class {
   body;
   done = false;
   steps = 0;
+  /** Where the statement being run is: for what a condition of the game's in it has to say. */
+  line;
   /** How many calls deep the program is in functions that call themselves: frames on the stack. Nothing is on it between frames. */
   depth = 0;
   /** The bodies being run apart from the one that called them, innermost last (`Apart`). */
@@ -2951,7 +3117,7 @@ var ProgramRun = class {
     starts.sort((a2, b) => a2.task - b.task);
     for (const start of starts) {
       const slots = Array.from({ length: start.max }, () => ({ exec: null, apart: [], gen: 0, ran: 0, vars: /* @__PURE__ */ new Map(), units: /* @__PURE__ */ new Map(), texts: /* @__PURE__ */ new Map(), arrays: /* @__PURE__ */ new Map(), latches: /* @__PURE__ */ new Map() }));
-      this.pools.push({ start, vars: decls.filter((d) => d.task === start.task).map((d) => d.id), arrays: (program.arrays ?? []).filter((a2) => a2.task === start.task), slots, said: false });
+      this.pools.push({ start, vars: [...new Set(decls.filter((d) => d.task === start.task).map((d) => d.id))], arrays: (program.arrays ?? []).filter((a2) => a2.task === start.task), slots, said: false });
     }
   }
   *run() {
@@ -3116,7 +3282,8 @@ var ProgramRun = class {
   }
   /**
    * The cell an index names, or undefined past either end — where the game reads 0 and drops a store without a word.
-   * Here it is said (`faults`): an index off the end is a mistake in every script that has one.
+   * Here it is said (`faults`): an index off the end is a mistake in every script that has one, but where the script asks
+   * for just that beside it (`asked`, no `what`).
    */
   *cell(array, index, at, what) {
     const a2 = this.arrays.get(array);
@@ -3128,12 +3295,12 @@ var ProgramRun = class {
       const j = (Number(this.read(a2.decl.slice.offset)) | 0) + i;
       const length2 = a2.decl.slice.length !== void 0 ? Number(this.read(a2.decl.slice.length)) | 0 : a2.decl.length;
       if (i >= 0 && i < length2 && j >= 0 && j < (of.decl.dynamic ? of.cells.length : of.decl.length)) return { decl: a2.decl, cells: of.cells, i: j };
-      this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a2.decl.name}[${i}] is past the end of the row (its length is ${length2}): ${what}.` });
+      if (what) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a2.decl.name}[${i}] is past the end of the row (its length is ${length2}): ${what}.` });
       return void 0;
     }
     const length = a2.decl.dynamic ? a2.cells.length : a2.decl.length;
     if (i >= 0 && i < length) return { ...a2, i };
-    this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a2.decl.name.replace(/ \((?:has|there)\)$/, "")}[${i}] is past the end of the array (its length is ${length}): ${what}.` });
+    if (what && !a2.decl.name.endsWith(" (has)")) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a2.decl.name.replace(/ \(there\)$/, "")}[${i}] is past the end of the array (its length is ${length}): ${what}.` });
     return void 0;
   }
   /**
@@ -3261,10 +3428,10 @@ var ProgramRun = class {
     if (u && (e.kind === "unitVar" && this.asDied.has(e.id) || this.sim.fallen.has(u))) return u;
     return u?.alive ? u : null;
   }
-  /** The unit a number is read of: one the program killed in this frame still has its own, as in the game, where it dies in the units' next turn. */
+  /** The unit a number is read of: one that was killed still has its own while its record does, as in the game. */
   *reading(e) {
     const u = yield* this.unit(e);
-    return u && this.sim.felled.has(u) ? u : yield* this.living(e);
+    return u && this.sim.game.recorded(u) ? u : yield* this.living(e);
   }
   *unitDo(e, verb, at) {
     const u = yield* this.living(e);
@@ -3278,7 +3445,6 @@ var ProgramRun = class {
       case "remove":
         if (by !== void 0) u.hp = 0;
         this.sim.game.gone(u, verb.do === "kill", by, by !== void 0);
-        this.sim.felled.add(u);
         this.sim.unitEvent(this, verb.do === "kill" ? ActionType.KillUnit : ActionType.RemoveUnit, u, at);
         break;
       case "give": {
@@ -3328,7 +3494,6 @@ var ProgramRun = class {
         this.sim.wrote(u);
         if (u.hp === 0) {
           this.sim.game.gone(u, true, by, by !== void 0);
-          this.sim.felled.add(u);
           this.sim.unitEvent(this, ActionType.KillUnit, u, at);
         }
         break;
@@ -3349,7 +3514,7 @@ var ProgramRun = class {
       case "var":
         return Number(this.read(e.id)) | 0;
       case "element": {
-        const c2 = yield* this.cell(e.array, e.index, e.at, "it reads 0");
+        const c2 = yield* this.cell(e.array, e.index, e.at, e.asked ? "" : "it reads 0");
         return c2 ? Number(c2.cells[c2.i]) | 0 : 0;
       }
       case "length":
@@ -3393,7 +3558,7 @@ var ProgramRun = class {
         return 0;
       }
       case "read":
-        return this.sim.read(e.read) | 0;
+        return this.sim.read(e.read, e.at, this.player) | 0;
       case "unitField": {
         const u = yield* this.reading(e.unit);
         if (u && e.field === "morphingInto" && !MORPH_ORDERS.includes(u.orderId)) return NO_UNIT_TYPE;
@@ -3404,7 +3569,7 @@ var ProgramRun = class {
         const a2 = yield* this.reading(e.from), b = yield* this.reading(e.to);
         if (!a2 || !b) return 0;
         const box = (u) => {
-          const side = (key2) => this.sim.tableRead({ name: "unit.dimensions", base: UNIT_DIMENSIONS, stride: 8, index: u.type, key: key2, width: 2 });
+          const side = (key2) => this.sim.tableRead({ name: "unit.dimensions", base: UNIT_DIMENSIONS, stride: 8, index: u.type, key: key2, width: 2 }) || (this.sim.game.stats(u.type)?.size?.[key2 / 2] ?? 0);
           return { left: u.x - side(0), top: u.y - side(2), right: u.x + side(4) + 1, bottom: u.y + side(6) + 1 };
         };
         const p = box(a2), q = box(b);
@@ -3445,20 +3610,20 @@ var ProgramRun = class {
       case "call":
         return Number(yield* this.call(e.call)) | 0;
       case "textLength": {
-        const t = yield* this.text(e.of);
+        const t = yield* this.whole(e.of);
         this.used(t);
         return [...t.s].length;
       }
       case "textIndexOf": {
-        const t = yield* this.text(e.of);
-        const find = yield* this.text(e.find);
+        const t = yield* this.whole(e.of);
+        const find = yield* this.whole(e.find);
         const from = e.from ? Math.max(0, yield* this.num(e.from)) : 0;
         this.used(t, find);
         const at = t.s.indexOf(find.s, [...t.s].slice(0, from).join("").length);
         return at < 0 ? -1 : [...t.s.slice(0, at)].length;
       }
       case "textCode": {
-        const t = yield* this.text(e.of);
+        const t = yield* this.whole(e.of);
         const i = yield* this.num(e.index);
         this.used(t);
         return [...t.s][i]?.codePointAt(0) ?? -1;
@@ -3500,33 +3665,39 @@ var ProgramRun = class {
         const code = (yield* this.num(p.expr)) & 255;
         if (code) out += String.fromCharCode(code);
       } else if (p.kind === "value") {
-        const v = yield* this.text(p.text);
+        const v = yield* this.whole(p.text);
         used.push(v);
         out += v.s;
       } else out += this.sim.partText(p);
     }
     return out;
   }
+  /** A text that is shown, measured or put in another: none reads as the empty one. */
+  *whole(e) {
+    const v = yield* this.text(e);
+    return v.s === NO_TEXT ? { ...v, s: "" } : v;
+  }
   *text(e) {
+    const none = this.sim.asksForText ? NO_TEXT : "";
     switch (e.kind) {
       case "text":
-        return { s: e.text, room: 0, taken: true };
+        return { s: e.text === NO_TEXT ? none : e.text, room: 0, taken: true };
       case "textVar": {
         const v = this.textVars.get(e.id);
         if (!v) throw new Error(`The variable ${e.id} was read before it was declared.`);
         return { ...v, taken: false };
       }
       case "textAt": {
-        const c2 = yield* this.cell(e.addr, e.index, e.at, "it reads as no text");
+        const c2 = yield* this.cell(e.addr, e.index, e.at, e.asked ? "" : "it reads as no text");
         const held = c2 ? this.cellTexts.get(c2.cells[c2.i]) : void 0;
-        return { s: held?.s ?? "", room: held?.room ?? 0, taken: false };
+        return { s: held?.s ?? none, room: held?.room ?? 0, taken: false };
       }
       case "textOf": {
         const a2 = this.arrays.get(e.array);
         const i = yield* this.num(e.index);
         const found = a2?.decl.texts?.[i];
-        if (found === void 0) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at: e.at, message: `${a2?.decl.name ?? e.array}[${i}] is past the end of the list (its length is ${a2?.decl.texts?.length ?? 0}): it reads an empty text.` });
-        return { s: found ?? "", room: 0, taken: true };
+        if (found === void 0 && !e.asked) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at: e.at, message: `${a2?.decl.name ?? e.array}[${i}] is past the end of the list (its length is ${a2?.decl.texts?.length ?? 0}): it reads an empty text.` });
+        return { s: found === void 0 || found === NO_TEXT ? none : found, room: 0, taken: true };
       }
       case "template": {
         const used = [];
@@ -3540,18 +3711,22 @@ var ProgramRun = class {
         return { ...this.owned(v, e.at), taken: true };
       }
       case "textSlice": {
-        const of = yield* this.text(e.of);
+        const of = yield* this.whole(e.of);
         const chars = [...of.s];
         const start = e.start ? Math.min(chars.length, Math.max(0, yield* this.num(e.start))) : 0;
         const end = e.end ? Math.min(chars.length, Math.max(0, yield* this.num(e.end))) : chars.length;
+        if (e.one && start >= end) {
+          this.used(of);
+          return { s: none, room: 0, taken: true };
+        }
         const out = this.made(chars.slice(start, Math.max(start, end)).join(""), e.at);
         this.used(of);
         return out;
       }
       case "textPad": {
-        const of = yield* this.text(e.of);
+        const of = yield* this.whole(e.of);
         const width = yield* this.num(e.width);
-        const fill2 = yield* this.text(e.with);
+        const fill2 = yield* this.whole(e.with);
         const chars = [...of.s], pad = [...fill2.s];
         let padding = "";
         if (pad.length) for (let i = 0; chars.length + i < width; i++) padding += pad[i % pad.length];
@@ -3560,7 +3735,7 @@ var ProgramRun = class {
         return out;
       }
       case "textRepeat": {
-        const of = yield* this.text(e.of);
+        const of = yield* this.whole(e.of);
         const n = yield* this.num(e.count);
         const out = this.made(n >= 1 ? of.s.repeat(Math.min(n, Math.ceil((TEXT_BYTES + 1) / Math.max(1, bytesOf(of.s))))) : "", e.at, Math.max(0, n) * bytesOf(of.s));
         this.used(of);
@@ -3594,11 +3769,11 @@ var ProgramRun = class {
     if (old?.room) this.sim.heap.give(old.room);
     this.textVars.set(id, v);
   }
-  /** A made text where the game shows at most `TEXT_FIELD_BYTES` of one: an action's field, a unit type's name. */
-  shown(v, at, where) {
-    if (!v.room || bytesOf(v.s) <= TEXT_FIELD_BYTES) return v.s;
-    this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `This text is ${bytesOf(v.s)} bytes, and ${where} shows ${TEXT_FIELD_BYTES} of a text that was made: it is cut off there, as it is in the game.` });
-    return cutTo(v.s, TEXT_FIELD_BYTES);
+  /** A made text where the game shows at most `most` bytes of one: an action's field, a unit type's name, the centre of the screen. */
+  shown(v, at, where, most = TEXT_FIELD_BYTES) {
+    if (!v.room || bytesOf(v.s) <= most) return v.s;
+    this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `This text is ${bytesOf(v.s)} bytes, and ${where} shows ${most} of a text that was made: it is cut off there, as it is in the game.` });
+    return cutTo(v.s, most);
   }
   /** A number as the game takes one: the 32 bits from 0 up. What goes to a unit, a table, an action or the map is never below zero by then (the compiler saw to it). */
   *amount(e) {
@@ -3609,11 +3784,11 @@ var ProgramRun = class {
       case "const":
         return e.value;
       case "cond":
-        return this.sim.condition(e.record);
+        return this.sim.condition(e.record, this.line, this.player);
       case "var":
         return Boolean(this.read(e.id));
       case "element": {
-        const c2 = yield* this.cell(e.array, e.index, e.at, "it reads false");
+        const c2 = yield* this.cell(e.array, e.index, e.at, e.asked ? "" : "it reads false");
         return c2 ? Boolean(c2.cells[c2.i]) : false;
       }
       case "pop":
@@ -3689,8 +3864,8 @@ var ProgramRun = class {
         return e.op === "==" ? d === 0 : e.op === "!=" ? d !== 0 : e.op === "<" ? d < 0 : e.op === "<=" ? d <= 0 : e.op === ">" ? d > 0 : d >= 0;
       }
       case "textTest": {
-        const of = yield* this.text(e.of);
-        const find = yield* this.text(e.find);
+        const of = yield* this.whole(e.of);
+        const find = yield* this.whole(e.find);
         this.used(of, find);
         return e.test === "startsWith" ? of.s.startsWith(find.s) : e.test === "endsWith" ? of.s.endsWith(find.s) : of.s.includes(find.s);
       }
@@ -3812,7 +3987,8 @@ var ProgramRun = class {
     return "next";
   }
   *stmt(s, ctx) {
-    this.step();
+    if (s.label !== "(closures)") this.step();
+    this.line = s.at;
     switch (s.kind) {
       case "declare": {
         this.declare(s.decl);
@@ -3840,7 +4016,7 @@ var ProgramRun = class {
         this.cellTexts.set(key2, v);
         addr.cells[i] = key2;
         block2.cells[i] = v.room ? key2 : 0;
-        chars.cells[i] = [...v.s].length;
+        chars.cells[i] = [...wholeText(v.s)].length;
         return "next";
       }
       case "releaseText": {
@@ -3898,6 +4074,7 @@ var ProgramRun = class {
         }
         const value = yield* this.amount(s.value);
         if (!u?.alive) return "next";
+        if (field === "hp" && value === 0) u.hadHp = u.hp;
         u[field] = Math.min(value, UNIT_FIELD_MAX[field] ?? 4294967295);
         if (u.part && (field === "hp" || field === "shields")) u.part = { ...u.part, ...field === "hp" ? { under: 0 } : { over: 0 } };
         if (field === "shields" && !u.maxShields) u.shields = 0;
@@ -3914,7 +4091,7 @@ var ProgramRun = class {
         return "next";
       case "tableWrite": {
         if (isTextExpr(s.value)) {
-          const v = yield* this.text(s.value);
+          const v = yield* this.whole(s.value);
           this.sim.tableWrite(s.cell, 0, false, this.shown(v, s.at, "a unit type's name"));
           this.used(v);
           return "next";
@@ -4041,7 +4218,7 @@ var ProgramRun = class {
       }
       case "switch": {
         const v = yield* this.num(s.value);
-        let from = s.cases.findIndex((c2) => c2.value !== null && (c2.value | 0) === v);
+        let from = s.cases.findIndex((c2) => c2.value !== null && !Number.isNaN(c2.value) && (c2.value | 0) === v);
         if (from < 0) from = s.cases.findIndex((c2) => c2.value === null);
         if (from < 0) return "next";
         for (let i = from; i < s.cases.length; i++) {
@@ -4097,16 +4274,19 @@ var ProgramRun = class {
       }
       case "action": {
         const record = { ...s.record };
-        let wrong;
+        let wrong, nobody = false;
         for (const v of s.variables ?? []) {
           const value = yield* this.amount(v.expr);
           record[v.field] = value;
           if (v.among && !isAmong(value, v.among)) wrong ??= { of: v, value };
+          if (v.field === "modifier" && value === 0) nobody = true;
         }
         if (wrong) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at: s.at, message: noSuch(wrong.of.among === FIELD_AMONG.location ? "location" : "player", wrong.value, "the action is not done") });
+        if (nobody && !wrong) return "next";
         if (s.text) {
-          const v = yield* this.text(s.text);
-          if (!wrong) this.sim.act(this, record, s.at, this.shown(v, s.at, "this action"));
+          const v = yield* this.whole(s.text);
+          const whole2 = s.text.kind === "template" && s.text.parts.every((p) => p.kind === "text" || p.kind === "number" || p.kind === "char");
+          if (!wrong) this.sim.act(this, record, s.at, whole2 ? v.s : this.shown(v, s.at, "this action"));
           this.used(v);
           return "next";
         }
@@ -4120,7 +4300,7 @@ var ProgramRun = class {
         const used = [];
         const text = yield* this.parts(s.parts, used);
         this.used(...used);
-        this.sim.print(this, text, s.to, s.at);
+        this.sim.print(this, s.position === "center" ? this.shown({ s: text, room: 1 }, s.at, "the line at the centre of the screen", CENTRE_TEXT_BYTES) : text, s.to, s.at);
         return "next";
       }
       case "buildText": {
@@ -4273,39 +4453,51 @@ var ProgramRun = class {
   }
   /** A text variable's characters by its source name (the last declared with that name). */
   textValue(name) {
-    return this.called([...this.textVars, ...this.common.textVars], name)?.s;
+    const held = this.called([...this.textVars, ...this.common.textVars], name);
+    return held && wholeText(held.s);
   }
   /**
    * What the source calls `name`, whatever it is: a number, a boolean, a text, an array's cells, a unit (null for none or
-   * one that is gone), a record as an object of its fields, an array of records as a list of them. Undefined for no such name.
+   * one that is gone), a record as an object of its fields, an array of records as a list of them. A number with a fraction
+   * is that number, not its cell. Undefined for no such name, and for one not declared yet (`names`).
    */
   lookup(name) {
+    const fixed = this.fixed ??= new Set([...programDeclarations(this.program), ...this.program.arrays].filter((d) => d.fixed).map((d) => d.id));
+    const plain2 = (id, v) => fixed.has(id) && typeof v === "number" ? fixedValue(v) : v;
     const own = (entries) => [...entries].some(([id]) => !this.ofFunctions.has(id) && (id === name || id.startsWith(`${name}#`)));
-    const value = this.value(name), text = this.textValue(name);
+    const value = this.called(this.everyVar().map(([id, v]) => [id, plain2(id, v)]), name), text = this.textValue(name);
     if (text !== void 0 && (value === void 0 || own([...this.textVars, ...this.common.textVars]) && !own([...this.common.vars, ...this.vars]))) return text;
     const list = this.list(name);
     if (value !== void 0 && (list === void 0 || own([...this.common.vars, ...this.vars]))) return value;
-    if (list !== void 0) return [...list];
+    if (list !== void 0) {
+      let of = "";
+      for (const id of this.arrays.keys()) if (id === name || id.startsWith(`${name}#`)) of = id;
+      return list.map((v) => plain2(of, v));
+    }
     for (const id of [...this.unitVars.keys(), ...this.common.unitVars.keys()]) if (id === name || id.startsWith(`${name}#`)) return this.unitValue(name);
     const field = (id) => id.startsWith(`${name}.`) ? id.slice(name.length + 1).split("#")[0] : null;
     const record = {};
     for (const [id, v] of this.everyVar()) {
       const f = field(id);
-      if (f && !f.includes(" (")) record[f] = v;
+      if (f && !f.includes(" (")) record[f] = plain2(id, v);
     }
     for (const [id, v] of [...this.textVars, ...this.common.textVars]) {
       const f = field(id);
-      if (f) record[f] = v.s;
+      if (f) record[f] = wholeText(v.s);
     }
     if (Object.keys(record).length) return record;
-    const rows = [];
-    for (const [id, a2] of this.arrays) {
-      const f = field(id);
-      if (f) a2.cells.forEach((cell, i) => {
-        (rows[i] ??= {})[f] = cell;
-      });
-    }
-    return rows.length ? rows : void 0;
+    return rowsOfColumns(name, [...this.arrays].map(([id, a2]) => ({ id, cells: a2.cells.map((c2) => plain2(id, c2)) })), (key2) => wholeText(this.cellTexts.get(key2)?.s ?? ""), (ptr, uid) => {
+      const u = ptr >= 1 ? this.sim.game.at(ptr - 1, uid) : null;
+      return u?.alive ? u : null;
+    });
+  }
+  fixed;
+  /**
+   * What `lookup` can be asked for: the names of the program's variables and arrays, declared yet or not, `theirs` those of the
+   * functions it calls among them. (A started task's are in its slots, where `lookup` does not go.)
+   */
+  names(theirs = false) {
+    return variableNamesOf([...programDeclarations(this.program), ...this.program.arrays].filter((d) => d.task === void 0 && (theirs || !this.ofFunctions.has(d.id))));
   }
   /** An array's cells by its name in the source. */
   list(name) {
@@ -4365,8 +4557,6 @@ var ProgramSimulation = class {
   /** What the programs wrote into the game's tables, as the cell stores it; a name as its text. */
   tables = /* @__PURE__ */ new Map();
   tableOf;
-  /** Ore and gas by player slot, as the programs' own setResources actions leave them. */
-  resources = /* @__PURE__ */ new Map();
   /** The typed-line patterns of all the programs, in the order the game tries them: the first that matches a line is the one that line is. */
   chats = [];
   unitByName;
@@ -4389,6 +4579,8 @@ var ProgramSimulation = class {
   cycle = 0;
   /** The world is the caller's, run on the game's schedule: the programs run in its passes, and its frame is the game's. */
   shared;
+  /** Whether any of the programs asks if there is a text. */
+  asksForText;
   /**
    * The game's frame the programs stand in. A world of the caller's says (a map with a program has a pass every frame
    * from frame 2, and the programs run in it); one of their own has the programs run every frame from frame 1.
@@ -4411,6 +4603,7 @@ var ProgramSimulation = class {
     });
     this.game = this.world.game;
     this.shared = options.world !== void 0;
+    this.asksForText = asksForText(programs);
     if (options.world) {
       for (const [n, b] of Object.entries(options.locations ?? {})) this.game.locations.set(Number(n), { ...b });
       for (const u of options.units ?? []) this.game.make(u);
@@ -4433,6 +4626,7 @@ var ProgramSimulation = class {
       const g = given(type) ?? {};
       return { ...g, hp: this.tableRead(cellOf("maxHp", type)) || g.hp, shields: this.tableRead(cellOf("maxShields", type)) || g.shields };
     };
+    this.game.now = () => this.frame;
     this.unitByName = options.unitByName ?? (() => void 0);
     for (const s of inputsOf(programs).sources) if (s.source === "chat" && !this.chats.some((c2) => c2.pattern === s.pattern)) this.chats.push(parseChatPattern(s.pattern));
     this.heldKeys = inputsOf(programs).sources.some((s) => s.source === "key" && s.held);
@@ -4465,8 +4659,8 @@ var ProgramSimulation = class {
     for (const o of p.owners?.length ? p.owners : [p.owner]) for (const slot of players.of(o, this.world.player)) if (players.slots.includes(slot) && !out.includes(slot)) out.push(slot);
     return out.sort((a2, b) => a2 - b);
   }
-  /** Deaths, switches, always and never against the world; anything else the caller's, else false. */
-  condition(c2) {
+  /** Deaths, switches, always and never against the world; anything else the caller's, else false. `at`: the program's line that asks. */
+  condition(c2, at, player3 = this.player) {
     switch (c2.type) {
       case ConditionType.Always:
         return true;
@@ -4479,8 +4673,15 @@ var ProgramSimulation = class {
       }
       case ConditionType.Switch:
         return c2.comparison === SwitchState.Set ? this.world.switches[c2.resource] === 1 : this.world.switches[c2.resource] === 0;
-      default:
-        return this.conditionOf?.(c2, this.world) ?? this.game.holds(c2, this.world.current) ?? false;
+      default: {
+        const held = this.conditionOf?.(c2, this.world) ?? this.game.holds(c2, this.world.current);
+        const why = held === void 0 && at ? unmodelled(c2.type, "this is false here, and the game has an answer of its own") : void 0;
+        if (why && !this.asked.has(c2)) {
+          this.asked.add(c2);
+          this.note(why, at, player3);
+        }
+        return held ?? false;
+      }
     }
   }
   /** The players a player number means, to the run that is running. */
@@ -4493,50 +4694,29 @@ var ProgramSimulation = class {
   }
   /** A player's ore and gas; a group's are its players' together. */
   resourcesOf(player3) {
-    let ore = 0, gas = 0;
-    for (const p of this.slotsOf(player3)) if (p < 12) {
-      const s = this.stockOf(p);
-      ore += s[0];
-      gas += s[1];
-    }
-    return [ore % U322, gas % U322];
-  }
-  stockOf(slot) {
-    let r = this.resources.get(slot);
-    if (!r) {
-      r = [0, 0];
-      this.resources.set(slot, r);
-    }
-    return r;
+    return this.game.resources(this.slotsOf(player3));
   }
   /** The quantity a comparing condition tests, where the simulation holds it. */
   quantity(c2) {
     switch (c2.type) {
       case ConditionType.Deaths:
         return this.world.death(c2.player, c2.unitId);
-      case ConditionType.Accumulate: {
-        const slots = this.slotsOf(c2.player).filter((p) => p < 12);
-        if (slots.length === 0) return void 0;
-        let ore = 0, gas = 0;
-        for (const p of slots) {
-          const s = this.stockOf(p);
-          ore += s[0];
-          gas += s[1];
-        }
-        return (c2.resource === ResourceType.Ore ? ore : c2.resource === ResourceType.Gas ? gas : ore + gas) % U322;
-      }
       case ConditionType.ElapsedTime:
         return Math.floor((this.shared ? this.world.frame : this.cycle) / FRAMES_PER_GAME_SECOND);
       default:
         return this.game.quantity(c2, this.world.current);
     }
   }
-  /** What a read finds: the caller's answer, else the simulation's own, else 0. */
-  read(r) {
+  /** What a read finds: the caller's answer, else the simulation's own, else 0. `at`: where the program reads it. */
+  read(r, at, player3 = this.player) {
     if (r.source === "player" && r.fact === "self") return this.slotOf(r.player);
     const given = this.readOf?.(r, this);
-    if (given !== void 0) return Math.max(0, Math.trunc(given)) % U322;
-    if (r.source === "condition") return this.quantity(r.record) ?? 0;
+    if (given !== void 0) return Math.max(0, Math.trunc(given)) % U323;
+    if (r.source === "condition") {
+      const n = this.quantity(r.record), why = n === void 0 && at ? unmodelled(r.record.type, "this reads 0, and the game has a number of its own") : void 0;
+      if (why) this.note(why, at, player3);
+      return n ?? 0;
+    }
     if (r.source === "player" && r.fact === "slot") return this.game.players.slots.includes(this.slotOf(r.player)) ? 2 : 0;
     return 0;
   }
@@ -4560,6 +4740,10 @@ var ProgramSimulation = class {
   selectUnits(units, player3 = this.player) {
     this.selections.set(player3, units.slice(0, 12));
     return this;
+  }
+  /** As the map at the start of a frame: a unit that is gone leaves the selection, and the ones after it move up. Until then its slot is still taken. */
+  letGo() {
+    for (const [player3, units] of this.selections) if (units.some((u) => !u.alive)) this.selections.set(player3, units.filter((u) => u.alive));
   }
   /** The unit in a slot of the selection at the computer a program reads (\`localRead\`'s), if it is still there. */
   selectedUnit(index) {
@@ -4606,7 +4790,7 @@ var ProgramSimulation = class {
         const slot = /^local\.selection\[(\d+)\]$/.exec(name);
         if (!slot) return void 0;
         const u = this.selections.get(at)?.[Number(slot[1])];
-        return u?.alive ? u.slot + 1 : 0;
+        return u ? u.slot + 1 : 0;
       }
     }
   }
@@ -4683,11 +4867,15 @@ var ProgramSimulation = class {
   cellKey(c2) {
     return `${c2.name}:${c2.player ? this.slotOf(c2.index) : c2.index}${c2.key !== void 0 ? `:${c2.base.toString(16)}:${c2.key}` : ""}`;
   }
-  /** What a program asked of the game's tables that the caller does not know, once a line and column of a table: it read 0. */
+  /** What a program asked that the simulator does not know, once a line: a column of the game's tables nobody has numbers for, the countdown, a score. It read 0, or false. */
   notes = [];
   unknown(c2, at, player3) {
     const [table2, field] = c2.name.split("."), what = `${table2 === "upgrade" ? "an" : "a"} ${table2 === "tech" ? "technology" : table2 === "unit" ? "unit type" : table2}'s ${field}`;
-    const message = `The simulator does not know ${what} before a program writes it: this reads 0, and the game has a number of its own.`;
+    this.note(`The simulator does not know ${what} before a program writes it: this reads 0, and the game has a number of its own.`, at, player3);
+  }
+  /** The conditions a note was made for. */
+  asked = /* @__PURE__ */ new Set();
+  note(message, at, player3) {
     if (!this.notes.some((n) => n.message === message && n.at.file === at.file && n.at.line === at.line)) this.notes.push({ at, frame: this.frame, player: player3, message });
   }
   /** A cell copied into another as it is: known or not. */
@@ -4818,16 +5006,6 @@ var ProgramSimulation = class {
   /** An action a program takes: the world's own kinds are applied, the rest logged. */
   /** An action done; the units a Create Unit made. */
   act(run, a2, at, programText) {
-    if (a2.type === ActionType.SetResources) {
-      const n = a2.target >>> 0;
-      const set = (cur) => a2.modifier === SetModifier.SetTo ? n : a2.modifier === SetModifier.Add ? (cur + n) % U322 : Math.max(0, cur - n);
-      for (const slot of this.slotsOf(a2.player)) {
-        if (slot >= 12) continue;
-        const stock = this.stockOf(slot);
-        if (a2.unitId === ResourceType.Ore || a2.unitId === ResourceType.OreAndGas) stock[0] = set(stock[0]);
-        if (a2.unitId === ResourceType.Gas || a2.unitId === ResourceType.OreAndGas) stock[1] = set(stock[1]);
-      }
-    }
     if (a2.type === ActionType.CenterView) this.centerCamera(run.player, a2.location);
     switch (a2.type) {
       case ActionType.SetDeaths:
@@ -4878,8 +5056,6 @@ var ProgramSimulation = class {
   events_ = { created: [], died: [], killed: [], ordered: [], morphed: [], attacked: [] };
   /** The units an attack killed that this frame's pass hands to on.attacked(): read as they died in it. */
   fallen = /* @__PURE__ */ new Set();
-  /** The units a program killed or removed in this frame. */
-  felled = /* @__PURE__ */ new Set();
   /** Whether a program of the script listens to on.attacked(). */
   hearsAttacks;
   /** A program wrote a unit's hit points or shields: what the pass finds it has lost starts from there. */
@@ -4897,7 +5073,6 @@ var ProgramSimulation = class {
     const out = { created: [], died: [], killed: [], ordered: [], morphed: [], attacked: [] };
     const attacks = this.hearsAttacks ??= this.runs.some((r) => hears(r.program, "attacked"));
     this.fallen.clear();
-    this.felled.clear();
     for (const [u, last] of [...this.seen].reverse()) {
       if (attacks) {
         if (u.hurtBy !== void 0 && out.attacked.length >= EVENT_CAP) continue;
@@ -4949,6 +5124,7 @@ var ProgramSimulation = class {
   }
   /** One frame: every program in order, from where it left off. */
   step() {
+    this.letGo();
     this.eventsPass();
     this.visionStep();
     this.current = this.queued;
@@ -5022,6 +5198,22 @@ var DEFAULT_SEED = 24301;
 var UNTIL_FRAMES = 2400;
 var isTestFile = (path) => /\.test\.ts$/i.test(path);
 var WORLD = /* @__PURE__ */ Symbol.for("trigscript.world");
+var isWorld = (v) => typeof v === "object" && v !== null && v[WORLD] === true;
+var show = (v) => {
+  if (typeof v === "string") return JSON.stringify(v);
+  if (typeof v === "function") return "a function";
+  if (v instanceof RegExp) return String(v);
+  if (isWorld(v)) return "sim";
+  try {
+    return JSON.stringify(v, (_, x) => typeof x === "bigint" ? String(x) : x === void 0 ? "undefined" : x) ?? String(v);
+  } catch {
+    return String(v);
+  }
+};
+var brief = (v) => {
+  const s = show(v);
+  return s.length > 60 ? `${s.slice(0, 57)}\u2026` : s;
+};
 var mulberry = (seed) => () => {
   let t = seed += 1831565813;
   t = Math.imul(t ^ t >>> 15, t | 1);
@@ -5032,6 +5224,23 @@ function checkHit(amount, by, seen) {
   if (typeof amount !== "number" || !(amount > 0) || amount > 65535) throw new ExpectError(`hit: the damage is a number of points above 0, not ${String(amount)}`);
   if (by !== void 0 && !(Number.isInteger(by) && by >= 0 && by < 12)) throw new ExpectError("hit: by is one player, P1 to P12: the one whose attack it is");
   if (!seen) throw new ExpectError("hit: the script has not seen this unit yet, so on.attacked() would miss the hit: run sim.frames(2) after the unit is made, then hit it");
+}
+function readByName(program, lookup, names) {
+  const get = (key2) => {
+    const value = lookup(key2);
+    if (value !== void 0 || key2 === "then" || key2 === "toJSON" || key2 in Object.prototype || names(true).includes(key2)) return value;
+    const own = names(false), first = own.slice(0, 12).join(", ") + (own.length > 12 ? ` and ${own.length - 12} more` : "");
+    throw new ExpectError(`sim.program(${program === 0 ? "" : brief(program)}).${key2}: the test can read no variable of that name. ${own.length ? `It can read ${first}.` : "There is none to read."} Not among them are what never changes and is known when the script is built (declare it at the top of the file, and the test can use it by its name) and what a started or async function declares.`);
+  };
+  return new Proxy({}, { get: (_, key2) => typeof key2 === "string" ? get(key2) : void 0, has: (_, key2) => typeof key2 === "string" && lookup(key2) !== void 0 });
+}
+function unitGiven(unit, what) {
+  if (!unit || typeof unit !== "object" || !("alive" in unit)) throw new ExpectError(`${what}: there is no such unit: what was given is ${unit === void 0 ? "undefined" : brief(unit)}. sim.units(\u2026)[0] is undefined when no unit matches, and sim.place(\u2026) gives fewer units where there is no room.`);
+}
+function resourceAmount(amount, resource) {
+  if (resource !== "ore" && resource !== "gas") throw new ExpectError(`setResources: the resource is "ore" or "gas", not ${brief(resource)}: sim.setResources(P1, 500, "ore")`);
+  if (typeof amount !== "number" || !Number.isInteger(amount) || amount < 0 || amount > 4294967295) throw new ExpectError(`setResources: the amount is a whole number from 0 up, not ${brief(amount)}`);
+  return amount;
 }
 var FIRST_TURN = 2;
 function tableStart(tables2, cell) {
@@ -5121,25 +5330,30 @@ var TestSim = class {
   }
   /** What a fight is in a test. `by`: the player the kill is counted for. */
   kill(unit, by) {
+    unitGiven(unit, "kill");
     this.world.game.slain(unit, by);
     return this;
   }
   hit(unit, amount, options = {}) {
+    unitGiven(unit, "hit");
     if (!unit.alive) return this;
     checkHit(amount, options.by, this.frame >= FIRST_TURN && this.there.has(unit));
     this.world.game.hit(unit, amount, options.by);
     return this;
   }
   remove(unit) {
+    unitGiven(unit, "remove");
     this.world.game.gone(unit, false);
     return this;
   }
   give(unit, to) {
+    unitGiven(unit, "give");
     this.world.game.setOwner(unit, to);
     return this;
   }
   /** A unit turns into another type and stays the same unit: the new type's hit points and shields, in the same part of them. */
   morph(unit, type) {
+    unitGiven(unit, "morph");
     if (!unit.alive) return this;
     const s = this.world.game.stats(type) ?? {};
     const maxHp = Math.max(1, s.hp ?? unit.maxHp), maxShields = this.world.game.shieldsOf(type);
@@ -5150,11 +5364,17 @@ var TestSim = class {
   }
   /** A unit to a location's centre, or to a point. */
   move(unit, to) {
+    unitGiven(unit, "move");
     const p = typeof to === "number" ? this.world.game.centreOf(to) : to;
     if (unit.alive) {
       unit.x = p.x;
       unit.y = p.y;
     }
+    return this;
+  }
+  setResources(player3, amount, resource) {
+    const n = resourceAmount(amount, resource);
+    for (const slot of this.owners(player3)) if (slot < 12) this.world.game.stockOf(slot)[resource === "ore" ? 0 : 1] = n;
     return this;
   }
   /* ── what the players do ── */
@@ -5219,7 +5439,7 @@ var TestSim = class {
    * A program's variables by the names in the source: numbers, booleans, texts, arrays, a
    * record as an object, a unit (null for none). The program by its name (its `name`
    * option) or its place in the script; of a per-player program, `player`'s. A name the
-   * program does not have is undefined.
+   * program does not have is an error that says those it has.
    */
   program(name = 0, player3) {
     const run = this.programs.runOf(name, player3);
@@ -5227,7 +5447,7 @@ var TestSim = class {
       const runs = this.programs.runs.filter((r) => !r.program.first), known = [...new Set(runs.map((r) => r.program.name).filter(Boolean))];
       throw new Error(typeof name === "number" ? `There is no program ${name}: the script has ${new Set(runs.map((r) => r.index)).size}.` : `There is no program named "${name}"${player3 !== void 0 ? ` that runs for P${player3 + 1}` : ""}. ${known.length ? `Named: ${known.join(", ")}.` : 'A program is named by its option: program(() => { \u2026 }, { name: "waves" }).'}`);
     }
-    return new Proxy({}, { get: (_, key2) => typeof key2 === "string" ? run.lookup(key2) : void 0, has: (_, key2) => typeof key2 === "string" && run.lookup(key2) !== void 0 });
+    return readByName(name, (key2) => run.lookup(key2), (theirs) => run.names(theirs));
   }
   /** What was shown, in order: to everybody, or what one player saw. */
   printed(player3) {
@@ -5253,6 +5473,10 @@ var TestSim = class {
       out.push({ frame: e.frame, order: i, player: e.player, text: say(e.action, e.text), ...at ? { file: at.file, line: at.line } : {} });
     });
     this.programs.events.forEach((e, i) => out.push({ frame: e.frame, order: this.world.events.length + i, player: e.player, text: say(e.action, e.text), file: e.at.file, line: e.at.line }));
+    this.world.notes.forEach((n) => {
+      const at = sourceOf(n.trigger);
+      out.push({ frame: n.frame, order: -1, player: n.player, text: n.message, ...at ? { file: at.file, line: at.line } : {} });
+    });
     this.programs.notes.forEach((n) => out.push({ frame: n.frame, order: -1, player: n.player, text: n.message, file: n.at.file, line: n.at.line }));
     return out.sort((a2, b) => a2.frame - b.frame || a2.order - b.order).map(({ order: _order, ...e }) => e);
   }
@@ -6742,14 +6966,14 @@ function halftone(w, h, grey, cw, ch, diffuse) {
       });
       return inside2 ? { tiles, centre } : null;
     };
-    const share = (tiles) => tiles.reduce((n, i) => n + (lit[i] ? 0 : 1), 0) / area;
+    const share2 = (tiles) => tiles.reduce((n, i) => n + (lit[i] ? 0 : 1), 0) / area;
     const want = sum / seen / 255 + err[cy * cols + cx];
     let best = null, bestShare = 0;
     for (const [k, shape] of FOG_SHAPES.entries()) {
       if (shape[0].length > x1 - x0 + 2 || shape.length > y1 - y0 + 2) break;
       const at = place(shape);
       if (!at) continue;
-      const s = share(at.tiles);
+      const s = share2(at.tiles);
       if (Math.abs(s - want) < Math.abs(bestShare - want)) {
         best = { ...at, shape: k };
         bestShare = s;
@@ -7310,9 +7534,9 @@ ${kw}type Upgrade<N extends number = number> = N & Brand<"upgrade">;
 /** A technology (techs.*, or a raw techdata.dat id), for stats(). */
 ${kw}type Tech<N extends number = number> = N & Brand<"tech">;
 /** An order (orders.*, or a raw orders.dat id): what a unit is doing. */
-${kw}type Order<N extends number = number> = N & Brand<"order">;
+${kw}type Order<N extends number = number> = N & Brand<"order"> & { readonly __given?: boolean };
 /** The orders the Order action gives: orders.Move, orders.Patrol and orders.AttackMove ("move", "patrol", "attack"). */
-${kw}type OrderOfAction = ${Object.values(ORDER_OF_VERB).map((n) => `Order<${n}>`).join(" | ")};
+${kw}type OrderOfAction = Order & { readonly __given?: true };
 /** A player colour (colors.*), for stats(player).color. */
 ${kw}type PlayerColor<N extends number = number> = N & Brand<"color">;
 ${kw}type ColorName = __COLOR_NAMES__;
@@ -7328,8 +7552,8 @@ ${kw}type AiScript<N extends number = number> = N & Brand<"aiScript">;
 ${kw}type Race<N extends number = number> = N & Brand<"race">;
 /** What holds a player's slot (slots.*), as slot() returns it. */
 ${kw}type Slot<N extends number = number> = N & Brand<"slot">;
-/** A unit count: a number, or "All". */
-${kw}type Count = number | "All";
+/** A unit count: a number, or "All". A location, a unit type or a player is none. */
+${kw}type Count = RawNumber | u8 | u16 | u32 | fixed | "All";
 /** A number of a program that stays within 0 \u2026 255: stored below zero it is 0, above 255 it is 255. A plain \`number\` is signed and wraps. */
 ${kw}type u8 = number & Brand<"u8">;
 /** A number of a program that stays within 0 \u2026 65 535: stored below zero it is 0, above 65 535 it is 65 535. */
@@ -7352,7 +7576,7 @@ ${kw}type fixed = number & Brand<"fixed">;
 ${kw}type GameFunction<F extends (...args: never[]) => unknown> = F & { readonly __game: true };
 
 /** A condition, as returned by bring(...), deaths(...), \u2026: give it to trigger(), or test it in an if inside program(). */
-${kw}interface Condition { readonly __condition: true; }
+${kw}type Condition = boolean & { readonly __condition: true };
 /** An action, as returned by displayText(...), setDeaths(...), \u2026: give it to trigger(), or call it as a statement inside program(). null is no action. */
 ${kw}type Action = OneAction | null;
 ${kw}interface OneAction { readonly __action: true; }
@@ -7403,7 +7627,10 @@ ${kw}interface Unit {
   kills: number;
   /** What the unit is doing: \`if (u.orderId == orders.Move)\`. orders.PlayerGuard is standing guard, orders.AttackUnit attacking. */
   readonly orderId: Order;
-  /** The unit the order is aimed at (the one followed, attacked, mined \u2026), or null when it is aimed at a place or at nothing. */
+  /**
+   * The unit the order is aimed at (the one followed, attacked, mined \u2026), or null when it is aimed at a place or at nothing. Of a tank or a Goliath
+   * that fires while it drives, the unit its guns aim at.
+   */
   readonly orderTarget: Unit | null;
   /**
    * The unit this one was last sent toward by an order at a unit, or null. Kept after that order ends, when
@@ -7469,13 +7696,17 @@ ${kw}interface Unit {
    * for changing the game. on.attacked() is what tells a program of a hit.
    */
   readonly underAttack: boolean;
-  /** True while the unit's order is aimed at another unit (attacking, following, repairing \u2026). */
+  /** True while the unit's order is aimed at another unit (attacking, following, repairing \u2026), or the guns of a driving tank or Goliath are. */
   readonly hasTarget: boolean;
   /** True while the unit rides in a transport or a bunker. */
   readonly inTransport: boolean;
   /** Send the unit somewhere, as the Order action does, this unit alone. */
   order(order: "move" | "patrol" | "attack", target: Location): void;
-  /** Hand the unit to another player. */
+  /**
+   * Hand the unit to another player. The game's own count of a player's units, which countUnits() and command() ask when
+   * they are given no location, does not change with it, and is one too few once the unit dies: after a give(), count with a
+   * location, countUnits(P2, units.TerranMarine, locations.Anywhere).
+   */
   give(player: Player): void;
   /**
    * Kill the unit. With \`by\` it is that player's kill: on.killed() hears of it, and the game's tables of kills and deaths
@@ -7521,12 +7752,13 @@ ${kw}interface Unit {
 }
 /**
  * Which units a loop or a pick looks at; a part left out matches all. units.Men, units.Buildings and units.Factories
- * work as a type.
+ * work as a type. A Siege Tank or a Goliath is one unit, though the game keeps its guns as a second one: only a filter that
+ * names the guns' type (units.GoliathTurret) finds them.
  */
 ${kw}interface UnitFilter {
   type?: UnitType;
   owner?: Player;
-  /** Inside this location. */
+  /** Its centre is inside this location. */
   at?: Location;
 }
 /** A key keyPressed() knows. F2 to F6 are not among them: StarCraft: Remastered reports no press of them. */
@@ -7552,7 +7784,7 @@ ${kw}interface ProgramOptions {
 }
 var COLOR_NAMES = Object.keys(PLAYER_COLORS).map((w) => JSON.stringify(w)).join(" | ");
 var TEXT_COLOR_TABLE = Object.entries(TEXT_COLORS).map(([w, n]) => `readonly ${w}: ${n}`).join("; ");
-var COLOR_TABLE = Object.entries(PLAYER_COLORS).map(([w, n]) => `readonly ${w}: PlayerColor<${n}>`).join("; ");
+var COLOR_TABLE = Object.keys(PLAYER_COLORS).map((w) => `readonly ${w}: PlayerColor`).join("; ");
 function choiceTypes(kw) {
   const out = [];
   for (const [kind, name] of Object.entries(CHOICE_TYPES)) {
@@ -7697,7 +7929,10 @@ ${kw}function minerals(player: Player): number;
 ${kw}function gas(player: Player): number;
 /** A player's minerals, gas, or both added up: what accumulate() compares. */
 ${kw}function resources(player: Player, resource: ResourceKind | number): number;
-/** How many units of a type a player has \u2014 at a location (what bring() compares) or anywhere (what command() compares). */
+/**
+ * How many units of a type a player has \u2014 at a location (what bring() compares) or anywhere (what command() compares). At a
+ * location counts every unit that touches it, one at its edge too; unitsAt() and first({ at }) take the units whose centre is inside.
+ */
 ${kw}function countUnits(player: Player, unit: UnitType, location?: Location): number;
 /** How many units of a type a player has killed: what kill() compares. */
 ${kw}function kills(player: Player, unit: UnitType): number;
@@ -7719,9 +7954,9 @@ ${kw}function hasLeft(player: Player): boolean;
  */
 ${kw}function supply(player: Player, of?: "used" | "max" | "provided", race?: Race): number;
 /** The races, as race() returns them and supply() takes them. */
-${kw}const races: { readonly Zerg: Race<0>; readonly Terran: Race<1>; readonly Protoss: Race<2> };
+${kw}const races: { readonly Zerg: Race; readonly Terran: Race; readonly Protoss: Race };
 /** What a slot can hold, as slot() returns it. */
-${kw}const slots: { readonly Empty: Slot<0>; readonly Computer: Slot<1>; readonly Human: Slot<2>; readonly Rescuable: Slot<3>; readonly Neutral: Slot<7> };
+${kw}const slots: { readonly Empty: Slot; readonly Computer: Slot; readonly Human: Slot; readonly Rescuable: Slot; readonly Neutral: Slot };
 /**
  * Units on the map, inside program() only. Each of these looks through the game's 1700 unit slots when the
  * line runs \u2014 once or a few times a second is nothing, every frame for every player adds up (the editor
@@ -7748,13 +7983,16 @@ ${kw}interface UnitSet extends Iterable<Unit> {
   reduce(fn: (so: number, unit: Unit) => number, start: number): number;
   reduce(fn: (so: boolean, unit: Unit) => boolean, start: boolean): boolean;
 }
-/** The units inside a location: \`for (const u of unitsAt(locations.Pen, { owner: P2 })) u.kill();\` */
+/**
+ * The units inside a location: \`for (const u of unitsAt(locations.Pen, { owner: P2 })) u.kill();\` A unit is inside when its
+ * centre is, so one just stepping in is counted by bring() and countUnits() a little before it is here.
+ */
 ${kw}function unitsAt(location: Location, filter?: Omit<UnitFilter, "at">): UnitSet;
 /** A player's units: \`for (const u of unitsOf(CurrentPlayer, { type: units.TerranMarine })) u.heal(10);\` */
 ${kw}function unitsOf(player: Player, filter?: Omit<UnitFilter, "owner">): UnitSet;
 /** Every unit on the map the filter matches. */
 ${kw}function allUnits(filter?: UnitFilter): UnitSet;
-/** The first unit the filter matches, or null; a set of units \u2014 \`first(unitsAt(locations.Base, { owner: P1 }))\` \u2014 is its filter. */
+/** The first unit the filter matches, or null; a set of units \u2014 \`first(unitsAt(locations.Base, { owner: P1 }))\` \u2014 is its filter. \`at\` goes by the unit's centre, as unitsAt() does. */
 ${kw}function first(filter?: UnitFilter | UnitSet): Unit | null;
 /** The unit of a type nearest to the centre of a location, or null; units.AnyUnit for any type. */
 ${kw}function nearest(unit: UnitType, location: Location, filter?: Omit<UnitFilter, "type">): Unit | null;
@@ -8143,9 +8381,11 @@ ${kw}const on: {
   died(filter: UnitType | UnitFilter, handler: (unit: DeadUnit) => void, options?: EventOptions): Task;
   /**
    * A unit is killed in a fight \u2014 shot, burned, caught in a storm \u2014 and the function is handed what it was, where, and
-   * the player whose attack killed it. A unit a trigger or a program kills or removes, or one that goes down with its
-   * transport, has no killer and is not handed on (on.died() hears every one); nor does one its own player killed (a
-   * storm on your own units), for which the game keeps no attacker, as it counts no kill.
+   * the player whose attack killed it, also when that attack lands after the unit that fired it is gone. A unit a trigger
+   * or a program kills or removes, one that goes down with its transport, or one Spawn Broodlings takes is not
+   * handed on (on.died() hears every one); nor is one its own player killed (a storm on your own units), for which the
+   * game keeps no attacker, as it counts no kill. Whose a shot is that outlives its unit is read from the counts of kills(): of a type whose
+   * counts the map writes itself, with setMemory(), \`by\` is who hurt the unit before that shot.
    * \`on.killed({ owner: P8, by: P1 }, (u, by) => setResources(by, "add", 25, "ore"))\`
    */
   killed(handler: (unit: DeadUnit, by: Player) => void, options?: EventOptions): Task;
@@ -8178,7 +8418,7 @@ ${kw}const on: {
    *
    * It does not run for: healing, Stim, burning, Plague's ticks, EMP, the owner's own fire, what a script does to a unit
    * (damage(), \`u.hp = \u2026\`), a hit in the frame the unit comes onto the map, and one whose attacker is gone: a Scourge,
-   * a storm that outlives its owner. (on.killed() has the kill, if an attacker was known.) A trigger() that gives hit
+   * a storm that outlives its owner. (on.killed() has the kill and whose it is.) A trigger() that gives hit
    * points back every frame hides every hit; a program hides none.
    *
    * A list looked up with \`by\` has 8 cells, P1 to P8. An async handler is a task for each hit; if 16 are still waiting,
@@ -8266,7 +8506,7 @@ function signature(kw, ident, def, kind) {
   const unit = kind === "Action" && (def.type === ActionType.CreateUnit || def.type === ActionType.CreateUnitWithProperties);
   const returns = kind;
   const params = all.map((p) => `${p.name}${p.optional ? "?" : ""}: ${argType(p.arg.kind)}`);
-  const doc = def.args.length ? `${def.name} \u2014 ${def.args.map((a2) => a2.label).join(", ")}` : def.name;
+  const doc = def.args.length ? `${def.name} \u2014 ${def.args.map((a2) => a2.label).join(", ")}${def.type === ActionType.Wait ? ". In a program: sleep()" : ""}` : def.name;
   let out = `/** ${doc}${unit ? ". Any other count: an action." : ""} */
 ${kw}function ${ident}(${params.join(", ")}): ${returns};`;
   if (unit) out = `/** ${doc}. ${def.type === ActionType.CreateUnit ? "In a program, a count of 1 gives the unit, or null when there is no room: const u = createUnit(\u2026); if (u) u.hp = 20;" : "A count of 1 gives the unit, as createUnit() does."} */
@@ -8285,11 +8525,13 @@ ${kw}function ${ident}(${raw.join(", ")}): ${returns};`;
 /** ${def.name}, as a number: what the condition compares, read inside program(). */
 ${kw}function ${ident}(${read.join(", ")}): number;`;
 }
+var GIVEN = new Set(Object.values(ORDER_OF_VERB));
+var typeOf = (t, value) => t.type === "Order" && GIVEN.has(value) ? "OrderOfAction" : t.type;
 function tableDecl(kw, t, keep = () => true, note2) {
   const lines = [`/** ${t.doc} */`, `${kw}const ${t.object}: {`];
   if (note2) lines.push(`  // ${note2}`);
   for (const e of t.entries) e.keys.forEach((k, i) => {
-    if (keep(k, i)) lines.push(`  readonly ${propertyKey(k)}: ${t.type}<${e.value}>;`);
+    if (keep(k, i)) lines.push(`  readonly ${propertyKey(k)}: ${typeOf(t, e.value)};`);
   });
   lines.push("};");
   return lines.join("\n");
@@ -8399,7 +8641,7 @@ ${indent} */`;
     ` * What a player has selected becomes these units \u2014 at their computer (the panel shows them) and in the orders every`,
     ` * computer runs for them, as if they had dragged a box round them: a Select command, sent from their computer as`,
     ` * MSQC sends one. The units may be any, Local ones too: select(P1, local.selected) is safe. Up to twelve, written out;`,
-    ` * the selection circles may not follow.`,
+    ` * the selection circles may not follow. One that dies or is removed leaves the selection, and the others stay.`,
     ` */`,
     `${kw}function select(player: Player, units: Unit | readonly Unit[]): void;`
   );
@@ -8426,12 +8668,12 @@ function playerAliases(kw, names, compact) {
   const lines = [];
   for (const e of names.players.entries) {
     if (e.value < PLAYER_SLOTS) lines.push(`/** ${e.keys[1]} */
-${kw}const ${e.keys[0]}: Player<${e.value}>;`);
+${kw}const ${e.keys[0]}: Player;`);
   }
   lines.push(`/** The player the trigger or program is running for.${compact ? "" : " `if (by === CurrentPlayer) lives[CurrentPlayer] -= 1;` in a program is about that player; as a number it is 13, whoever he is."} */
-${kw}const CurrentPlayer: Player<13>;`);
+${kw}const CurrentPlayer: Player;`);
   lines.push(`/** Every player. */
-${kw}const AllPlayers: Player<17>;`);
+${kw}const AllPlayers: Player;`);
   return lines.join("\n");
 }
 function unitNameNote(names) {
@@ -8452,7 +8694,7 @@ function tables(kw, names, compact) {
       return m ? Number(m[1]) <= 16 : !isDefaultSwitch(k);
     }, "Switch1 \u2026 Switch256 exist; the first sixteen are listed. A switch given a name in the map is listed by that name."),
     `/** AI scripts, by StarEdit name ("Terran Custom Level") or four-character code. */
-${kw}const ${names.aiScripts.object}: { readonly [name: string]: AiScript<number> };`,
+${kw}const ${names.aiScripts.object}: { readonly [name: string]: AiScript };`,
     ...[names.weapons, names.upgrades, names.techs, names.orders].map((t) => tableDecl(kw, t, identifierKey))
   ].join("\n");
 }
@@ -8499,6 +8741,8 @@ declare function __class(cls: unknown, descriptor: unknown): void;
 declare function __listen(descriptor: unknown, at?: unknown): void;
 /** What the build adds after each function at the top of a file, for a program that calls it with its own values. Not for scripts. */
 declare function __fn(fn: unknown, descriptor: unknown): void;
+/** What the build puts in place of a comparison of two players that runs when the script is built. Not for scripts. */
+declare function __player(how: string, strict: boolean, x?: unknown, of?: unknown): unknown;
 declare const __fragment: string;
 interface ArrayConstructor {
   new <T = number>(arrayLength: number): T[];
@@ -8544,6 +8788,8 @@ export interface Sim {
   morph(unit: SimUnit, type: UnitType): this;
   /** A unit to a location's centre, or to a point in pixels. */
   move(unit: SimUnit, to: Location | { x: number; y: number }): this;
+  /** A player has so much ore or gas from now on: \`sim.setResources(P1, 500, "ore")\`. Everybody starts with 0, unless the game gives the map's players their minerals. */
+  setResources(player: Player, amount: number, resource: "ore" | "gas"): this;
 
   /** Run the game for so many frames (24 a second at Fastest). */
   frames(n?: number): this;
@@ -8567,7 +8813,7 @@ export interface Sim {
   selectUnits(units: readonly SimUnit[], player?: Player): this;
 
   count(player: Player, type: UnitType, at?: Location): number;
-  /** The units on the map: the oldest first in the simulator, not in the game. */
+  /** The units on the map, the oldest first until the game uses a dead unit's place again. */
   units(filter?: { owner?: Player; type?: UnitType; at?: Location }): SimUnit[];
   resources(player: Player): { ore: number; gas: number };
   deaths(player: Player, type: UnitType): number;
@@ -8746,30 +8992,6 @@ var GAME_CALLS = /* @__PURE__ */ new Set(["random", "sleep", "nextFrame", "until
 var EVENT_NAMES = new Set(ON_EVENTS);
 var READ_CALLS = /* @__PURE__ */ new Set([...READER_NAMES, ...UNIT_CALL_NAMES, ...INPUT_CALL_NAMES, "print"]);
 
-// compiler/link.ts
-function resolvePath(from, spec) {
-  const base = from.split("/").slice(0, -1);
-  for (const part of spec.split("/")) {
-    if (part === "." || part === "") continue;
-    if (part === "..") base.pop();
-    else base.push(part);
-  }
-  return base.join("/");
-}
-function resolveModule(files, from, spec) {
-  if (!spec.startsWith("./") && !spec.startsWith("../")) return null;
-  const path = resolvePath(from, spec);
-  for (const candidate of [path, `${path}.ts`, `${path}.tsx`, path.replace(/\.js$/, ".ts"), path.replace(/\.js$/, ".tsx"), `${path}/index.ts`, `${path}/index.tsx`]) if (files.has(candidate)) return candidate;
-  return null;
-}
-var LIBRARY_DIR = "__libraries__";
-function libraryModule(files, spec) {
-  if (spec.startsWith(".") || spec.startsWith("/")) return null;
-  const path = `${LIBRARY_DIR}/${spec}`;
-  for (const candidate of [path, `${path}.ts`, `${path}.tsx`, `${path}/index.ts`, `${path}/index.tsx`]) if (files.has(candidate)) return candidate;
-  return null;
-}
-
 // compiler/generated/stdlib.ts
 var STDLIB_SOURCES = {
   "cutscene": '/**\n * Scenes acted out in the game: the standard library\'s "trigscript/cutscene" (TrigScript 4).\n *\n *   import { Camera, walk, line, play, SECOND } from "trigscript/cutscene";\n *\n *   async function intro(raider: Unit) {\n *     const cam = new Camera(raider.x, raider.y);\n *     await line(units.JimRaynorMarine, "Something\'s moving out there.", 3 * SECOND);\n *     const there = start(walk(raider, 1200, 640));   // the walk goes on while the camera follows\n *     await cam.follow(raider, 2 * SECOND);\n *     await there;\n *     await cam.pan(1600, 400, 2 * SECOND);\n *     await cam.shake(12);\n *   }\n *\n *   program(async () => {\n *     const raider = first(unitsAt(locations.Base, { owner: P1, type: units.TerranMarine }));\n *     if (!raider) return;\n *     const skipped = await play(P1, start(intro(raider)));   // Escape skips the rest of it\n *     if (skipped) print("Skipped.");\n *   });\n *\n * Everything here is what a trigger can do, done a frame at a time: the camera is Center View on a location the library\n * keeps for itself, moved to where the camera should look; a unit walks by a Move order to another; a line is the\n * speaker\'s portrait talking and the words in the middle of the screen. Places are pixels (32 a tile), (0, 0) the map\'s\n * top left; time is frames of the game, 24 a second on Fastest (`SECOND`). The camera is the one of the player the\n * program runs as, as Center View\'s is.\n */\nimport { centerLocation, centerView, reserveLocation, talkingPortrait, print, sleep, frames, nextFrame, keyPressed, type Player, type Task, type Unit, type UnitType } from "trigscript";\nimport { easeInOutQuad, easeInQuad, easeOutQuad, easeOutBack } from "trigscript/math";\n\n/** Frames a second of game time on Fastest, the speed a map is played at. */\nexport const SECOND = 24;\n\nconst VIEW = reserveLocation("cutscene: where the camera looks");\nconst GOAL = reserveLocation("cutscene: where a unit is sent");\n\n/** How a glide speeds up and slows down: evenly, starting slow, ending slow, both, or ending past the mark and back. */\nexport type Ease = "linear" | "in" | "out" | "inOut" | "back";\n\n/** How far along a glide is at `t` (0 at its start, 1 at its end), as `ease` has it. */\nfunction eased(t: fixed, ease: Ease): fixed {\n  if (ease === "in") return easeInQuad(t);\n  if (ease === "out") return easeOutQuad(t);\n  if (ease === "inOut") return easeInOutQuad(t);\n  if (ease === "back") return easeOutBack(t);\n  return t;\n}\n\n/**\n * The camera of the player the program runs as: where it looks, and how it gets somewhere else. It looks at its first\n * place as soon as it is made.\n */\nexport class Camera {\n  /** The point the camera is centred on, in pixels. */\n  x: number;\n  y: number;\n\n  constructor(x: number, y: number) {\n    this.x = x;\n    this.y = y;\n    centerLocation(VIEW, x, y);\n    centerView(VIEW);\n  }\n\n  /** Look at a point, now. */\n  look(x: number, y: number) {\n    this.x = x;\n    this.y = y;\n    centerLocation(VIEW, x, y);\n    centerView(VIEW);\n  }\n\n  /**\n   * Glide to a point over `time` frames, looking at each place on the way a frame at a time.\n   * @param ease How it speeds up and slows down; "inOut" unless it says.\n   */\n  async pan(x: number, y: number, time: number, ease: Ease = "inOut") {\n    const fromX = this.x;\n    const fromY = this.y;\n    let i = 1;\n    while (i <= time) {\n      const k = eased(fixed(i) / time, ease);\n      this.look(fromX + Math.round((x - fromX) * k), fromY + Math.round((y - fromY) * k));\n      await nextFrame();\n      i++;\n    }\n    this.look(x, y);\n  }\n\n  /** Keep a unit in the middle of the screen for `time` frames, or until it is gone. */\n  async follow(u: Unit, time: number) {\n    let i = 0;\n    while (i < time && u) {\n      this.look(u.x, u.y);\n      await nextFrame();\n      i++;\n    }\n  }\n\n  /** Shake for `time` frames, `size` pixels each way (8 unless it says), and settle where it was. */\n  async shake(time: number, size: number = 8) {\n    const x = this.x;\n    const y = this.y;\n    let i = 0;\n    while (i < time) {\n      const left = (i % 4) < 2;\n      const up = (i % 2) === 0;\n      centerLocation(VIEW, left ? x - size : x + size, up ? y - size : y + size);\n      centerView(VIEW);\n      await nextFrame();\n      i++;\n    }\n    this.look(x, y);\n  }\n}\n\n/**\n * Send a unit to a point by a Move order, and wait until it is there \u2014 within `near` pixels (48 unless it says) \u2014 or\n * `limit` frames have passed (30 seconds unless it says), or it is gone.\n * @returns Whether it got there.\n */\nexport async function walk(u: Unit, x: number, y: number, near: number = 48, limit: number = 30 * SECOND): Promise<boolean> {\n  return go(u, x, y, "move", near, limit);\n}\n\n/** The same with an Attack order: the unit fights what it meets on the way. */\nexport async function charge(u: Unit, x: number, y: number, near: number = 48, limit: number = 30 * SECOND): Promise<boolean> {\n  return go(u, x, y, "attack", near, limit);\n}\n\nasync function go(u: Unit, x: number, y: number, how: "move" | "attack", near: number, limit: number): Promise<boolean> {\n  centerLocation(GOAL, x, y);\n  u.order(how, GOAL);\n  let waited = 0;\n  while (u && Math.abs(u.x - x) + Math.abs(u.y - y) > near && waited < limit) {\n    await nextFrame();\n    waited++;\n  }\n  return !!u && Math.abs(u.x - x) + Math.abs(u.y - y) <= near;\n}\n\n/**\n * Send every unit of a group to a point together, and wait until each is there, gone, or `limit` frames have passed.\n * @returns How many got there.\n */\nexport async function walkAll(group: Unit[], x: number, y: number, near: number = 64, limit: number = 30 * SECOND): Promise<number> {\n  centerLocation(GOAL, x, y);\n  for (const u of group) if (u) u.order("move", GOAL);\n  let waited = 0;\n  let there = 0;\n  while (waited < limit) {\n    there = 0;\n    let moving = 0;\n    for (const u of group) {\n      if (!u) continue;\n      if (Math.abs(u.x - x) + Math.abs(u.y - y) <= near) there++;\n      else moving++;\n    }\n    if (moving === 0) break;\n    await nextFrame();\n    waited++;\n  }\n  return there;\n}\n\n/**\n * A line of the scene: the speaker\'s portrait talks and the words show in the middle of the screen, for `time` frames\n * (3 seconds unless it says), and then the scene goes on.\n */\nexport async function line(speaker: UnitType, text: string, time: number = 3 * SECOND) {\n  talkingPortrait(speaker, Math.round((time * 1000) / SECOND));\n  print(text, { position: "center" });\n  await sleep(frames(time));\n}\n\n/**\n * Play a scene, started as a task (`start(intro())`), for a player who may skip it: when they press `key` (Escape unless\n * it says) the scene stops where it is. Put things where the scene would have left them when it gives true.\n * @returns Whether it was skipped.\n */\nexport async function play(player: Player, scene: Task, key: "Escape" | "Space" | "Enter" = "Escape"): Promise<boolean> {\n  while (scene.running) {\n    if (keyPressed(player, key)) {\n      scene.cancel();\n      return true;\n    }\n    await nextFrame();\n  }\n  return false;\n}\n',
@@ -8780,7 +9002,7 @@ var STDLIB_SOURCES = {
   "screen": '/**\n * Pixel screens: the standard library\'s "trigscript/screen" (TrigScript 4).\n *\n *   import { Screen, ScreenView, sprite } from "trigscript/screen";\n *\n *   const SHIP = sprite([".1.", "111", "1.1"]);\n *\n *   program(async () => {\n *     const screen = new Screen(4, 4, 24, 16);   // 24 \xD7 16 pixels, its corner on tile (4, 4)\n *     let x = 10;\n *     while (true) {\n *       screen.clear();\n *       screen.rect(0, 15, 24, 1, 5);           // the ground, in colour 5\n *       screen.blit(SHIP, x, 12);\n *       screen.number(score, 1, 1, 2);          // digits 3 \xD7 5 pixels, in colour 2\n *       screen.present();                       // on the map, and so on the minimap (screen.reveal(P1) once first)\n *       await nextFrame();\n *     }\n *   });\n *\n * A screen is a grid of pixels, each 0 (empty) or a colour from 1 to 7; drawing changes the grid, and `present()`\n * shows it: a pixel is a unit on the map, owned by the player whose colour it is, so the minimap shows the picture \u2014\n * neighbouring pixels of one colour join into a solid block there. Only the pixels that changed since the last\n * `present()` are made or taken away, and only the pixels drawn since are looked at, so a still picture costs nothing to\n * show. Draw through the methods (`set`, `clear`, `rect`, \u2026): a pixel written into `pixels` directly is not seen. The same grid can be shown in a\n * player\'s text lines too, as squares (`ScreenView` in a `ui.lines` view): one game, two screens, as the Tetris probe has it.\n *\n * A player sees the pixels only where they have vision: `screen.reveal(P1)` once gives them Map Revealers over it.\n *\n * Two looks (the constructor\'s last argument): "dots", Overlords, which fly \u2014 the minimap draws each as a dot with a gap\n * round it, the screen may be over Space; and "solid", Pylons, which the minimap draws as their whole two-tile\n * footprint, so pixels side by side are one block \u2014 on buildable ground (probes/lib/screen-map.mts --ground).\n *\n * What the map needs, found playing the unit-pixel probe in StarCraft: Remastered (2026-10-16): the owners of the\n * pixels (P3, P4, P5, P1, P6, P7, P8 below; their colours are theirs on the map, so give them the colours of TEXT_COLORS) must not\n * be computers \u2014 a computer moves its own units \u2014 and Remastered will not start a game without a computer, so one slot\n * (P2 here) is a computer that owns no pixel. A pixel is an Overlord, which sits on any ground and on nothing else; keep\n * the screen\'s tiles clear of buildings. A Pylon needs buildable ground, and none of the map\'s own units in the way. About 80 pixels made and taken away in a frame did not slow the game.\n */\nimport { centerLocation, createUnit, removeUnitAt, reserveLocation, textColors, P1, P3, P4, P5, P6, P7, P8, type Player, type UnitType } from "trigscript";\n\n/**\n * Whose units show colours 1 to 7 on the map, in the order of TEXT_COLORS: give each player that colour in the map\n * (cyan, yellow, purple, green, red, blue, orange). Green is P1\'s \u2014 your own units are green on the minimap anyway.\n * Not computers.\n */\nexport const OWNERS: readonly Player[] = [P3, P4, P5, P1, P6, P7, P8];\n/** The same colours in the text lines (`ScreenView`), 0 an empty square: cyan, yellow, purple, green, red, blue, orange. */\nexport const TEXT_COLORS: readonly number[] = [0, textColors.cyan, textColors.yellow, textColors.purple, textColors.green, textColors.red, textColors.blue, textColors.orange];\n\n/** Where each pixel\'s unit is made: a location the map does not use, taken when the script is built. */\nconst SPOT = reserveLocation("screen: where each pixel is made");\n\n/** A picture known when the script is built, to `blit` onto a screen: its size, and its pixels a row at a time (0 is see-through). */\nexport interface Sprite { readonly width: number; readonly height: number; readonly cells: readonly number[] }\n\n/**\n * A sprite from rows of text, when the script is built: "1" \u2026 "7" a pixel of that colour, anything else see-through.\n *\n *   const SHIP = sprite([".1.", "111", "1.1"]);\n */\nexport function sprite(rows: readonly string[]): Sprite {\n  const width = Math.max(0, ...rows.map((r) => r.length));\n  const cells: number[] = [];\n  for (const row of rows) for (let x = 0; x < width; x++) { const c = Number(row[x]); cells.push(c >= 1 && c <= 7 ? c : 0); }\n  return { width, height: rows.length, cells };\n}\n\n/** The digits 0 to 9, three pixels wide and five high, for `number()`: each fifteen pixels, a row at a time. */\nconst DIGITS: readonly number[] = [\n  "111101101101111", "010110010010111", "111001111100111", "111001111001111", "101101111001001",\n  "111100111001111", "111100111101111", "111001001010010", "111101111101111", "111101111001111",\n].flatMap((d) => d.split("").map(Number));\n\n/** The most pixels a screen has: 32 \xD7 32 at two tiles a pixel covers a 64 \xD7 64 map, 64 \xD7 32 half of a 128 \xD7 128 one. */\nexport const MAX_PIXELS = 2048;\n\nexport class Screen {\n  /** The picture being drawn: a colour a pixel, a row at a time (the first width \xD7 height of them). */\n  pixels: number[] = new Array(MAX_PIXELS).fill(0);\n  /** What the map shows now: the picture as it was at the last `present()`. */\n  shown: number[] = new Array(MAX_PIXELS).fill(0);\n  /** The pixels drawn a colour they were not since the last `present()`, in order: each one\'s place and its x and y. */\n  drawnAt: number[] = new Array(MAX_PIXELS).fill(0);\n  drawnX: number[] = new Array(MAX_PIXELS).fill(0);\n  drawnY: number[] = new Array(MAX_PIXELS).fill(0);\n  drawn = 0;\n  /** More drawn than the list holds: `present()` looks at every pixel instead. */\n  overflow = false;\n  x: number;\n  y: number;\n  width: number;\n  height: number;\n  cell: number;\n  /** The unit a pixel is: an Overlord ("dots"), or a Pylon ("solid"). */\n  unit = 0;\n\n  /**\n   * A screen `width` \xD7 `height` pixels (MAX_PIXELS at most), its top left corner on tile (x, y) of the map, a pixel two\n   * tiles across.\n   * @param look "dots" (the default): a pixel is an Overlord, which the minimap draws as a dot, a gap round it \u2014 it flies,\n   *   so the screen may be over anything, Space too. "solid": a pixel is a Pylon, which the minimap draws as its whole\n   *   footprint, two tiles square, so pixels side by side are one block \u2014 it needs buildable ground under the screen,\n   *   and gives its owner Protoss supply. (Overlords a tile apart do not fit: the game will not place most of them.)\n   */\n  constructor(x: number, y: number, width: number, height: number, look: "dots" | "solid" = "dots") {\n    this.x = x;\n    this.y = y;\n    this.width = width;\n    this.height = height;\n    this.cell = 64;\n    this.unit = (look === "solid" ? 156 : 42) as UnitType; // Protoss Pylon, Zerg Overlord: the game\'s own ids, the same under a mod\'s names\n  }\n\n  /** Every pixel the colour (0, empty, unless it says). */\n  clear(color: number = 0) {\n    let i = 0;\n    let y = 0;\n    while (y < this.height) {\n      let x = 0;\n      while (x < this.width) { this.put(i, x, y, color); i++; x++; }\n      y++;\n    }\n  }\n\n  /** One pixel; nothing happens outside the screen. */\n  set(x: number, y: number, color: number) {\n    if (x >= 0 && y >= 0 && x < this.width && y < this.height) this.put(y * this.width + x, x, y, color);\n  }\n\n  /** A pixel written, and listed for `present()` when its colour changed. */\n  private put(i: number, x: number, y: number, color: number) {\n    if (this.pixels[i] === color) return;\n    this.pixels[i] = color;\n    if (this.drawn < MAX_PIXELS) {\n      this.drawnAt[this.drawn] = i;\n      this.drawnX[this.drawn] = x;\n      this.drawnY[this.drawn] = y;\n      this.drawn++;\n    } else this.overflow = true;\n  }\n\n  /** The colour of a pixel; 0 outside the screen. */\n  get(x: number, y: number): number {\n    if (x >= 0 && y >= 0 && x < this.width && y < this.height) return this.pixels[y * this.width + x];\n    return 0;\n  }\n\n  /** A filled rectangle, its top left at (x, y); what is outside the screen is left out. */\n  rect(x: number, y: number, width: number, height: number, color: number) {\n    let j = 0;\n    while (j < height) {\n      let i = 0;\n      while (i < width) { this.set(x + i, y + j, color); i++; }\n      j++;\n    }\n  }\n\n  /** A line from (x0, y0) to (x1, y1), both ends drawn. */\n  line(x0: number, y0: number, x1: number, y1: number, color: number) {\n    const dx = Math.abs(x1 - x0);\n    const dy = -Math.abs(y1 - y0);\n    const sx = x0 < x1 ? 1 : -1;\n    const sy = y0 < y1 ? 1 : -1;\n    let err = dx + dy;\n    let x = x0;\n    let y = y0;\n    while (true) {\n      this.set(x, y, color);\n      if (x === x1 && y === y1) break;\n      const e2 = 2 * err;\n      if (e2 >= dy) { err += dy; x += sx; }\n      if (e2 <= dx) { err += dx; y += sy; }\n    }\n  }\n\n  /** A sprite with its top left at (x, y): its see-through pixels leave what is under them. */\n  blit(s: Sprite, x: number, y: number) {\n    let k = 0;\n    let j = 0;\n    while (j < s.height) {\n      let i = 0;\n      while (i < s.width) {\n        const c = s.cells[k];\n        if (c !== 0) this.set(x + i, y + j, c);\n        k++;\n        i++;\n      }\n      j++;\n    }\n  }\n\n  /** A whole number\'s digits, 3 \xD7 5 pixels each with a pixel between, its top left at (x, y): a score on the minimap. */\n  number(n: number, x: number, y: number, color: number) {\n    let rest = n < 0 ? -n : n;\n    let count = 1;\n    let probe = rest;\n    while (probe >= 10) { probe = Math.floor(probe / 10); count++; }\n    let place = x + (count - 1) * 4;\n    while (true) {\n      const d = rest % 10;\n      let k = 0;\n      while (k < 15) {\n        if (DIGITS[d * 15 + k] === 1) this.set(place + (k % 3), y + Math.floor(k / 3), color);\n        k++;\n      }\n      rest = Math.floor(rest / 10);\n      place -= 4;\n      if (rest === 0) break;\n    }\n  }\n\n  /**\n   * Let a player see the screen: Map Revealers of theirs over it, for the rest of the game. Without them its pixels,\n   * owned by other players, are hidden by the fog of war \u2014 on the map and on the minimap. Once, before the first\n   * `present()`.\n   * @param player Who sees it: P1 \u2026 P8, known when the script is built.\n   */\n  reveal(player: Player) {\n    // A Map Revealer sees ten tiles round; one every six tiles leaves no gap.\n    const right = this.x * 32 + this.width * this.cell;\n    const bottom = this.y * 32 + this.height * this.cell;\n    let py = this.y * 32 + 96;\n    while (py < bottom + 96) {\n      let px = this.x * 32 + 96;\n      while (px < right + 96) {\n        centerLocation(SPOT, px, py, 32, 32);\n        createUnit(player, 101 as UnitType, 1, SPOT); // Map Revealer\n        px += 192;\n      }\n      py += 192;\n    }\n  }\n\n  /**\n   * The picture on the map: each pixel that changed since the last time taken away and made again in its colour. Only\n   * the pixels drawn since are looked at (one drawn and drawn back is passed over), unless more were drawn than the list\n   * holds.\n   */\n  present() {\n    if (this.overflow) {\n      let i = 0;\n      let y = 0;\n      while (y < this.height) {\n        let x = 0;\n        while (x < this.width) { this.show(i, x, y); i++; x++; }\n        y++;\n      }\n      this.overflow = false;\n    } else {\n      for (let k = 0; k < this.drawn; k++) this.show(this.drawnAt[k], this.drawnX[k], this.drawnY[k]);\n    }\n    this.drawn = 0;\n  }\n\n  /** One pixel on the map as it is in the picture, when it is not already. */\n  private show(i: number, x: number, y: number) {\n    const now = this.pixels[i];\n    const was = this.shown[i];\n    if (now === was) return;\n    const half = this.cell >> 1;\n    centerLocation(SPOT, this.x * 32 + x * this.cell + half, this.y * 32 + y * this.cell + half, 32, 32);\n    OWNERS.forEach((owner, k) => { if (was === k + 1) removeUnitAt(owner, this.unit, 1, SPOT); });\n    OWNERS.forEach((owner, k) => { if (now === k + 1) createUnit(owner, this.unit, 1, SPOT); });\n    this.shown[i] = now;\n  }\n}\n\n/**\n * A screen in the text lines, a square a pixel \u2014 filled in its colour, or empty \u2014 a line a row. For a `ui.lines` view:\n * `<ScreenView screen={screen} width={10} height={8} />`, the screen\'s size known when the script is built. Eleven lines\n * show at once, sixty squares across.\n */\nexport function ScreenView({ screen, width, height }: { screen: Screen; width: number; height: number }) {\n  return <>{UP_TO_60.map((y) => y < height && <line>{UP_TO_60.map((x) => x < width && <cell color={TEXT_COLORS[screen.pixels[y * width + x]]} />)}</line>)}</>;\n}\n\n/** 0 \u2026 59: the places a view\'s rows and columns are counted over, the ones past its size left out when the script is built. */\nconst UP_TO_60: readonly number[] = Array.from({ length: 60 }, (_, i) => i);\n',
   "signals": '/**\n * Events of your own: the standard library\'s "trigscript/signals" (TrigScript 4).\n *\n *   import { Signal } from "trigscript/signals";\n *\n *   const waveCleared = new Signal<number>();\n *\n *   program(async () => {\n *     waveCleared.on((wave) => { setResources(P1, "add", 100 * wave, "ore"); });   // braces: a handler gives back no action\n *     waveCleared.once((wave) => print(`First wave down!`));\n *     const id = waveCleared.on((wave) => print(`Wave ${wave} cleared`));\n *     \u2026\n *     waveCleared.emit(3);       // every handler, in the order they were added\n *     waveCleared.off(id);\n *   });\n *\n * A signal lets one part of a map say that something happened without knowing who listens: the shop, the score and the\n * music each add a handler, and the wave code only emits. What it carries is one value of the type it is made with \u2014\n * a number, a boolean, a text or a unit (`new Signal<Unit>()`). Its handlers are functions kept as values: they may use\n * what the block they were written in has, and they run to their end, one after another, within the frame.\n *\n * Make a signal inside the program that uses it (`const s = new Signal<number>()` at its top): a signal is variables\n * of a program, as anything a program writes is.\n */\n\nexport class Signal<T> {\n  /** The handlers, by the number `on` gave; one taken off is undefined, and its place is given to the next one added. */\n  handlers: (((value: T) => void) | undefined)[] = [];\n  /** Which handlers go once they have run once. */\n  onceOnly: boolean[] = [];\n\n  /**\n   * Add a handler: it runs at every `emit`, handed the value.\n   * @returns Its number, for `off`.\n   */\n  on(handler: (value: T) => void): number {\n    return this.add(handler, false);\n  }\n\n  /** Add a handler that runs at the next `emit` only. @returns Its number, for `off` before then. */\n  once(handler: (value: T) => void): number {\n    return this.add(handler, true);\n  }\n\n  /** Take a handler off, by the number `on` or `once` gave. */\n  off(id: number) {\n    if (id >= 0 && id < this.handlers.length) this.handlers[id] = undefined;\n  }\n\n  /** Run every handler, in the order they were added, each handed `value`. */\n  emit(value: T) {\n    let i = 0;\n    while (i < this.handlers.length) {\n      const h = this.handlers[i];\n      if (h) {\n        if (this.onceOnly[i]) this.handlers[i] = undefined;\n        h(value);\n      }\n      i++;\n    }\n  }\n\n  /** How many handlers it has. */\n  count(): number {\n    let n = 0;\n    for (const h of this.handlers) if (h) n++;\n    return n;\n  }\n\n  /** Take every handler off. */\n  clear() {\n    let i = 0;\n    while (i < this.handlers.length) { this.handlers[i] = undefined; i++; }\n  }\n\n  private add(handler: (value: T) => void, once: boolean): number {\n    // A place one was taken off from, or a new one at the end.\n    let i = 0;\n    while (i < this.handlers.length) {\n      if (!this.handlers[i]) {\n        this.handlers[i] = handler;\n        this.onceOnly[i] = once;\n        return i;\n      }\n      i++;\n    }\n    this.handlers.push(handler);\n    this.onceOnly.push(once);\n    return this.handlers.length - 1;\n  }\n}\n',
   "spells": "/**\n * Spells that cast themselves: the standard library's \"trigscript/spells\" (TrigScript 4).\n *\n *   import { autoRestore } from \"trigscript/spells\";\n *\n *   autoRestore();                                             // at the top of the script, once\n *   autoRestore({ switch: \"Medics trained\", keepEnergy: 25 }); // or tied to a switch, keeping 25 energy\n *\n * With auto-restore on, a human player's Medic that is idle, or healing on its own from idle, casts Restoration on a\n * unit of its owner's, or of a player its owner has allied, that is within the spell's range and carries Lockdown,\n * Irradiate, Plague, Ensnare, Maelstrom, Acid Spores or Optical Flare. It is a real cast: the owner must have researched\n * Restoration, the Medic must have its energy (and `keepEnergy` more), and the cast shows and costs as a player's\n * does. The nearest Medic goes to the nearest afflicted unit, one Medic to a unit; one that is moving, attack-moving,\n * holding, patrolling or casting for the player is never used, nor one that could not cast for the player: in stasis,\n * under Maelstrom, or loaded in a transport or a Bunker. A Medic never walks to reach a unit. Parasite\n * alone, a unit in stasis or invincible, a hallucination (Restoration kills it) and the Medic itself are left alone.\n * Computer players' Medics are left to the computer, which casts Restoration itself.\n *\n * Played in StarCraft: Remastered (2026-11-11): the order written to the Medic (CastRestoration at the unit) is cast,\n * mid-heal too, and the Medic heals on afterwards. How it tells a Medic healing from idle from one the player sent,\n * from `map trace` (2026-11-11): either way the order is MedicHeal, but an attack-move or a patrol waits behind it in\n * the Medic's queue (`queuedOrders` 1 or 2), and the queue of one healing from idle holds nothing the game counts.\n */\nimport { program, nextFrame, isHuman, switchIs, switches, allUnits, stats, units, orders, techs, weapons, P1, P2, P3, P4, P5, P6, P7, P8, type Player, type Unit } from \"trigscript\";\n\nfunction ownerIsHuman(medic: Unit): boolean {\n  const owner = medic.owner;\n  if (owner == P1) return isHuman(P1);\n  if (owner == P2) return isHuman(P2);\n  if (owner == P3) return isHuman(P3);\n  if (owner == P4) return isHuman(P4);\n  if (owner == P5) return isHuman(P5);\n  if (owner == P6) return isHuman(P6);\n  if (owner == P7) return isHuman(P7);\n  if (owner == P8) return isHuman(P8);\n  return false;\n}\n\nfunction ownerHasRestoration(medic: Unit): boolean {\n  const owner = medic.owner;\n  if (owner == P1) return stats(P1).researched[techs.Restoration];\n  if (owner == P2) return stats(P2).researched[techs.Restoration];\n  if (owner == P3) return stats(P3).researched[techs.Restoration];\n  if (owner == P4) return stats(P4).researched[techs.Restoration];\n  if (owner == P5) return stats(P5).researched[techs.Restoration];\n  if (owner == P6) return stats(P6).researched[techs.Restoration];\n  if (owner == P7) return stats(P7).researched[techs.Restoration];\n  if (owner == P8) return stats(P8).researched[techs.Restoration];\n  return false;\n}\n\nfunction playerHasAllied(player: Player, target: Unit): boolean {\n  const owner = target.owner;\n  if (owner == P1) return stats(player).allied[P1];\n  if (owner == P2) return stats(player).allied[P2];\n  if (owner == P3) return stats(player).allied[P3];\n  if (owner == P4) return stats(player).allied[P4];\n  if (owner == P5) return stats(player).allied[P5];\n  if (owner == P6) return stats(player).allied[P6];\n  if (owner == P7) return stats(player).allied[P7];\n  if (owner == P8) return stats(player).allied[P8];\n  return false;\n}\n\nfunction isFriendly(medic: Unit, target: Unit): boolean {\n  const owner = medic.owner;\n  if (target.owner == owner) return true;\n  if (owner == P1) return playerHasAllied(P1, target);\n  if (owner == P2) return playerHasAllied(P2, target);\n  if (owner == P3) return playerHasAllied(P3, target);\n  if (owner == P4) return playerHasAllied(P4, target);\n  if (owner == P5) return playerHasAllied(P5, target);\n  if (owner == P6) return playerHasAllied(P6, target);\n  if (owner == P7) return playerHasAllied(P7, target);\n  if (owner == P8) return playerHasAllied(P8, target);\n  return false;\n}\n\nfunction isIdleOrHealingFromIdle(medic: Unit): boolean {\n  const order = medic.orderId;\n  if (order == orders.Medic) return true;\n  return (order == orders.MedicHeal || order == orders.MedicHealToIdle) && medic.queuedOrders == 0;\n}\n\n/** Whether the Medic could cast for its player now: not in stasis or under Maelstrom, and not loaded in a transport or a Bunker. */\nfunction canCast(medic: Unit): boolean {\n  return medic.stasis == 0 && medic.maelstrom == 0 && !medic.inTransport;\n}\n\nfunction hasRestorableEffect(target: Unit): boolean {\n  return target.lockdown > 0 || target.irradiate > 0 || target.plague > 0 || target.ensnare > 0 || target.maelstrom > 0 || target.acidSpores > 0 || target.opticalFlare;\n}\n\nfunction includes(list: Unit[], unit: Unit): boolean {\n  for (const each of list) if (each == unit) return true;\n  return false;\n}\n\nlet programBuilt = false;\n\n/**\n * Turn auto-restore on: every human player's idle or self-healing Medic casts Restoration on the nearest afflicted\n * unit of its owner's or an ally's within range. `switch`: a switch of the map, by its name;\n * auto-restore runs only while it is set. `keepEnergy`: the energy a Medic keeps after the cast (default 0). Called at\n * the top of a script: it makes a program, and programs are made when the map is built, so a call inside a program is\n * an error. A call after the first adds nothing.\n */\nexport function autoRestore(options: { switch?: keyof typeof switches; keepEnergy?: number } = {}) {\n  if (programBuilt) return;\n  programBuilt = true;\n  const keepEnergy = options.keepEnergy ?? 0;\n  program(async () => {\n    const sentMedics: Unit[] = [];\n    const sentTargets: Unit[] = [];\n    while (true) {\n      const range = stats(weapons.Restoration).range;\n      for (let i = sentMedics.length - 1; i >= 0; i--) {\n        const medic = sentMedics[i], target = sentTargets[i];\n        if (medic.orderId == orders.CastRestoration && medic.orderTarget == target) {\n          // (State 2 is the cast under way, its energy spent: let it land.)\n          if (medic.orderState == 2 || medic.distanceTo(target) <= range) continue;\n          medic.stop();\n        }\n        sentMedics.splice(i, 1);\n        sentTargets.splice(i, 1);\n      }\n      if (options.switch !== undefined && !switchIs(switches[options.switch], \"set\")) {\n        await nextFrame();\n        continue;\n      }\n      const energy = stats(techs.Restoration).energy + keepEnergy;\n      const medics: Unit[] = [];\n      const castAt: Unit[] = [];\n      for (const medic of allUnits({ type: units.TerranMedic })) {\n        if (medic.orderId == orders.CastRestoration) {\n          const target = medic.orderTarget;\n          if (target) castAt.push(target);\n        } else if (isIdleOrHealingFromIdle(medic) && canCast(medic) && medic.energy >= energy && ownerIsHuman(medic) && ownerHasRestoration(medic)) {\n          medics.push(medic);\n        }\n      }\n      if (medics.length > 0) {\n        const pairMedics: Unit[] = [];\n        const pairTargets: Unit[] = [];\n        const pairDistances: number[] = [];\n        for (const target of allUnits({ type: units.Men })) {\n          if (!hasRestorableEffect(target) || target.stasis > 0 || target.hallucinated || target.invincible || includes(castAt, target)) continue;\n          for (const medic of medics) {\n            if (medic == target || !isFriendly(medic, target)) continue;\n            const distance = medic.distanceTo(target);\n            if (distance > range) continue;\n            pairMedics.push(medic);\n            pairTargets.push(target);\n            pairDistances.push(distance);\n          }\n        }\n        while (pairMedics.length > 0) {\n          let nearest = 0;\n          for (let i = 1; i < pairDistances.length; i++) if (pairDistances[i] < pairDistances[nearest]) nearest = i;\n          const medic = pairMedics[nearest], target = pairTargets[nearest];\n          medic.cast(techs.Restoration, target);\n          sentMedics.push(medic);\n          sentTargets.push(target);\n          for (let i = pairMedics.length - 1; i >= 0; i--) {\n            if (pairMedics[i] == medic || pairTargets[i] == target) {\n              pairMedics.splice(i, 1);\n              pairTargets.splice(i, 1);\n              pairDistances.splice(i, 1);\n            }\n          }\n        }\n      }\n      await nextFrame();\n    }\n  });\n}\n",
-  "timers": "/**\n * Time in a program: the standard library's \"trigscript/timers\" (TrigScript 4).\n *\n *   import { every, after, Cooldown, Countdown, SECOND } from \"trigscript/timers\";\n *\n *   program(async () => {\n *     const spawner = every(10 * SECOND, (n) => spawnWave(n));   // every ten seconds, the wave's number handed over\n *     after(3 * SECOND, () => print(\"Go!\"));\n *     const shot = new Cooldown(12);\n *     while (true) {\n *       if (keyPressed(P1, \"Space\") && shot.use()) fire();\n *       if (boss.hp <= 0) spawner.cancel();\n *       await nextFrame();\n *     }\n *   });\n *\n *   for await (const b of over(bullets, { per: 50 })) b.x += b.dx;   // fifty a frame, on to the next frame after each fifty\n *\n * Time is counted in frames of the game, 24 a second on Fastest (`SECOND`). `every` and `after` run their function in a\n * task beside the program, so the program goes on at once; the Task they give back stops it (`cancel()`) and says\n * whether it still runs (`running`). Their function is kept for the task, with what it uses of the block it was written\n * in \u2014 written in a loop, each turn's is its own, as JavaScript has it \u2014 and it runs to its end within the frame (it\n * does not wait). Sixteen of one `every` or `after` written once can run at a time. `Cooldown`, `Countdown` and\n * `Stopwatch` read the game's frame counter: no task, nothing to stop.\n */\nimport { game, start, sleep, frames, nextFrame, memory, type Task } from \"trigscript\";\n\n/** Frames a second of game time on Fastest, the speed a map is played at. */\nexport const SECOND = 24;\n\n/** The frames of game time since the game began. */\nexport function now(): number {\n  return memory.game.frame;\n}\n\nconst repeating = game(async (period: number, fn: (count: number) => void, times: number) => {\n  let count = 0;\n  while (times <= 0 || count < times) {\n    await sleep(frames(period < 1 ? 1 : period));\n    count++;\n    fn(count);\n  }\n});\n\nconst later = game(async (delay: number, fn: () => void) => {\n  await sleep(frames(delay < 1 ? 1 : delay));\n  fn();\n});\n\n/**\n * Run `fn` every `period` frames, from `period` frames from now: forever, or `times` times. It is handed how many times\n * it has run, 1 the first time.\n * @param period Frames between one run and the next (24 a second).\n * @param fn What to run; it runs to its end within the frame.\n * @param times How many times, or 0 (the default) for as long as the game lasts.\n * @returns The task: `cancel()` stops it.\n */\nexport const every = game((period: number, fn: (count: number) => void, times: number = 0): Task => start(repeating(period, fn, times)));\n\n/**\n * Run `fn` once, `delay` frames from now.\n * @param delay Frames from now (24 a second).\n * @param fn What to run; it runs to its end within the frame.\n * @returns The task: `cancel()` before then and it never runs.\n */\nexport const after = game((delay: number, fn: () => void): Task => start(later(delay, fn)));\n\n/**\n * The elements of `list`, `per` of them a frame: a loop spread over frames, for work that need not be done in one \u2014\n * a thousand bullets moved, a map's cells looked at. What a frame costs stays what `per` turns cost.\n *\n *   for await (const b of over(bullets, { per: 50 })) b.x += b.dx;\n *\n * It reads the list's length as it goes, as `for\u2026of` does: what is pushed meanwhile is reached too, and an element\n * removed before it is reached moves the rest up, so one is passed over, as with an index. Each element is the list's\n * own: what is written to it stays. The loop goes on to the next frame only between elements, never after the last.\n * @param list The array to walk.\n * @param options `per`: how many elements a frame (1 at least).\n */\nexport async function* over<T>(list: T[], options: { per: number }) {\n  const per = options.per < 1 ? 1 : options.per;\n  let n = 0;\n  for (let i = 0; i < list.length; i++) {\n    yield list[i];\n    n++;\n    if (n >= per && i + 1 < list.length) {\n      n = 0;\n      await nextFrame();\n    }\n  }\n}\n\n/**\n * 0, 1, \u2026 `count` \u2212 1, `per` of them a frame: `over` for a count rather than an array.\n *\n *   for await (const y of spread(96, { per: 8 })) drawRow(y);   // twelve frames for 96 rows\n * @param count How many numbers, from 0.\n * @param options `per`: how many a frame (1 at least).\n */\nexport async function* spread(count: number, options: { per: number }) {\n  const per = options.per < 1 ? 1 : options.per;\n  let n = 0;\n  for (let i = 0; i < count; i++) {\n    yield i;\n    n++;\n    if (n >= per && i + 1 < count) {\n      n = 0;\n      await nextFrame();\n    }\n  }\n}\n\n/**\n * Something that can be done once every so many frames: a weapon's reload, a spell's cooldown.\n *\n *   const blink = new Cooldown(5 * SECOND);\n *   if (keyPressed(P1, \"B\") && blink.use()) teleport();\n */\nexport class Cooldown {\n  period: number;\n  until = 0;\n\n  /** Ready at once, then once every `period` frames. */\n  constructor(period: number) {\n    this.period = period;\n  }\n\n  /** Whether it is ready now. */\n  ready(): boolean {\n    return now() >= this.until;\n  }\n\n  /** If it is ready, use it \u2014 it is ready again `period` frames from now \u2014 and say true; else false. */\n  use(): boolean {\n    if (now() < this.until) return false;\n    this.until = now() + this.period;\n    return true;\n  }\n\n  /** Frames until it is ready again: 0 when it is. */\n  left(): number {\n    return this.until > now() ? this.until - now() : 0;\n  }\n\n  /** Ready again at once. */\n  reset() {\n    this.until = 0;\n  }\n}\n\n/**\n * A length of time that runs down while the game runs: a round's clock, a bomb's fuse.\n *\n *   const round = new Countdown(90 * SECOND);\n *   ui.lines(P1, () => <line>{clock(round.left())}</line>);\n *   await until(() => round.done());\n */\nexport class Countdown {\n  end = 0;\n\n  /** Running, done `length` frames from now (0: done already). */\n  constructor(length: number = 0) {\n    this.end = now() + length;\n  }\n\n  /** Start again, done `length` frames from now. */\n  restart(length: number) {\n    this.end = now() + length;\n  }\n\n  /** Frames left: 0 once it is done. */\n  left(): number {\n    return this.end > now() ? this.end - now() : 0;\n  }\n\n  /** Whether it has run out. */\n  done(): boolean {\n    return now() >= this.end;\n  }\n\n  /** More time, or less (a number below zero). */\n  add(frames: number) {\n    this.end += frames;\n  }\n}\n\n/** How long since it was made, or last reset: a lap's time, a survival score. */\nexport class Stopwatch {\n  from = 0;\n\n  constructor() {\n    this.from = now();\n  }\n\n  /** Frames since it started. */\n  elapsed(): number {\n    return now() - this.from;\n  }\n\n  /** From 0 again. */\n  reset() {\n    this.from = now();\n  }\n}\n",
+  "timers": "/**\n * Time in a program: the standard library's \"trigscript/timers\" (TrigScript 4).\n *\n *   import { every, after, Cooldown, Countdown } from \"trigscript/timers\";\n *\n *   program(async () => {\n *     const spawner = every(seconds(10), (n) => spawnWave(n));   // every ten seconds, the wave's number handed over\n *     after(seconds(3), () => print(\"Go!\"));\n *     const shot = new Cooldown(12);\n *     while (true) {\n *       if (keyPressed(P1, \"Space\") && shot.use()) fire();\n *       if (boss.hp <= 0) spawner.cancel();\n *       await nextFrame();\n *     }\n *   });\n *\n *   for await (const b of over(bullets, { per: 50 })) b.x += b.dx;   // fifty a frame, on to the next frame after each fifty\n *\n * A time is seconds(10) or a number of frames, 24 a second on Fastest (`SECOND`); `left()` gives frames. `every` and\n * `after` run their function in a task beside the program, so the program goes on at once; the Task they give back stops\n * it (`cancel()`) and says whether it still runs (`running`). Their function is kept for the task, with what it uses of\n * the block it was written in \u2014 written in a loop, each turn's is its own, as JavaScript has it \u2014 and it runs to its end\n * within the frame, unless it is async and waits. Sixteen of one `every` or `after` written once can run at a time. `Cooldown`,\n * `Countdown` and `Stopwatch` read the game's frame counter: no task, nothing to stop.\n */\nimport { game, start, sleep, frames, nextFrame, memory, type Duration, type Task } from \"trigscript\";\n\n/** Frames a second of game time on Fastest, the speed a map is played at. */\nexport const SECOND = 24;\n\n/** The frames of game time since the game began. */\nexport function now(): number {\n  return memory.game.frame;\n}\n\nconst repeating = game(async (period: number, fn: (count: number) => void, times: number) => {\n  let count = 0;\n  while (times <= 0 || count < times) {\n    await sleep(frames(period < 1 ? 1 : period));\n    count++;\n    fn(count);\n  }\n});\n\nconst later = game(async (delay: number, fn: () => void) => {\n  await sleep(frames(delay < 1 ? 1 : delay));\n  fn();\n});\n\n/**\n * Run `fn` every `period`, the first time a `period` from now: forever, or `times` times. It is handed how many times\n * it has run, 1 the first time.\n * @param period How long between one run and the next: seconds(10), or a number of frames, 24 a second.\n * @param fn What to run.\n * @param times How many times, or 0 (the default) for as long as the game lasts.\n * @returns The task: `cancel()` stops it.\n */\nexport const every = game((period: number | Duration, fn: (count: number) => void, times: number = 0): Task => start(repeating(period as number, fn, times)));\n\n/**\n * Run `fn` once, `delay` from now.\n * @param delay How long from now: seconds(3), or a number of frames, 24 a second.\n * @param fn What to run.\n * @returns The task: `cancel()` before then and it never runs.\n */\nexport const after = game((delay: number | Duration, fn: () => void): Task => start(later(delay as number, fn)));\n\n/**\n * The elements of `list`, `per` of them a frame: a loop spread over frames, for work that need not be done in one \u2014\n * a thousand bullets moved, a map's cells looked at. What a frame costs stays what `per` turns cost.\n *\n *   for await (const b of over(bullets, { per: 50 })) b.x += b.dx;\n *\n * It reads the list's length as it goes, as `for\u2026of` does: what is pushed meanwhile is reached too, and an element\n * removed before it is reached moves the rest up, so one is passed over, as with an index. Each element is the list's\n * own: what is written to it stays. The loop goes on to the next frame only between elements, never after the last.\n * @param list The array to walk.\n * @param options `per`: how many elements a frame (1 at least).\n */\nexport async function* over<T>(list: T[], options: { per: number }) {\n  const per = options.per < 1 ? 1 : options.per;\n  let n = 0;\n  for (let i = 0; i < list.length; i++) {\n    yield list[i];\n    n++;\n    if (n >= per && i + 1 < list.length) {\n      n = 0;\n      await nextFrame();\n    }\n  }\n}\n\n/**\n * 0, 1, \u2026 `count` \u2212 1, `per` of them a frame: `over` for a count rather than an array.\n *\n *   for await (const y of spread(96, { per: 8 })) drawRow(y);   // twelve frames for 96 rows\n * @param count How many numbers, from 0.\n * @param options `per`: how many a frame (1 at least).\n */\nexport async function* spread(count: number, options: { per: number }) {\n  const per = options.per < 1 ? 1 : options.per;\n  let n = 0;\n  for (let i = 0; i < count; i++) {\n    yield i;\n    n++;\n    if (n >= per && i + 1 < count) {\n      n = 0;\n      await nextFrame();\n    }\n  }\n}\n\n/**\n * Something that can be done once every so many frames: a weapon's reload, a spell's cooldown.\n *\n *   const blink = new Cooldown(5 * SECOND);\n *   if (keyPressed(P1, \"B\") && blink.use()) teleport();\n */\nexport class Cooldown {\n  period: number;\n  until = 0;\n\n  /** Ready at once, then once every `period`: seconds(5), or a number of frames. */\n  constructor(period: number | Duration) {\n    this.period = period as number;\n  }\n\n  /** Whether it is ready now. */\n  ready(): boolean {\n    return now() >= this.until;\n  }\n\n  /** If it is ready, use it \u2014 it is ready again `period` frames from now \u2014 and say true; else false. */\n  use(): boolean {\n    if (now() < this.until) return false;\n    this.until = now() + this.period;\n    return true;\n  }\n\n  /** Frames until it is ready again: 0 when it is. */\n  left(): number {\n    return this.until > now() ? this.until - now() : 0;\n  }\n\n  /** Ready again at once. */\n  reset() {\n    this.until = 0;\n  }\n}\n\n/**\n * A length of time that runs down while the game runs: a round's clock, a bomb's fuse.\n *\n *   const round = new Countdown(90 * SECOND);\n *   ui.lines(P1, () => <line>{clock(round.left())}</line>);\n *   await until(() => round.done());\n */\nexport class Countdown {\n  end = 0;\n\n  /** Running, done `length` from now: seconds(90), or a number of frames (0: done already). */\n  constructor(length: number | Duration = 0) {\n    this.end = now() + (length as number);\n  }\n\n  /** Start again, done `length` from now. */\n  restart(length: number | Duration) {\n    this.end = now() + (length as number);\n  }\n\n  /** Frames left: 0 once it is done. */\n  left(): number {\n    return this.end > now() ? this.end - now() : 0;\n  }\n\n  /** Whether it has run out. */\n  done(): boolean {\n    return now() >= this.end;\n  }\n\n  /** More time, or less (a number below zero). */\n  add(time: number | Duration) {\n    this.end += time as number;\n  }\n}\n\n/** How long since it was made, or last reset: a lap's time, a survival score. */\nexport class Stopwatch {\n  from = 0;\n\n  constructor() {\n    this.from = now();\n  }\n\n  /** Frames since it started. */\n  elapsed(): number {\n    return now() - this.from;\n  }\n\n  /** From 0 again. */\n  reset() {\n    this.from = now();\n  }\n}\n",
   "ui": '/**\n * A kit for the game\'s text lines: the standard library\'s "trigscript/ui" (TrigScript 4).\n *\n *   import { Meter, Panel, MenuList, DialogBox, choose, say, clock } from "trigscript/ui";\n *\n *   const ITEMS = ["Marine (50)", "Medic (75)", "Leave"];\n *   const shop = { selected: 0, open: false };\n *   const talk = { speaker: "", text: "", open: false };\n *\n *   program(async () => {\n *     ui.lines(P1, () => (\n *       <>\n *         <Panel title={`Wave ${wave}  ${clock(elapsed)}`}>\n *           <Meter label="Base" value={baseHp} max={1500} />\n *         </Panel>\n *         {shop.open && <MenuList items={ITEMS} selected={shop.selected} />}\n *         <DialogBox box={talk} />\n *       </>\n *     ));\n *     await say(P1, talk, "Raynor", "Hold the bridge until dawn.");\n *     const pick = await choose(P1, ITEMS.length, shop);\n *   });\n *\n * The text lines are one player\'s: a view is shown to that player only, rebuilt when what it reads changes (a function\n * it calls included) and shown again once a second as it was, so a menu, a dialog and a meter cost nothing while nothing\n * changes. Give a player one `ui.lines` and\n * put everything in it, as the example does: the components are pieces of one view, and the state they show is a\n * record of yours (`shop`, `talk`) that the functions here change.\n *\n * What the text lines can show, played in StarCraft: Remastered (the UI spike, 2026-10-16): eleven lines; colour codes\n * take no width; \u25A0 \u25A1 \u25CF are one width; after grey on a line every later colour code is ignored, so grey goes last.\n */\nimport { keyPressed, nextFrame, sleep, frames, game, textColors, type Player, type TextColor } from "trigscript";\n\n/** Frames a second of game time on Fastest, the speed a map is played at. */\nconst PER_SECOND = 24;\n\n/** "1:05": frames of game time as minutes and seconds (24 frames a second, on Fastest). */\nexport function clock(frames: number): string {\n  const seconds = Math.floor(frames / PER_SECOND);\n  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;\n}\n\n/** "12,345": a whole number with its thousands marked. */\nexport function thousands(n: number): string {\n  let rest = n < 0 ? -n : n;\n  let out = "";\n  while (rest >= 1000) {\n    out = `,${String(rest % 1000).padStart(3, "0")}${out}`;\n    rest = Math.floor(rest / 1000);\n  }\n  return `${n < 0 ? "-" : ""}${rest}${out}`;\n}\n\n/**\n * A labelled bar on a line of its own \u2014 "Base \u25A0\u25A0\u25A0\u25A0\u25A0\u25A0\u25A1\u25A1\u25A1\u25A1 900/1500" \u2014 green above half, yellow above a quarter, red below.\n * @param label What the bar is of.\n * @param value How much there is.\n * @param max How much there can be.\n * @param width How many squares the bar is (10 unless it says).\n */\nexport function Meter({ label, value, max, width }: { label: string; value: number; max: number; width?: number }) {\n  return (\n    <line>\n      {label} <bar value={value} max={max} width={width ?? 10} color={value * 2 > max ? textColors.green : value * 4 > max ? textColors.yellow : textColors.red} /> {value}/{max}\n    </line>\n  );\n}\n\n/**\n * A title over what is inside it: "-- Wave 3 --" in its colour (yellow unless it says), then the lines inside.\n * @param title The title.\n * @param color The title\'s colour.\n */\nexport function Panel({ title, children, color }: { title: string; children?: Children; color?: TextColor }) {\n  return (\n    <>\n      <line color={color ?? "yellow"}>-- {title} --</line>\n      <line>{children}</line>\n    </>\n  );\n}\n\n/**\n * A menu\'s lines: each item on a line of its own, the one at `selected` marked "> " and in its colour (cyan unless it\n * says). `items` is a list the script has, or an array of texts of the program.\n */\nexport function MenuList({ items, selected, color }: { items: readonly string[]; selected: number; color?: TextColor }) {\n  return (\n    <>\n      {items.map((item, i) => (\n        <line color={i === selected ? (color ?? "cyan") : "white"}>\n          {i === selected ? "> " : "  "}\n          {item}\n        </line>\n      ))}\n    </>\n  );\n}\n\n/**\n * Let a player choose one of `count` things: the menu opens (`menu.open`), W and S (or Up and Down) move\n * `menu.selected` (round from the last to the first), and Space chooses \u2014 the place chosen, once it is. (Not Enter:\n * in a game of several players Enter opens the chat.) Show it with `MenuList`, in the\n * player\'s `ui.lines`: `{shop.open && <MenuList items={ITEMS} selected={shop.selected} />}`.\n * @param player Who chooses: P1 \u2026 P8, known when the script is built.\n * @param count How many things there are to choose from.\n * @param menu The record a view shows: which is marked, and whether the menu is open.\n */\nexport const choose = game(async (player: Player, count: number, menu: { selected: number; open: boolean }): Promise<number> => {\n  menu.open = true;\n  while (true) {\n    if (keyPressed(player, "W") || keyPressed(player, "Up")) menu.selected = (menu.selected + count - 1) % count;\n    if (keyPressed(player, "S") || keyPressed(player, "Down")) menu.selected = (menu.selected + 1) % count;\n    if (keyPressed(player, "Space")) break;\n    await nextFrame();\n  }\n  menu.open = false;\n  return menu.selected;\n});\n\n/**\n * A text put into `into.text` a character at a time, one every `every` frames (2 unless it says): a view that shows\n * `into.text` shows it being typed. Done when the whole text is there.\n */\nexport const typewriter = game(async (into: { text: string }, text: string, every: number = 2) => {\n  let n = 0;\n  while (n < text.length) {\n    n++;\n    into.text = text.slice(0, n);\n    await sleep(frames(every));\n  }\n});\n\n/**\n * Someone says something to a player: the dialog opens (`box.open`), the speaker\'s name and the words typed in, and it\n * closes when the player presses Space. Show it with `DialogBox`.\n * @param player Who reads it: P1 \u2026 P8, known when the script is built.\n * @param box The record a view shows.\n * @param speaker Who speaks.\n * @param text What they say.\n */\nexport const say = game(async (player: Player, box: { speaker: string; text: string; open: boolean }, speaker: string, text: string) => {\n  box.open = true;\n  box.speaker = speaker;\n  box.text = "";\n  await typewriter(box, text);\n  while (!keyPressed(player, "Space")) await nextFrame();\n  box.open = false;\n});\n\n/** A dialog\'s lines while it is open: the speaker in yellow, the words, and what to press (Space). Nothing while it is closed. */\nexport function DialogBox({ box }: { box: { speaker: string; text: string; open: boolean } }) {\n  return box.open ? (\n    <>\n      <line color="yellow">{box.speaker}</line>\n      <line>{box.text}</line>\n      <line color="grey">(Space)</line>\n    </>\n  ) : null;\n}\n\n/** A line at the end of a log that keeps the last `keep` (6 unless it says), the oldest taken off the front. */\nexport const log = game((lines: string[], text: string, keep: number = 6) => {\n  lines.push(text);\n  while (lines.length > keep) lines.shift();\n});\n\n/** A log\'s lines, oldest first, each in its colour (white unless it says). */\nexport function LogLines({ lines, color }: { lines: readonly string[]; color?: TextColor }) {\n  return <>{lines.map((text) => <line color={color ?? "white"}>{text}</line>)}</>;\n}\n',
   "workers": `/**
  * Workers that go to work: the standard library's "trigscript/workers" (TrigScript 4).
@@ -9160,9 +9382,36 @@ export function markIdleWorkers() {
 };
 var STDLIB_EXTENSIONS = { "cutscene": ".ts", "fog": ".ts", "math": ".ts", "music": ".ts", "random": ".ts", "screen": ".tsx", "signals": ".ts", "spells": ".ts", "timers": ".ts", "ui": ".tsx", "workers": ".ts" };
 
+// compiler/link.ts
+function resolvePath(from, spec) {
+  const base = from.split("/").slice(0, -1);
+  for (const part of spec.split("/")) {
+    if (part === "." || part === "") continue;
+    if (part === "..") base.pop();
+    else base.push(part);
+  }
+  return base.join("/");
+}
+function resolveModule(files, from, spec) {
+  if (!spec.startsWith("./") && !spec.startsWith("../")) return null;
+  const path = resolvePath(from, spec);
+  for (const candidate of [path, `${path}.ts`, `${path}.tsx`, path.replace(/\.js$/, ".ts"), path.replace(/\.js$/, ".tsx"), `${path}/index.ts`, `${path}/index.tsx`]) if (files.has(candidate)) return candidate;
+  return null;
+}
+var LIBRARY_DIR = "__libraries__";
+function libraryModule(files, spec) {
+  if (spec.startsWith(".") || spec.startsWith("/")) return null;
+  const path = `${LIBRARY_DIR}/${spec}`;
+  for (const candidate of [path, `${path}.ts`, `${path}.tsx`, `${path}/index.ts`, `${path}/index.tsx`]) if (files.has(candidate)) return candidate;
+  return null;
+}
+
 // compiler/stdlib.ts
 var STDLIB = STDLIB_SOURCES;
 var STDLIB_EXT = STDLIB_EXTENSIONS;
+
+// compiler/slips.ts
+var SHOWS = /* @__PURE__ */ new Set([...[...ACTION_IDENTS].filter(([id, d]) => id !== "comment" && d.args.some((a2) => a2.kind === "text")).map(([id]) => id), "print"]);
 
 // compiler/libraries.ts
 var LIBRARY_ID = /^[a-z][a-z0-9-]{0,39}$/;
@@ -9204,6 +9453,9 @@ function libraryImports(texts, libraries) {
   return { files, used: [...used].sort() };
 }
 
+// compiler/check.ts
+var MAKES = /* @__PURE__ */ new Set([ActionType.CreateUnit, ActionType.CreateUnitWithProperties]);
+
 // compiler/local.ts
 var SHOWN = /* @__PURE__ */ new Set([ActionType.PlayWav, ActionType.DisplayText, ActionType.CenterView, ActionType.MinimapPing, ActionType.SetMissionObjectives]);
 
@@ -9211,14 +9463,16 @@ var SHOWN = /* @__PURE__ */ new Set([ActionType.PlayWav, ActionType.DisplayText,
 var FLAGS2 = new Set(UNIT_FLAGS2);
 
 // compiler/backend/emit.ts
-var U323 = 2 ** 32;
+var U324 = 2 ** 32;
 var SIGN = 2 ** 31;
-var MAX = U323 - 1;
+var MAX = U324 - 1;
 var CENTRE_LINE = 6556512 + 218 * 12;
+var CENTRE_BYTES = CENTRE_TEXT_BYTES + 1;
 var UNIT_TABLE_ADDRESS = 5885096;
 var UNIT_TABLE_EPD = (UNIT_TABLE_ADDRESS - 5808996) / 4;
 var ANY_PLAYERS = { slots: [0, 1, 2, 3, 4, 5, 6, 7], forces: [0, 0, 0, 0, 0, 0, 0, 0] };
 var MINIMAP_COLOR_OFFSET2 = 5774806 - 5774710;
+var FILLS_MOST = 2 ** 21;
 
 // compiler/backend/texts.ts
 var UNIT_KINDS = /* @__PURE__ */ new Set(["unitNull", "unitVar", "pick", "unitAt", "selected", "unitOrderTarget", "unitMoveTarget"]);
@@ -9271,6 +9525,7 @@ var DEATHS2 = 5808996;
 var epd2 = (address) => (address - DEATHS2) / 4;
 var UNIT_TABLE2 = epd2(5885096);
 var STRIDE = 336 / 4;
+var PLACES = 1700;
 var FIRST_FREE_UNIT = epd2(6456376);
 var CURRENT2 = epd2(6621616);
 var MRGN2 = epd2(5823584);
@@ -9279,6 +9534,7 @@ var MAX_SHIELDS = epd2(6688256);
 var SHIELDED = epd2(6703024);
 var GROUPS = epd2(6698912);
 var DIMENSIONS = epd2(UNIT_DIMENSIONS);
+var TOTALS = [[8, epd2(5774964), epd2(5775012)], [16, epd2(5775300), epd2(5775348)], [32, epd2(5775588), epd2(5775636)]];
 var word = (byte, bytes2) => {
   const dword = byte >> 2, shift = 8 * (byte & 3);
   return { dword, mask: bytes2 === 4 ? 4294967295 : (2 ** (8 * bytes2) - 1) * 2 ** shift >>> 0, shift };
@@ -9289,6 +9545,7 @@ var UID = word(165, 1);
 var OWNER = word(76, 1);
 var ORDER = word(77, 1);
 var TYPE = word(100, 2);
+var UNIT_MOST = UNIT_TABLE2 + STRIDE * PLACES;
 var ORDER_STATE = word(78, 1);
 var X = word(40, 2);
 var Y = word(42, 2);
@@ -9331,6 +9588,7 @@ var ORDER_TARGET2 = 92 >> 2;
 var MOVE_TARGET = 20 >> 2;
 var MATRIX_HP = word(274, 2);
 var MATRIX_POINTS = 250 * 256;
+var UNIT_END = "@unit.end";
 var MADE_N = "@ev.madeN";
 var GONE_N = "@ev.goneN";
 var TURNED_N = "@ev.turnedN";
@@ -9347,6 +9605,11 @@ var AT02 = { file: "", line: 0, column: 0 };
 var EVENT_GLOBALS = [MADE_N, GONE_N, TURNED_N, CHANGED_N, EV_RECORD, EV_BOUNDARY, EV_TOUCHED, EV_OWNERS, HIT_N, EV_KEPT, EV_KEPT_FIRST, EV_SLEW].map((id) => ({ id, name: "(events)", kind: "number", shared: true, routed: true, global: true, at: AT02 }));
 var LAST_ATTACKER = word(144, 1);
 var GUNS = Object.values(TURRET);
+var HULLS = Object.keys(TURRET).map(Number);
+var SUBUNIT = 112 >> 2;
+var KILL_COUNTS = epd2(5798052);
+var CHOSEN = Array.from({ length: 12 }, (_, i) => ({ e: `@unit.sel.e${i}`, k: `@unit.sel.k${i}` }));
+var UNIT_GLOBALS = [{ id: UNIT_END, name: "(units)", kind: "number", shared: true, routed: true, global: true, at: { file: "", line: 0, column: 0 } }, ...CHOSEN.flatMap(({ e, k }) => [[e, UNIT_MOST], [k, 255]]).map(([id, top2]) => ({ id, name: "(selected)", kind: "number", shared: true, routed: true, global: true, top: top2, at: { file: "", line: 0, column: 0 } }))];
 var FIRST_UNIT2 = epd2(6456312);
 var PREV_UNIT = 104 >> 2;
 var NEXT_UNIT2 = 108 >> 2;
@@ -9364,6 +9627,37 @@ var WORK = /* @__PURE__ */ new Set([...CALLS, "while"]);
 
 // compiler/backend/own.ts
 var ANY_MAP = { humans: ANY_PLAYERS.slots, width: 128 * 32, height: 128 * 32, cuwp: 64 };
+
+// compiler/refusals.ts
+function refusalAt(refusal) {
+  const m = /, line (\d+)(?: of (\S+))?$/.exec(refusal);
+  return m ? { reason: refusal.slice(0, m.index), line: Number(m[1]), file: m[2] ?? null } : { reason: refusal, line: null, file: null };
+}
+var isOfTheMap = (reason) => reason.startsWith("no human or computer player of this map") || reason.includes("this map has no human player") || reason.startsWith("the map is too small") || reason.includes("on a map this size");
+var sentence = (s) => `${s[0].toUpperCase()}${s.slice(1)}${/[.!?]$/.test(s) ? "" : "."}`;
+function sayRefusal(reason) {
+  let m;
+  if (reason.startsWith("no human or computer player of this map")) return "No player of this map runs this program: none of its owners is a human or a computer here. Set one of them so in the map's player settings, or give the program another owner.";
+  if (isOfTheMap(reason)) return sentence(reason);
+  const cannot = (what) => `${what} The map cannot be built with it.`;
+  if (reason.startsWith("the action Wait")) return cannot("wait() is for trigger(): a program waits with sleep(), as in sleep(seconds(1)).");
+  if (m = /^a program owned by (.+): a program runs for/.exec(reason)) return cannot(`A program runs for players 1 to 8, All Players or a force, and this one is owned by ${m[1]}: give it another owner, as in { owner: P1 }.`);
+  if (reason.startsWith("a text shown to a group of players")) return cannot("print() shows a text to one of P1 to P8, to All Players or to a force, and its { to: \u2026 } names somebody else.");
+  if (/^a text at the centre longer/.test(reason)) return cannot("This text is longer than the line at the centre of the screen, which holds 217 bytes (a letter is 1, a Korean character 3): make it shorter, or print it in the chat area.");
+  if (/^a text with a call after it/.test(reason)) return cannot("A text here is followed by a call that may change it: put the text, or what the call gives, in a const of its own on the line before, and use that.");
+  if (/^a \?: of texts with a call/.test(reason)) return cannot("A ?: between texts has a call in one side: write it as an if and an else.");
+  if (m = /^a text \(kept \(error message\)\) made in (.+?), which calls itself/.exec(reason)) return cannot(`${m[1]}() calls itself, and has a try in it: put the try where ${m[1]}() is called.`);
+  if (m = /^a text \((.+)\) made in (.+?), which calls itself/.exec(reason)) return cannot(`${m[2]}() calls itself, and holds a text${m[1] === "kept" ? "" : ` (${m[1]})`} while it does: what it keeps then can only be numbers and booleans. Write it as a loop, or keep what is needed of the text in a number first (its length, a character's charCodeAt).`);
+  if (m = /^the parameter (.+), a text$/.exec(reason)) return cannot(`A function that calls itself takes a text here (${m[1]}), and what it keeps while it does can only be numbers and booleans: write it as a loop, or keep the text in a variable outside the function.`);
+  if (m = /^a function that gives back a text \((.+)\)$/.exec(reason)) return cannot(`${m[1]}() calls itself and gives back a text: write it as a loop that adds to a text.`);
+  if (m = /^(.+), made in an event's handler or in an async function that is started$/.exec(reason)) return cannot(`${m[1][0].toUpperCase()}${m[1].slice(1)} is made in an event's handler or in an async function that is started, where each run would need one of its own: make it once, outside, and have the runs use that one.`);
+  if (m = /^a growing array declared in (.+), which calls itself$/.exec(reason)) return cannot(`${m[1]}() calls itself, and makes an array that grows: make the array once, outside ${m[1]}().`);
+  if (reason === "a text of the program's" || reason === "a printed text of the program's" || reason === "a text kept in a variable") return cannot("A text made while the map is played is used here in a way that cannot be built, as a function that calls itself and takes or gives back a text is. Write it as a loop that adds to a text.");
+  if (/^(a program of more than|stacks of|a script reads)/.test(reason)) return sentence(reason);
+  if (/ it does not lower$/.test(reason)) return cannot("TrigScript cannot build this line as it is written yet: put its parts in variables of their own first, or write it another way.");
+  if (reason.startsWith("the build failed")) return `TrigScript cannot build this script (${reason}): the map would be saved without its programs. This is a fault of TrigScript's.`;
+  return `TrigScript cannot build this yet (${reason}): the map would be saved without its programs. Write it another way.`;
+}
 
 // compiler/recursion.ts
 var cellsOf = (d) => d.kind === "unit" || d.kind === "text" && d.text !== "id" ? 3 : 1;
@@ -9391,12 +9685,19 @@ function largestFrame(programs) {
   return most;
 }
 
+// compiler/held.ts
+var COPIES = /* @__PURE__ */ new Set(["filter", "slice", "concat", "toSorted", "toReversed", "toSpliced", "with"]);
+var GIVES = /* @__PURE__ */ new Set(["at", "find", "findLast"]);
+var TELLS = /* @__PURE__ */ new Set([...COPIES, ...GIVES, "get", "sort", "reverse", "fill", "values", "reduce", "reduceRight", "map", "flatMap", "push", "unshift", "set", "add"]);
+
 // compiler/closures.ts
 var FN_BASE = 1 << 20;
 var QUEUED3 = 1 << 24;
 
 // compiler/structured.ts
 var OBJECT_TAG = 1 << 22;
+var MAX_STATEMENTS = 1e5;
+var WRITTEN_OUT = `The program is more than ${MAX_STATEMENTS.toLocaleString("en-US")} statements once its loops and calls are written out. A loop over a list, or with a bound known when the script is built, is a copy of its body for each turn, a call of a function that waits is a copy of the function, and those inside one another multiply. Loop over a variable instead \u2014 let i = 0; while (i < n) { \u2026; i++ } \u2014 or call such a function in fewer places.`;
 var MADE_TEXT_ACTIONS = /* @__PURE__ */ new Set([ActionType.SetMissionObjectives, ActionType.Transmission, ActionType.LeaderboardControl, ActionType.LeaderboardControlAt, ActionType.LeaderboardResources, ActionType.LeaderboardKills, ActionType.LeaderboardPoints, ActionType.LeaderboardGoalControl, ActionType.LeaderboardGoalControlAt, ActionType.LeaderboardGoalResources, ActionType.LeaderboardGoalKills, ActionType.LeaderboardGoalPoints, ActionType.LeaderboardGreed]);
 var COUNT_ACTIONS = /* @__PURE__ */ new Set([ActionType.CreateUnit, ActionType.CreateUnitWithProperties, ActionType.KillUnitAt, ActionType.RemoveUnitAt, ActionType.GiveUnits]);
 var MAX_TABLE = 1 << 20;
@@ -9499,6 +9800,7 @@ declare (?:const ${name}: \\{[^]*?^\\} \\};|function ${name}\\(.*;)
 function normalizePath(path) {
   return path.replace(/\\/g, "/").replace(/^(\.\/)+/, "").replace(/\/+/g, "/");
 }
+var ANY_MAP2 = { players: { slots: [0, 1, 2, 3, 4, 5, 6, 7], forces: [0, 1, 2, 3, 0, 1, 2, 3] }, humans: [0, 1, 2, 3, 4, 5, 6, 7], width: 256 * 32, height: 256 * 32 };
 
 // compiler/backend/chk.ts
 var latin1 = new TextDecoder("latin1");
@@ -9605,7 +9907,7 @@ function configure(monaco) {
     types: []
   });
   ts.typescriptDefaults.setEagerModelSync(true);
-  ts.typescriptDefaults.setDiagnosticsOptions({ noSemanticValidation: false, noSyntaxValidation: false });
+  ts.typescriptDefaults.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: false });
   monaco.editor.defineTheme(THEME, {
     base: "vs-dark",
     inherit: true,
@@ -9838,9 +10140,10 @@ function setCompilerMarkers(monaco, files, diagnostics, warnings = []) {
       model,
       "trigscript",
       [
-        ...diagnostics.filter((d) => d.source !== "typescript" && normalizePath(d.file) === normalizePath(path)).map((d) => ({
+        ...diagnostics.filter((d) => !d.syntax && normalizePath(d.file) === normalizePath(path)).map((d) => ({
           severity: monaco.MarkerSeverity.Error,
           message: d.message,
+          ...d.code ? { code: String(d.code) } : {},
           startLineNumber: d.line,
           startColumn: d.column,
           endLineNumber: d.endLine,
@@ -9929,7 +10232,7 @@ function createScriptEditor(monaco, host, files, active, onChange, onMark, onBre
     if (mark) onMark?.(mark.id);
     else if (line) onBreakpoint?.(current2, line);
   });
-  const show2 = (path) => {
+  const show3 = (path) => {
     const p = normalizePath(path);
     const model = models.get(p);
     if (!model || p === current2) return;
@@ -9942,7 +10245,7 @@ function createScriptEditor(monaco, host, files, active, onChange, onMark, onBre
   return {
     editor,
     active: () => current2,
-    show: show2,
+    show: show3,
     files: () => ({ ...Object.fromEntries(media), ...Object.fromEntries([...models].map(([p, m]) => [p, m.getValue()])) }),
     add(path, text) {
       const p = normalizePath(path);
@@ -9954,7 +10257,7 @@ function createScriptEditor(monaco, host, files, active, onChange, onMark, onBre
       }
       make(p, text);
       onChange(p, text);
-      show2(p);
+      show3(p);
     },
     remove(path) {
       const p = normalizePath(path);
@@ -9963,7 +10266,7 @@ function createScriptEditor(monaco, host, files, active, onChange, onMark, onBre
       if (!model) return;
       if (p === current2) {
         const other = [...models.keys()].find((k) => k !== p);
-        if (other) show2(other);
+        if (other) show3(other);
       }
       subs.get(p)?.dispose();
       subs.delete(p);
@@ -10083,13 +10386,16 @@ var allowlistUrl = (dist = DEFAULT_DIST) => dist === DEFAULT_DIST ? `https://cdn
 var vorbisUrl = (dist = DEFAULT_DIST) => dist === DEFAULT_DIST ? `https://cdn.jsdelivr.net/gh/scm-js/plugin-trigscript@v${VERSION5}/dist/vorbis.wasm` : `${dist.replace(/\/+$/, "")}/vorbis.wasm`;
 var workerModuleUrl = (dist = DEFAULT_DIST) => ENTRY_URL.startsWith("blob:") && !blobRefused ? ENTRY_URL : compilerUrl(dist);
 var COMPILE_TIMEOUT_MS = 15e3;
+var REFUSAL_PAUSE_MS = 400;
 var BUILD_TIMEOUT_MS = 6e4;
 var WORKER_SOURCE = `
 importScripts(${JSON.stringify(TS_URL)});
 let loading = null;
 let lib = null;
+let newest = 0;
 self.onmessage = async (e) => {
-  const { id, moduleUrl, libUrl, vorbisUrl, files, names, tests, own, entries, libraries, build } = e.data;
+  const { id, moduleUrl, libUrl, vorbisUrl, files, names, tests, own, entries, libraries, build, pause } = e.data;
+  if (!build) newest = id;
   try {
     if (!loading) loading = import(moduleUrl);
     let mod;
@@ -10108,13 +10414,19 @@ self.onmessage = async (e) => {
       lib = await r.text();
     }
     // A check names the script's clips and makes none of them; a build makes them, the long ones encoded below.
-    const result = mod.compileScript(self.ts, files, names, { lib, tests, sounds: Boolean(vorbisUrl), own, entries, libraries });
+    const result = mod.compileScript(self.ts, files, names, { lib, tests, sounds: Boolean(vorbisUrl), own: pause === undefined ? own : false, entries, libraries });
     // A build's long clips encoded as Ogg Vorbis; a check's left as names, their samples not sent.
     if (typeof mod.finishSounds === "function") {
       const encoder = vorbisUrl && result.sounds.some((s) => s.vorbis) ? await mod.loadVorbis(vorbisUrl) : null;
       mod.finishSounds(result.sounds, encoder);
     }
-    postMessage({ id, result });
+    if (pause === undefined || !result.ok || !result.ir.length) { postMessage({ id, result }); return; }
+    postMessage({ id, result, more: true });
+    await new Promise((done) => setTimeout(done, pause));
+    // (Typed on meanwhile: the newer check answers.)
+    if (newest !== id) return;
+    const whole = mod.withRefusal(result, files, own);
+    postMessage({ id, rest: whole === result ? {} : { ownRefusal: whole.ownRefusal, diagnostics: whole.diagnostics, ok: whole.ok } });
   } catch (err) {
     postMessage({ id, error: String((err && err.message) || err) });
   }
@@ -10132,6 +10444,7 @@ var blobRefused = false;
 var unavailable = null;
 var seq = 0;
 var pending = /* @__PURE__ */ new Map();
+var compiling = () => pending.size > 0;
 var WORKER_IDLE_MS = 3e4;
 var idleTimer = null;
 var leases = 0;
@@ -10191,7 +10504,7 @@ function timeOut(id, ms) {
   worker?.terminate();
   worker = null;
   rejectAll("The compile was stopped.");
-  p.reject(new Error(p.build ? `The build did not finish in ${ms / 1e3} seconds.` : `The script did not finish in ${ms / 1e3} seconds. Is there an endless loop outside program()?`));
+  p.reject(new Error(p.said ? `Whether the map takes the programs was not found out in ${ms / 1e3} seconds.` : p.build ? `The build did not finish in ${ms / 1e3} seconds.` : `The script did not finish in ${ms / 1e3} seconds. Is there an endless loop outside program()?`));
 }
 function getWorker() {
   if (unavailable) {
@@ -10215,9 +10528,16 @@ function getWorker() {
     }
     const p = pending.get(data.id);
     if (!p) return;
-    pending.delete(data.id);
     clearTimeout(p.timer);
-    if (data.result) p.resolve(data.result);
+    if (data.more && data.result) {
+      p.said = data.result;
+      p.timer = setTimeout(() => timeOut(data.id, COMPILE_TIMEOUT_MS), COMPILE_TIMEOUT_MS);
+      p.first?.(p.said);
+      return;
+    }
+    pending.delete(data.id);
+    if (data.rest && p.said) p.resolve({ ...p.said, ...data.rest });
+    else if (data.result) p.resolve(data.result);
     else p.reject(new Error(data.error ?? "Compile failed."));
     settle();
   };
@@ -10246,8 +10566,8 @@ function compileInBackground(input, dist = DEFAULT_DIST) {
   }
   return new Promise((resolve, reject) => {
     const ms = input.sounds ? BUILD_TIMEOUT_MS : COMPILE_TIMEOUT_MS;
-    pending.set(id, { resolve: (r) => resolve(r), reject, timer: setTimeout(() => timeOut(id, ms), ms), build: false });
-    const req = { id, moduleUrl: workerModuleUrl(dist), libUrl: libUrl(dist), files: input.files, names: input.names, ...input.tests ? { tests: input.tests } : {}, ...input.sounds ? { vorbisUrl: vorbisUrl(dist) } : {}, ...input.own ? { own: input.own } : {}, ...input.entries ? { entries: input.entries } : {}, ...input.libraries ? { libraries: input.libraries } : {} };
+    pending.set(id, { resolve: (r) => resolve(r), reject, timer: setTimeout(() => timeOut(id, ms), ms), build: false, ...input.first ? { first: input.first } : {} });
+    const req = { id, moduleUrl: workerModuleUrl(dist), libUrl: libUrl(dist), files: input.files, names: input.names, ...input.tests ? { tests: input.tests } : {}, ...input.sounds ? { vorbisUrl: vorbisUrl(dist) } : {}, ...input.own ? { own: input.own } : {}, ...input.first ? { pause: REFUSAL_PAUSE_MS } : {}, ...input.entries ? { entries: input.entries } : {}, ...input.libraries ? { libraries: input.libraries } : {} };
     w.postMessage(req);
   }).catch((err) => {
     if (err.message === RETRY) return compileInBackground(input, dist);
@@ -10937,7 +11257,7 @@ function readVariableMap(lines) {
     else if (line.startsWith(PROGRAM)) programs.push(JSON.parse(line.slice(PROGRAM.length)));
   }
   if (!head || programs.length !== head.programs) return null;
-  return { heap: head.heap, ...head.cells != null ? { cells: head.cells } : {}, strings: head.strings, programs: programs.sort((a2, b) => a2.index - b.index) };
+  return { heap: head.heap, ...head.cells != null ? { cells: head.cells } : {}, strings: head.strings, ...head.carrier !== void 0 ? { carrier: head.carrier } : {}, programs: programs.sort((a2, b) => a2.index - b.index) };
 }
 function listCellAt(map, ptr, i) {
   if (map.cells != null) return map.cells + 72 * (ptr + i);
@@ -10954,7 +11274,7 @@ function programVariables(game, map, name = 0, player3) {
   const who = player3 ?? p.owners[0] ?? 0;
   const { m, u8 } = game;
   const raw = (at, rowed, stride = 4) => at == null ? 0 : m.getUint32(rowed ? at + stride * who : at, true);
-  const num2 = (v, t) => t.kind === "boolean" ? v !== 0 : t.bits || t.unsigned ? v >>> 0 : v | 0;
+  const num2 = (v, t) => t.kind === "boolean" ? v !== 0 : t.fixed ? fixedValue(v | 0) : t.bits || t.unsigned ? v >>> 0 : v | 0;
   const cString = (at) => {
     let end = at;
     while (end < u8.length && end - at < MOST_TEXT && u8[end] !== 0) end++;
@@ -11015,16 +11335,9 @@ function programVariables(game, map, name = 0, player3) {
       if (f && v.kind !== "unit" && !(v.kind !== "text" && f.includes(" ("))) record[f] = value(v);
     }
     if (Object.keys(record).length) return record;
-    const rows = [];
-    for (const arr of p.arrays) {
-      const f = field(arr.id);
-      if (f) cells(arr).forEach((cell, i) => {
-        (rows[i] ??= {})[f] = cell;
-      });
-    }
-    return rows.length ? rows : void 0;
+    return rowsOfColumns(n, p.arrays.filter((arr) => arr.id.startsWith(n)).map((arr) => ({ id: arr.id, cells: cells(arr) })), (addr) => addr ? cString(DEATHS3 + 4 * addr >>> 0) : "", (ptr, uid) => ptr ? game.unitAt(DEATHS3 + 4 * ptr >>> 0, uid << 8) : null);
   };
-  return new Proxy({}, { get: (_, key2) => typeof key2 === "string" ? lookup(key2) : void 0, has: (_, key2) => typeof key2 === "string" && lookup(key2) !== void 0 });
+  return readByName(name, lookup, (theirs) => variableNamesOf([...p.vars.filter((v) => theirs || !v.inner), ...p.arrays]));
 }
 function readTriggerMap(lines) {
   let head = null;
@@ -11434,8 +11747,13 @@ function startTables(api, stock) {
   return out;
 }
 function startStats(api) {
-  const has = api.data?.units()?.shieldEnable;
-  return Object.fromEntries(api.settings.unitTypes().map((v) => [v.id, { hp: v.hitPoints, shields: v.shields, ...has && v.id < has.length ? { shielded: has[v.id] !== 0 } : {} }]));
+  const units = api.data?.units(), has = units?.shieldEnable;
+  return Object.fromEntries(api.settings.unitTypes().map((v) => [v.id, {
+    hp: v.hitPoints,
+    shields: v.shields,
+    ...has && v.id < has.length ? { shielded: has[v.id] !== 0 } : {},
+    ...units?.extentLeft && v.id < units.extentLeft.length ? { size: [units.extentLeft[v.id], units.extentUp[v.id], units.extentRight[v.id], units.extentDown[v.id]] } : {}
+  }]));
 }
 
 // vendor/scmSim.ts
@@ -11462,9 +11780,9 @@ var ContributionError = class extends Error {
     this.contribution = contribution;
   }
 };
-function refusalAt(refusal) {
-  const m = /, line (\d+)(?: of (\S+))?$/.exec(refusal);
-  return m ? { reason: refusal.slice(0, m.index), line: Number(m[1]), file: m[2] ?? null } : { reason: refusal, line: null, file: null };
+function refusalText(refusal) {
+  const at = refusalAt(refusal);
+  return `${at.line === null ? "" : `${at.file ?? ENTRY_FILE}:${at.line} \u2014 `}${sayRefusal(at.reason)}`;
 }
 var LABEL2 = "TrigScript";
 var MAGENTA_MEMBER = "magenta\\magenta.json";
@@ -11676,7 +11994,7 @@ var ScriptService = class {
     if (r.ok && r.triggers.length) problems.push({ file: at, line: 1, column: 1, message: this.t("A contribution holds programs only: its trigger() calls are not written into the map.") });
     if (r.ok && r.ownRefusal) {
       const where = refusalAt(r.ownRefusal);
-      problems.push({ file: where.file ?? at, line: where.line ?? 1, column: 1, message: this.t("TrigScript does not take this yet ({reason}).", { reason: where.reason }) });
+      problems.push({ file: where.file ?? at, line: where.line ?? 1, column: 1, message: sayRefusal(where.reason) });
     }
     return { problems, programs: r.ir.length };
   }
@@ -11720,7 +12038,8 @@ var ScriptService = class {
       players: { slots: types2.flatMap((type, slot) => type === OWNER_HUMAN || type === OWNER_COMPUTER ? [slot] : []), forces: scn.forces.playerForce.slice(0, 8) },
       humans: types2.flatMap((type, slot) => type === OWNER_HUMAN ? [slot] : []),
       width: scn.width * 32,
-      height: scn.height * 32
+      height: scn.height * 32,
+      ...(({ heapCells: heapCells2, stackDepth: stackDepth2 }) => ({ heapCells: heapCells2, stackDepth: stackDepth2 }))(this.settings())
     };
   }
   /**
@@ -11766,7 +12085,8 @@ var ScriptService = class {
       if (brought.entries.length) {
         const files = { ...state?.files ?? { [ENTRY_FILE]: "" }, ...brought.files };
         const libraries = librarySources(this.librariesFor(files));
-        compiled = await this.compiler({ files, names: map.names, entries: brought.entries, ...Object.keys(libraries).length ? { libraries } : {} }, this.dist());
+        const own = this.ownCheck();
+        compiled = await this.compiler({ files, names: map.names, entries: brought.entries, ...own ? { own } : {}, ...Object.keys(libraries).length ? { libraries } : {} }, this.dist());
         if (!compiled.ok) {
           const fault = compiled.diagnostics[0];
           const c2 = fault && brought.of.get(fault.file);
@@ -11794,9 +12114,9 @@ var ScriptService = class {
         const c2 = where.file ? brought.of.get(where.file) : void 0;
         if (c2) {
           from = c2.id;
-          throw new Error(this.t("{label}: TrigScript does not take this yet ({reason}).", { label: c2.label, reason: out.refused }));
+          throw new Error(`${c2.label}: ${refusalText(out.refused)}`);
         }
-        throw new Error(this.t("The programs were not built: TrigScript does not take this yet ({reason}).", { reason: out.refused }));
+        throw new Error(this.t("The programs were not built into the map: {reason}", { reason: refusalText(out.refused) }));
       }
       for (const line of out.lines) log(line);
       for (const line of out.maps?.lines ?? []) log(line);
@@ -11975,8 +12295,9 @@ var ScriptService = class {
    * map in front and its names as they are now (`map`, when the caller already has them —
    * the editor keeps a copy that follows the map's events). With `sounds`, a build's: its
    * long clips encoded as Ogg Vorbis for the map, which a check as the user types does not wait for.
+   * `first` is given the result before it is known whether the map takes the programs (`CompileInput.first`).
    */
-  async prepare(input, map = this.names(), tests, sounds = false) {
+  async prepare(input, map = this.names(), tests, sounds = false, first) {
     if (!map) throw new Error("No map is open.");
     const files = this.filesOf(input);
     const document2 = this.documentId();
@@ -11984,7 +12305,7 @@ var ScriptService = class {
     const own = this.ownCheck();
     const libraries = this.librariesFor(files);
     const sources = librarySources(libraries);
-    const compiled = await this.compiler({ files, names: map.names, ...tests ? { tests } : {}, ...sounds ? { sounds } : {}, ...own ? { own } : {}, ...Object.keys(sources).length ? { libraries: sources } : {} }, this.dist());
+    const compiled = await this.compiler({ files, names: map.names, ...tests ? { tests } : {}, ...sounds ? { sounds } : {}, ...first ? { first } : {}, ...own ? { own } : {}, ...Object.keys(sources).length ? { libraries: sources } : {} }, this.dist());
     const artifact = { files, compiled, document: document2, context: map.context, archived, libraries };
     this.lastArtifact = artifact;
     return artifact;
@@ -12615,8 +12936,8 @@ function createShell(options) {
         }
       };
     },
-    toggleSidebar(show2) {
-      layout2.sidebar = show2 ?? !layout2.sidebar;
+    toggleSidebar(show3) {
+      layout2.sidebar = show3 ?? !layout2.sidebar;
       applyLayout();
       showSide(layout2.sidebarView ?? "explorer");
       saveLayout();
@@ -12919,7 +13240,7 @@ var DebugCursor = class {
     for (const p of this.programs()) {
       if (prog !== null && !p.label.startsWith(prog)) continue;
       const found = p.values.find((x) => x.name === v);
-      if (found) return show(found.value);
+      if (found) return show2(found.value);
     }
     return "?";
   }
@@ -13049,14 +13370,14 @@ function plain(v) {
   if ("unitSlot" in v) return v;
   return JSON.parse(JSON.stringify(v));
 }
-function show(v, most = 80) {
+function show2(v, most = 80) {
   const s = (() => {
     if (v === null || v === void 0) return String(v);
     if (typeof v === "string") return JSON.stringify(v);
     if (typeof v !== "object") return String(v);
     if ("unitSlot" in v) return `unit ${v.unitSlot}`;
-    if (Array.isArray(v)) return `[${v.map((x) => show(x, most)).join(", ")}]`;
-    return `{ ${Object.entries(v).map(([k, x]) => `${k}: ${show(x, most)}`).join(", ")} }`;
+    if (Array.isArray(v)) return `[${v.map((x) => show2(x, most)).join(", ")}]`;
+    return `{ ${Object.entries(v).map(([k, x]) => `${k}: ${show2(x, most)}`).join(", ")} }`;
   })();
   return s.length > most ? `${s.slice(0, most - 1)}\u2026` : s;
 }
@@ -13368,7 +13689,7 @@ var Debugger = class {
     if (!s || !this.current() || !s.cursor.known) return [];
     const { t } = this.d;
     const values = /* @__PURE__ */ new Map();
-    for (const p of s.cursor.programs()) for (const v of p.values) if (!values.has(v.name)) values.set(v.name, show(v.value, 40));
+    for (const p of s.cursor.programs()) for (const v of p.values) if (!values.has(v.name)) values.set(v.name, show2(v.value, 40));
     return s.cursor.frameLines().map((l) => {
       const said = l.names.map((n) => `${n} = ${values.get(n) ?? "?"}`);
       if (l.steps > 1) said.push(`\xD7${l.steps}`);
@@ -13538,7 +13859,7 @@ var Debugger = class {
       for (const p of programs) {
         list.append(el("li", { className: "tsd-program" }, p.label));
         for (const v of p.values) {
-          const text = show(v.value, 400), id = `${p.label}:${v.name}`;
+          const text = show2(v.value, 400), id = `${p.label}:${v.name}`;
           now.set(id, text);
           const watchName = programs.filter((x) => x.values.some((y) => y.name === v.name)).length > 1 ? `${p.label.split(" ")[0]}.${v.name}` : v.name;
           list.append(this.varRow(v.name, text, s.last.get(id), this.watch.includes(watchName), () => this.toggleWatch(watchName)));
@@ -14980,6 +15301,9 @@ function createWorkspace(svc, options, mode) {
   let picking = false;
   let diagnostics = [];
   let result = null;
+  let asking = false;
+  let unasked = null;
+  let checks = 0;
   let simulation = null;
   let outline = null;
   let testing = false;
@@ -15101,6 +15425,7 @@ function createWorkspace(svc, options, mode) {
           svc.writeSettings({ ...svc.settings(), [o.key]: next });
           simulation = null;
           renderSimulation();
+          check();
         }
         renderSettings();
       };
@@ -15409,7 +15734,7 @@ ${describeMedia(path, files[path])}` : path, onClick: () => openFile(path) },
     walk(buildTree(paths), 0);
     fileList.replaceChildren(...rows);
   };
-  const typeOf = (v) => v.kind === "number" ? v.bits ? `u${v.bits}` : v.unsigned ? "u32" : "number" : v.kind === "unit" ? "Unit" : v.kind === "text" ? "string" : "boolean";
+  const typeOf2 = (v) => v.kind === "number" ? v.bits ? `u${v.bits}` : v.unsigned ? "u32" : "number" : v.kind === "unit" ? "Unit" : v.kind === "text" ? "string" : "boolean";
   const renderPrograms = () => {
     const programs = outline?.programs ?? [];
     programsSection.setHidden(!programs.some((p) => !p.unlisted));
@@ -15423,20 +15748,20 @@ ${describeMedia(path, files[path])}` : path, onClick: () => openFile(path) },
       ),
       ...(outline?.variables ?? []).filter((v) => v.program === i).map((v) => el(
         "li",
-        { className: "tsd-row tsd-child", title: `${v.name}: ${typeOf(v)}${v.across ? t(", one value shared by every program") : v.shared ? t(", one value shared by every player") : p.perPlayer ? t(", one per player") : ""}`, onClick: () => goTo(v.at.file, v.at.line, v.at.column) },
+        { className: "tsd-row tsd-child", title: `${v.name}: ${typeOf2(v)}${v.across ? t(", one value shared by every program") : v.shared ? t(", one value shared by every player") : p.perPlayer ? t(", one per player") : ""}`, onClick: () => goTo(v.at.file, v.at.line, v.at.column) },
         shell.icon("symbol-variable"),
         el("span", { className: "tsd-name" }, v.name),
-        el("span", { className: "tsd-about" }, `${typeOf(v)}${v.shared ? ` \xB7 ${t("shared")}` : ""}`)
+        el("span", { className: "tsd-about" }, `${typeOf2(v)}${v.shared ? ` \xB7 ${t("shared")}` : ""}`)
       ))
     ]));
   };
   const ownWarnings = () => {
-    const refusal2 = result?.ownRefusal;
-    if (!refusal2 || !result?.programs.length) return [];
-    const at = /, line (\d+)(?: of (\S+))?$/.exec(refusal2);
-    const reason = at ? refusal2.slice(0, at.index) : refusal2;
-    const message = t("The programs will not be built: TrigScript does not take this yet ({reason}). The map is saved without them.", { reason });
-    return [{ file: at?.[2] ?? ENTRY_FILE, line: at ? Number(at[1]) : 1, message, source: "build" }];
+    if (!result?.programs.length) return [];
+    const source = result.programs[0].source;
+    if (unasked) return [{ file: source.file, line: source.line, message: unasked, source: "build" }];
+    if (!result.ok || !result.ownRefusal) return [];
+    const at = refusalAt(result.ownRefusal);
+    return [{ file: at.file ?? (at.line === null ? source.file : ENTRY_FILE), line: at.line ?? source.line, message: t("The programs will not be built into this map, which is saved without them. {reason}", { reason: sayRefusal(at.reason) }), source: "build" }];
   };
   const dataSetWarnings = () => {
     const first = result?.programs[0];
@@ -15449,7 +15774,7 @@ ${describeMedia(path, files[path])}` : path, onClick: () => openFile(path) },
     const eud = eudLines(), found = eudFound?.answer;
     problemsView.badge(diagnostics.length + warnings.length + eud.length);
     if (diagnostics.length + warnings.length + eud.length === 0) {
-      problemsView.body.replaceChildren(el("div", { className: "tsd-empty" }, !ready ? "" : result ? t("No problems have been detected in the script.") : t("Checking\u2026")));
+      problemsView.body.replaceChildren(el("div", { className: "tsd-empty" }, !ready ? "" : !result ? t("Checking\u2026") : asking ? t("No problems in the script so far. Checking whether the map takes its programs\u2026") : t("No problems have been detected in the script.")));
       return;
     }
     problemsView.body.replaceChildren(el(
@@ -15868,6 +16193,7 @@ ${describeMedia(path, files[path])}` : path, onClick: () => openFile(path) },
       return;
     }
     const list = el("ul", { className: "tsd-list" });
+    if (result?.ownRefusal && !result.ok) list.append(el("li", { title: result.diagnostics[0]?.message ?? "", onClick: () => shell.showPanel("problems") }, stateIcon("failed"), el("span", { className: "msg" }, t("The map cannot be built with this script, whatever its tests say: see Problems."))));
     const at = r.at ?? { file: info.file, line: info.line };
     list.append(el(
       "li",
@@ -16026,13 +16352,16 @@ ${describeMedia(path, files[path])}` : path, onClick: () => openFile(path) },
       ));
     }
     if (faults.size > SIMULATE_FAULTS) list.append(el("li", { className: "tsd-plain" }, el("span", { className: "frame" }, "\u2026"), el("span", { className: "msg" }, t("and {n} more lines with a fault", { n: faults.size - SIMULATE_FAULTS }))));
-    for (const n of (ps?.notes ?? []).slice(0, SIMULATE_FAULTS)) list.append(el(
+    const asked = [...sim.notes.map((n) => ({ ...n, at: r.sources[n.trigger] ?? void 0 })), ...ps?.notes ?? []];
+    for (const { at, ...n } of asked.slice(0, SIMULATE_FAULTS)) list.append(el(
       "li",
-      { title: n.message, onClick: () => goTo(n.at.file, n.at.line, n.at.column) },
+      { title: n.message, onClick: () => {
+        if (at) goTo(at.file, at.line, "column" in at ? at.column : 1);
+      } },
       el("span", { className: "frame" }, t("frame {n}", { n: n.frame })),
       shell.icon("warning"),
       el("span", { className: "msg" }, n.message),
-      el("span", { className: "where" }, where({ file: n.at.file, line: n.at.line }))
+      el("span", { className: "where" }, at ? where({ file: at.file, line: at.line }) : "")
     ));
     const several = sim.game.players.slots.length > 1;
     const flat = [
@@ -16068,7 +16397,7 @@ ${describeMedia(path, files[path])}` : path, onClick: () => openFile(path) },
         { title: t("The variable's value when the run ended"), onClick: () => goTo(v.at.file, v.at.line, v.at.column) },
         el("span", { className: "frame" }, t("after")),
         el("span", { className: "msg" }, `${v.name} = ${shown}`),
-        el("span", { className: "where" }, typeOf(v))
+        el("span", { className: "where" }, typeOf2(v))
       ));
     }
     simulateView.body.replaceChildren(list);
@@ -16160,7 +16489,7 @@ ${describeMedia(path, files[path])}` : path, onClick: () => openFile(path) },
     const block2 = state?.block ?? null;
     const stale = state?.stale ?? false;
     const programs = outline ? outline.programs.filter((p) => !p.unlisted).length : state?.programs ?? 0;
-    problemsItem.set(ready ? { icon: errors ? "error" : "pass", text: String(errors), kind: errors ? "error" : void 0, title: errors ? t("{n, plural, one {# problem} other {# problems}}", { n: errors }) : result ? t("No problems") : t("Checking\u2026"), onClick: () => shell.togglePanel("problems") } : null);
+    problemsItem.set(ready ? { icon: errors ? "error" : asking ? "ellipsis" : "pass", text: String(errors), kind: errors ? "error" : void 0, title: errors ? t("{n, plural, one {# problem} other {# problems}}", { n: errors }) : result && !asking ? t("No problems") : t("Checking\u2026"), onClick: () => shell.togglePanel("problems") } : null);
     blockItem.set(stale ? null : block2 && !state?.unbuilt ? { icon: "check", text: t("{n, plural, one {# trigger} other {# triggers}} at #{start}", { n: block2.count, start: block2.start + 1 }), title: t("The script's triggers are in the map's trigger list, from #{start}. Click to apply the script again", { start: block2.start + 1 }), onClick: () => {
       void build();
     } } : { icon: "circle-filled", text: block2 ? t("Changes not applied") : t("Not applied yet"), title: block2 ? t("The script changed since it was applied: saving or testing the map applies the script by itself. Click to apply it now ({mod}+Shift+B)", { mod: MOD }) : t("The script's triggers are not in the map yet: saving or testing the map applies the script by itself. Click to apply it now ({mod}+Shift+B)", { mod: MOD }), onClick: () => {
@@ -16204,9 +16533,11 @@ ${describeMedia(path, files[path])}` : path, onClick: () => openFile(path) },
     showRenames();
     showLibraries();
   };
-  const applyResult = (r, asked) => {
+  const applyResult = (r, asked, more = false) => {
     diagnostics = r.diagnostics;
     result = r;
+    asking = more;
+    unasked = null;
     if (r.ok) outline = { programs: r.programs, variables: r.variables };
     simulation = null;
     if (r.ok) tests = mergeReport(tests, r.tests);
@@ -16243,15 +16574,36 @@ ${describeMedia(path, files[path])}` : path, onClick: () => openFile(path) },
     timer = setTimeout(() => {
       timer = null;
       if (cancelled || !generated) return;
-      const asked = automaticTests();
-      svc.prepare(files, generated, asked).then(
+      const asked = automaticTests(), mine = ++checks;
+      svc.prepare(files, generated, asked, false, (r) => {
+        if (!cancelled && mine === checks) applyResult(r, asked, true);
+      }).then(
         (a2) => {
           if (!cancelled) applyResult(a2.compiled, asked);
         },
         (err) => {
-          if (!cancelled && !(err instanceof CompileSuperseded)) setStatus("error", t("Compiler: {message}", { message: err.message }));
+          if (cancelled) return;
+          if (err instanceof CompileSuperseded) {
+            if (mine === checks) checkAgain();
+            return;
+          }
+          setStatus("error", t("Compiler: {message}", { message: err.message }));
+          if (mine === checks && asking) {
+            asking = false;
+            unasked = err.message;
+            render();
+          }
         }
       );
+    }, CHECK_DELAY_MS);
+  };
+  const checkAgain = () => {
+    if (timer !== null) return;
+    timer = setTimeout(() => {
+      timer = null;
+      if (cancelled) return;
+      if (compiling()) checkAgain();
+      else check();
     }, CHECK_DELAY_MS);
   };
   const compileNow = async (asked = automaticTests(), sounds = false) => {
@@ -16259,6 +16611,7 @@ ${describeMedia(path, files[path])}` : path, onClick: () => openFile(path) },
       clearTimeout(timer);
       timer = null;
     }
+    checks++;
     for (let attempt = 0; attempt < 3; attempt++) {
       if (cancelled || !generated) return null;
       try {
@@ -16422,10 +16775,10 @@ ${describeMedia(path, files[path])}` : path, onClick: () => openFile(path) },
     const scn = api.document.scenario();
     if (!scn) return {};
     const stats = api.settings ? startStats(api) : {}, tables2 = api.settings ? svc.startTables() : void 0;
-    const typeOf2 = (id) => ({ hp: 1, shields: 0, ...stats[id] });
+    const typeOf3 = (id) => ({ hp: 1, shields: 0, ...stats[id] });
     const part = (max, percent, valid) => valid ? Math.max(1, Math.ceil(max * Math.min(100, percent) / 100)) : max;
     const units = scn.units.filter((u) => u.unitId !== START_LOCATION_UNIT2).map((u) => {
-      const ty = typeOf2(u.unitId), shields = ty.shielded === false ? 0 : ty.shields;
+      const ty = typeOf3(u.unitId), shields = ty.shielded === false ? 0 : ty.shields;
       return {
         type: u.unitId,
         owner: u.owner,
@@ -16462,7 +16815,7 @@ ${describeMedia(path, files[path])}` : path, onClick: () => openFile(path) },
       };
     };
     const computers = scn.playerTypes.slice(0, 8).flatMap((type, slot) => type === OWNER_COMPUTER2 ? [slot] : []);
-    return { units, locations, ...players.length ? { players, forces, computers } : {}, unitStats: (id) => typeOf2(id), table: (cell) => tableStart(tables2, cell), properties };
+    return { units, locations, ...players.length ? { players, forces, computers } : {}, unitStats: (id) => typeOf3(id), table: (cell) => tableStart(tables2, cell), properties };
   };
   const simulateNow = async () => {
     const r = (await compileNow())?.compiled;
@@ -17372,7 +17725,7 @@ var KO = {
   "build": "\uBE4C\uB4DC",
   "the build's own triggers": "\uBE4C\uB4DC \uC790\uCCB4\uC758 \uD2B8\uB9AC\uAC70",
   "Stop at every step, the build's own triggers and what the game wrote by itself included, not only at the script's lines": "\uC2A4\uD06C\uB9BD\uD2B8\uC758 \uC904\uBFD0 \uC544\uB2C8\uB77C \uBE4C\uB4DC \uC790\uCCB4\uC758 \uD2B8\uB9AC\uAC70\uC640 \uAC8C\uC784\uC774 \uC2A4\uC2A4\uB85C \uC4F4 \uAC83\uAE4C\uC9C0 \uBAA8\uB4E0 \uB2E8\uACC4\uC5D0\uC11C \uBA48\uCDA5\uB2C8\uB2E4",
-  "The programs will not be built: TrigScript does not take this yet ({reason}). The map is saved without them.": "\uD504\uB85C\uADF8\uB7A8\uC774 \uBE4C\uB4DC\uB418\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4: TrigScript\uAC00 \uC544\uC9C1 \uC774\uAC83\uC744 \uBC1B\uC9C0 \uBABB\uD569\uB2C8\uB2E4({reason}). \uB9F5\uC740 \uD504\uB85C\uADF8\uB7A8 \uC5C6\uC774 \uC800\uC7A5\uB429\uB2C8\uB2E4.",
+  "The programs will not be built into this map, which is saved without them. {reason}": "\uD504\uB85C\uADF8\uB7A8\uC774 \uC774 \uB9F5\uC5D0 \uBE4C\uB4DC\uB418\uC9C0 \uC54A\uC73C\uBA70, \uB9F5\uC740 \uD504\uB85C\uADF8\uB7A8 \uC5C6\uC774 \uC800\uC7A5\uB429\uB2C8\uB2E4. {reason}",
   "Not looked up: the build did not say where its triggers are. Save once more.": "\uCC3E\uC9C0 \uC54A\uC74C: \uBE4C\uB4DC\uAC00 \uD2B8\uB9AC\uAC70\uC758 \uC704\uCE58\uB97C \uC54C\uB824 \uC8FC\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4. \uD55C \uBC88 \uB354 \uC800\uC7A5\uD558\uC138\uC694.",
   "No line of the script touched it: the build's own triggers did ({n, plural, one {# time} other {# times}}).": "\uC2A4\uD06C\uB9BD\uD2B8\uC758 \uC5B4\uB5A4 \uC904\uB3C4 \uB2FF\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4. \uBE4C\uB4DC \uC790\uCCB4\uC758 \uD2B8\uB9AC\uAC70\uAC00 \uB2FF\uC558\uC2B5\uB2C8\uB2E4 ({n}\uBC88).",
   "Counted in the lifted game and weighed by what Remastered was measured spending on each trigger, condition and action on a fast computer (Ryzen 9 7900X): the script's own triggers and the variables they go through, {average} conditions and actions a frame on average and {peak} at the most. The map's other triggers are apart: {ms} ms a frame. Remastered slows past {most} ms of triggers a frame there, and a slower computer sooner.": "\uB9AC\uD504\uD2B8\uD55C \uAC8C\uC784\uC5D0\uC11C \uC13C \uC218\uC5D0, \uBE60\uB978 \uCEF4\uD4E8\uD130(Ryzen 9 7900X)\uC5D0\uC11C \uB9AC\uB9C8\uC2A4\uD130\uAC00 \uD2B8\uB9AC\uAC70, \uC870\uAC74, \uC561\uC158\uB9C8\uB2E4 \uC4F0\uB294 \uC2DC\uAC04\uC744 \uC7B0 \uAC12\uC744 \uACF1\uD55C \uAC83\uC785\uB2C8\uB2E4: \uC2A4\uD06C\uB9BD\uD2B8 \uC790\uC2E0\uC758 \uD2B8\uB9AC\uAC70\uC640 \uADF8 \uD2B8\uB9AC\uAC70\uAC00 \uAC70\uCE58\uB294 \uBCC0\uC218, \uD504\uB808\uC784\uB2F9 \uC870\uAC74\uACFC \uC561\uC158 \uD3C9\uADE0 {average}\uAC1C, \uCD5C\uB300 {peak}\uAC1C. \uB9F5\uC758 \uB2E4\uB978 \uD2B8\uB9AC\uAC70\uB294 \uB530\uB85C\uC785\uB2C8\uB2E4: \uD504\uB808\uC784\uB2F9 {ms}ms. \uADF8 \uCEF4\uD4E8\uD130\uC5D0\uC11C \uB9AC\uB9C8\uC2A4\uD130\uB294 \uD504\uB808\uC784\uB2F9 \uD2B8\uB9AC\uAC70\uAC00 {most}ms\uB97C \uB118\uC73C\uBA74 \uB290\uB824\uC9C0\uACE0, \uB290\uB9B0 \uCEF4\uD4E8\uD130\uB294 \uB354 \uC77C\uCC0D \uB290\uB824\uC9D1\uB2C8\uB2E4.",
@@ -17380,14 +17733,14 @@ var KO = {
   "The programs are laid out into the map by TrigScript itself when it is saved or tested: nothing to install, and the map is built in under a second": "\uB9F5\uC744 \uC800\uC7A5\uD558\uAC70\uB098 \uD14C\uC2A4\uD2B8\uD560 \uB54C TrigScript\uAC00 \uC9C1\uC811 \uD504\uB85C\uADF8\uB7A8\uC744 \uB9F5\uC5D0 \uBC30\uCE58\uD569\uB2C8\uB2E4: \uC124\uCE58\uD560 \uAC83\uC774 \uC5C6\uACE0, 1\uCD08 \uC548\uC5D0 \uBE4C\uB4DC\uB429\uB2C8\uB2E4",
   "not built: Magenta's triggers": "\uBE4C\uB4DC \uC548 \uD568: Magenta\uC758 \uD2B8\uB9AC\uAC70",
   "Built by TrigScript: {n, plural, one {# program} other {# programs}} laid out into the map": "TrigScript\uAC00 \uBE4C\uB4DC: \uD504\uB85C\uADF8\uB7A8 {n}\uAC1C\uB97C \uB9F5\uC5D0 \uBC30\uCE58",
-  "The programs were not built: TrigScript does not take this yet ({reason}).": "\uD504\uB85C\uADF8\uB7A8\uC774 \uBE4C\uB4DC\uB418\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4: TrigScript\uAC00 \uC544\uC9C1 \uC774\uAC83\uC744 \uBC1B\uC9C0 \uBABB\uD569\uB2C8\uB2E4({reason}).",
+  "The programs were not built into the map: {reason}": "\uD504\uB85C\uADF8\uB7A8\uC774 \uB9F5\uC5D0 \uBE4C\uB4DC\uB418\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4: {reason}",
+  "No problems in the script so far. Checking whether the map takes its programs\u2026": "\uC9C0\uAE08\uAE4C\uC9C0 \uC2A4\uD06C\uB9BD\uD2B8\uC5D0 \uBB38\uC81C\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4. \uB9F5\uC774 \uD504\uB85C\uADF8\uB7A8\uC744 \uBC1B\uB294\uC9C0 \uD655\uC778\uD558\uB294 \uC911\u2026",
+  "The map cannot be built with this script, whatever its tests say: see Problems.": "\uD14C\uC2A4\uD2B8 \uACB0\uACFC\uC640 \uC0C1\uAD00\uC5C6\uC774 \uC774 \uC2A4\uD06C\uB9BD\uD2B8\uB85C\uB294 \uB9F5\uC744 \uBE4C\uB4DC\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4: \uBB38\uC81C\uB97C \uBCF4\uC138\uC694.",
   "A contribution holds programs only: its trigger() calls are not written into the map.": "\uAE30\uC5EC\uB294 \uD504\uB85C\uADF8\uB7A8\uB9CC \uB2F4\uC2B5\uB2C8\uB2E4: \uADF8 \uC548\uC758 trigger() \uD638\uCD9C\uC740 \uB9F5\uC5D0 \uC4F0\uC774\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
-  "TrigScript does not take this yet ({reason}).": "TrigScript\uAC00 \uC544\uC9C1 \uC774\uAC83\uC744 \uBC1B\uC9C0 \uBABB\uD569\uB2C8\uB2E4({reason}).",
   "{label} brought the file {file}, which is not under its own folder ({folder}/).": "{label}\uC774(\uAC00) \uAC00\uC838\uC628 \uD30C\uC77C {file}\uC740(\uB294) \uC790\uAE30 \uD3F4\uB354({folder}/) \uC544\uB798\uC5D0 \uC788\uC9C0 \uC54A\uC2B5\uB2C8\uB2E4.",
   "Magenta's triggers are in this map, and this Magenta builds them through eudplib, which rewrites the part of the map TrigScript's programs go into. Update Magenta to the version that builds with TrigScript, or keep the two in different maps.": "\uC774 \uB9F5\uC5D0 Magenta\uC758 \uD2B8\uB9AC\uAC70\uAC00 \uC788\uACE0, \uC774 Magenta\uB294 eudplib\uB85C \uBE4C\uB4DC\uD558\uB294\uB370 \uADF8 \uBE4C\uB4DC\uAC00 TrigScript\uC758 \uD504\uB85C\uADF8\uB7A8\uC774 \uB4E4\uC5B4\uAC00\uB294 \uB9F5\uC758 \uBD80\uBD84\uC744 \uB2E4\uC2DC \uC501\uB2C8\uB2E4. TrigScript\uB85C \uBE4C\uB4DC\uD558\uB294 Magenta\uB85C \uC5C5\uB370\uC774\uD2B8\uD558\uAC70\uB098, \uB458\uC744 \uB2E4\uB978 \uB9F5\uC5D0 \uB450\uC138\uC694.",
   "{label} brought trigger() calls, and a contribution holds programs only.": "{label}\uC774(\uAC00) trigger() \uD638\uCD9C\uC744 \uAC00\uC838\uC654\uC9C0\uB9CC, \uAE30\uC5EC\uB294 \uD504\uB85C\uADF8\uB7A8\uB9CC \uB2F4\uC2B5\uB2C8\uB2E4.",
   "Built by TrigScript: {n, plural, one {# program} other {# programs}} laid out into the map, {contributors} among them": "TrigScript\uAC00 \uBE4C\uB4DC: \uD504\uB85C\uADF8\uB7A8 {n}\uAC1C\uB97C \uB9F5\uC5D0 \uBC30\uCE58, \uADF8\uC911 {contributors}\uC758 \uAC83 \uD3EC\uD568",
-  "{label}: TrigScript does not take this yet ({reason}).": "{label}: TrigScript\uAC00 \uC544\uC9C1 \uC774\uAC83\uC744 \uBC1B\uC9C0 \uBABB\uD569\uB2C8\uB2E4({reason}).",
   "{label} {version} (installed: {provided})": "{label} {version} (\uC124\uCE58\uB41C \uBC84\uC804: {provided})",
   "The map builds with its own copy of {n, plural, one {a library} other {# libraries}}, and the plugin installed here has another version: {list}. The copy stays until you update it.": "\uC774 \uB9F5\uC740 \uB77C\uC774\uBE0C\uB7EC\uB9AC {n}\uAC1C\uB97C \uB9F5 \uC548\uC758 \uC0AC\uBCF8\uC73C\uB85C \uBE4C\uB4DC\uD558\uB294\uB370, \uC5EC\uAE30\uC5D0 \uC124\uCE58\uB41C \uD50C\uB7EC\uADF8\uC778\uC740 \uB2E4\uB978 \uBC84\uC804\uC785\uB2C8\uB2E4: {list}. \uC5C5\uB370\uC774\uD2B8\uD558\uAE30 \uC804\uAE4C\uC9C0 \uC0AC\uBCF8\uC740 \uADF8\uB300\uB85C \uB0A8\uC2B5\uB2C8\uB2E4.",
   "Keep the map's copy": "\uB9F5\uC758 \uC0AC\uBCF8 \uC720\uC9C0",
