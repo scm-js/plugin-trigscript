@@ -4081,10 +4081,12 @@ the ledger is the list it can be written again from at 4.0.
   `removeUnit()` takes away is heard by `on.killed()` as the kill of whoever hit it last (the test is of whole points because a Medic heals a unit that is
   dying). The events of one frame come in the order of the game's list, which is not the order things happened in once a place in the unit table is used
   again (said in the hover of `on.attacked()`). `u.give()` of a unit that is first in its old or its new owner's
-  list writes the head of that list (`0x6283f8 + 4 × player`), which Remastered does nothing with, while the links between the units are
-  written: what a player sees of it is not known, so it goes on the probe map (give away a player's newest unit, then `killUnit()` and count
-  his others), and if it shows, the game's own Give Units at a location on the unit does it. `u.give()` also leaves the game's counts of units with the old owner: `countUnits(P1, type)` without a location still has the
+  list writes the head of that list (`0x6283f8 + 4 × player`), which the dump of Remastered says is kept beside the game. Played 2027-01-01 (`probes/dx-play.tsx`, stop 8): a player's newest unit given away, and `killUnit()` and the
+  counts are right for both players after it. Why is not known. `u.give()` also leaves the game's counts of units with the old owner: `countUnits(P1, type)` without a location still has the
   unit in the game and not in the simulator, with a location it is right.
+  *`select()` and a unit that is gone* (found in the play of 2027-01-01, as old as `select()`): when the unit dies or is removed, the game takes it out of what the player's orders go to, and not out of this computer's
+  selection (`0x6284B8`). The panel goes on showing it, dead or as the next unit made in its place (a "Goliath Turret" for a tank), until the player selects something, and `local.selected` is that next unit. Units the player selected by hand are taken
+  out of both. The same in the lifted 1.16.1 game: after `a.remove()` the command selection is empty and slot 0 still holds `a`'s address.
   *`once()` in a handler with `by`* is still each player's, with the hint, in a loop over unit types, in a function that counts for itself (`function award() { total += 1; if (once(total >= 10)) … }`) and of a variable that the
   program's own loop sets under a `once()`. Of what a unit's hit points, shields, type and owner say it is one for all, whatever wrote them: that is meant (a boss's phase comes once), and nothing says it at the line. Everything else
   read of the game is each player's own.
@@ -8229,7 +8231,7 @@ What is left is in the Open list (*The ledger* → *Open*).
 
 ## The developer experience round (2026-12-29)
 
-*Status: built, on branch `dx7`.* Four authors wrote the scripts a map maker would write, each a different kind, against the compiler as it was after step 2. They came back with 43 findings: scripts that were
+*Status: built, PR #122, played in Remastered.* Four authors wrote the scripts a map maker would write, each a different kind, against the compiler as it was after step 2. They came back with 43 findings: scripts that were
 right in TypeScript and did something else in the map, and refusals that did not say what to write. Seven items of the Open list went in with them: `once()` after a call that throws, a handler of 100 stages compiled slowly, the kill of a shot whose
 shooter is gone, the turrets of tanks and Goliaths, a missing entry kept in a name, `once()` in a `finally`, and the compiler out of memory. Four rounds of repairs followed, each reviewed, then a mend of what the
 last review found (49 findings), and four more passes over what was found after that (20, 9, 14 and 17 findings), most of it scripts that were right on 4.8.0 and had become wrong or refused. The last round (2026-12-31) took the 20 faults its check left and 14 more found on the way.
@@ -8342,6 +8344,10 @@ refused, and one script in the lifted game. The checks of that pass left 20 faul
 The last round: of 583 ordinary scripts (shops, boards, waves, inventories) 488 are right and 95 refused, none wrong, where 17 were wrong before; one that was right before the whole round is refused (`nearest_free_slot`). Some 30,000 made scripts
 on rows, names and copies were compared with the compiler before the last step, and none that was right or refused had become wrong. About 29 that had been right are refused now, those looked into by luck: a change under an `if` that never holds, or
 two rows with the same number. All test files but the emitter's, the random scripts', the ledger's and the text search's passed. The scripts that are accepted now and were not before ran in the lifted 1.16.1 game, in three small scripts.
+
+*Played in Remastered* (2027-01-01, `probes/dx-play.tsx`, filled in at `probes/answers/dx-play.txt`): eight stops, and the 27 verdicts that came up all say works. Tanks and Goliaths given away go on shooting for their new owner, effects reach the
+guns, kills of shots that outlive their shooter and the totals of `kill({ by })` are the game's own, made texts are whole with Korean in them in the centre line, transmissions, a leaderboard, a unit's name and the objectives, 60 tasks at once
+take no frame longer than 47 ms, ten seconds of `every()` are 241 frames, and a player's newest unit can be given away. Not seen: whether a tank that is given away and then sieges hits for 70 (it sieged; N was pressed before the line came).
 
 A check that the compiler never reads a variable ahead of its declaration was built and taken out again. It caught one script of 14,000, which was refused for something else already, and it refused
 loops over units that are right.
