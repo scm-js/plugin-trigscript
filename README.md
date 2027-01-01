@@ -184,11 +184,13 @@ Simulate](https://docs.scmjs.dev/trigscript/testing-and-simulate/) guide has mor
 
 ## Upgrading an older script
 
-A script from an older version builds into the same map. These are the changes that can
-affect one, by the version that made them.
+A script from an older version does what it did, apart from the changes below. They are listed
+by the version that made them. A map you have already saved stays as it is until you save it
+again.
 
 **4.9.** Most of these are mistakes put right. A script that worked around one may need a
-change. What used to compile and is an error now is in a list of its own, below.
+change. Look at Problems first. What used to compile and is an error now is mostly in the list
+"Errors now", further down. Most of the changes listed before it give no error.
 
 `CurrentPlayer` in a program:
 
@@ -198,36 +200,43 @@ change. What used to compile and is an error now is in a list of its own, below.
 - The same goes for a player the script names (`CurrentPlayer === HOST` with
   `const HOST = P1`), for a function that compares players (`isMe(P1)`,
   `isHost(CurrentPlayer)`), and for `CurrentPlayer` kept in a variable, a field or a list.
-- `TEAM.includes(CurrentPlayer)`, `BONUS.get(CurrentPlayer)`, `switch (CurrentPlayer)` and a
-  record written by player, `BONUS[CurrentPlayer]` with `{ [P1]: 5, [P2]: 7 }`, find that
-  player.
+- `TEAM.includes(CurrentPlayer)`, `BONUS.get(CurrentPlayer)` and `switch (CurrentPlayer)` find
+  that player. So does a record by player, `BONUS[CurrentPlayer]` with
+  `const BONUS: Record<Player, number> = { [P1]: 5, [P2]: 7 }`. Outside the program the type can
+  be left out.
 - `lives[CurrentPlayer]`, in a list the program changes, is now that player's own cell. It was
   refused. A list of texts used to give no text there; now it needs a cell for every player the
-  program runs for.
-- A list at the top of the file that nothing changes still has nothing for him:
-  `START[CurrentPlayer]` is missing, and no message says so. Write a record by player,
-  `const START = { [P1]: 10, [P2]: 20 }`.
-- An empty queue, a key a `Map` does not have and a place past the end of a list are nobody.
-  `ORDER[turn] === CurrentPlayer` is right for Player 1 too.
-- In a few places Player 1 can still get false for himself: a number worked out from a player,
-  `(ORDER[i] - 1) as Player`, the keys of a `Map` in a `for…of`, and a list of players whose
-  entries the program moves about. The editor marks such a line "false for Player 1" and says
-  what to write.
+  program runs for. A list whose length changes, with `push()`, `pop()` or `lives = […]`, still
+  has nothing there, and only Simulate and the script's tests say so. Write such a list with all
+  its cells from the start, and change them in place.
+- A list that nothing changes still has nothing there: `START[CurrentPlayer]` is missing, and no
+  message says so. Write a record by player,
+  `const START: Record<Player, number> = { [P1]: 10, [P2]: 20 }`.
+- An empty queue, a key a `Map` does not have and a place past the end of a list give no player,
+  which is never equal to `CurrentPlayer`, even for Player 1. `ORDER[turn] === CurrentPlayer` is
+  false once `turn` is past the end.
+- In a few places the comparison can still be false for Player 1: a number worked out from a
+  player, `(ORDER[i] - 1) as Player`, the keys of a `Map` in a `for…of`, and a list of players
+  whose entries the program moves about. The editor marks such a line "false for Player 1" and
+  says what to write.
 - As a number, `CurrentPlayer` is still 13: `CurrentPlayer + 1` is 14, and the editor says so
-  beside the line. `let turn = shared(P1)` is a number, which is never equal to him. Write
-  `let turn: Player = shared(P1)`.
+  beside the line. `let turn = shared(P1)` is a number, and comparing it with `CurrentPlayer` is
+  always false. Write `let turn: Player = shared(P1)`.
 
 `once()` and `rose()`:
 
-- In an `on.killed()` handler that takes `by`, `once(…)` now comes once, whoever `by` is. It
-  used to come once for each player. A condition that asks about `by`, such as
-  `once(score[by] >= 10)`, still comes once for each. Where the compiler cannot tell, it stays
-  once for each player and the line is marked "for each player". That is so of whatever reads
-  the game, such as `countUnits()`, `deaths()`, `minerals()` or `stats()`. Of a unit, only its
-  hit points, shields, type and owner are the same question for all. `rose()` follows the same
-  rule. An `async` handler still has one for each of its tasks.
-- After a call of a function that may stop the handler with an error nobody catches, it is
-  once for each player too, and the line is marked. Catch the error, and it comes once for all.
+- In an `on.killed()` handler that takes `by`, `once(…)` is now true once, whoever `by` is. It
+  used to be true once for each player. `rose()` follows the same rule.
+- It is still once for each player where the condition asks about `by`, as in
+  `once(score[by] >= 10)`.
+- It is also still once for each player where the condition reads the game, with `countUnits()`,
+  `deaths()`, `minerals()` or `stats()`, or reads anything of a unit but its hit points,
+  shields, type and owner. The editor marks such a line "for each player". For once in the whole
+  game, keep a variable outside the handler:
+  `if (!done && countUnits(P3, units.AnyUnit) === 0) { done = true; … }`.
+- After a call of a function that may stop the handler with an error nobody catches, it is once
+  for each player too, and the line is marked. Catch the error, and it is once for all.
+- An `async` handler still has one `once()` for each of its tasks.
 - Behind `&&` or `||`, as in `wave === 2 && once(t >= 5)`, they are now asked only when the
   first part lets them be. Before, the game could use up the one time while `wave` was still 1,
   and the line never came.
@@ -244,7 +253,7 @@ Conditions:
 - For a parameter that may be left out, `when?: Condition`, ask `when === undefined`. `!when`
   is refused, because it could also mean that the condition does not hold.
 
-What is not there:
+Units, keys and entries that are missing:
 
 - `u?.owner == P1` is now false when there is no unit, and so are `u?.type == units.TerranMarine`,
   `u?.hp == 0` and `u?.cloaked === false`. They used to be true.
@@ -377,13 +386,12 @@ Units and `stats()`:
   now the weapon the unit fires. Writing it used to do nothing.
 - `stats(…).sight` takes 0 to 11 tiles, because more ends the game. A larger number in the script
   is an error, and one the program works out is cut to 11.
-- `kill({ by: P1 })` and `damage(n, { by: P1 })` now count in `kills(P1, units.Men)`, and in
-  `units.Buildings`, `units.Factories` and `units.AnyUnit`.
 
 The language:
 
-- A `return` that a program reaches before its first `await` now ends the program in the game, as
-  it always did in Simulate. The program used to start again on the next frame.
+- A `return` in the program itself now ends the program in the game, as it always did in
+  Simulate. The game used to run it again every frame, from its start or from its last `sleep`
+  or `await`. For code that should run again, write a loop with a `sleep`.
 - A `return` that ends a program now runs the `finally` blocks around it first.
 - An error thrown inside a `finally`, while a `return`, `break` or `continue` leaves the `try`,
   goes on to the code around it. The `catch` of the same `try` used to take it, and the
@@ -400,7 +408,8 @@ The language:
   Such a call could be made too early, or only once.
 - What you hand to a function is worked out from left to right, before the function runs.
   `show(queue.shift()!, queue.length)` gives the length without the one taken out, and
-  `while (pay(players[turn]))` asks each time for the player whose turn it is. These were errors.
+  `while (pay(players[turn]))` asks each time for the player whose turn it is. With lists of
+  records these were errors.
 - In a `switch` over a text that is known when the map is built, only the matching case changes
   your records. A function called in another case used to change them too.
 - `for (const v of LIST.values())` inside another loop goes through the list every time. It used
@@ -435,13 +444,14 @@ Errors now, where the script used to compile and did something else, or nothing:
   player out of a record, `CFG.host === CurrentPlayer`. Compare inside the program, or name the
   player. A function that only makes a `trigger()` for the player it is given can still be handed
   `CurrentPlayer`.
-- A function that keeps a list of the players it was asked about, made outside the program, and is
-  asked with `CurrentPlayer`. Only the game knows which place is his. Make the list and the
-  function inside the program, or name the player.
+- A function that keeps a list of the players it was asked about, made outside the program, and
+  is asked with `CurrentPlayer`. Which place is that player's is known only in the game. Make
+  the list and the function inside the program, or name the player.
 - `do { … } while (who === CurrentPlayer)`, where nothing in the loop changes `who` or waits. It
   can be true now, and would freeze the game.
-- `isMe(by) ? "add" : "set"` as a modifier, where the function asks about `CurrentPlayer`. It
-  always took `"set"`. Write an `if` with a line for each.
+- `isMe(by) ? "add" : "set"` as a modifier, where `isMe` asks about `CurrentPlayer` and is
+  written inside the program. It always took `"set"`. Write an `if` with a line for each, or
+  move `isMe` to the top of the file.
 - The list in a record, such as `foe.log`, used after `foes.shift()`, `foes.pop()` or anything else
   that may have taken `foe` out of its list. The list goes with the row. Use it before that line.
   `foe.hp` still works.
@@ -464,8 +474,13 @@ Errors now, where the script used to compile and did something else, or nothing:
 
 New, and a reason to take a workaround out:
 
-- Made texts can be mission objectives, leaderboard labels, transmissions, unit names and the
-  line at the centre of the screen.
+- `on.attacked()` runs when another player's attack hurts a unit. A loop that compared hit
+  points every frame to find a hit can go. A unit killed by `u.damage(5, { by: P1 })` or
+  `u.kill({ by: P1 })` is that player's kill. See
+  [Combat](https://docs.scmjs.dev/trigscript-language/combat/).
+- A text put together in the game, such as `` `Kill ${n}` ``, can be a mission objective, a
+  leaderboard's label, a transmission, a unit type's name or the line at the centre of the
+  screen.
 - A list can be given whole: `deck = []`, `foes = foes.filter((f) => f.hp > 0)`,
   `foes = [...foes, { id: 4, hp: 2 }]`. `pop()`, `shift()`, `at()` and `find()` give records.
   Instances can be compared and looked up.

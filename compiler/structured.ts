@@ -13612,7 +13612,7 @@ export class Structured {
     for (const { goes, call, met, after } of places.values()) {
       if (goes === "same") met[0].forEach((_, i) => { const latch = ++this.latchCount; for (const m of met) m[i].latch = latch; });
       else if (goes !== "player" && met.filter((m) => m.length).length > 1) {
-        this.emit({ kind: "remark", short: "for each player", text: `${call.expression.getText()}() here is asked for each player ${who} can be on his own, so it can come up to eight times: ${after === undefined ? "the compiler cannot tell that what it asks, and what stands around it, is the same for all of them" : `${after || "a call"} before it may stop the handler with an error, for some of them and not for others`}. For once whoever he is, ${after === undefined ? "" : "catch that error (try { … } catch { … }), or "}keep it in a variable outside the handler: let done = false; … if (!done && …) { done = true; … }`, at: this.at(call) }, call);
+        this.emit({ kind: "remark", short: "for each player", text: `${call.expression.getText()}() here is asked for each player ${who} can be separately, so it can come up to eight times: ${after === undefined ? "the compiler cannot tell that what it asks, and what stands around it, is the same for all of them" : `${after || "a call"} before it may stop the handler with an error, for some of them and not for others`}. For once whichever player it is, ${after === undefined ? "" : "catch that error (try { … } catch { … }), or "}keep it in a variable outside the handler: let done = false; … if (!done && …) { done = true; … }`, at: this.at(call) }, call);
       }
     }
   }
@@ -19107,7 +19107,7 @@ export class Structured {
 
   private unitWrite(e: TS.Node, m: { unit: UnitExpr; name: string }, value: NumExpr | BoolExpr) {
     if (!UNIT_WRITABLE.has(m.name)) {
-      const why = m.name === "x" || m.name === "y" ? "the game ends when a unit's position is written; move a unit with order(), or moveUnit()"
+      const why = m.name === "x" || m.name === "y" ? "writing a unit's position moves nothing; move a unit with order(), or moveUnit()"
         : m.name === "owner" ? "give() changes the owner" : m.name === "cloaked" ? "the game showed nothing when the cloak flags were written" : "the game keeps it for itself";
       this.c.error(e, `A unit's ${m.name} is read only: ${why}.`);
       return;

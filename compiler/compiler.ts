@@ -968,7 +968,7 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
   for (const at of settleNobody(followed)) {
     if (told.has(`${at.file}:${at.line}`)) continue;
     told.add(`${at.file}:${at.line}`);
-    hints.push({ file: at.file, line: at.line, label: "false for Player 1", note: "In a run for Player 1 this comparison with CurrentPlayer is false even when it is him: the player may come from a place with nobody in it, which reads 0 as Player 1's number does. Compare the list's or the table's own cell (owners[i] === CurrentPlayer), or keep it in a const and compare that." });
+    hints.push({ file: at.file, line: at.line, label: "false for Player 1", note: "In a run for Player 1 this comparison with CurrentPlayer is false even where it should be true: the player may come from a place with nobody in it, which reads 0 as Player 1's number does. Compare the list's or the table's own cell (owners[i] === CurrentPlayer), or keep it in a const and compare that." });
   }
   for (const work of workedOut) work();
   // The weapons defined at the top of a file: a program of the build's own, last in the list (a program keeps its place) and first to run.

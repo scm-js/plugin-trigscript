@@ -81,6 +81,8 @@ export interface ProgramEvent {
   at: At;
   action: ActionRecord;
   text?: string;
+  /** Of a print(): who it is for, as an action's player. (In `action` Player 1's 0 reads as nobody named.) */
+  to?: number;
 }
 
 /** The actions that take units away. */
@@ -2005,7 +2007,7 @@ export class ProgramSimulation {
 
   /** A printed text: an event like a Display Text action's, the text already filled in. */
   print(run: ProgramRun, text: string, to: number, at: At): void {
-    this.events.push({ cycle: this.cycle, frame: this.frame, program: run.index, player: run.player, at, action: { ...emptyAction(), type: ActionType.DisplayText, player: to }, text });
+    this.events.push({ cycle: this.cycle, frame: this.frame, program: run.index, player: run.player, at, action: { ...emptyAction(), type: ActionType.DisplayText, player: to }, text, to });
   }
 
   /** An action a program takes: the world's own kinds are applied, the rest logged. */

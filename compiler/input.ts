@@ -32,7 +32,7 @@ const DIGITS = "0123456789".split("");
  * keyPressed alike, while Q, F7 and F9 answered: F2–F4 are the game's camera keys. Left out of the list,
  * so writing one is an error and not a silent key. F1, F10, F11 and F12 have not been played.
  */
-const kept = (key: string, what: string) => `StarCraft: Remastered keeps ${key} to itself${what} and reports no press of it (played and seen); F7, F8 and F9 work`;
+const kept = (key: string, what: string) => `StarCraft: Remastered keeps ${key} to itself${what} and reports no press of it; F7, F8 and F9 work`;
 export const DEAF_KEYS: Readonly<Record<string, string>> = {
   F2: kept("F2", " (a camera key)"), F3: kept("F3", " (a camera key)"), F4: kept("F4", " (a camera key)"), F5: kept("F5", ""), F6: kept("F6", ""),
 };

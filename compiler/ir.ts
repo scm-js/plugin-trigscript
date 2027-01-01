@@ -260,7 +260,7 @@ export const ATTACK_AMOUNT = 0x1ffffff, ATTACK_BY = 0x2000000;
 export type UnitNumField = "hp" | "maxHp" | "shields" | "maxShields" | "energy" | "owner" | "type" | "x" | "y" | "kills" | "orderId" | "cooldown" | "resources"
   | "stim" | "ensnare" | "plague" | "lockdown" | "maelstrom" | "irradiate" | "stasis" | "buildTime" | "rank" | "matrix" | "speed" | "orderTargetX" | "orderTargetY"
   | "acidSpores" | "orderState" | "queuedOrders" | "morphingInto";
-/** The ones a program may write; the rest the game keeps for itself (a position write ends the game). */
+/** The ones a program may write; the rest the game keeps for itself (a position write moves nothing). */
 export const UNIT_WRITABLE: ReadonlySet<string> = new Set(["hp", "shields", "energy", "kills", "cooldown", "resources", "stim", "ensnare", "plague", "lockdown", "maelstrom", "irradiate", "stasis", "buildTime", "rank", "matrix", "invincible", "hallucinated", "speedUpgrade"]);
 export const UNIT_NUM_FIELDS: readonly UnitNumField[] = ["hp", "maxHp", "shields", "maxShields", "energy", "owner", "type", "x", "y", "kills", "orderId", "cooldown", "resources", "stim", "ensnare", "plague", "lockdown", "maelstrom", "irradiate", "stasis", "buildTime", "rank", "matrix", "speed", "orderTargetX", "orderTargetY", "acidSpores", "orderState", "queuedOrders", "morphingInto"];
 /** The orders of a unit that is morphing — ZergUnitMorph (an Egg, a Lurker Egg, a Cocoon), ZergBuildingMorph and IncompleteMorphing (a building) — which `morphingInto` is read under. */

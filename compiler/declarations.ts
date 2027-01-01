@@ -141,7 +141,7 @@ ${kw}interface Unit {
   readonly owner: Player;
   /** What the unit is: \`if (u.type == units.TerranMarine)\`. */
   readonly type: UnitType;
-  /** Where the unit is, in pixels (32 a tile). Read only: the game ends when a position is written. */
+  /** Where the unit is, in pixels (32 a tile). Read only: writing a position moves nothing. order() and moveUnit() move a unit. */
   readonly x: number;
   readonly y: number;
   /** How many units it has killed, 0 … 255. */
@@ -155,8 +155,7 @@ ${kw}interface Unit {
   readonly orderTarget: Unit | null;
   /**
    * The unit this one was last sent toward by an order at a unit, or null. Kept after that order ends, when
-   * orderTarget is null again, and cleared by the unit's next command (a Stop or a move to the ground). Measured in
-   * the lifted game (2026-12-01) for a worker sent at a building; how Remastered answers is not yet played.
+   * orderTarget is null again, and cleared by the unit's next command (a Stop or a move to the ground).
    */
   readonly moveTarget: Unit | null;
   /** Where the order is aimed, in pixels: where a Move goes, or the target unit's centre. */
@@ -185,7 +184,7 @@ ${kw}interface Unit {
   buildTime: number;
   /** The unit's rank, added to the type's (the one shown on its panel: Private, Corporal …), 0 … 255. */
   rank: number;
-  /** Frames left of a defensive matrix, 0 … 255: writing one gives the unit a matrix of 250 points for that long; 0 takes it away. */
+  /** Time left of a defensive matrix, 0 … 255, in steps of 8 frames: writing one gives the unit a matrix of 250 points for that long; 0 takes it away. */
   matrix: number;
   /** How fast the unit is moving now, in 256ths of a pixel a frame: 0 standing still, 1024 a Marine's walk. Read only. */
   readonly speed: number;
@@ -712,13 +711,13 @@ ${kw}interface Clip {
    * each peak that would go over, and back up over \`release\` seconds (0.1). What a mix goes through last,
    * so that the parts can add up without cutting off: \`mixdown(parts).limit()\`.
    */
+  limit(options?: { readonly ceiling?: number; readonly release?: number }): Clip;
   /**
    * The same clip, put in the map as Ogg Vorbis at \`quality\`, −1 … 10 (5, about 160 kbit/s for two channels, when
    * left out): 4 is about 130, 3 about 110 — smaller files, for clips many of which play at once. However short it is
    * (a clip shorter than two seconds is otherwise a WAV).
    */
   ogg(quality?: number): Clip;
-  limit(options?: { readonly ceiling?: number; readonly release?: number }): Clip;
   /** Louder or quieter, so its loudest sample is \`peak\` (0.84, −1.5 dB, when left out). */
   normalize(peak?: number): Clip;
   /** In the map as a WAV however long it is, for StarCraft 1.16.1, which plays no Ogg. */
@@ -874,7 +873,7 @@ ${kw}interface DeadUnit {
   readonly x: number;
   readonly y: number;
 }
-/** How many async handlers wait at once (16, up to 255), each a copy of the code; per player if on.killed() has \`by\` or on.attacked() prints to him. */
+/** How many async handlers wait at once (16, up to 255), each a copy of the code; per player if on.killed() has \`by\` or on.attacked() prints to that player. */
 ${kw}interface EventOptions { max?: number }
 /** What on.order() looks for: a unit filter and, if you like, the order the unit takes up. */
 ${kw}interface OrderFilter extends UnitFilter { order?: Order }
@@ -1168,7 +1167,7 @@ function localNamespace(kw: string, typeKw: string): string {
     ` * What a player has selected becomes these units — at their computer (the panel shows them) and in the orders every`,
     ` * computer runs for them, as if they had dragged a box round them: a Select command, sent from their computer as`,
     ` * MSQC sends one. The units may be any, Local ones too: select(P1, local.selected) is safe. Up to twelve, written out;`,
-    ` * the selection circles may not follow. One that dies or is removed leaves the selection, and the others stay.`,
+    ` * no selection circles are drawn. One that dies or is removed leaves the selection, and the others stay.`,
     ` */`,
     `${kw}function select(player: Player, units: Unit | readonly Unit[]): void;`,
   );
@@ -1197,7 +1196,7 @@ function playerAliases(kw: string, names: ScriptNames, compact: boolean): string
   for (const e of names.players.entries) {
     if (e.value < PLAYER_SLOTS) lines.push(`/** ${e.keys[1]} */\n${kw}const ${e.keys[0]}: Player;`);
   }
-  lines.push(`/** The player the trigger or program is running for.${compact ? "" : " `if (by === CurrentPlayer) lives[CurrentPlayer] -= 1;` in a program is about that player; as a number it is 13, whoever he is."} */\n${kw}const CurrentPlayer: Player;`);
+  lines.push(`/** The player the trigger or program is running for.${compact ? "" : " `if (by === CurrentPlayer) lives[CurrentPlayer] -= 1;` in a program is about that player; as a number it is 13, whichever player that is."} */\n${kw}const CurrentPlayer: Player;`);
   lines.push(`/** Every player. */\n${kw}const AllPlayers: Player;`);
   return lines.join("\n");
 }
