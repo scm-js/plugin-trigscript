@@ -3979,31 +3979,24 @@ the ledger is the list it can be written again from at 4.0.
 *Open:*
 - The developer experience round (built 2026-12-29, the section of that name). Nothing of it was played in Remastered, and the editor's marks were not looked at in a browser. What is left is silent,
   or refused with what to write. The scripts quoted were run again on 2026-12-31, nearly all of them, in JavaScript, in the simulator and on the built map.
-  *Worth mending first: silently wrong, and found in the last check.* The built map does what the simulator does in all of them but the first.
-  - *`push()` after the list was cut, in the map only.* `P.pop(); P.push([3, 3])` on a grid writes one row too low (`6 3 2` for `6 1 3`), and `xs.length = xs.length - 2; xs.push(9)` on numbers one
-    place too low for each that was cut. The simulator is right, so a test passes. A flat list's `pop()`, a list of records, `xs.length = 0` and `= 1` are right. As on 4.8.0. The cause is `setLength`
-    in `backend/heap.ts`: it writes the new length first, and then the list's end from a length that is counted from the one just changed. Setting the end first mended every form tried; the suite was
-    not run with it.
-  - *`[a, b].filter(…)` and `[a, b].sort(…)`* of records that a function made (`const a = mk(9)`), and then `l[0].hp = 1`: `a` keeps what it had. With the records written out it is refused, and so is
-    `const l = [a, b]` alone.
-  - *A name taken from a `let`*: `let cur = a; const prev = cur; hurt(a); cur = b;`, and `prev` has not seen the hit. The same for `let prev = cur`, and for rows
-    (`let cur = fs[0]; const prev = cur; fs[k].hp = 50; cur = fs[1]`). A change through `cur` or `prev` is refused. `drift()` does not follow a `let` to what it was given. In a class,
-    `let p = this.pos`, given another later, does not see a change of `this.pos`. For rows and `this.pos` as on 4.8.0.
-  - *`f["hp"]` where `f.hp` is meant* is missed in two places: `foes.filter(…).forEach((f) => { f["hp"]++; })` changes copies (as on 4.8.0), and `const cur = q[0]; q.push(q.shift()!); cur["hp"]--`
-    changes one of two. With `.hp` the first is right and the second is refused.
-  - *A spread shares the record inside it in JavaScript, and has its own here.* `const c = { ...a }` or `clone(fs[0])` with `(f) => ({ ...f })`, and then `a.pos.x++`; also `fs.map((f) => ({ ...f }))`
-    where only the new list is changed. As on 4.8.0. In `map()` it is refused once the program changes `fs`. The check belongs at every spread of a record that holds a record, a pair or a list.
-  - *A row taken out of its list and then given to a `let`* that is a row: `const a = take(q, 1); let c = q[0]; c = a;`, and `c.hp` is 0, with a fault in the simulator. Wrong on 4.8.0 too.
-    `const c = k < 1 ? a : q[0]` is right.
-  - *A record with a field that may be missing, beside a named one*: `const ms = [st.one, { hp: 2 }]` with `one: { hp: 9, armor: 1 }`, and `for (const m of ms.filter((q) => q.hp > 4)) heal(m, 1)`: the
-    hits are not in `ms`. Found on 2026-12-31 and not looked into.
+  *Worth mending first: silently wrong.* The built map does what the simulator does in all of them.
+  - *`filter()` and `slice()` of a list whose records have not all the same fields*, where one of them has a name and the list's type is not written: `const one = { hp: 9, armor: 1 }; const ms = [one, { hp: 2 }];`
+    and `for (const m of ms.filter((q) => q.hp > 4)) m.hp++`, or `heal(m, 1)`: the hits are not in `ms`. The same with `st.one`, and with the filtered list in a `const`. With `const ms: M[]` it is right, and so are
+    `find()`, a loop over `ms` itself, and records that all have the same fields. *Under an `if`, `heal()` was right before this round*; in a `while` it was wrong then too. The cause is `changes()` in `moved.ts`: the type of
+    a row is a union there, which `add()` passes over, so no change is found and the list is a copy. Looking at each type of the union (one line) mended every form tried; it is not in, and the whole suite was not run with it.
+  - *A function or a method that reads what was made outside, called before and after a change*: `const show = () => { print(`${T.a.hp}`); }`, and `show(); heal(T.a, 2); show();` shows the first value twice. The function is
+    written once, with the value of its first call. Written out, or with `T` made in the program, it is right. As before this round. `heal()` could be refused there, as it is in a loop.
+  - *A list known at build, changed through a parameter of a function*: `const f = (y: number[]) => { if (k > 0) bump(y); }; f(a);` changes `a` once, when the map is built. So do `while (k < 2) bump(y)` and
+    `for (const z of P) bump(y)` in place of the `if`. Lists of numbers and pairs only: records are right, and so are `y[0] += 2` without `bump()`, a row of a grid, and a list the program changes elsewhere. In the same
+    way `if (k > 0) heal(p().z, 1)` with `p = () => ({ z: T.a })`. As before this round.
+  - *`[a, b].sort(…)`* of records that a function made (`const a = mk(9)`), and `[a, b].filter(…)` where its test is known at build, and then `l[0].hp = 1`: `a` keeps what it had. With a test of the game or the records written
+    out, `filter()` is refused, and so is `const l = [a, b]` alone.
+  - *A field that is given another record*: `const c = t.cur; t.cur = { hp: 7 };`, and `c` is the new one. The same for a field of a class. As before this round.
+  - *A `let` that may be null*: `let cur: F | null = fs[0]; const prev = cur; cur = null; hurt(fs[0]);`, and `prev` has not seen the hit. `cur` itself is refused where it is read after.
   *Silently not JavaScript's, older, all as on 4.8.0:*
-  - *A list known at build, changed under a test through a parameter*: `const f = (y: number[]) => { if (k > 0) bump(y); }; f(a);` changes `a` once, when the map is built. Records are right. In the
-    same way `if (k > 0) heal(p().z, 1)` with `p = () => ({ z: T.a })`. Found on 2026-12-31; both were so before this round.
-  - *A list behind a function in an object that a call gave*: `const mk = (l: number[][]) => ({ get: () => l })`, and `mk(P).get()[0][0] += 5` changes a copy. So before this round too.
-  - *Copies of records.* A record put into a row (`rows.push({ pos })`),
-    `out.push({ id: f.id, pos: f.pos })` copies `pos`, where TypeScript shares it. `l.map((m) => ({ m }))` in a helper holds copies
-    of the rows, and what is changed through them is changed once, when the map is built. `let l = v` between two names of one row, given again later, does not see the row changed as `q[k].hp`. In
+  - *A list behind a function in an object that a call gave*: `const mk = (l: number[][]) => ({ get: () => l })`, and `const c = mk(P).get(); c[0][0] += 5` changes a copy. `mk(P).get()[0][0] += 5` is refused, and `bump(mk(P).get()[0])` is right.
+  - *Copies of records.* A record put into a row, `rows.push({ pos })`, `[{ pos }, …]` and `out.push({ id: f.id, pos: f.pos })`, or into an instance that goes into a list (`us.push(new U(pos))`), is a copy, where TypeScript
+    shares it. A list or a pair in its place is refused. `let l = v` between two names of one row, given again later, does not see the row changed as `q[k].hp`. In
     random scripts with long chains of names, about one in a hundred that build says something else than JavaScript, nearly always where a record inside a row (`f.pos`) was given anew or rows changed
     places under several names.
   - *A task and its row.* A row given to a task (`start(burn(foes[1]))`) or named inside it is a place, and does not follow rows that move while it waits. With
@@ -4012,7 +4005,7 @@ the ledger is the list it can be written again from at 4.0.
     from around it is right, and so are instances and an awaited call. Several tasks of one loop that name the same `q[0]` share it. Of the older faults it is the one to mend first; until then the
     README says to hand over an id.
   - *Order.* A list written out in a larger expression comes before what stands to its left: `up() + [n, 5].length + [n, 7][0]` reads `n` before `up()`.
-  - *Done once in place of each time.* `xs.forEach((m, i) => { xs[i] = m + 1; })` in a loop over a list nothing is pushed to.
+  - *Done once in place of each time.* `xs.forEach((m, i) => { xs[i] = m + 1; })` in a loop, over a list whose values are known at build and that nothing else changes.
   - *`once()` in `for (const x of g())`* over a generator comes once for each `yield`: the body is written out at each.
   - *A missing value nobody asks about* is 0, false or "" (`x < 1`, `x === 0`, and once it went through a Map or a list). To know it everywhere every number would carry a second one.
   - *Rounding* with a rate in a parameter or a field can be one too low (10 × 0.7 gives 6), and a product of fixed numbers past 32,767 wraps.
@@ -4028,9 +4021,9 @@ the ledger is the list it can be written again from at 4.0.
   may give none and `l` is given another later; a list of records inside a record that the program changes, `const st = { gold: 0, foes: [{ … }] }` or `{ gold: 0, foes }` (the message says to give the
   list a name of its own); in an argument the function changes: a choice of two records written out, a list whose records have texts in a list (`tags: ["a"]`) changed under an `if`, a list of numbers
   or a grid; a record as a parameter's default, `(m = { hp: 4 }) => …`, that the function changes in a loop; `{ n: q.length, ...q.pop()! }`; `R | null` as a class field; `[await f(), await g()]` of
-  records; `while ((c = q.shift()))`; `on ||= x` and `n ||= 3`; a variable that is a number or a text; `F[mode]()` and `T[mode].hp`; `(number | undefined)[]`; a Map or a Record of texts; `find()` on a
+  records; `while ((c = q.shift()))`; `on ||= x` and `n ||= 3`; a variable that is a number or a text; `T[mode].hp` of a record `T` whose fields are records; `(number | undefined)[]`; a Map or a Record of texts; `find()` on a
   list of texts; `map()` to texts that may be missing; `reduce()` to a new record; `map()` and `filter()` in a loop's condition; `[...ms.map(…), "x"]`; `ns.map(String)`; a function whose returns give
-  different lists; a filtered list and the list it came from, both used and one of them changed after rows moved; `indexOf(v, from)`; `foes.indexOf(record)`; `pop()` of a record with an array in it;
+  different lists; a filtered list and the list it came from, both used and one of them changed after rows moved; `indexOf(v, from)`; `foes.indexOf(record)`; `pop()` of a record with an array in it; `filter()` of a grid that nothing changes, where the test asks a variable (`grid.filter((r) => r[0] > k)`);
   `COST[item]` with `item: string`; a `start` inside a task of several slots; a condition list gone through by a variable. `sync()` in a block that begins with a call of a function, `xs.pop()` or a
   `print()` of a made text: `input.ts` tells a list of statements by its first one and does not know these three.
   *Refused, and right on 4.8.0, some by luck:* a program's list whose records a function changes is the program's as soon as a change hangs on the game, and then `const [a, ...rest] = ms`,
@@ -4038,29 +4031,32 @@ the ledger is the list it can be written again from at 4.0.
   the list itself is read elsewhere (`const l = FOES.filter(…); heal(l[0], 1); print(FOES[0].hp)`), a second name for it, and a copy written in the argument. A register of players asked with
   `CurrentPlayer`, for one owner too. A filtered list changed after the rows of the first one moved, also where the first is not read again. `if (f !== me)` between two records. And, from the last
   check:
-  - *`HARD && up(ts[0])` with a known `HARD`*, where `up()` looks something up by a text (`ADD[t.name]`), or changes a record kept in a record (`up(st.boss)`). `if (HARD) up(…)` is right. `straight()`
-    and `inTurn` could take `known && call` and `known || call` as an `if` with a known test. In 520 random programs of this kind, 76 of the 94 with `HARD &&` that were right are refused.
+  - *`HARD && up(ts[0])` with a known `HARD`*, where `up()` looks something up by a text (`ADD[t.name]`), or changes a record made outside (`HARD && heal(HERO)`). `if (HARD) up(…)` is right. `straight()`
+    and `inTurn` could take `known && call` and `known || call` as an `if` with a known test.
   - *`const l = [a, b]` of records a function made*, then `l[0].hp--` and `b.hp` read: the check goes by type, so a change of any record in `l` counts as one of `b`. Where the place is a known number
     it could be compared.
-  - *A helper that changes something made outside, called twice* (`give("a", 2); give("b", 3)`), or behind an early `return`, a `switch` or a `? :` whose test is known. `comesOnce` asks that the
-    function is used once. It could let it through where each use is a call that comes once. The message says to make the thing inside the program, which a `Map` of records or with texts for keys
-    cannot be: it could say to use a list and `find()`.
+  - *A function that changes something made outside, called more than once*, where it also prints or does something else in the game, and a method of a class that does it (`go() { heal(T.a); }`), called once too. A function that does
+    nothing else may be called as often as one likes outside a loop and a test of the game (`give("a", 2); give("b", 3)`), and a known early `return`, `switch` or `? :` is no hindrance. The message says to make the thing
+    inside the program, which a `Map` of records or with texts for keys cannot be: it could say to use a list and `find()`.
   - *A method of an object made outside, given a row of the program's list* (`kit.up(ms[0])`), once a copy of the list is changed (`const cp = ms.map((m) => ({ ...m })); cp[1].hp++`): the change of
     the copy counts as one of the list. And the message says to make `kit` inside the program, which is refused for a record with a function in it. A class or a function of its own works.
   - *A list made by `map()` in the argument of a function, behind `&&`*: `k > 1 && front([2, 5].map((v) => ({ hp: v }))) > 1` is `v is not a variable of the program`. With a name for the list first it
     is right.
-  - *`each([a, b], (f) => { heal(f, 3); })` where `each()` also prints*: `An argument must be known when the script is built`, with nothing about the `print()`. Without it, with rows of one list, or
-    with the records written out in a list, it is right. The same for a filtered list of pairs, by the message of `filter()`.
+  - *`each([a, b], (f) => { heal(f, 3); })` where `each()` also prints*, under an `if`, inside a function that is called twice, with a test of the game in the handler, or a handler that names `a` itself: `An argument must be known
+    when the script is built`, with nothing about the `print()`. Called as a line of the program it is right.
+  - *Rows that are lists or pairs* (the owner's decision, in the round's section), where the compiler cannot be sure: `grid.filter(…)` in a helper of one line, with the rows changed after it, also where that was worked out at
+    build; a name for a row, or `c.at` of a record, used after a `pop()`, after a move under an `if`, or after `P[i] = …` at a place it does not know, though the row stayed; `[a, b] = [P[0], P[1]]` in a `const` and then a
+    `pop()`; `{ n: 1, at: P[0].at }`, where the `at` of something else is changed and read.
+  - *A copy `{ ...f }` whose pair or list is asked for after the one in `f` was changed*, also in a helper (`clone(f)`) and where the change comes before the copy in a loop. A few of them were right by the way they were built. Fields go by name here too.
   *Refused, with a message that does not help:* `const c = clone(a)` or `const c = make()`, and `c.hp--` in the program ("Declare it with let", which works, but not for `let w = clone(BASE)` with
   `BASE` made outside: "This call gave no record"; `let w = { ...BASE }` is right). `const st = { pos: fs[0].pos }` and then `fs.pop()`, which moves no other row. `hurt(st.foes)` as a statement where
-  `hurt()` gives a number and `st` is known: "This statement produces number 2". `last(ms);` on its own, with nothing done to what it gives, as on 4.8.0. The refusals of `filter()` on rows that are
-  lists go by what a value may come from, and can refuse something harmless.
+  `hurt()` gives a number and `st` is known: "This statement produces number 2". `last(ms);` on its own, with nothing done to what it gives, as on 4.8.0.
+  `const { at } = p; at[0] = 5` of a record written out ("This object is computed when the script is built"; `p.at[0] = 5` is right).
   *Limits:* 1,023 instances kept by reference, made in a function that is called with no wait between: the map and the simulator say so and new ones do nothing. A long loop of texts that never waits can
   use up the 16,384 cells, which the map says on the screen.
   *Size:* a loop over all units or over Men, and `randomUnit()` at many places, are 8 to 17% larger than before, and a small script that touches a unit's fields can be twice its size (0.04 MB for 0.02), for the walk to the
   turret. An async handler still has its code once for each of its `max` tasks: one body for all wants their variables in arrays, days. Programs are laid out twice.
-  *Outside this repository:* scm-js's `cli/src/lsp.ts` has to call `language.refusal(own)` after a longer pause than `check()` and show what it gives, or the command line's language server says nothing of a refusal.
-  Its language guide (`docs/trigscript-language.md`) still says that `filter` of rows gives copies: that holds for rows that are lists or pairs, and changing one of those is refused now, where it is noticed.
+  *Outside this repository:* scm-js's branch `trigscript-dx-guides` has `cli/src/lsp.ts` ask `language.refusal()` after a pause, and waits for the pin. Its language guide says of rows, `slice()` and a name after `pop()` what is no longer so.
   *For whoever changes this next:* a change in `outline.ts` wants a few hundred random programs with the sharing forced; `stdlib/timers.ts` has to keep its line numbers.
 - Step 2 of the powers round, combat (built 2026-12-28, *Step 2 of the powers round: combat*; the faults of 4.8.0 that stood
   here are closed there and in *The developer experience round*). *Played in Remastered 2026-12-29:* the probe map that section lists. *Not played there:* the healing program above the listener,
@@ -8237,12 +8233,16 @@ What is left is in the Open list (*The ledger* → *Open*).
 
 ## The developer experience round (2026-12-29)
 
-*Status: built, on branch `dx-join2`.* Four authors wrote the scripts a map maker would write, each a different kind, against the compiler as it was after step 2. They came back with 43 findings: scripts that were
+*Status: built, on branch `dx7`.* Four authors wrote the scripts a map maker would write, each a different kind, against the compiler as it was after step 2. They came back with 43 findings: scripts that were
 right in TypeScript and did something else in the map, and refusals that did not say what to write. Seven items of the Open list went in with them: `once()` after a call that throws, a handler of 100 stages compiled slowly, the kill of a shot whose
 shooter is gone, the turrets of tanks and Goliaths, a missing entry kept in a name, `once()` in a `finally`, and the compiler out of memory. Four rounds of repairs followed, each reviewed, then a mend of what the
-last review found (49 findings), and four more passes over what was found after that (20, 9, 14 and 17 findings), most of it scripts that were right on 4.8.0 and had become wrong or refused. What the last checks found is not mended yet, and in the Open list.
+last review found (49 findings), and four more passes over what was found after that (20, 9, 14 and 17 findings), most of it scripts that were right on 4.8.0 and had become wrong or refused. The last round (2026-12-31) took the 20 faults its check left and 14 more found on the way.
 
 The rule in all of it: a script means what it means in JavaScript, or it is refused at its line with what to write instead. A wrong answer without a word is the worst of the three.
+
+*The owner's decision of 2026-12-31, for rows that are lists or pairs* (`number[][]`, `[number, number][]`, and a list or a pair in a record): a change made through a second name or a copy is refused at its line, with what to write
+instead, wherever the compiler cannot be sure that the result is JavaScript's. Direct changes keep working: `grid[y][x]++`, `for (const r of grid) r[1]++`, a helper handed `grid[i]`. A few scripts that were right on 4.8.0 are refused
+by this, which is accepted. Between working and refusing, when in doubt, it refuses; and nothing clever is added to win such a script back.
 
 - *Refused scripts are errors.* A script the build did not take was a warning, its tests passed, and the map was saved without its programs. `compileScript` now asks the build, and `refusals.ts` puts the build's reason as a sentence
   that says what to write. That takes about as long as the compile, so the editor shows the compiler's own errors first and asks after a pause of 400 ms in the typing. `ScriptLanguage` has it as two calls for the same reason, `check()` and `refusal()`.
@@ -8289,16 +8289,17 @@ The rule in all of it: a script means what it means in JavaScript, or it is refu
 - *What a call gives, in its place* (`madeLate`, `comparedLate`). A record or a list that a call gives takes statements, and these went ahead of the whole statement. Behind something that does,
   `${add(3)} ${best(ms).name}`, they now stand in a call of their own, where the value is. A field known when the map is built, `rowOf(rows, P2)!.gold` with `rows` a table of the script's, is taken as
   that number beside whatever else the line asks (`askedWhole`).
-- *A change that is made while the map is built* stands only where the program comes to it exactly once (`comesOnce` in `hoist.ts`). That goes for whatever was made outside and is reached by a call:
-  `heal(M.get("a")!)`, an instance, `Object.values(T)`, what a function returns, a function kept in a table. Under an `if`, in a loop, or in a function called more than once it is refused, and the
-  message names what was made outside. `const { hero } = setup()`, changed in the program, is made in the game. Of a `switch` on a known text only the case that applies is built: the others changed
+- *A change that is made while the map is built* stands only where the program comes to it exactly once (`comesOnce` in `hoist.ts`), or where a function that does nothing else is called several times and each call comes once. That goes for whatever was made outside and is reached by a call:
+  `heal(M.get("a")!)`, an instance, `Object.values(T)`, what a function returns, a function kept in a table. Under an `if`, on a side of `&&`, `||` or `? :` the script does not know, in a loop, or in a function that
+  does something in the game too and is called more than once, it is refused, and the message names what was made outside. Calls are followed for 1,000 steps (11 functions that each call the next twice are past it); beyond that it is refused. `const { hero } = setup()`, changed in the program, is made in the game. Of a `switch` on a known text only the case that applies is built: the others changed
   the records too.
 - *Two names for one record* (`drift` in `moved.ts`). A `let` that names one record and then another counts every change made through it: `who.hp--`, `who["hp"]--`, a pattern, a function that gets it
-  or gives it back. `let target = boss`, with `boss` a row, is the row. `const l = [a, b]` takes records that have names, and is refused where one of them is changed and then read by its other name. A
+  or gives it back, and a name taken from it (`const prev = cur`). `let target = boss`, with `boss` a row, is the row. `const l = [a, b]` takes records that have names, and is refused where one of them is changed and then read by its other name. A
   record inside a row kept in a field, `{ pos: foes[1].pos }`, is refused where the rows move or the row's `pos` is given another record. A row that a function takes out and gives,
-  `const v = q[i]; q.splice(i, 1); return v;`, keeps what it left with.
-- *Rows that are lists or pairs* (`held.ts`). The owner's decision of 2026-12-31: a change to such a row through a second name or a copy is refused wherever the result may not be JavaScript's. A name
-  (`const r = grid[i]`, a parameter, the variable of a loop) is the row's place, and a change through it is right. A row put into another list, a field, or another place of its list, by whatever way
+  `const v = q[i]; q.splice(i, 1); return v;`, keeps what it left with, and is refused in a `let` that is a place in `q`.
+- *A copy with something inside* (`sharedInCopies` in `structured.ts`). `{ ...f }` has a `pos` of its own here, and shares it in TypeScript. Where the `pos` of one is changed and the copy's is ever named, it is refused, also through a
+  helper that copies and in `map()`. A snapshot in a `const` whose `hp` alone is read is accepted; one in a `let` or made by `map()` is not.
+- *Rows that are lists or pairs* (`held.ts`), as decided above. A name (`const r = grid[i]`, a parameter, the variable of a loop) is the row's place, and a change through it is right. A row put into another list, a field, or another place of its list, by whatever way
   (a list written out, `push()`, `=`, `filter()`, `concat()`, a function or a method that does one of these) has cells of its own there. `Held` goes through the program in the order it runs, into each call
   anew, notes where a row is put, changed and read, and asks one question of every such place: may one of the two be changed and the other be read after? If so it is refused there.
   A list written out (`{ l: [a] }`) is asked about for the rows in it. A call `Held` has no rule for (`new Set(P)`, `Object.values(o)`, `flat()`, a function given back) counts as putting everything it was handed
@@ -8340,8 +8341,11 @@ and 41, each fail on the compiler before it and pass now. 960 random scripts who
 handed, 84 of the 112 tests of `tests/handed-over.test.ts` fail on the compiler before it, and 1,500 random scripts on that gave no wrong answer but for the empty text. 12,394 scripts were compared
 with 4.8.0's compiler once more: of those right there, 4,297 are right, 45 are refused, and none has become wrong. Scripts of each pass went through the lifted 1.16.1 game: 69, 19, 116, 43 and 96, all
 right. After the last 17 findings: 2,970 tests in all files but the emitter's, the random scripts', the ledger's and the text search's, 726 scripts of which none that is right on 4.8.0 was wrong or
-refused, and one script in the lifted game. The checks of that pass left 20 faults, most of them found with random scripts whose rows are lists or pairs, or have several names: they are in the Open
-list.
+refused, and one script in the lifted game. The checks of that pass left 20 faults, most of them found with random scripts whose rows are lists or pairs, or have several names.
+
+The last round: of 583 ordinary scripts (shops, boards, waves, inventories) 488 are right and 95 refused, none wrong, where 17 were wrong before; one that was right before the whole round is refused (`nearest_free_slot`). Some 30,000 made scripts
+on rows, names and copies were compared with the compiler before the last step, and none that was right or refused had become wrong. About 29 that had been right are refused now, those looked into by luck: a change under an `if` that never holds, or
+two rows with the same number. All test files but the emitter's, the random scripts', the ledger's and the text search's passed. The scripts that are accepted now and were not before ran in the lifted 1.16.1 game, in three small scripts.
 
 A check that the compiler never reads a variable ahead of its declaration was built and taken out again. It caught one script of 14,000, which was refused for something else already, and it refused
 loops over units that are right.

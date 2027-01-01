@@ -303,18 +303,27 @@ Records and lists:
 - After `foes.shift()` or anything else that moves the records, a filtered list made before it
   holds copies. You can still read both lists. Changing a record of the filtered list is then an
   error, and so is changing one in `foes` and reading the filtered list after it.
-- A row that is a list or a pair (`grid[1]`, or `f.at` of a record) can be in one place only. In
-  TypeScript `const l = [grid[0]]`, `l.push(grid[0])`, `{ at: grid[0] }`, `grid[1] = grid[0]` and
-  `grid.filter(…)` hold the row itself. In the map each holds a copy. Reading such a copy works.
-  Changing one and reading the other after it is now an error. If you want a copy, write
-  `[...grid[0]]`. If you want the same row, keep its place: `const l = grid.map((_, i) => i)`,
-  and `grid[l[0]][1]++`. The same holds for `{ rows: [grid[0]] }`, for `const row = GRID[0]` of a
-  list made outside the program, and for rows that go through `new Set(grid)`, `Object.values()`,
-  `flat()` and the like.
-- `const r = grid[0]` is the first place of `grid`. If the rows may have moved since (`sort()`,
-  `pop()`, `grid[i] = …`), reading `r` is an error. Take a copy first:
-  `const r = [...grid[0]]`. In the same way, `f.at` is an error after `foes.shift()` or `pop()`
-  if `f` may be the record that left. `f.hp` still works.
+- A row that is a list or a pair, such as `grid[1]` or the `at` of a record, can be in one place
+  only. In TypeScript `const l = [grid[0]]`, `l.push(grid[0])`, `{ at: grid[0] }`,
+  `grid[1] = grid[0]` and `grid.filter(…)` hold the row itself. In the map each holds a copy. You
+  can read that copy. Changing one of the two and reading the other after it gave the old value,
+  and is an error now:
+  - If you want a copy, write `[...grid[0]]`.
+  - If you want the row itself, keep its place. After
+    `const big = grid.map((_, i) => i).filter((i) => grid[i][0] > 2)`, write `grid[big[0]][1]++`.
+  - To change some rows of `grid`, go over `grid` itself:
+    `for (const r of grid) if (r[0] > 2) r[1]++`.
+
+  Changing a row where it is works as before: `grid[y][x]++`, `const r = grid[y]; r[1]++`, and a
+  function that is handed `grid[y]`. Of a list made outside the program, `const row = GRID[0]` is
+  a copy too.
+- The compiler can refuse such a script although nothing is wrong with it. It goes by the name of
+  a field: with `{ stats: [1, 1], weapon: SHOP[0].stats }` in a list, a change of `stats` counts as
+  one of the `stats` in `SHOP` too. Write `weapon: [...SHOP[0].stats]`.
+- `const r = grid[0]` is the first place of `grid`. If another row may be there by now, after
+  `grid.sort(…)`, `grid.pop()` or `grid[i] = …`, using `r` is an error. To read the row that was
+  there, take a copy first: `const r = [...grid[0]]`. To change the row, write its place again:
+  `grid[0][1]++`.
 - What a function does to the records of your list is now done each time the program comes to it.
   Under an `if` or in a loop it could be done once, when the map was built. Examples are
   `heal(best(foes), 1)` inside another function, `each(foes, (f) => hurt(f, 1))`, `hurt(a, 1)`
@@ -408,11 +417,11 @@ Errors now, where the script used to compile and did something else, or nothing:
 - A program that changes a list, a `Map` or a `Set` made outside it. `queue.pop()` gave the same
   value every time. Make the list inside the program. For numbers that several programs use,
   write `shared([…])`.
-- A record or an instance made outside the program and changed by a function, as in
-  `heal(HERO)` or `heal(FOES[1], 1)`, under an `if`, in a loop, or inside a function that is
-  called more than once. Such a change could be made once, when the map was built, whatever the
-  game did. Make the record inside the program. A `Map` of records cannot be made there: use a
-  list, and `find()`.
+- A record or an instance made outside the program and changed by a function, as in `heal(HERO)`
+  or `heal(FOES[1], 1)`, under an `if`, in a loop, in a method of a class, or in a function that
+  is called more than once and also prints or does something else in the game. Such a change
+  could be made once, when the map was built, whatever the game did. Make the record inside the
+  program. A `Map` of records cannot be made there: use a list, and `find()`.
 - A record of a list made outside, changed through a second name or a copy: `const l = FOES`,
   `FOES.filter(…)`, `FOES.slice(…)` or `[...FOES]`. It is an error where `FOES` is used elsewhere
   or the copy is made more than once, because `FOES` kept what it had. Make `FOES` inside the
@@ -431,9 +440,13 @@ Errors now, where the script used to compile and did something else, or nothing:
   can be true now, and would freeze the game.
 - `isMe(by) ? "add" : "set"` as a modifier, where the function asks about `CurrentPlayer`. It
   always took `"set"`. Write an `if` with a line for each.
-- A record with a list in it, such as `foe.log`, read after the record was taken out of its own
-  list. The list inside goes with the row. Use it before that line. The compiler does not always
-  notice, for one after `pop()`, and then the list reads 0.
+- The list in a record, such as `foe.log`, used after `foes.shift()`, `foes.pop()` or anything else
+  that may have taken `foe` out of its list. The list goes with the row. Use it before that line.
+  `foe.hp` still works.
+- A record or a list inside a copied record, changed after the copy was made. After
+  `const old = { ...foe }`, `old.pos` and `foe.pos` are one record in TypeScript, and two in the
+  map. Write `{ ...foe, pos: { ...foe.pos } }`, or `log: [...foe.log]` for a list. A copy in a
+  `const` whose `pos` you never use, as in `foe.hp < old.hp`, is fine.
 - Two names for one record that the compiler cannot keep the same, such as `b = a` between two
   variables when a field of `a` changes later. Copy it, `b = { ...a }`, or keep one name. The same
   goes for `const m = c ? a : b` between two records that are not in one list, when a field
