@@ -51,6 +51,11 @@ const exactType = (type: number) => type < 228 || type > 232;
  * (a mod's) is looked up past the table's end, so a class says nothing sure of it.
  */
 const GROUP_BITS: Record<number, number> = { 230: 0x08, 231: 0x10, 232: 0x20 };
+/**
+ * The totals of units lost and of units killed, a dword a player, that the game answers Deaths and Kill of a class from: by the
+ * group bit, men, buildings and factories. Any Unit is the first two together.
+ */
+const TOTALS = [[0x08, epd(0x581e74), epd(0x581ea4)], [0x10, epd(0x581fc4), epd(0x581ff4)], [0x20, epd(0x5820e4), epd(0x582114)]] as const;
 /** The most statements a loop's body over units may have to be written twice, for two places a turn. */
 const UNROLL_MOST = 16;
 /** Whether a `continue` at the top of statements (not inside a loop of their own; a switch's is the loop's) reaches the loop around them. */
@@ -77,6 +82,8 @@ const word = (byte: number, bytes: 1 | 2 | 4): Bits => {
 const SPRITE = 0x0c >> 2, POSITION = 0x28 >> 2, UID = word(0xa5, 1);
 /** The owner and the order share a dword: the owner its low byte, the order the next. */
 const OWNER = word(0x4c, 1), ORDER = word(0x4d, 1), TYPE = word(0x64, 2);
+/** The most the EPD of a unit's record comes to. */
+const UNIT_MOST = UNIT_TABLE + STRIDE * PLACES;
 /** The order's state, beside the order in its dword: what `gather()` and `cast()` put back to the start. */
 const ORDER_STATE = word(0x4e, 1);
 const X = word(0x28, 2), Y = word(0x2a, 2);
@@ -170,8 +177,17 @@ const LAST_ATTACKER = word(0x90, 1), NOBODY = 8;
  * One a program kills keeps its own and is made to have no last attacker (`die`).
  */
 const LESS_THAN_A_POINT = 256;
-/** The types that are a hull's guns: a Goliath's, a Siege Tank's in either mode, and the heroes'. */
-const GUNS = Object.values(TURRET);
+/**
+ * The types that are a hull's guns: a Goliath's, a Siege Tank's in either mode, and the heroes'; and the hulls. The game's table has the
+ * guns as a unit of their own, and each of the two records points at the other (+0x70), where every other unit has 0. A script
+ * has the hull for the unit: its loops, picks and events leave the guns out unless they name the guns' type, and what is written to the
+ * hull reaches the guns where it is they who go by it (`withGuns`).
+ */
+const GUNS = Object.values(TURRET), HULLS = Object.keys(TURRET).map(Number), SUBUNIT = 0x70 >> 2;
+/** The fields the guns go by too: what stops a unit, and what its rate of fire comes from. Their cooldown is the unit's, the hull's being always 0. */
+const GUNS_TOO: ReadonlySet<UnitNumField> = new Set(["cooldown", "stim", "ensnare", "lockdown", "stasis", "maelstrom"]);
+/** Whether a filter that asks for this type may let guns through: they are among Men, and in any type. */
+const mayBeGuns = (type: number | undefined) => type === undefined || GROUP_BITS[type] === 0x08;
 /**
  * What a burning building loses in a frame, in 256ths; an attack takes 128 at the least. The game gives the kill of one
  * that burns down to the last attacker its record names.
@@ -179,6 +195,31 @@ const GUNS = Object.values(TURRET);
 const BURNT_A_FRAME = 20, FIRST_BUILDING = 106;
 /** The most units of each kind a pass hands on in a frame, as the Python side's. */
 const EVENT_CAP = 512;
+/** on.killed()'s: the game's counts of kills as the pass last found them, a block of dwords in the order the game has its own (`KILL_COUNTS`). */
+const KILLS_SEEN = "@ev.kills";
+/** The game's counts of kills, a dword a player, twelve a type. It counts none of players 9 to 12, a hallucination, or a player's own unit. */
+const KILL_COUNTS = epd(0x5878a4), COUNTED_TYPES = 228;
+/**
+ * The types whose counts of kills the map writes itself, with a setMemory() of a program's or a trigger's (kills pooled on one player, paid
+ * out, set back to 0): those counts say nothing of who killed a unit, and on.killed() goes by its last attacker alone. All of them
+ * where a trigger moves the current player's pointer, and what it writes through it is anybody's guess.
+ */
+export function killCountsWritten(...parts: unknown[]): Set<number> {
+  const out = new Set<number>();
+  const look = (x: unknown): void => {
+    if (Array.isArray(x)) { x.forEach(look); return; }
+    if (!x || typeof x !== "object") return;
+    const a = x as Partial<ActionRecord>;
+    if (a.type === SET_DEATHS && a.player !== undefined && a.modifier !== undefined) {
+      const to = (a.player + 12 * (a.unitId ?? 0)) >>> 0, cell = (to - KILL_COUNTS) >>> 0;
+      if (cell < 12 * COUNTED_TYPES) out.add(Math.floor(cell / 12));
+      else if (to === CURRENT) for (let t = 0; t < COUNTED_TYPES; t++) out.add(t);
+    }
+    for (const v of Object.values(x)) if (v && typeof v === "object") look(v);
+  };
+  look(parts);
+  return out;
+}
 /** The sources a piece of the IR loops over the events pass's units of. */
 export function eventSources(x: unknown, out = new Set<EventSource>()): Set<EventSource> {
   if (Array.isArray(x)) { x.forEach((y) => eventSources(y, out)); return out; }
@@ -209,9 +250,9 @@ const FORGET_COUNTS: ActionRecord = { location: 0, text: 0, wav: 0, time: 0, pla
  * A unit as the rewriting holds it: the EPD of its record (a variable, or the constant 0 for none) and its uniqueness
  * byte as kept (null: the unit is there by construction — a loop's turn, a pick in the statement that made it — and
  * nothing need be checked but `none` and `killed`). `none`: the EPD may be 0. `killed`: something since it was found may
- * have killed it (its order checked).
+ * have killed it (its order checked). `type`: the one type its loop goes through.
  */
-interface Unit { e: NumExpr; k: NumExpr | null; none: boolean; killed: boolean }
+interface Unit { e: NumExpr; k: NumExpr | null; none: boolean; killed: boolean; type?: number }
 const NONE: Unit = { e: { kind: "const", value: 0 }, k: null, none: true, killed: false };
 
 /** A unit construct this pass leaves as it was: the statement that holds it is kept whole, for the emitter to refuse. */
@@ -276,13 +317,13 @@ function isStmtList(x: unknown): x is Stmt[] {
  */
 /**
  * `events`: the sources the map's programs' events loop over, and whether this program lays out the map's one events
- * pass (`Program.pass`) — the first program that has any, or the first of all in a map with on.attacked().
+ * pass (`Program.pass`) — the first program that has any, or the first of all in a map with on.attacked(). `written`: `killCountsWritten`.
  */
 /**
  * `carrier`: the type of the input's carrier units (`input.ts`), which a walk of the table passes over — a hidden
  * unit of Player 12's with a human's owner byte, which no script means.
  */
-export function unitValues(program: Program, events?: { sources: Set<EventSource>; pass: boolean }, carrier?: number): Program {
+export function unitValues(program: Program, events?: { sources: Set<EventSource>; pass: boolean; written?: ReadonlySet<number> }, carrier?: number): Program {
   if (events?.sources.has("attacked")) program = rereading(program);
   if (!hasUnits(program) && !events?.pass) return program;
   let here: At = program.at;
@@ -346,6 +387,42 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
   };
   /** A unit's bits into a variable, read through the current player. */
   const readInto = (target: string, u: NumExpr, b: Bits): Stmt[] => through(of(u, b.dword), (h) => [set(target, h(b.mask, b.shift))]);
+  /** The dword the current player's pointer is at moved on. */
+  const moved = (by: number): Stmt => ({ kind: "action", record: { location: 0, text: 0, wav: 0, time: 0, player: 0, target: by >>> 0, unitId: 0, type: SET_DEATHS, modifier: 8, flags: 0, padding: 0, mask: 0 }, variables: [{ field: "player", bits: 32, name: "at", expr: k(CURRENT) }], ...at() } as Stmt);
+  /** `inner` for a unit that is no hull's guns: the pointer at +0x70, which is 0 for all but a hull and its guns, and then the type. */
+  const noGuns = (u: NumExpr, inner: Stmt[]): Stmt[] => {
+    const guns = fresh("guns");
+    return [dec(guns, k(0), 1), ...through(of(u, SUBUNIT), (h) => when(cmp(">=", h(), k(1)), [moved(TYPE.dword - SUBUNIT), ...GUNS.flatMap((t) => when(cmp("==", h(TYPE.mask), k(t)), [set(guns, k(1))]))])), ...when(cmp("==", V(guns), k(0)), inner)];
+  };
+  /** Functions of this pass's own, by name: what is much code is laid out once in a program, and called from every place. */
+  const routines = new Map<string, FuncDecl>();
+  /** A call of one, made at the first: its parameters each with the most it holds, and a variable for what it gives back, if any. */
+  const routine = (name: string, given: [NumExpr, number][], body: (params: NumExpr[]) => Stmt[], into?: string): Stmt[] => {
+    const id = `@u.fn.${name}`;
+    let f = routines.get(id);
+    if (!f) {
+      const params = given.map(([, top], i) => num(`${id}.${i}`, top, "routed"));
+      routines.set(id, (f = { id, name: id, params, at: here, body: body(params.map((p, i) => ranged(V(p.id), 0, given[i][1]))), ...(into ? { result: { decl: num(`${id}.r`), kind: "number" } } : {}) }));
+    }
+    return [{ kind: "call", call: { fn: id, name: id, params: given.map(([init], i) => ({ decl: f.params[i], init, label: "" })), ...(into ? { result: { decl: num(into), kind: "number" } } : {}), body: [], ...at() }, ...at() } as Stmt];
+  };
+  /** `then` with the EPD of a hull's guns, for a unit that has them. */
+  const withGuns = (u: Unit, then: (guns: NumExpr) => Stmt[]): Stmt[] => {
+    if (u.type !== undefined && !HULLS.includes(u.type)) return [];
+    const g = fresh("guns");
+    return when(cmp(">=", peek(of(u.e, SUBUNIT)), k(IN_TABLE * 4)), [
+      ...routine("guns", [[u.e, UNIT_MOST]], ([e]) => {
+        const p = fresh("gp"), ty = fresh("ty");
+        // (The guns point at their hull: only what is of the guns' types is the guns.)
+        return [
+          dec(p, k(0), 0x3fffffff), dec(ty, k(0), 0xffff), ...through(of(e, SUBUNIT), (h) => [set(p, h(POINTER, 2))]), set(p, bin("-", V(p), k(DEATHS / 4))), ...readInto(ty, ranged(V(p), 0, UNIT_MOST), TYPE),
+          ...when(all(GUNS.map((t) => cmp("!=", ranged(V(ty), 0, 0xffff), k(t)))), [set(p, k(0))]),
+          { kind: "return", value: V(p), ...at() } as Stmt,
+        ];
+      }, g),
+      ...when(cmp(">=", V(g), k(1)), then(ranged(V(g), 0, UNIT_MOST))),
+    ]);
+  };
   /** The value stopped at a top, read from 0 up, as the simulator's `amount` and the Python side's `saturate` have it. */
   const atMost = (e: NumExpr, top: number): NumExpr => {
     const r = (e as NumExpr & { range?: readonly [number, number] }).range;
@@ -480,7 +557,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
    * which goes back to the test as it is laid out. The places below that one have never held a unit — the game hands
    * them out last, in order — so nothing is counted on the way.
    */
-  const scan = (filter: UnitFilter, pre: Stmt[], body: (q: NumExpr, stop: () => Stmt[]) => Stmt[]): Stmt[] => {
+  const scan = (filter: UnitFilter, pre: Stmt[], body: (q: NumExpr, stop: () => Stmt[]) => Stmt[], guns = false): Stmt[] => {
     const type = filter.type;
     if (type !== undefined && !exactType(type) && GROUP_BITS[type] === undefined) throw new Leave();
     const n = made++;
@@ -511,6 +588,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
         inner = [dec(ty, k(0), 0xffff), ...readInto(ty, q, TYPE), dec(qt, bin(">>>", tyv, k(2)), 0x3fff),
           ...when(any([0, 1, 2, 3].map((r) => all([cmp("==", bin("&", tyv, k(3)), k(r)), cmp(">=", peek(bin("+", k(GROUPS), V(qt)), (bit * 2 ** (8 * r)) >>> 0), k(1))]))), inner)];
       }
+      if (!guns && mayBeGuns(type)) inner = noGuns(q, inner);
       // (The input's carriers, hidden units with a human's owner byte, are no script's: a unit the filter lets through
       // is asked its type once more, unless the filter asks for one type already.)
       if (carrier !== undefined && (type === undefined || !exactType(type))) inner = when(cmp("!=", read(q, TYPE), k(carrier)), inner);
@@ -598,13 +676,14 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
       asks.push(cmp(">=", xy(0xffff), l), cmp("<=", xy(0xffff), r), cmp(">=", xy(0xffff0000), ranged(bin("*", t, k(0x10000)), 0, 0xffff0000)), cmp("<=", xy(0xffff0000), ranged(bin("*", b, k(0x10000)), 0, 0xffff0000)));
     }
     let inner: Stmt[];
-    turns.set(s.decl.id, { q: e, killed: source === "attacked" || mayKill(s.body) });
+    turns.set(s.decl.id, { q: e, killed: source === "attacked" || mayKill(s.body), ...(type !== undefined && exactType(type) ? { type } : {}) });
     try {
       inner = stmts(s.body);
     } finally {
       turns.delete(s.decl.id);
     }
     if (s.was) inner = [{ kind: "declare", decl: s.was, init: source === "killed" ? k(0) : element(was!, V(I)), ...at() }, ...(source === "killed" ? readInto(s.was.id, e, LAST_ATTACKER) : []), ...inner];
+    if ((source === "ordered" || source === "morphed") && mayBeGuns(type)) inner = noGuns(e, inner);
     // (A Goliath's and a Siege Tank's guns are a unit of their own in the game's table: the tank was made once.)
     if (source === "created" && (type === undefined || !exactType(type))) { const ty = fresh("ty"); inner = [dec(ty, k(0), 0xffff), ...readInto(ty, e, TYPE), ...when(all(GUNS.map((t) => cmp("!=", V(ty), k(t)))), inner)]; }
     if (type !== undefined && GROUP_BITS[type] !== undefined) {
@@ -682,7 +761,76 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     });
     h.push(back());
     out.push({ kind: "watch", fields: fields.map(({ dword, mask, compare }) => ({ dword, ...(mask !== undefined ? { mask } : {}), compare })), handler: h, ...(gate ? { gate } : {}), ...at() } as Stmt);
+    if (sources.has("killed")) out.push(...credited());
     return out;
+  };
+
+  /**
+   * Whose kills the frame's dead are, for on.killed(), which goes by the last attacker in the unit's record. An attack whose unit is gone when
+   * it lands (a grenade in the air, a storm) leaves no attacker there, but the game counts the kill as its owner's. So a unit
+   * whose attacker's count of kills of that type did not go up is the kill of a player whose count did, and that player is written
+   * into its record. Where nobody's went up (a hallucination, a killer who has left or lost, a hit of nobody's) the last attacker stays.
+   *
+   * Each kill found is taken off what a count went up by, so that several dead of one type in a frame are shared out as the
+   * game counted them: first those whose attacker has one to show, then the others, marked in the record until then (`OWED`). (Of
+   * two such units it may be the wrong way round which is whose.) What is left after that is no unit's of this frame, a
+   * transport's passengers for one, and is let go.
+   *
+   * A unit of a type whose counts the map writes itself (`killCountsWritten`) is passed over: its last attacker stays.
+   */
+  const credited = (): Stmt[] => {
+    const written = [...(events?.written ?? [])].sort((a, b) => a - b);
+    if (written.length === COUNTED_TYPES) return [];
+    // (Types one after another asked as one.)
+    const runs = written.flatMap((t, i) => (written[i - 1] === t - 1 ? [] : [[t, written.find((u, j) => j >= i && written[j + 1] !== u + 1)!]]));
+    const OWED = 16, left = fresh("owed"), seen = fresh("seen");
+    const mark = (e: NumExpr, value: NumExpr): Stmt => poke(of(e, LAST_ATTACKER.dword), value, LAST_ATTACKER.mask);
+    const over = (body: (e: NumExpr, last: NumExpr) => Stmt[]): Stmt[] => {
+      const I = fresh("ci"), E = fresh("ce"), last = fresh("last");
+      return [dec(I, k(0)), { kind: "for", cond: cmp("<", V(I), V(GONE_N)), update: [set(I, bin("+", V(I), k(1)))],
+        body: [dec(E, element(GONE, V(I))), dec(last, k(0), 255), ...readInto(last, V(E), LAST_ATTACKER), ...body(V(E), ranged(V(last), 0, 255))], ...at() } as Stmt];
+    };
+    const owed = (last: NumExpr, then: Stmt[]) => when(cmp(">=", last, k(OWED)), then);
+    /** The unit's type, when it is one the game counts. */
+    const counted = (e: NumExpr, then: (type: NumExpr) => Stmt[]): Stmt[] => {
+      const ty = fresh("ty"), type = ranged(V(ty), 0, COUNTED_TYPES - 1);
+      return [dec(ty, k(0), 0xffff), ...readInto(ty, e, TYPE), ...when(all([cmp("<", ranged(V(ty), 0, 0xffff), k(COUNTED_TYPES)), ...runs.map(([a, b]) => (a === b ? cmp("!=", type, k(a)) : any([cmp("<", type, k(a)), cmp(">", type, k(b))])))]), then(type))];
+    };
+    /**
+     * A player's count of kills of the type, its low 16 bits (it is seen every frame somebody dies), and then with the current player pointed at
+     * what it was when last seen. That one is compared where it is, never read: a condition does it.
+     */
+    const count = (type: NumExpr, player: NumExpr, then: (now: NumExpr) => Stmt[]): Stmt[] => {
+      const now = fresh("now"), cell = fresh("cell");
+      return [dec(now, k(0), 0xffff), dec(cell, bin("+", bin("*", type, k(12)), player), 12 * COUNTED_TYPES - 1),
+        ...through(bin("+", V(cell), k(KILL_COUNTS)), (h) => [set(now, h(0xffff)), poke(k(CURRENT), bin("+", V(cell), V(seen))), ...then(ranged(V(now), 0, 0xffff))])];
+    };
+    const here_ = peek(k(CURRENT_PLAYER)), one: Stmt = { kind: "action", record: { location: 0, text: 0, wav: 0, time: 0, player: CURRENT_PLAYER, target: 1, unitId: 0, type: SET_DEATHS, modifier: 8, flags: 0, padding: 0, mask: 0 }, ...at() } as Stmt;
+    /** `more`: it went up. One that went down (a script wrote it) is taken as it is. */
+    const asked = (type: NumExpr, player: NumExpr, more: Stmt[], none: Stmt[] = []): Stmt[] => {
+      const up = fresh("up");
+      return [dec(up, k(0), 1), ...count(type, player, (now) => when(cmp("<", here_, now), [one, set(up, k(1))], when(cmp(">", here_, now), [poke(k(CURRENT_PLAYER), now)]))),
+        ...when(cmp(">=", V(up), k(1)), more, none)];
+    };
+    const eachPlayer = (body: (p: NumExpr) => Stmt[]): Stmt[] => {
+      const P = fresh("cp");
+      return [dec(P, k(0), 8), { kind: "for", cond: cmp("<", V(P), k(8)), update: [set(P, bin("+", V(P), k(1)))], body: body(ranged(V(P), 0, 7)), ...at() } as Stmt];
+    };
+    const fought = (e: NumExpr) => cmp("<", peek(of(e, HP)), k(LESS_THAN_A_POINT));
+    const owe = (e: NumExpr, last: NumExpr): Stmt[] => [set(left, k(1)), mark(e, bin("+", last, k(OWED)))];
+    return when(cmp(">=", V(GONE_N), k(1)), [
+      { kind: "textBlock", decl: num(seen, undefined, "routed"), block: KILLS_SEEN, bytes: 4 * 12 * COUNTED_TYPES, data: true, at: here } as Stmt,
+      dec(left, k(0), 1),
+      ...over((e, last) => when(fought(e), counted(e, (type) => when(cmp("<=", last, k(7)), asked(type, ranged(last, 0, 7), [], owe(e, last)), owe(e, last))),
+        when(cmp("==", peek(of(e, STATUS), FLAG_BITS.inTransport), k(FLAG_BITS.inTransport!)), counted(e, () => owe(e, last))))),
+      ...when(cmp(">=", V(left), k(1)), [
+        ...over((e, last) => owed(last, when(all([fought(e), cmp("==", peek(of(e, STATUS), FLAG_BITS.hallucinated), k(0))]), counted(e, (type) => {
+          const owner_ = fresh("ow");
+          return [dec(owner_, k(0), 255), ...readInto(owner_, e, OWNER), ...eachPlayer((p) => when(cmp("!=", ranged(V(owner_), 0, 255), p), asked(type, p, [mark(e, bin("+", p, k(OWED))), brk()])))];
+        })))),
+        ...over((e, last) => owed(last, [mark(e, bin("-", last, k(OWED))), ...counted(e, (type) => eachPlayer((p) => count(type, p, (now) => [poke(k(CURRENT_PLAYER), now)])))])),
+      ]),
+    ]);
   };
 
   /**
@@ -787,6 +935,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
       ...[MADE_N, HIT_N, ...(died ? [GONE_N] : []), ...(ordered ? [TURNED_N] : []), ...(morphed ? [CHANGED_N] : [])].map((n) => set(n, k(0))),
       { kind: "watch", fields: ATTACKED_FIELDS.map((f) => watched[f]), handler: h, kept: true, ...at() } as Stmt,
       set(EV_SLEW, k(0)),
+      ...(sources.has("killed") ? credited() : []),
     ];
   };
 
@@ -854,7 +1003,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
 
   // ── the program's units ──
   /** The units of the loops being rewritten, by their variable: the EPD the walk is at, and whether the body may kill. */
-  const turns = new Map<string, { q: NumExpr; killed: boolean }>();
+  const turns = new Map<string, { q: NumExpr; killed: boolean; type?: number }>();
   /** Each unit variable's two numbers. */
   const pair = (id: string) => ({ e: `${id}@e`, k: `${id}@k` });
   const asNumber = (d: VarDecl, part: "e" | "k"): VarDecl => {
@@ -871,7 +1020,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
       case "unitNull": return NONE;
       case "unitVar": {
         const turn = turns.get(e.id);
-        if (turn) return { e: turn.q, k: null, none: false, killed: turn.killed };
+        if (turn) return { e: turn.q, k: null, none: false, killed: turn.killed, type: turn.type };
         const p = pair(e.id);
         return { e: ranged(V(p.e), 0, UNIT_TABLE + STRIDE * PLACES), k: ranged(V(p.k), 0, 255), none: true, killed: true };
       }
@@ -885,6 +1034,8 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
         const p = fresh("aim");
         pre.push(dec(p, k(0), 0x3fffffff), ...when(alive(holder), [
           ...through(of(holder.e, e.kind === "unitOrderTarget" ? ORDER_TARGET : MOVE_TARGET), (h) => [set(p, h(POINTER, 2))]),
+          // (A tank or a Goliath on its way somewhere fires as it goes: what it aims at then its guns alone know.)
+          ...(e.kind === "unitOrderTarget" ? withGuns(holder, (g) => when(cmp("==", V(p), k(0)), through(of(g, ORDER_TARGET), (h) => [set(p, h(POINTER, 2))]))) : []),
           ...when(cmp(">=", V(p), k(IN_TABLE)), [set(p, bin("-", V(p), k(DEATHS / 4)))], [set(p, k(0))]),
         ]));
         return { e: ranged(V(p), 0, UNIT_TABLE + STRIDE * PLACES), k: null, none: true, killed: true };
@@ -947,6 +1098,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
         const b = FIELDS[f];
         if (!b) throw new Leave();
         body.push(...readInto(t, e, b));
+        if (f === "cooldown") body.push(...withGuns(u, (g) => readInto(t, g, b)));
       }
     }
     pre.push(dec(t, k(none)), ...when(present(u), body));
@@ -958,7 +1110,14 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     if (isNone(u)) return { kind: "const", value: false };
     u = held(u, pre);
     if (f === "underAttack") return all([alive(u), cmp(">=", bits(u.e, ATTACKED), k(1))]);
-    if (f === "hasTarget") return all([alive(u), cmp(">=", peek(of(u.e, ORDER_TARGET)), k(1))]);
+    if (f === "hasTarget") {
+      const aims = (e: NumExpr) => cmp(">=", peek(of(e, ORDER_TARGET)), k(1));
+      if (u.type !== undefined && !HULLS.includes(u.type)) return all([alive(u), aims(u.e)]);
+      // (Its guns' too, as `orderTarget` has it.)
+      const t = fresh("b");
+      pre.push(dec(t, k(0), 1), ...when(alive(u), when(aims(u.e), [set(t, k(1))], withGuns(u, (g) => when(aims(g), [set(t, k(1))])))));
+      return cmp(">=", ranged(V(t), 0, 1), k(1));
+    }
     if (f === "opticalFlare") return all([alive(u), cmp(">=", bits(u.e, FLARED), k(1))]);
     const mask = FLAG_BITS[f];
     if (mask === undefined) throw new Leave();
@@ -1013,23 +1172,38 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
   /**
    * The unit killed as `by` would have in a fight: no hit points, `by` its last attacker, so that on.killed() hears of it
    * — and counted, as the game counts nothing a program kills: a death of its owner's, a kill of `by`'s (its tables have
-   * the types up to 227). A player's own unit is nobody's kill, as in the game.
+   * the types up to 227), and one more in the totals the game answers the classes from (`TOTALS`: kills(P1, units.Men)),
+   * which it keeps apart. A player's own unit is nobody's kill, as in the game. The kill score is left as it is.
    */
   const killedBy = (e: NumExpr, by: number | NumExpr | undefined, type?: string): Stmt[] => {
     if (by === undefined) return die(e);
     const pre: Stmt[] = [], who = playerOf(by, pre), ow = fresh("ow"), ty = type ?? fresh("ty"), row = fresh("row");
     // (Through the current player: a type's row and its player can come to 13, which in an action is the current player
     // itself, and up to 26 a group of them.)
-    const count = (table: number, player: NumExpr): Stmt[] => {
+    const one = (): Stmt => {
       const s = poke(k(CURRENT_PLAYER), k(1)) as Extract<Stmt, { kind: "action" }>;
-      return [poke(k(CURRENT), bin("+", bin("+", V(row), player), k(table))), { ...s, record: { ...s.record, modifier: 8 } }];
+      return { ...s, record: { ...s.record, modifier: 8 } };
+    };
+    const count = (table: number, player: NumExpr): Stmt[] => [poke(k(CURRENT), bin("+", bin("+", V(row), player), k(table))), one()];
+    /** One more in the totals of the class of its type, of the player who lost it and of the one who killed it. */
+    const totals = (): Stmt[] => {
+      const group = fresh("tg"), tyv = ranged(V(ty), 0, 227);
+      return [
+        dec(group, k(0), 0x38),
+        ...through(bin("+", k(GROUPS), bin(">>>", tyv, k(2))), (h) => [0, 1, 2, 3].flatMap((r) => when(cmp("==", bin("&", tyv, k(3)), k(r)), [set(group, h((0x38 * 2 ** (8 * r)) >>> 0, 8 * r))]))),
+        // (The pointer goes to the first table, then on from table to table: 0, 84 and 156 dwords.)
+        ...[[TOTALS[0][1], V(ow)] as const, [TOTALS[0][2], who] as const].flatMap(([table, player]) => [
+          poke(k(CURRENT), bin("+", player, k(table))),
+          ...TOTALS.flatMap(([bit, lost], i) => [...(i ? [moved(lost - TOTALS[i - 1][1])] : []), ...when(cmp(">=", bin("&", ranged(V(group), 0, 0x38), k(bit)), k(1)), [one()])]),
+        ]),
+      ];
     };
     const credited = [...(who.kind === "const" ? [] : [cmp("<=", who, k(7))]), cmp("!=", ranged(V(ow), 0, 255), who)];
     return [
       ...pre, dec(ow, k(0), 255), ...readInto(ow, e, OWNER), ...(type ? [] : [dec(ty, k(0), 0xffff), ...readInto(ty, e, TYPE)]),
       ...when(all(credited), [
         poke(of(e, HP), k(0)), ...keptAs(e, ["hp", "shields"], k(0)), poke(of(e, LAST_ATTACKER.dword), who, LAST_ATTACKER.mask), poke(of(e, ORDER.dword), k(0), ORDER.mask),
-        ...when(all([cmp("<=", ranged(V(ty), 0, 0xffff), k(227)), cmp("<=", ranged(V(ow), 0, 255), k(11))]), [dec(row, bin("*", ranged(V(ty), 0, 227), k(12)), 2724), ...count(0, V(ow)), ...count(epd(0x5878a4), who), back()]),
+        ...when(all([cmp("<=", ranged(V(ty), 0, 0xffff), k(227)), cmp("<=", ranged(V(ow), 0, 255), k(11))]), [dec(row, bin("*", ranged(V(ty), 0, 227), k(12)), 2724), ...count(0, V(ow)), ...count(epd(0x5878a4), who), ...totals(), back()]),
       ], die(e)),
     ];
   };
@@ -1056,7 +1230,9 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
       pre.push(dec(t, k(0), 1), ...when(on, [set(t, k(1))]));
       if (isNone(u0)) return;
       const u = held(u0, pre);
-      pre.push(...when(alive(u), [poke(of(u.e, STATUS), bin("*", ranged(V(t), 0, 1), k(mask)), mask)]));
+      const write_ = (e: NumExpr) => poke(of(e, STATUS), bin("*", ranged(V(t), 0, 1), k(mask)), mask);
+      // (A shot is a hallucination's by its guns.)
+      pre.push(...when(alive(u), [write_(u.e), ...(s.field === "hallucinated" ? withGuns(u, (g) => [write_(g)]) : [])]));
       return;
     }
     const f = s.field as UnitNumField;
@@ -1076,7 +1252,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
       case "shields": body = [poke(of(e, SHIELDS), bin("*", v, k(256))), ...keptAs(e, "shields", bin("*", v, k(256)))]; break;
       case "energy": body = [poke(of(e, ENERGY.dword), bin("*", v, k(2 ** 24)), ENERGY.mask)]; break;
       // (Each of the three cooldowns: the ground weapon's, the air weapon's, the spells'.)
-      case "cooldown": body = [poke(of(e, 0x54 >> 2), bin("*", v, k(0x01010100)), 0xffffff00)]; break;
+      case "cooldown": { const all_ = (at_: NumExpr) => poke(of(at_, 0x54 >> 2), bin("*", v, k(0x01010100)), 0xffffff00); body = [all_(e), ...withGuns(u, (g) => [all_(g)])]; break; }
       // (The matrix's frames, with 250 points for them to take off — as the Science Vessel's cast gives — or 0 points when the frames are 0.)
       case "matrix": {
         const b = FIELDS.matrix!;
@@ -1085,7 +1261,8 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
       }
       default: {
         const b = FIELDS[f]!;
-        body = [poke(of(e, b.dword), b.shift ? bin("*", v, k(2 ** b.shift)) : v, b.mask)];
+        const write_ = (at_: NumExpr) => poke(of(at_, b.dword), b.shift ? bin("*", v, k(2 ** b.shift)) : v, b.mask);
+        body = [write_(e), ...(GUNS_TOO.has(f) ? withGuns(u, (g) => [write_(g)]) : [])];
       }
     }
     pre.push(...when(alive(u), body));
@@ -1111,7 +1288,11 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     switch (v.do) {
       case "kill": body.push(...killedBy(e, by)); break;
       // (The order and its state share a dword: both written at once, the state back to the start.)
-      case "stop": body.push(...when(free(), [poke(of(e, ORDER.dword), k(STOP_ORDER * 2 ** ORDER.shift), (ORDER.mask | ORDER_STATE.mask) >>> 0)])); break;
+      case "stop": {
+        const stopped = (at_: NumExpr) => poke(of(at_, ORDER.dword), k(STOP_ORDER * 2 ** ORDER.shift), (ORDER.mask | ORDER_STATE.mask) >>> 0);
+        body.push(...when(free(), [stopped(e), ...withGuns(u, (g) => [stopped(g)])]));
+        break;
+      }
       // (eudplib's `CUnit.remove()`: the unit leaves without dying.)
       case "remove": body.push(poke(of(e, USER_ACTION.dword), k(4 * 2 ** USER_ACTION.shift), USER_ACTION.mask), ...die(e)); break;
       case "locate": {
@@ -1141,25 +1322,32 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
       case "give": {
         // eudplib's `CUnit.cgive`: the owner's byte, and the unit taken out of its owner's list and put in the new
         // owner's after its first unit — or as its first, when it has none. (The Python side's `unit_do`.)
-        const to = playerOf(v.to, body);
+        // A hull's guns go with it, after it: left to the old owner they never fire again.
+        const who = playerOf(v.to, body);
         const D = DEATHS / 4;
         const ptrOf = (e_: NumExpr): NumExpr => bin("+", bin("*", e_, k(4)), k(DEATHS));
-        const was = fresh("ow"), pp = fresh("pp"), np = fresh("np"), hp = fresh("hp"), nn = fresh("nn");
-        const P = (id: string) => ranged(V(id), 0, 0x3fffffff);
-        const isUnit = (id: string) => cmp(">=", P(id), k(IN_TABLE));
-        const at_ = (id: string, off: number) => bin("+", P(id), k(off - D));
+        const given = (e: NumExpr, to: NumExpr): Stmt[] => {
+          const was = fresh("ow"), pp = fresh("pp"), np = fresh("np"), hp = fresh("hp"), nn = fresh("nn"), ptr = fresh("ptr"), here_ = k(CURRENT_PLAYER);
+          const P = (id: string) => ranged(V(id), 0, 0x3fffffff);
+          const isUnit = (id: string) => cmp(">=", P(id), k(IN_TABLE));
+          const at_ = (id: string, off: number) => bin("+", P(id), k(off - D));
+          return [
+            dec(was, k(0), 15), dec(pp, k(0), 0x3fffffff), dec(np, k(0), 0x3fffffff), dec(nn, k(0), 0x3fffffff), dec(ptr, ptrOf(e)),
+            ...through(of(e, OWNER.dword), (h) => [set(was, h(0xf)), poke(here_, to, OWNER.mask), moved(PREV_UNIT - OWNER.dword), set(pp, h(POINTER, 2)), moved(NEXT_UNIT - PREV_UNIT), set(np, h(POINTER, 2))]),
+            ...when(isUnit(pp), [poke(at_(pp, NEXT_UNIT), bin("*", P(np), k(4)))], [poke(bin("+", k(FIRST_UNIT), ranged(V(was), 0, 15)), bin("*", P(np), k(4)))]),
+            ...when(isUnit(np), [poke(at_(np, PREV_UNIT), bin("*", P(pp), k(4)))]),
+            dec(hp, peek(bin("+", k(FIRST_UNIT), to), POINTER, 2), 0x3fffffff),
+            ...when(isUnit(hp), [
+              ...through(at_(hp, NEXT_UNIT), (h) => [set(nn, h(POINTER, 2)), poke(here_, V(ptr))]),
+              ...when(isUnit(nn), [poke(at_(nn, PREV_UNIT), V(ptr))]),
+            ], [set(hp, k(0)), poke(bin("+", k(FIRST_UNIT), to), V(ptr))]),
+            ...through(of(e, PREV_UNIT), () => [poke(here_, bin("*", P(hp), k(4))), moved(NEXT_UNIT - PREV_UNIT), poke(here_, bin("*", P(nn), k(4)))]),
+          ];
+        };
+        // (One for each player it gives to, where he is known: the player is then written into it.)
+        const once = (one: NumExpr) => (who.kind === "const" ? routine(`give${who.value}`, [[one, UNIT_MOST]], ([e]) => given(e, who)) : routine("give", [[one, UNIT_MOST], [who, 255]], ([e, to]) => given(e, to)));
         body.push(
-          dec(was, k(0), 15), dec(pp, k(0), 0x3fffffff), dec(np, k(0), 0x3fffffff), dec(nn, k(0), 0x3fffffff),
-          ...through(of(e, OWNER.dword), (h) => [set(was, h(0xf))]), poke(of(e, OWNER.dword), to, OWNER.mask),
-          ...through(of(e, PREV_UNIT), (h) => [set(pp, h(POINTER, 2))]), ...through(of(e, NEXT_UNIT), (h) => [set(np, h(POINTER, 2))]),
-          ...when(isUnit(pp), [poke(at_(pp, NEXT_UNIT), bin("*", P(np), k(4)))], [poke(bin("+", k(FIRST_UNIT), ranged(V(was), 0, 15)), bin("*", P(np), k(4)))]),
-          ...when(isUnit(np), [poke(at_(np, PREV_UNIT), bin("*", P(pp), k(4)))]),
-          dec(hp, peek(bin("+", k(FIRST_UNIT), to), POINTER, 2), 0x3fffffff),
-          ...when(isUnit(hp), [
-            ...through(at_(hp, NEXT_UNIT), (h) => [set(nn, h(POINTER, 2))]),
-            poke(at_(hp, NEXT_UNIT), ptrOf(e)), poke(of(e, NEXT_UNIT), bin("*", P(nn), k(4))), poke(of(e, PREV_UNIT), bin("*", P(hp), k(4))),
-            ...when(isUnit(nn), [poke(at_(nn, PREV_UNIT), ptrOf(e))]),
-          ], [poke(bin("+", k(FIRST_UNIT), to), ptrOf(e)), poke(of(e, NEXT_UNIT), k(0)), poke(of(e, PREV_UNIT), k(0))]),
+          ...once(e), ...withGuns(u, once),
           { kind: "action", record: FORGET_COUNTS, ...at() } as Stmt,
         );
         break;
@@ -1508,7 +1696,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
         if (s.source) return [...pre, ...eventLoop(s)];
         const killed = mayKill(s.body);
         const out = scan(settled(s, pre).filter, pre, (q) => {
-          turns.set(s.decl.id, { q, killed });
+          turns.set(s.decl.id, { q, killed, ...(s.filter.type !== undefined && exactType(s.filter.type) ? { type: s.filter.type } : {}) });
           try {
             return stmts(s.body);
           } finally {
@@ -1533,7 +1721,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
         // (Of every unit of that type, whoever's and wherever: the frame's pass has been, so what a unit has now is what it starts from.)
         const name = s.record.type === ActionType.ModifyHitPoints ? "hp" : "shields";
         const known = (field: string) => !s.variables?.some((v) => v.field === field), { unitId, player } = s.record;
-        const told = scan({ ...(known("unitId") && (exactType(unitId) || GROUP_BITS[unitId] !== undefined) ? { type: unitId } : {}), ...(known("player") && player < 12 ? { owner: player } : {}) }, pre, (q) => keptAs(q, name, peek(of(q, name === "hp" ? HP : SHIELDS))));
+        const told = scan({ ...(known("unitId") && (exactType(unitId) || GROUP_BITS[unitId] !== undefined) ? { type: unitId } : {}), ...(known("player") && player < 12 ? { owner: player } : {}) }, pre, (q) => keptAs(q, name, peek(of(q, name === "hp" ? HP : SHIELDS))), true);
         return [action, ...pre, ...told];
       }
       case "unitWrite": write(s, pre); return pre;
@@ -1603,5 +1791,5 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
   const lists = sources.size ? [MADE, ...(sources.has("attacked") ? [HIT, HIT_WAS] : []), ...(sources.has("died") || sources.has("killed") ? [GONE] : []), ...(sources.has("ordered") ? [TURNED, TURNED_WAS] : []), ...(sources.has("morphed") ? [CHANGED, CHANGED_WAS] : [])] : [];
   const arrays = [...(program.arrays ?? []), ...lists.map((id): ArrayDecl => ({ id, name: "(events)", kind: "number", length: EVENT_CAP, shared: true, at: AT0 }))];
   if (usesMe) body.unshift(dec(ME_ID, peek(k(CURRENT))));
-  return { ...program, body, ...(program.functions ? { functions: rewritten } : {}), ...passed, ...(lists.length ? { arrays } : {}) };
+  return { ...program, body, ...(program.functions || routines.size ? { functions: [...rewritten, ...routines.values()] } : {}), ...passed, ...(lists.length ? { arrays } : {}) };
 }

@@ -32,7 +32,7 @@ Everything TypeScript-specific is gone by the time a program reaches the IR:
   are unrolled into an `unrolled` node: the body once per value.
 - `if (false)` and `while (false)` are pruned; `if (true)` keeps only its then side.
 - `once()` / `rose()` are `edge` expressions, a latch each; the copies of a handler for each player share one by its
-  number (`latch`) where what it asks is surely the same whoever he is (nothing the handler reads of the game but a unit's own hit points, shields, type and owner), and a task has its own; `random()` is a `random` expression;
+  number (`latch`) where what it asks is surely the same whoever he is (nothing the handler reads of the game but a unit's own hit points, shields, type and owner), the copies of a `finally` always do, and a task has its own; `random()` is a `random` expression;
   `clamp(a, lo, hi)` is `min(max(a, lo), hi)`.
 - What a read reads is known: `minerals(P1)` and `deaths(P1, unit)` arrive as `read`
   nodes with the player, the unit and the location as numbers. `isHuman(p)` is a
@@ -202,7 +202,7 @@ frame's `saves`, and a `slice` is never declared.
 | `store` | `array`, `index`, `value` | `hp[i] = value`; `hp[i] += v` arrives as a store of `hp[i] + v`. The index is evaluated, then the value, as JavaScript does; nothing is stored past either end. |
 | `assignBool` | `target`, `value` | `target = value` for a boolean. |
 | `assignUnit` | `target`, `value` | `target = value` for a unit variable. |
-| `unitLoop` | `decl`, `filter`, `source?`, `was?`, `event?`, `body` | `for (const u of unitsAt(…))`: the body once for every unit the filter matches, oldest first — the game's unit table from slot 0 and then from 1699 downwards, stopping once every unit in use has been met — within the frame (the compiler refuses a `sleep` inside). `decl` is the unit of the turn; `break` and `continue` are the loop's. With `source` (`on.created` / `on.died`, since version 18; `killed`, `ordered`, `morphed` since 19; `attacked`) the units are this frame's events pass's instead, `was` a number variable set at each turn and `event` a filter of the event's own (*Events*, below). |
+| `unitLoop` | `decl`, `filter`, `source?`, `was?`, `event?`, `body` | `for (const u of unitsAt(…))`: the body once for every unit the filter matches, oldest first — the game's unit table from slot 0 and then from 1699 downwards, stopping once every unit in use has been met — within the frame (the compiler refuses a `sleep` inside). `decl` is the unit of the turn; `break` and `continue` are the loop's. With `source` (`on.created` / `on.died`, since version 18; `killed`, `ordered`, `morphed` since 19; `attacked`) the units are this frame's events pass's instead, `was` a number variable set at each turn and `event` a filter of the event's own (*Events*, below). The guns of a hull (a Goliath's, a Siege Tank's: records of the table of their own, each pointing at the other at +0x70) are passed over unless the filter's type is theirs. |
 | `unitWrite` | `unit`, `field`, `value` | `u.hp = 40`, `u.invincible = true`. Nothing happens when the unit is none or gone. Hit points at 0 kill. |
 | `unitDo` | `unit`, `verb` | `{ do: "kill", by? }`, `{ do: "remove" }`, `{ do: "give", to }`, `{ do: "order", order, target }` (a location), `{ do: "damage", amount, percent, by? }`, `{ do: "heal", amount, percent }`, `{ do: "locate", location }`, `{ do: "gather", target }` (an SCV, Drone or Probe sent to a mineral field or a gas building: the order MoveToMinerals or MoveToGas, its state 0 and its target written; anything else either way round is left alone), `{ do: "cast", tech, target }` (a spell at a unit: for Restoration, a Medic's CastRestoration, its state 0 and its target written; a caster of another type or a target gone is left alone), `{ do: "stop" }` (the order Stop, its state 0). These three write the order into the unit, so a unit that is burrowed or loaded (status bits 0x10 and 0x40), which the player has no command for, is left alone. `by`, a player known when the script is built or a number expression, is whose kill it is when the unit dies: its last attacker, and one more in the tables of kills and deaths; a player's own unit is nobody's. Nothing happens when the unit is none or gone; an amount and a `by` are evaluated either way. |
 | `tableWrite` | `cell`, `value`, `scaled?`, `boolean?` | A cell of the game's tables. `value` is a number expression, a boolean one (`boolean`), or `{ kind: "text", text }` for a name. `scaled`: the number is already what the cell stores. |
@@ -253,8 +253,8 @@ Remastered's EUD layer gives the list's other end there. A cell for each unit
 slot holds the uniqueness byte of the unit last seen in it, and once that unit's death has been handed on,
 one more: a unit on the visible list whose cell is not its byte came on (`created`); a unit on the dying
 list whose cell is its byte has died or been removed (`died`), and is handed on once. A unit made and gone
-between two passes, a turret, a scanner sweep and a unit that never left its transport are neither. The guns of a Goliath, a Siege Tank and the like are no `created`
-unless the listener names their type. When the
+between two passes, a turret, a scanner sweep and a unit that never left its transport are neither. The guns of a Goliath, a Siege Tank and the like are no `created`,
+`ordered` or `morphed` unless the listener names their type. When the
 head and the record behind it are both as the pass before left them, the visible walk is passed by; when that
 record has left the list, the walk goes to the end. At most 512 of each a frame; the rest come in the next.
 
@@ -270,7 +270,10 @@ The other three sources (version 19):
   the unit gives it 200 in the frame it dies all the same) and one of the eight players as the
   last whose attack hurt the unit (+0x90, a byte; 8 when none has). That is what a death in a fight leaves; Kill
   Unit, Remove Unit, a program's `kill()` and a unit that went down with its transport leave the hit points and,
-  unless the unit was hurt before, 8. `was` is that player. `event.by`: only the units that player killed (13,
+  unless the unit was hurt before, 8. `was` is that player. In a map the pass first holds the byte against the game's
+  own counts of kills, which it keeps a copy of (`credited` in `backend/units.ts`): where the count of the player it names did not go up
+  and another's did, that one is written into the record. The units of a type whose counts the map itself writes — a `setMemory()` of the script's or a
+  trigger's to 0x5878A4 and on — are left as they are, and so are all in a map that moves the current player's pointer (0x6509B0) itself. An attack whose unit is gone when it lands leaves no player there. `event.by`: only the units that player killed (13,
   the current player). The front end copies the handler for each of the eight killers when it takes the killer,
   so that it is a value of the script in each copy.
 - `ordered` and `morphed`: when the IR has either, the pass first walks the whole visible list and holds each
@@ -293,9 +296,9 @@ type that has them — and the player times `ATTACK_BY` (0x2000000) above it. `e
   their turn before the others, so a unit's last hit is heard before its death.
 - A unit a trigger of the script kills or removes in the frame it was hit is on the list. One a program killed or removed is
   hit no more as it dies.
-- A unit that dies of a hit without an attacker (a shot whose unit is gone when it lands) is `killed` by the last player who
-  hit it before, as the game's byte says, and by nobody when none had; the simulator does the same. The game's own counts of kills
-  have the owner of such a shot all the same. They have nobody only for a test's `sim.hit()` without `by`.
+- A unit that dies of a hit without an attacker is `killed` by the last player who hit it before, as the game's byte says, and by
+  nobody when none had; the simulator does the same. But a shot whose unit is gone when it lands is its owner's kill: the game counts
+  it (0x5878A4), and a map's pass goes by the count (*`killed`*, above). A test's `sim.hit()` without `by` is counted for nobody.
 - What burning takes in a frame is no hit. A building with less than a point left is given its last attacker back, for
   the game reads the byte again when it burns down and makes the kill that player's.
 - With 512 on the list the units left are left as they are, their attackers with them, for the next frame.
@@ -376,7 +379,7 @@ Booleans (`BoolExpr`):
 | `running` | `task` (a number) — `t.running`: the task that number stands for has not ended or been cancelled |
 | `unitSame` | `left`, `right` — both name one unit of the game (none is never the same as anything) |
 | `unitFlag` | `unit`, `flag: hallucinated | cloaked | burrowed | invincible | underAttack | speedUpgrade | hasTarget | inTransport | opticalFlare`; false when the unit is none or gone |
-| `edge` | `edge: rose | once`, `cond`, `latch?` (a number: every `edge` with it has the one latch). One in the later part of an `and`/`or`, or on a side of a `ternary`, is asked only when that part is |
+| `edge` | `edge: rose | once`, `cond`, `latch?` (every `edge` with the same one has the one latch). One in the later part of an `and`/`or`, or on a side of a `ternary`, is asked only when that part is |
 | `ternary` | `cond`, `whenTrue`, `whenFalse` |
 | `call` | `call` (its boolean result) |
 
@@ -577,7 +580,8 @@ through variables of the program the front end makes, one for each name and kind
   catch changes none of them. `break`, `continue` and `return` leave a `try`'s body as they leave a block.
 - **`finally`** is not in the IR. The front end copies it before every `break`, `continue` and `return` that leaves
   the try, after the try, and inside a `try` around the whole whose catch puts the error in flight aside, runs the
-  finally, puts it back and throws on (`rethrow`).
+  finally, puts it back and throws on (`rethrow`). A copy that may throw sets `(left the try)` first, and the `catch` of
+  every `try` it stands in and leaves begins by throwing that error on.
 - **A stack that runs out** (*Recursion*) is a `RangeError`, "Maximum call stack size exceeded", thrown where the call
   is, before anything of it is kept, when the program has `errors`. Without them it ends the program as before.
 - **`uncaught`**: the front end puts the program's body and every task's body inside a `try` whose catch is this, and
@@ -610,11 +614,11 @@ A text is a value, kept one of two ways, a variable at a time (`VarDecl.text`):
 TextExpr =
   | { kind: "text", text }                              one written in the script
   | { kind: "textVar", id }
-  | { kind: "textOf", array, index, at }                a cell of an ArrayDecl with `texts`
-  | { kind: "textAt", addr, block, chars, index, at }   a made text kept in cell `index` of three arrays
+  | { kind: "textOf", array, index, asked?, at }        a cell of an ArrayDecl with `texts`
+  | { kind: "textAt", addr, block, chars, index, asked?, at }   a made text kept in cell `index` of three arrays
   | { kind: "template", parts, at, label }              made: the parts one after another
   | { kind: "textTernary", cond, whenTrue, whenFalse, at, label }
-  | { kind: "textSlice", of, start?, end?, at, label }  characters start … end − 1
+  | { kind: "textSlice", of, start?, end?, one?, at, label }  characters start … end − 1; `one`: the one there, no text where there is none (`s[i]`)
   | { kind: "textPad", of, side: "start" | "end", width, with, at, label }
   | { kind: "textRepeat", of, count, at, label }
   | { kind: "textCall", call }                          a call whose result is a text
@@ -651,6 +655,16 @@ where a row is copied (`filter`) it zeroes the copy's three cells and `storeText
 original's `textAt` into them, which makes the copy a block of its own. In the simulator
 the number in the cells is a key to the text, so that what moves the numbers moves it.
 
+**No text at all** (`undefined`, `null`) is a value of its own, the constant `NO_TEXT` in a `text`. It is what a
+`textAt` gives of a cell that was never given a text or is past the end, a `textOf` past the end, and a `one` past the
+text. A `textCompare` with it asks whether there is a text: it equals itself alone and comes before every other, the
+empty text too, so `> ""` is "there are characters in it". Shown, measured or put in another text it is the empty one.
+Whether the two are told apart is one thing for the whole map (`asksForText`): only where some program compares with
+`NO_TEXT`, compares a text whose type says that it may be none (`none` on the `textCompare`), or gives undefined
+itself (`told`). In any other map none is the empty text and nothing is spent on it. In the build a made text that is
+none has no bytes and −1 for its characters. `asked` on a `textOf` or a `textAt` says that the script asks whether
+there is one: a place past the end is no mistake then.
+
 Every operand is worked out before anything is written, in the order written. A variable's
 text used as an operand is copied when a later operand holds a call, which may give that
 variable another text.
@@ -664,18 +678,24 @@ variable another text.
 | `textLength` | `of` | a number: characters (code points), not bytes |
 | `textIndexOf` | `of`, `find`, `from?` | a number: the place in characters of the first match at or after `from`, −1 for none; an empty `find` is found at `from`, or at the end when `from` is past it |
 | `textCode` | `of`, `index` | a number: the character's code point, −1 past either end |
-| `textCompare` | `op`, `left`, `right` | a condition: by the bytes, which is by code point; two ids compare as numbers under `==` and `!=` |
+| `textCompare` | `op`, `left`, `right`, `none?` | a condition: by the bytes, which is by code point; two ids compare as numbers under `==` and `!=` |
 | `textTest` | `test: startsWith | endsWith | includes`, `of`, `find` | a condition |
 
 A `print`'s and a `template`'s parts gain `{ kind: "value", text }`. An `action` may carry
 `text`, the program's text for its text field: an id goes into the action; a made text is
-written over a string the build keeps for that *kind* of field (`ForceAddString`, 255 bytes:
+written over a string the build keeps for that *kind* of field (255 bytes:
 `TEXT_FIELD_BYTES`) — the objectives, a leaderboard's label, a transmission — just before
-the action runs, and only on the computer whose player the program is running as
-(`IsUserCP`), because the game reads such a string again whenever it draws. The front end
+the action runs, because the game reads such a string again whenever it draws. The front end
 lets a made text into those actions only. A `tableWrite` of a unit type's name takes a
 `TextExpr`: an id is written as it is, a made text goes over a string kept for that unit
-type, on every computer. The places a `textSlice` is given are inside 0 … the length
+type. In a map of our own `backend/texts.ts` does this: the text is made as any other, cut
+to 255 bytes at the end of a character, and copied into a block of 256 (one for the
+objectives and one for the labels in each player's run, one for each Transmission written in
+the script, one for each unit type), which the statement then names: `shows`. A text of
+written pieces and numbers alone keeps the action's own template, and shows whole. A `print`
+at the centre whose text the line's template does not hold (a made text, a name, one that may
+be past the line's `CENTRE_TEXT_BYTES`, 217) is made the same way and carries `fill`, the
+statements that copy it into the game's line, run on the viewers' own computers. The places a `textSlice` is given are inside 0 … the length
 already: the front end counts from the end and clamps.
 
 ### Texts put together a piece at a time
@@ -730,6 +750,10 @@ the game shows it), `maxHp`, `shields`, `maxShields`, `energy`, `owner`, `type`,
 `lockdown` `maelstrom` `irradiate` `stasis`, and `acidSpores` (the stacks, 0–9). A written value stops at what the game's
 cell holds: 255 for a byte (kills, cooldown, timers, energy points), 65 535 for
 resources, 2²⁴ − 1 hit points.
+
+Of a hull with guns, `cooldown` is the guns' (the hull's is always 0), and a write of `cooldown`, `stim`, `ensnare`, `lockdown`,
+`stasis`, `maelstrom` and `hallucinated`, a `give` and a `stop` are done to both: it is the guns that fire, at their own rate, while nothing
+disables them, and for their own owner. `orderTarget` and `hasTarget` are the hull's, and the guns' where the hull's order is aimed at no unit: it fires as it drives. The rest is the hull's alone.
 
 A unit variable is a pointer into the game's unit table with the slot's uniqueness byte
 beside it: the game reuses a dead unit's slot, so the lowering checks before every use

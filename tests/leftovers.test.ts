@@ -14,7 +14,8 @@ import { defaultLib } from "../bundle/lib.mjs";
 
 const LIB = defaultLib();
 const NAMES = defaultScriptNames();
-const raw = (body: string): CompileResult => compileScript(ts, { "main.ts": `program(() => {${body}});` }, NAMES, { lib: LIB });
+// (What the simulator does, asked of no build: some of it, a text in a function that calls itself, no map takes yet, and `the build` below says which.)
+const raw = (body: string): CompileResult => compileScript(ts, { "main.ts": `program(() => {${body}});` }, NAMES, { lib: LIB, own: false });
 const compile = (body: string): CompileResult => { const r = raw(body); expect(r.diagnostics.map((d) => d.message)).toEqual([]); return r; };
 const run = (body: string, heapCells?: number) => { const r = compile(body); return simulatePrograms(r.ir, 1, { strings: r.strings, ...(heapCells ? { heapCells } : {}) }); };
 const messages = (body: string) => raw(body).diagnostics.map((d) => d.message);
@@ -67,9 +68,11 @@ describe("the methods that take a function, on an array of arrays", () => {
   it("rows that grow: sort by length, reverse, filter into rows of their own", () => {
     same(`${ROWS} let n = 7; const b: number[][] = [[1, 2, 3], [], [4, 5]]; b[1].push(n); b[1].push(8); b[1].push(9); b[1].push(10); b.sort((x, y) => x.length - y.length); const s1 = show(b); b.reverse(); const long = b.filter((r) => r.length > 2); print(s1 + ' ' + show(b) + ' ' + show(long));`, 256);
   });
-  it("filter's rows are copies of their own, where JavaScript's are the same rows: said in the guide", () => {
-    const sim = run("const b: number[][] = [[1, 2, 3], [4]]; const long = b.filter((r) => r.length > 2); long[0].push(99); let pts = [[5, 1], [2, 2]]; const far = pts.filter((p) => p[0] > 3); far[0][1] = 77; print(`${b[0].length} ${long[0].length} ${pts[0][1]} ${far[0][1]}`);", 256);
-    expect(shown(sim)).toEqual(["3 4 1 77"]);
+  it("filter's rows are the same rows in JavaScript, and copies here: a change that the other list would be asked for is refused", () => {
+    const COPIES = /^filter\(\) holds the rows of \w+ themselves in TypeScript, and here copies of them: long\[0\]\.push\(99\) \(line \d+\) changes one, and the other keeps what it had\. Go over \w+ itself, with an if for what filter\(\) asks, or keep the places: /;
+    expect(messages("const b: number[][] = [[1, 2, 3], [4]]; const long = b.filter((r) => r.length > 2); long[0].push(99); print(`${b[0].length} ${long[0].length}`);")[0]).toMatch(COPIES);
+    // Asked for by one of the two alone, nobody can tell.
+    same("const b: number[][] = [[1, 2, 3], [4]]; const long = b.filter((r) => r.length > 2); long[0].push(99); let pts = [[5, 1], [2, 2]]; const far = pts.filter((p) => p[0] > 3); far[0][1] = 77; print(`${long[0].length} ${far[0][1]}`);", 256);
   });
 });
 
@@ -141,7 +144,7 @@ describe("a function that calls itself and works with texts", () => {
 
 describe("the probe", () => {
   it("says in the simulator what it expects to say in the game", () => {
-    const r = compileScript(ts, { "main.ts": readFileSync(resolve(import.meta.dirname, "..", "probes", "leftovers.ts"), "utf8") }, NAMES, { lib: LIB });
+    const r = compileScript(ts, { "main.ts": readFileSync(resolve(import.meta.dirname, "..", "probes", "leftovers.ts"), "utf8") }, NAMES, { lib: LIB, own: false });
     expect(r.diagnostics.map((d) => `${d.line}: ${d.message}`)).toEqual([]);
     // The world makes the Marines of steps G and H as the game does: forty hit points each, and step H's in the place the dead one left.
     const sim = new ProgramSimulation(r.ir, { strings: r.strings, table: (c) => (c.name === "unit.maxHp" ? 40 : undefined), locations: { 1: { left: 0, top: 0, right: 256, bottom: 256 } } }).run(24 * 36);
@@ -163,5 +166,13 @@ describe("the probe", () => {
     expect(sim.events.some((e) => e.text === "done")).toBe(true);
     // The functions that take and give texts are called, the one that calls itself among them.
     expect((r.ir[0].functions ?? []).map((f) => f.name)).toEqual(expect.arrayContaining(["tag", "path", "bars", "kept"]));
+  });
+});
+
+describe("the build", () => {
+  const said = (body: string) => compileScript(ts, { "main.ts": `program(() => {${body}});` }, NAMES, { lib: LIB }).diagnostics.map((d) => d.message);
+  it("says of a function that calls itself and works with texts that no map can be built with it, and what to write", () => {
+    expect(said("function path(n: number): string { if (n <= 0) return '.'; return `${n}>${path(n - 1)}`; } let k = 3; k++; print(path(k));")).toEqual([expect.stringMatching(/^path\(\) calls itself and gives back a text: write it as a loop/)]);
+    expect(said("function say(s: string, n: number): void { print(s); if (n > 0) say(s + '.', n - 1); } let k = 3; k++; say('a', k);")).toEqual([expect.stringMatching(/^A function that calls itself takes a text here \(s\)/)]);
   });
 });

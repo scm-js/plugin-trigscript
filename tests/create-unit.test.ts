@@ -184,6 +184,6 @@ describe("createUnit() as an action", () => {
     expect(errors("program(() => { let n = 2; const u = createUnit(P1, M, n, A); if (u) u.kill(); });")).toEqual([expect.stringContaining("write a count of 1")]);
     expect(errors("program(() => { const u = createUnit(AllPlayers, M, 1, A); if (u) u.kill(); });")).toEqual([expect.stringContaining("this is a group")]);
     expect(errors("const kept = createUnit(P1, M, 1, A);\nprogram(() => { kept?.kill(); });")).toEqual([expect.stringContaining("each use of it would make another")]);
-    expect(errors("program(() => { const u = createUnit(P1, M, 1, A); u.kill(); });")).toEqual([expect.stringContaining("possibly 'null'")]);
+    expect(errors("program(() => { const u = createUnit(P1, M, 1, A); u.kill(); });")).toEqual([expect.stringContaining("u may be no unit at all")]);
   });
 });

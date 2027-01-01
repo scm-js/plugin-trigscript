@@ -17,8 +17,8 @@ import { MORPH_ORDERS, NO_UNIT_TYPE, type At } from "./ir";
 import { virtualKey } from "./input";
 import { programVariables, type VariableMap } from "./gameVariables";
 import type { CostLines, GameCostTap, TestCost } from "./gameCost";
-import { checkHit, FIRST_TURN, ExpectError, WORLD, type TestEvent, type TestWorldLike } from "./testing";
-import { TABLE_FIELDS, TABLE_SIZE, WEAPON_COLUMNS, type TableField, type TableKind } from "./tables";
+import { checkHit, FIRST_TURN, ExpectError, resourceAmount, unitGiven, WORLD, type TestEvent, type TestWorld, type TestWorldLike } from "./testing";
+import { TABLE_FIELDS, TABLE_SIZE, UNIT_DIMENSIONS, WEAPON_COLUMNS, type TableField, type TableKind } from "./tables";
 import type { SimBounds, SimUnit } from "./world";
 
 /** What a host of the lifted game hands a test (scm-sim's `TestGameHandle`). */
@@ -115,6 +115,12 @@ export function desyncMessage(d: Desync, names: Map<number, string> = new Map())
 }
 
 // 1.16.1's addresses, which Remastered's emulation keeps.
+/** units.dat's group flags, and the bits of Men, Buildings and Factories in them. */
+/** The totals of units lost and of units killed, a dword a player: men, buildings, factories. */
+const LOST = [0x581e74, 0x581fc4, 0x5820e4], KILLED = [0x581ea4, 0x581ff4, 0x582114];
+/** The players, 36 bytes each (+8 what plays there, +10 the force), and who has whom as an ally, 12 bytes a player. */
+const PLAYERS = 0x57eee0, ALLIANCES = 0x58d634;
+const GROUPS = 0x6637a0, CLASS_BITS = [0x08, 0x10, 0x20];
 const UNITS = 0x59cca8, UNIT_BYTES = 336, UNIT_COUNT = 1700, FIRST_UNIT = 0x628430;
 const ORE = 0x57f0f0, GAS = 0x57f120, DEATHS = 0x58a364, KILLS = 0x5878a4, SWITCHES = 0x58dc40, LOCATIONS = 0x58dc60;
 /** The fog of war's tiles (a pointer) and the map's size in tiles. */
@@ -128,6 +134,8 @@ const SHIELDED = 0x6647b0;
 /** The routine a hit goes through, a weapon that ignores armour (Psionic Storm), and that damage type's row of the table by size. */
 const HIT = 0x479930, IGNORES_ARMOUR = 84, DAMAGE_ROW = 0x515b88 + 4 * 20, UNIT_SIZE = 0x662180;
 const BUTTON_BITS = { left: 2, right: 8, middle: 32 } as const;
+/** The two flags of a unit (+0xDC) the build gives those that carry the players' input: they stack, and never collide. */
+const PASSES_ALL = 0xa00000;
 const FRAMES_PER_SECOND = 24, UNTIL_FRAMES = 2400;
 
 /** The frame from which the game's own locations are the map's (a build through eudplib kept them scrambled until its start put them right; a map of our own has them right from the start, and the frame is kept). */
@@ -152,10 +160,11 @@ export function readLocations(game: GameHandle): Record<number, SimBounds> {
   return out;
 }
 
-/** Each unit type's hit points and shields as the game's tables have them: the simulator's `unitStats` for the same map. */
-export function readUnitStats(game: GameHandle): Record<number, { hp: number; shields: number; shielded: boolean }> {
-  const out: Record<number, { hp: number; shields: number; shielded: boolean }> = {};
-  for (let t = 0; t < 228; t++) out[t] = { hp: Math.floor(game.m.getInt32(MAX_HP + 4 * t, true) / 256), shields: game.m.getUint16(MAX_SHIELDS + 2 * t, true), shielded: game.u8[SHIELDED + t] !== 0 };
+/** Each unit type's hit points, shields and size as the game's tables have them: the simulator's `unitStats` for the same map. */
+export function readUnitStats(game: GameHandle): NonNullable<TestWorld["unitStats"]> {
+  const out: NonNullable<TestWorld["unitStats"]> = {};
+  const size = (type: number, side: number) => game.m.getUint16(UNIT_DIMENSIONS + 8 * type + 2 * side, true);
+  for (let t = 0; t < 228; t++) out[t] = { hp: Math.floor(game.m.getInt32(MAX_HP + 4 * t, true) / 256), shields: game.m.getUint16(MAX_SHIELDS + 2 * t, true), shielded: game.u8[SHIELDED + t] !== 0, size: [size(t, 0), size(t, 1), size(t, 2), size(t, 3)] };
   return out;
 }
 
@@ -172,8 +181,20 @@ export function readTables(game: GameHandle): Record<string, number[]> {
   return out;
 }
 
-/** A line as a player reads it: the game's colour codes and the build's padding (carriage returns) taken out. */
-const clean = (text: string) => text.replace(/[\x01-\x1f]/g, "");
+/**
+ * A line as a player reads it: the game's colour codes and the build's padding (carriage returns) taken out, and its bytes, which
+ * the host hands over a character each, read as the UTF-8 a script's texts are in. A line that is not (a map's own in an
+ * older encoding) stays as it was; the game cuts a long line at a byte, which may leave a part of a character at its end.
+ */
+const clean = (line: string) => {
+  const text = line.replace(/[\x01-\x1f]/g, "");
+  if (!/[\x80-\xff]/.test(text) || /[^\x00-\xff]/.test(text)) return text;
+  const bytes = Uint8Array.from(text, (c) => c.charCodeAt(0));
+  for (let cut = 0; cut < 4 && cut < bytes.length; cut++) {
+    try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, bytes.length - cut)); } catch { /* a part of a character less */ }
+  }
+  return text;
+};
 
 /** A unit as the game holds it: every property read from its slot while it is the same unit, its last value after. */
 class GameUnit implements SimUnit {
@@ -387,6 +408,7 @@ export class GameSim implements TestWorldLike {
    * one is called first, the unit and the killer handed to it as the game hands them, then the unit is killed.
    */
   kill(unit: SimUnit, by?: number): this {
+    unitGiven(unit, "kill");
     if (!unit.alive) return this;
     this.game.call(COUNT_DEATH, { edi: UNITS + UNIT_BYTES * unit.slot, edx: by ?? unit.owner, ecx: 0 });
     // A killer named is a death in a fight, as the game leaves one behind: no hit points, and the killer the last player
@@ -408,6 +430,7 @@ export class GameSim implements TestWorldLike {
    * written where an attack leaves it (+0x90), but for one of the unit's own, as the game does.
    */
   hit(unit: SimUnit, amount: number, options: { by?: number } = {}): this {
+    unitGiven(unit, "hit");
     if (!unit.alive) return this;
     checkHit(amount, options.by, this.game.frame >= FIRST_TURN && this.there.has(unit));
     const { m, u8 } = this.game, at = UNITS + UNIT_BYTES * unit.slot, by = options.by;
@@ -420,18 +443,27 @@ export class GameSim implements TestWorldLike {
     return this;
   }
   remove(unit: SimUnit): this {
+    unitGiven(unit, "remove");
     return this.onOne(unit, (loc) => this.act(this.record(ActionType.RemoveUnitAt, { location: loc, player: unit.owner, unit: unit.type, count: 1 }), unit.owner));
   }
   noRoom(): this { throw new ExpectError("noRoom: the lifted game decides for itself whether a unit fits; fill the place with units, or test it in the simulator."); }
   morph(): this { throw new ExpectError("morph: the lifted game turns a unit into another type only through a player's command, which a test cannot give yet; test on.morphed() in the simulator."); }
   give(unit: SimUnit, to: number): this {
+    unitGiven(unit, "give");
     return this.onOne(unit, (loc) => this.act(this.record(ActionType.GiveUnits, { location: loc, player: unit.owner, number: to, unit: unit.type, count: 1 }), unit.owner));
   }
   move(unit: SimUnit, to: number | { x: number; y: number }): this {
+    unitGiven(unit, "move");
     // (The destination through a second scratch location, so that a location still scrambled at frame 0 is not used.)
     const b = typeof to === "number" ? this.location(to) : { left: to.x, top: to.y, right: to.x, bottom: to.y };
     if (!b) throw new ExpectError(`move: there is no location ${String(to)}`);
     return this.scratch(SCRATCH_TO, b, (dest) => this.onOne(unit, (loc) => this.act(this.record(ActionType.MoveUnit, { location: loc, player: unit.owner, number: dest, unit: unit.type, count: 1 }), unit.owner)));
+  }
+
+  setResources(player: number, amount: number, resource: "ore" | "gas"): this {
+    const n = resourceAmount(amount, resource);
+    for (const p of this.owners(player)) { const at = (resource === "ore" ? ORE : GAS) + 4 * p; this.game.m.setUint32(at, n, true); this.game.wrote?.(at, 4); }
+    return this;
   }
 
   /* ── what the players do: at their own computer ── */
@@ -517,24 +549,43 @@ export class GameSim implements TestWorldLike {
     if (player < 12) return [player];
     if (player === 13) return [this.game.localPlayer];
     if (player === 17) return Array.from({ length: 12 }, (_, i) => i);
-    throw new ExpectError(`player ${player}: only one player, Current Player or All Players are read in the game yet`);
+    // (The game's own word on who plays (a human or the computer) and in which force, and on who has whom as an ally.)
+    const { u8 } = this.game, me = this.game.localPlayer;
+    const plays = Array.from({ length: 8 }, (_, p) => p).filter((p) => u8[PLAYERS + 36 * p + 8] === 1 || u8[PLAYERS + 36 * p + 8] === 2);
+    if (player >= 18 && player <= 21) return plays.filter((p) => u8[PLAYERS + 36 * p + 10] === player - 17);
+    if (player === 14 || player === 15) return plays.filter((p) => p !== me && (u8[ALLIANCES + 12 * me + p] !== 0) === (player === 15));
+    throw new ExpectError(`player ${player}: a test in the game reads one player, Current Player, All Players, a force, allies or foes`);
   }
   private within(u: SimUnit, at: number): boolean {
     const b = this.location(at);
     return !!b && u.x >= b.left && u.x <= b.right && u.y >= b.top && u.y <= b.bottom;
   }
+  /** Whether a type is the one asked for, or of the class asked for: Any Unit, Men, Buildings, Factories, by the game's own flags. */
+  private typed(type: number, asked: number | undefined): boolean {
+    return asked === undefined || asked === 229 || (asked >= 230 && asked <= 232 ? (this.game.u8[GROUPS + type] & CLASS_BITS[asked - 230]) !== 0 : type === asked);
+  }
   units(filter: { owner?: number; type?: number; at?: number } = {}): SimUnit[] {
     const owners = filter.owner === undefined ? null : this.owners(filter.owner);
-    return [...this.slots()].sort((a, b) => a - b).map((s) => this.unit(s))
-      .filter((u) => (owners === null || owners.includes(u.owner)) && (filter.type === undefined || u.type === filter.type) && (filter.at === undefined || this.within(u, filter.at)));
+    const { carrier } = this.variables ?? {};
+    // The oldest first, as the simulator has them and a program's loop goes: place 0, then from the last place down, until a place is used again.
+    // (Without the build's own, which carry the players' input: `backend/input.ts`.)
+    return [...this.slots()].sort((a, b) => (a === 0 ? -1 : b === 0 ? 1 : b - a)).map((s) => this.unit(s))
+      .filter((u) => !(u.type === carrier && (this.game.m.getUint32(UNITS + UNIT_BYTES * u.slot + 0xdc, true) & PASSES_ALL) === PASSES_ALL) && (owners === null || owners.includes(u.owner)) && this.typed(u.type, filter.type) && (filter.at === undefined || this.within(u, filter.at)));
   }
   count(player: number, type: number, at?: number): number { return this.units({ owner: player, type, at }).length; }
   resources(player: number): { ore: number; gas: number } {
     const m = this.game.m;
-    return { ore: m.getUint32(ORE + 4 * player, true), gas: m.getUint32(GAS + 4 * player, true) };
+    // (A group's are its players' together, as the simulator has them.)
+    const of = (table: number) => this.owners(player).reduce((n, p) => n + m.getUint32(table + 4 * p, true), 0);
+    return { ore: of(ORE), gas: of(GAS) };
   }
-  deaths(player: number, type: number): number { return this.game.m.getUint32(DEATHS + 4 * (player + 12 * type), true); }
-  kills(player: number, type: number): number { return this.owners(player).reduce((n, p) => n + this.game.m.getUint32(KILLS + 4 * (p + 12 * type), true), 0); }
+  deaths(player: number, type: number): number { return this.counted(player, type, DEATHS, LOST); }
+  kills(player: number, type: number): number { return this.counted(player, type, KILLS, KILLED); }
+  /** A type's cell of a table, or of a class the total the game's own condition reads; a group's are its players' together. */
+  private counted(player: number, type: number, table: number, [men, buildings, factories]: readonly number[]): number {
+    const from = type === 229 ? [men, buildings] : type === 230 ? [men] : type === 231 ? [buildings] : type === 232 ? [factories] : [table + 48 * type];
+    return this.owners(player).reduce((n, p) => from.reduce((sum, at) => sum + this.game.m.getUint32(at + 4 * p, true), n), 0);
+  }
   switch(n: number): boolean { return ((this.game.u8[SWITCHES + (n >> 3)] >> (n & 7)) & 1) === 1; }
   /** The fog of war as the game keeps it: a dword a tile from the pointer at 0x6D1260, its low byte a bit a player set while the tile is not seen now, the next one while it was never seen. */
   fog(player: number, area?: { x: number; y: number; width: number; height: number }): string[] | null {

@@ -128,3 +128,92 @@ describe("the worker's own source", () => {
     expect(seen).toEqual([{ lib: "lib", tests: undefined, sounds: false, own: undefined, entries: ["x.ts"], libraries }]);
   });
 });
+
+describe("a check that says its errors first", () => {
+  const worker = async (result: object, whole: (r: object) => object = (r) => r) => {
+    vi.resetModules();
+    const { WORKER_SOURCE } = await import("../compile");
+    const posted: { id: number; result?: unknown; more?: boolean; rest?: unknown }[] = [], asked: unknown[] = [];
+    const mod = { compileScript: (_ts: unknown, _f: unknown, _n: unknown, o: { own: unknown }) => { asked.push(o.own); return result; }, withRefusal: (r: object, _f: unknown, own: unknown) => { asked.push(own); return whole(r); } };
+    const self: { ts: unknown; onmessage?: (e: { data: unknown }) => Promise<void> } = { ts: {} };
+    new Function("self", "importScripts", "postMessage", "fetch", "__import", WORKER_SOURCE.replace("import(moduleUrl)", "__import(moduleUrl)"))(self, () => {}, (m: never) => posted.push(m), async () => ({ ok: true, text: async () => "lib" }), async () => mod);
+    const send = (id: number, more: object = {}) => self.onmessage!({ data: { id, moduleUrl: "c.js", libUrl: "l", files: {}, names: {}, own: "map", pause: 5, ...more } });
+    return { posted, asked, send };
+  };
+  const RIGHT = { ok: true, ir: [{}], sounds: [] };
+
+  it("asks the map after a pause, and sends what is otherwise then", async () => {
+    const w = await worker(RIGHT, (r) => ({ ...r, ok: false, diagnostics: ["no"], ownRefusal: "why" }));
+    await w.send(1);
+    expect(w.posted).toEqual([{ id: 1, result: RIGHT, more: true }, { id: 1, rest: { ok: false, diagnostics: ["no"], ownRefusal: "why" } }]);
+    expect(w.asked).toEqual([false, "map"]);
+    const fine = await worker(RIGHT);
+    await fine.send(1);
+    expect(fine.posted.at(-1)).toEqual({ id: 1, rest: {} });
+  });
+
+  it("with the compiler itself: the tests' answers first, then the line no map can be built with", async () => {
+    vi.resetModules();
+    vi.doUnmock("../compiler/entry");
+    const [{ WORKER_SOURCE }, real, { defaultScriptNames }, { defaultLib }, ts] = [await import("../compile"), await import("../compiler/compiler"), await import("../compiler/names"), await import("../bundle/lib.mjs"), (await import("typescript")).default];
+    const posted: { result?: import("../compiler/compiler").CompileResult; rest?: Partial<import("../compiler/compiler").CompileResult> }[] = [];
+    const self: { ts: unknown; onmessage?: (e: { data: unknown }) => Promise<void> } = { ts };
+    new Function("self", "importScripts", "postMessage", "fetch", "__import", WORKER_SOURCE.replace("import(moduleUrl)", "__import(moduleUrl)"))(self, () => {}, (m: never) => posted.push(m), async () => ({ ok: true, text: async () => defaultLib() }), async () => real);
+    const files = { "main.ts": `import { test, expect, program, displayText, print, P9 } from "trigscript";\nprogram(() => { displayText("a"); print("x", { to: P9 }); });\ntest("a", (sim) => { sim.frames(3); expect(sim).toHavePrinted("a"); });` };
+    await self.onmessage!({ data: { id: 1, moduleUrl: "c", libUrl: "l", files, names: defaultScriptNames(), tests: {}, pause: 1 } });
+    expect([posted.length, posted[0].result?.ok, posted[0].result?.tests?.results.map((t) => t.status)]).toEqual([2, true, ["passed"]]);
+    expect(posted[1].rest).toMatchObject({ ok: false, diagnostics: [{ file: "main.ts", line: 2, message: expect.stringMatching(/^print\(\) shows a text to one of P1 to P8/) }] });
+  });
+
+  it("does not ask when a newer check came in the pause, when there are errors or no programs, or when nobody waits for the first answer", async () => {
+    const w = await worker(RIGHT);
+    await Promise.all([w.send(1), w.send(2)]);
+    expect(w.posted.filter((p) => p.rest)).toEqual([{ id: 2, rest: {} }]);
+    expect(w.asked).toEqual([false, false, "map"]);
+    // (A build in between is no newer check.)
+    const b = await worker(RIGHT);
+    await Promise.all([b.send(1), b.send(2, { build: {} })]);
+    expect(b.posted.at(-1)).toEqual({ id: 1, rest: {} });
+    for (const r of [{ ...RIGHT, ok: false }, { ...RIGHT, ir: [] }]) {
+      const e = await worker(r);
+      await e.send(1);
+      expect(e.posted).toEqual([{ id: 1, result: r }]);
+    }
+    const whole = await worker(RIGHT);
+    await whole.send(1, { pause: undefined });
+    expect([whole.posted, whole.asked]).toEqual([[{ id: 1, result: RIGHT }], ["map"]]);
+  });
+
+  it("hands the first answer on at once, and resolves with the whole one; superseded in between, it rejects", async () => {
+    const { compileInBackground, CompileSuperseded, compiling } = await load("blob:editor/compiler");
+    FakeWorker.answer = () => ({ result: { ok: true, ir: [1] }, more: true });
+    const first: unknown[] = [];
+    const asked = compileInBackground({ ...INPUT, first: (r) => first.push(r) });
+    await Promise.resolve(); await Promise.resolve();
+    expect(first).toEqual([{ ok: true, ir: [1] }]);
+    expect(compiling()).toBe(true);
+    const w = FakeWorker.made[0];
+    expect((w.seen[0] as { pause?: number; first?: unknown }).pause).toBeGreaterThan(0);
+    expect("first" in w.seen[0]).toBe(false);
+    w.onmessage!({ data: { id: w.seen[0].id, rest: { ok: false, ownRefusal: "why" } } });
+    await expect(asked).resolves.toEqual({ ok: false, ir: [1], ownRefusal: "why" });
+    expect(compiling()).toBe(false);
+    const old = compileInBackground({ ...INPUT, first: () => {} });
+    await Promise.resolve(); await Promise.resolve();
+    FakeWorker.answer = () => ({ result: RESULT });
+    const next = compileInBackground(INPUT);
+    await expect(old).rejects.toBeInstanceOf(CompileSuperseded);
+    await expect(next).resolves.toBe(RESULT);
+  });
+
+  it("takes too long over the map: said as that, not as an endless loop of the script's", async () => {
+    vi.useFakeTimers();
+    const { compileInBackground, COMPILE_TIMEOUT_MS } = await load("blob:editor/compiler");
+    FakeWorker.answer = () => ({ result: { ok: true, ir: [1] }, more: true });
+    const asked = compileInBackground({ ...INPUT, first: () => {} });
+    const said = expect(asked).rejects.toThrow(/^Whether the map takes the programs was not found out in 15 seconds/);
+    await vi.advanceTimersByTimeAsync(COMPILE_TIMEOUT_MS + 1);
+    await said;
+    expect(FakeWorker.made[0].terminated).toBe(true);
+  });
+});

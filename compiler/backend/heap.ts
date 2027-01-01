@@ -74,8 +74,46 @@ export const HEAP_GLOBALS: readonly VarDecl[] = [HEAP_TOP, HEAP_SAID].map((id) =
 /** Whether an id is the map's own, the same in every run (the heap's). */
 export const isHeapGlobal = (id: string): boolean => id === HEAP || id === FREE || id === HEAP_TOP || id === HEAP_SAID;
 
+/**
+ * `for (const step of path)` of rows pushed to a list (`path.push([x, y])`): a row's cells are a window on a flat array
+ * that grows, whose own cells the heap keeps. Each cell read or stored through the window is the flat array's at the
+ * row's offset, inside the row's length as the window has it. A window something else is done with stays one.
+ */
+function onFlat(program: Program): Program {
+  const arrays = program.arrays ?? [], windows = new Map(arrays.filter((a) => a.slice && arrays.some((b) => b.id === a.slice!.of && b.dynamic && !b.through)).map((a) => [a.id, a]));
+  if (!windows.size) return program;
+  const plain = (x: unknown): void => {
+    if (Array.isArray(x)) { x.forEach(plain); return; }
+    if (!x || typeof x !== "object") return;
+    const o = x as { kind?: string; array?: string; index?: unknown };
+    for (const [key, v] of Object.entries(o)) {
+      if (typeof v !== "string" || !windows.has(v)) { plain(v); continue; }
+      if (key !== "array" || !(o.kind === "length" || ((o.kind === "element" || o.kind === "store") && !impure(o.index)))) windows.delete(v);
+    }
+  };
+  plain([program.body, program.functions]);
+  if (!windows.size) return program;
+  const change = (x: unknown): unknown => {
+    if (Array.isArray(x)) return x.map(change);
+    if (!x || typeof x !== "object") return x;
+    const o = Object.fromEntries(Object.entries(x).map(([key, v]) => [key, v && typeof v === "object" ? change(v) : v])) as { kind?: string; array?: string; index: NumExpr; value?: unknown; at: At; label?: string };
+    const w = typeof o.array === "string" ? windows.get(o.array) : undefined;
+    if (!w) return o;
+    const size: NumExpr = w.slice!.length ? V(w.slice!.length) : k(w.length);
+    if (o.kind === "length") return size;
+    const at = o.at ?? program.at, index: NumExpr = { kind: "binary", op: "+", left: V(w.slice!.offset), right: o.index, at, label: "" }, known = o.index.kind === "const" && !w.slice!.length && o.index.value >= 0 && o.index.value < w.length;
+    const cell = { ...o, array: w.slice!.of, index };
+    if (known) return cell;
+    const inside: BoolExpr = { kind: "compare", op: "<", left: o.index, right: size, unsigned: true, at, label: "" };
+    if (o.kind === "store") return { kind: "if", cond: inside, then: [cell], at, label: o.label ?? "" };
+    return w.kind === "boolean" ? { kind: "and", items: [inside, cell] } : { kind: "ternary", cond: inside, whenTrue: cell, whenFalse: k(0), at, label: "" };
+  };
+  return { ...program, arrays: arrays.filter((a) => !windows.has(a.id)), body: change(program.body) as Stmt[], ...(program.functions ? { functions: change(program.functions) as FuncDecl[] } : {}) };
+}
+
 /** What the growing arrays take, or why a program is left as it was. */
-export function growingArrays(program: Program, cells = HEAP_CELLS): Program {
+export function growingArrays(given: Program, cells = HEAP_CELLS): Program {
+  const program = onFlat(given);
   const handles = new Map<string, Handle>();
   // (An array that grows inside another — `rows[i]` of `number[][]` — is kept as one that grows alone, its numbers taken
   // from the outer arrays' cells at the row's index before what is done to it, and put back after.)
@@ -541,7 +579,8 @@ export function growingArrays(program: Program, cells = HEAP_CELLS): Program {
         case "pop": return [when(cmp("!=", V(h.n), k(0)), [add(h.n, -1), add(h.e, -1)])];
         case "setLength": {
           const n = once(rewriteNum(s.value), pre);
-          return [...pre, when(cmp("<", n, V(h.n)), [set(h.n, n), set(h.e, bin("+", V(h.p), n))])];
+          // The end first: `n` may read the length (`xs.length = xs.length - 2`, a grid's pop()).
+          return [...pre, when(cmp("<", n, V(h.n)), [set(h.e, bin("+", V(h.p), n)), set(h.n, n)])];
         }
         case "store": {
           // At the length it is a push. (At a loop's index, inside the array or tested on the way in: `loops`.)
@@ -927,27 +966,31 @@ export function loopScoped(program: Program): Program {
     if (o.kind === "declare" && o.decl && o.decl.kind === "number" && !o.decl.shared && !o.decl.held && o.decl.task === undefined) out.add(o.decl.id);
     for (const v of Object.values(o)) if (v && typeof v === "object") declaredIn(v, out);
   };
-  /** Every variable read or written in `x`, but inside `skip`. */
-  const named = (x: unknown, skip: unknown, out: Set<string>): void => {
-    if (x === skip || !x || typeof x !== "object") return;
-    if (Array.isArray(x)) { x.forEach((y) => named(y, skip, out)); return; }
-    const o = x as { kind?: string; id?: string; target?: string };
-    if (o.kind === "var" && typeof o.id === "string") out.add(o.id);
-    if (typeof o.target === "string") out.add(o.target);
-    for (const v of Object.values(o)) if (v && typeof v === "object") named(v, skip, out);
+  const isLoop = (kind: unknown) => kind === "while" || kind === "for" || kind === "do";
+  /** How often each variable is read or written in `x`, and how often each loop stands in it. */
+  const named = (x: unknown, out: Map<unknown, number>): void => {
+    if (!x || typeof x !== "object") return;
+    if (Array.isArray(x)) { x.forEach((y) => named(y, out)); return; }
+    const o = x as { kind?: string; id?: string; target?: string }, add = (what: unknown) => out.set(what, (out.get(what) ?? 0) + 1);
+    if (o.kind === "var" && typeof o.id === "string") add(o.id);
+    if (typeof o.target === "string") add(o.target);
+    if (isLoop(o.kind)) add(o);
+    for (const v of Object.values(o)) if (v && typeof v === "object") named(v, out);
   };
-  const whole = [program.body, program.functions ?? []];
+  // (Counted once for all the loops: a walk of the program for each took most of the time of one with 200 listeners.)
+  const whole = [program.body, program.functions ?? []], all = new Map<unknown, number>();
+  named(whole, all);
   const loops = (x: unknown): void => {
     if (Array.isArray(x)) { x.forEach(loops); return; }
     if (!x || typeof x !== "object") return;
     const o = x as Record<string, unknown>;
-    if (o.kind === "while" || o.kind === "for" || o.kind === "do") {
+    if (isLoop(o.kind)) {
       const inside = new Set<string>();
       declaredIn(o.body, inside);
       if (inside.size) {
-        const outside = new Set<string>();
-        named(whole, o, outside);
-        for (const id of inside) if (!outside.has(id)) scoped.add(id);
+        const here = new Map<unknown, number>();
+        named(o, here);
+        for (const id of inside) if ((all.get(id) ?? 0) === (here.get(id) ?? 0) * all.get(o)!) scoped.add(id);
       }
     }
     for (const v of Object.values(o)) if (v && typeof v === "object") loops(v);

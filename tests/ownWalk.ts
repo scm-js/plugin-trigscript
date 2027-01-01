@@ -24,6 +24,10 @@ export interface Walked {
   read(address: number): number;
   /** A byte of it. */
   byte(address: number): number;
+  /** What the map's string of that number says at the end: a leaderboard's label, a unit type's name as the game draws them. */
+  string(index: number): string;
+  /** How many conditions were tested and actions done in each frame, the first at 0: what a frame costs, about. */
+  work: number[];
   /** `programVariables`' view of the memory. */
   memory: { m: DataView; u8: Uint8Array };
 }
@@ -31,15 +35,15 @@ export interface Walked {
 /** The game's dwords, for what the game does of itself before a frame's triggers. */
 export interface GameDwords { read(address: number): number; write(address: number, value: number): void }
 
-/** An action as the map holds it: its number, its player's place, its amount and its unit type. */
-export interface GameAction { type: number; player: number; amount: number; unit: number }
+/** An action as the map holds it: its number, its player's place, its amount, its unit type and its text's number. */
+export interface GameAction { type: number; player: number; amount: number; unit: number; text: number }
 
 /**
  * `entries`: where each player's entry is (`OwnBuildStats.entries`), `players` who they are; `memory`: the game's dwords to
  * start from; `before`: what the game does ahead of each frame's triggers (a unit moves, one is hit); `act`: what an action
  * of the game's does that is none of the walk's own (Modify Unit Hit Points), which without it is an error.
  */
-export function walkBuiltMap(chk: Uint8Array, players: number[], entries: number[], frames: number, memory?: Map<number, number>, before?: (frame: number, game: GameDwords) => void, act?: (action: GameAction, game: GameDwords) => void): Walked {
+export function walkBuiltMap(chk: Uint8Array, players: number[], entries: number[], frames: number, memory?: Map<number, number>, before?: (frame: number, game: GameDwords) => void, act?: (action: GameAction, game: GameDwords, string: (index: number) => string) => void): Walked {
   const s = new Sections(chk);
   const strx = s.get("STRx");
   if (!strx) throw new Error("the map has no STRx");
@@ -62,9 +66,10 @@ export function walkBuiltMap(chk: Uint8Array, players: number[], entries: number
     for (let a = start; inside(a) && byte(a) !== 0; a++) out.push(byte(a));
     return new TextDecoder().decode(new Uint8Array(out)).replace(/\r/g, "");
   };
-  const printed: { frame: number; text: string }[] = [];
+  const printed: { frame: number; text: string }[] = [], work: number[] = [];
   for (let frame = 1; frame <= frames; frame++) {
     game.set(GAME_TICK, frame);
+    let done = 0;
     before?.(frame, { read: rd, write: wr });
     entries.forEach((start, w) => {
       wr(CURRENT_PLAYER, players[w]);
@@ -77,6 +82,7 @@ export function walkBuiltMap(chk: Uint8Array, players: number[], entries: number
           const o = pc + 8 + 20 * k, kind = byte(o + 15);
           if (byte(o + 17) & 2) continue;
           if (kind === 0) break;
+          done++;
           if (kind === 22) continue;
           if (kind === 23) { holds = false; continue; }
           if (kind === 11) {
@@ -94,6 +100,7 @@ export function walkBuiltMap(chk: Uint8Array, players: number[], entries: number
           const o = pc + 328 + 32 * k, kind = byte(o + 26);
           if (byte(o + 28) & 2) continue;
           if (kind === 0) break;
+          done++;
           if (kind === 9) { printed.push({ frame, text: stringAt(rd(o + 4)) }); continue; }
           if (kind === 13) {
             const [addr, bit] = switchAt(rd(o + 20)), modifier = byte(o + 27);
@@ -104,7 +111,7 @@ export function walkBuiltMap(chk: Uint8Array, players: number[], entries: number
           }
           if (kind === 3) { wr(pc + 2376, rd(pc + 2376) | 4); continue; }
           if (kind === 47 || kind === 8 || kind === 11 || kind === 48) continue;
-          if (kind !== 45 && act) { act({ type: kind, player: rd(o + 16), amount: rd(o + 20), unit: u16(o + 24) }, { read: rd, write: wr }); continue; }
+          if (kind !== 45 && act) { act({ type: kind, player: rd(o + 16), amount: rd(o + 20), unit: u16(o + 24), text: rd(o + 4) }, { read: rd, write: wr }, stringAt); continue; }
           if (kind !== 45) throw new Error(`action kind ${kind} at 0x${o.toString(16)}`);
           const dest = at(rd(o + 16)) + 48 * u16(o + 24), value = rd(o + 20), modifier = byte(o + 27), old = rd(dest);
           if (u16(o + 30) === 0x4353) {
@@ -119,6 +126,7 @@ export function walkBuiltMap(chk: Uint8Array, players: number[], entries: number
         pc = rd(pc + 4);
       }
     });
+    work.push(done);
   }
   // A memory for `programVariables`: the section where it is, everything else from the game's dwords.
   const m = {
@@ -132,5 +140,5 @@ export function walkBuiltMap(chk: Uint8Array, players: number[], entries: number
       return typeof key === "string" && /^\d+$/.test(key) ? byte(Number(key)) : undefined;
     },
   }) as Uint8Array;
-  return { printed, read: rd, byte, memory: { m, u8 } };
+  return { printed, work, read: rd, byte, string: stringAt, memory: { m, u8 } };
 }

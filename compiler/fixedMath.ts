@@ -42,6 +42,16 @@ export function fixedSqrt(v: number, whole = false): number {
   return signedCell(isqrt(BigInt(v) << 16n), false);
 }
 
+/**
+ * A fixed number's cell as a test reads it: the shortest number with the same cell, so that a `let speed = 0.1` is 0.1 and not
+ * the 0.100006103515625 its cell holds.
+ */
+export function fixedValue(raw: number): number {
+  const exact = raw / 65536;
+  for (let places = 0; places < 6; places++) { const v = Number(exact.toFixed(places)); if (Math.round(v * 65536) === raw) return v; }
+  return exact;
+}
+
 /** π and π/2 as fixed numbers. */
 export const FIXED_PI = Math.round(Math.PI * 65536);
 export const FIXED_HALF_PI = Math.round((Math.PI / 2) * 65536);

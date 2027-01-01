@@ -356,7 +356,7 @@ export type NumExpr =
   | { kind: "const"; value: number; fixed?: boolean; fn?: string }
   | { kind: "var"; id: string }
   /** `hp[i]`: a cell of an array of numbers; 0 when the index is past either end. */
-  | { kind: "element"; array: string; index: NumExpr; at: At }
+  | { kind: "element"; array: string; index: NumExpr; at: At; /** Whether it is a place of the array is asked beside it: one that is not is no mistake. */ asked?: true }
   /**
    * One of the three numbers a unit is kept as: where it is in the game's unit table (`ptr`, 0 for none), the same as an
    * EPD, and the slot's uniqueness byte as it was when the unit was taken. Only ever stored and handed back to `unitAt`.
@@ -392,9 +392,10 @@ export type NumExpr =
    * zero), or with `unsigned` of a whole number read from 0 up, the root still a fixed; `atan2` of (y, x) is the angle in radians, a fixed from −π to π, read from `table`, an array of the program
    * whose 1 025 cells are atan(i / 1 024), between its cells; `sin` / `cos` of (x, scale) read `table`, the 4 096 cells
    * sin(2π i / 4 096), at fmul(x, scale) (a quarter turn on for `cos`), between its cells. The front end also gives
-   * `floor` / `ceil` / `round` / `trunc`, which `numbers.ts` turns into the operations above and no backend meets.
+   * `floor` / `ceil` / `round` / `trunc`, which `numbers.ts` turns into the operations above and no backend meets
+   * (`spare`: two variables it may keep the sides of a product or a quotient in, and one for what comes out).
    */
-  | { kind: "intrinsic"; name: "min" | "max" | "abs" | "fmul" | "fdiv" | "sqrt" | "atan2" | "sin" | "cos" | "floor" | "ceil" | "round" | "trunc"; args: NumExpr[]; unsigned?: boolean; table?: string; at: At; label: string }
+  | { kind: "intrinsic"; name: "min" | "max" | "abs" | "fmul" | "fdiv" | "sqrt" | "atan2" | "sin" | "cos" | "floor" | "ceil" | "round" | "trunc"; args: NumExpr[]; unsigned?: boolean; table?: string; spare?: VarDecl[]; at: At; label: string }
   /** `s.length`, in characters (code points). */
   | { kind: "textLength"; of: TextExpr; at: At; label: string }
   /** `s.indexOf(find, from)`: the place of the first character of the first match at or after `from`, in characters; −1 when there is none. */
@@ -410,6 +411,28 @@ export type NumExpr =
 export const TEXT_BYTES = 1023;
 /** The most bytes of a made text an action's field or a unit type's name shows: the room of the table string it is written over. */
 export const TEXT_FIELD_BYTES = 255;
+/** The most bytes a text at the centre of the screen shows: the game's line of errors is 218 bytes with the 0 it ends with. */
+export const CENTRE_TEXT_BYTES = 217;
+
+/**
+ * No text at all: what JavaScript has as undefined where a text could be (`xs[i]` past the end, `let s: string | undefined;`). It is a text of
+ * its own, below every other, that no script can write, and reads as the empty one wherever a text is shown, measured or put in another. A
+ * cell of a list that was never given a text (0) and a place past its end are it too.
+ */
+export const NO_TEXT = "\u0000no text\u0000";
+/** A text as it is shown, measured and put in another: none is the empty one. */
+export const wholeText = (s: string): string => (s === NO_TEXT ? "" : s);
+/**
+ * Whether any of a map's programs asks if there is a text (a comparison with `NO_TEXT`, or of one that may be none). Where none does, none and the empty text are one thing,
+ * as they were before they were told apart, and nothing is spent on it.
+ */
+export function asksForText(x: unknown, seen = new Set<unknown>()): boolean {
+  if (!x || typeof x !== "object" || seen.has(x)) return false;
+  seen.add(x);
+  const o = x as { kind?: string; told?: true; none?: true; left?: { text?: unknown }; right?: { text?: unknown } };
+  if (o.told || (o.kind === "textCompare" && (o.none || o.left?.text === NO_TEXT || o.right?.text === NO_TEXT))) return true;
+  return Object.values(o).some((v) => asksForText(v, seen));
+}
 
 /**
  * A text. `text` is one known when the script was built; a variable is one of the two ways `VarDecl.text` says; `textOf`
@@ -418,20 +441,20 @@ export const TEXT_FIELD_BYTES = 255;
  * until something takes it (a variable, which keeps it) or has used it (a comparison, a `print`, which give it back).
  */
 export type TextExpr =
-  | { kind: "text"; text: string }
+  | { kind: "text"; text: string; /** `NO_TEXT` the script itself gives (undefined): told from the empty text. */ told?: true }
   | { kind: "textVar"; id: string }
-  | { kind: "textOf"; array: string; index: NumExpr; at: At }
+  | { kind: "textOf"; array: string; index: NumExpr; /** The script asks whether there is one: past the end is no mistake. */ asked?: true; at: At }
   /**
    * A text kept in cell `index` of three arrays — where it is, the block of the heap it owns (0 for a text of the map's
    * table, which owns none), its length in characters: a row's (`waves[i].name`). Looked at, as a variable's is. Cells
-   * that were never given a text are 0, which is the empty text.
+   * that were never given a text are 0, which is no text (`NO_TEXT`).
    */
-  | { kind: "textAt"; addr: string; block: string; chars: string; index: NumExpr; at: At }
+  | { kind: "textAt"; addr: string; block: string; chars: string; index: NumExpr; asked?: true; at: At }
   /** A template, texts joined with `+`, `String(n)`: the parts one after another. */
   | { kind: "template"; parts: TextPart[]; at: At; label: string }
   | { kind: "textTernary"; cond: BoolExpr; whenTrue: TextExpr; whenFalse: TextExpr; at: At; label: string }
-  /** The characters from `start` (0 when absent) up to `end` (the text's end when absent), both already inside 0 … length: `slice`, `substring`, `s[i]`, `at`, `charAt`. */
-  | { kind: "textSlice"; of: TextExpr; start?: NumExpr; end?: NumExpr; at: At; label: string }
+  /** The characters from `start` (0 when absent) up to `end` (the text's end when absent), both already inside 0 … length: `slice`, `substring`, `s[i]`, `at`, `charAt`. `one`: a character by its place, which is no text past either end (`s[i]`, `at`). */
+  | { kind: "textSlice"; of: TextExpr; start?: NumExpr; end?: NumExpr; one?: true; at: At; label: string }
   /** `padStart` / `padEnd`: `with` over and over on that side until the text is `width` characters; unchanged when it is that long already or `with` is empty. */
   | { kind: "textPad"; of: TextExpr; side: "start" | "end"; width: NumExpr; with: TextExpr; at: At; label: string }
   /** `s.repeat(n)`; nothing when n is below 1. */
@@ -500,7 +523,7 @@ export type BoolExpr =
   /** A boolean variable. */
   | { kind: "var"; id: string }
   /** `alive[i]`: a cell of an array of booleans; false when the index is past either end. */
-  | { kind: "element"; array: string; index: NumExpr; at: At }
+  | { kind: "element"; array: string; index: NumExpr; at: At; /** Whether it is a place of the array is asked beside it: one that is not is no mistake. */ asked?: true }
   /** `flags.pop()` of an array of booleans; false when it is empty. */
   | { kind: "pop"; array: string; at: At }
   /** A number expression tested as a truth value: `!= 0`. */
@@ -524,11 +547,11 @@ export type BoolExpr =
   | { kind: "unitSame"; left: UnitExpr; right: UnitExpr; at: At; label: string }
   /** A true / false of a unit; false when the unit is none or gone. */
   | { kind: "unitFlag"; unit: UnitExpr; flag: UnitFlag; at: At; label: string }
-  /** `rose(c)` / `once(c)`: an edge on a condition, with a latch of its own, or the one all with the same number share (the copies of a handler, one a player). */
-  | { kind: "edge"; edge: "rose" | "once"; cond: BoolExpr; latch?: number; at: At; label: string }
+  /** `rose(c)` / `once(c)`: an edge on a condition, with a latch of its own, or the one all with the same `latch` share: the copies of a handler, one a player, and those of a `finally`, one a way out. (A map of our own gives each slot of a task its own.) */
+  | { kind: "edge"; edge: "rose" | "once"; cond: BoolExpr; latch?: number | string; at: At; label: string }
   | { kind: "ternary"; cond: BoolExpr; whenTrue: BoolExpr; whenFalse: BoolExpr; at: At; label: string }
-  /** Two texts compared: the same characters, or the order of their characters' numbers (which is JavaScript's for every character the game draws). */
-  | { kind: "textCompare"; op: CompareOp; left: TextExpr; right: TextExpr; at: At; label: string }
+  /** Two texts compared: the same characters, or the order of their characters' numbers (which is JavaScript's for every character the game draws). With `NO_TEXT`: whether there is one. */
+  | { kind: "textCompare"; op: CompareOp; left: TextExpr; right: TextExpr; /** One of them may be none, which the empty text is not. */ none?: true; at: At; label: string }
   /** `s.startsWith(find)`, `s.endsWith(find)`, `s.includes(find)`. */
   | { kind: "textTest"; test: "startsWith" | "endsWith" | "includes"; of: TextExpr; find: TextExpr; at: At; label: string }
   /** A call inlined here whose boolean result is tested. */
@@ -657,8 +680,8 @@ export type Stmt =
   | { kind: "unitWrite"; unit: UnitExpr; field: UnitNumField | UnitFlag; value: NumExpr | BoolExpr; at: At; label: string }
   /** `u.kill()`, `u.order("move", there)`: nothing happens when the unit is none or gone. */
   | { kind: "unitDo"; unit: UnitExpr; verb: UnitVerb; at: At; label: string }
-  /** `stats(units.TerranMarine).minerals = 25`. `scaled`: the value is already what the cell stores (a fraction known when the script was built); `boolean`: the value is a truth value, stored 1 or 0. */
-  | { kind: "tableWrite"; cell: TableCell; value: NumExpr | BoolExpr | TextExpr; scaled?: boolean; boolean?: boolean; at: At; label: string }
+  /** `stats(units.TerranMarine).minerals = 25`. `scaled`: the value is already what the cell stores (a fraction known when the script was built); `boolean`: the value is a truth value, stored 1 or 0. `shows`: a map of our own only, for a name made while the map is played: the block it was made into just before. */
+  | { kind: "tableWrite"; cell: TableCell; value: NumExpr | BoolExpr | TextExpr; scaled?: boolean; boolean?: boolean; shows?: string; at: At; label: string }
   /**
    * Cells of the game's tables copied into others as the game has them now, one after another (`defineWeapon`): one routine for all of
    * them, a cell each a few hundred bytes less than a read and a write. `low`: only so many of its lower bytes are, the rest set to 0.
@@ -716,8 +739,10 @@ export type Stmt =
    * game reads the string again whenever it draws; past `TEXT_FIELD_BYTES` it is cut.
    *
    * `made`: a unit variable that takes the unit a Create Unit of one unit made, or none when the game made none.
+   *
+   * `shows`: a map of our own only (`compiler/backend/texts.ts`): the block its text was made into just before.
    */
-  | { kind: "action"; record: ActionRecord; variables?: ActionVariable[]; text?: TextExpr; made?: string; at: At; label: string }
+  | { kind: "action"; record: ActionRecord; variables?: ActionVariable[]; text?: TextExpr; made?: string; shows?: string; at: At; label: string }
   /** Centre a location on a point of the map, in pixels, its size kept. */
   /** `size`: the location takes it too, centred on the point (nothing of the old size is read). */
   /**
@@ -736,8 +761,11 @@ export type Stmt =
   /**
    * Text with values in it, shown to `to` — a slot, 13 for the current player, All Players or a
    * force — in the chat area or on the line in the middle of the screen the game's own errors use.
+   *
+   * `fill`: a map of our own only, at the centre (`compiler/backend/texts.ts`): what writes the text into that line, in
+   * place of `parts`, on the computers of those who see it.
    */
-  | { kind: "print"; parts: TextPart[]; to: number; position: "chat" | "center"; at: At; label: string }
+  | { kind: "print"; parts: TextPart[]; to: number; position: "chat" | "center"; fill?: Stmt[]; at: At; label: string }
   /**
    * The parts written at the end of buffer `buffer` (`reset`: the buffer emptied first): a text put together a piece at a
    * time, read back with `built`. A buffer is one place for the whole game, used up within the frame it is built in.
@@ -846,6 +874,38 @@ export const STACK_OVERFLOW_MESSAGE = "Maximum call stack size exceeded";
 /** Every statement list of a program: its body, then the body of each function that is called. */
 export function bodiesOf(program: Pick<Program, "body" | "functions">): Stmt[][] {
   return [program.body, ...(program.functions ?? []).map((f) => f.body)];
+}
+
+/** The names in the source of what has these ids, a record's once: `pos` of `pos.x#5`, `squad` of a list of units' `squad (ptr)#7`. What the compiler made for itself has no such name. */
+export function variableNamesOf(ids: Iterable<{ id: string }>): string[] {
+  const out = new Set<string>();
+  for (const { id } of ids) { const name = /^[\p{L}_$][\p{L}\p{N}_$]*(?=$|[.#]| \(ptr\)#)/u.exec(id)?.[0]; if (name) out.add(name); }
+  return [...out];
+}
+
+/**
+ * A list of records, of texts or of units as a test reads it (`sim.program()`), out of the arrays it is kept in, a column
+ * a field: `rows.hp#1`; three for a text (`rows.t.addr#2`, `names.(text).addr#3`) and three for a unit (`rows.u.ptr#4`,
+ * `squad (ptr)#5`), which `text` and `unit` read. Undefined when the name has no column, and [] of an empty list.
+ */
+export function rowsOfColumns(name: string, columns: Iterable<{ id: string; cells: readonly unknown[] }>, text: (addr: number, chars: number) => string, unit: (ptr: number, uid: number) => unknown): unknown[] | undefined {
+  const of = new Map<string, readonly unknown[]>();
+  for (const { id, cells } of columns) {
+    const unitPart = id.startsWith(`${name} (`) ? /^ \((ptr|epd|uid)\)#/.exec(id.slice(name.length)) : null;
+    const field = id.startsWith(`${name}.`) ? id.slice(name.length + 1) : unitPart ? `(unit).${unitPart[1]}` : undefined;
+    if (field !== undefined) of.set(field.split("#")[0], cells);
+  }
+  if (!of.size) return undefined;
+  const parts = (field: string, names: string[]) => { const base = names.reduce((b, n) => (field.endsWith(`.${n}`) ? field.slice(0, -n.length - 1) : b), ""); return base && names.every((n) => of.has(`${base}.${n}`)) ? base : undefined; };
+  const rows: Record<string, unknown>[] = [];
+  for (const [field, cells] of of) {
+    const said = parts(field, ["addr", "block", "chars"]), held = parts(field, ["ptr", "epd", "uid"]), first = said ? `${said}.addr` : held ? `${held}.ptr` : field;
+    // (Read once, where its first column is.)
+    if (first !== field) continue;
+    const other = said ? of.get(`${said}.chars`)! : held ? of.get(`${held}.uid`)! : cells;
+    cells.forEach((cell, i) => { (rows[i] ??= {})[said ?? held ?? field] = said ? text(cell as number, other[i] as number) : held ? unit(cell as number, other[i] as number) : cell; });
+  }
+  return of.has("(text).addr") ? rows.map((r) => r["(text)"]) : of.has("(unit).ptr") ? rows.map((r) => r["(unit)"]) : rows;
 }
 
 /** Every declaration of a program: its body's, and each called function's parameters, result and body. */

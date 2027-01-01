@@ -37,13 +37,16 @@
  * - **Where only a whole number makes sense** — an index, a count, a place on the map, a unit's field, a shift, a
  *   bitwise operator — a fixed one is an error that names `Math.floor` / `round` / `trunc`; `x | 0` is `Math.trunc`.
  * - **Rounding** (`floor`, `ceil`, `round`, `trunc`, which the front end gives for every `Math.` one) is turned into
- *   shifts and a division here, and is nothing at all of a whole number. `sin` / `cos` read a table of 4 096 cells this
+ *   shifts and a division here, and is nothing at all of a whole number — but of a quotient of two whole numbers (`ceil`,
+ *   `round`) and of a whole number times or over a constant with a few decimals, which are worked out whole (`rounding.ts`). `sin` / `cos` read a table of 4 096 cells this
  *   pass adds to the program (`__sin`), and `atan2` one of 1 025 (`__atan`), both between their cells, so that both
  *   backends read the same values and are as close as a fixed number can be.
  */
 import { FIELD_AMONG, mapAsk, I32_MAX, UNIT_FLAGS, isTextExpr, mapText, mapTextOperands, programDeclarations, type At, type BoolExpr, type Call, type NumExpr, type Program, type Stmt, type TextExpr, type TextMap, type TextPart, type UnitExpr, type VarDecl } from "./ir";
 import type { ProgramDiagnostic } from "./check";
+import type { LineHint } from "./compiler";
 import { divisionByThresholds } from "./thresholds";
+import { asRatio, ratioRounded, roundedQuotient, type Rounding } from "./rounding";
 
 /** `flex`: a constant from 0 to 2 147 483 647, which is the same whichever way it is read. `fixed`: a 16.16 number. */
 type NumType = "i32" | "u32" | "flex" | "fixed";
@@ -83,7 +86,7 @@ export function atanTable(): number[] {
 
 const FLAGS: ReadonlySet<string> = new Set(UNIT_FLAGS);
 
-export function typeNumbers(program: Program): ProgramDiagnostic[] {
+export function typeNumbers(program: Program, hints: LineHint[] = []): ProgramDiagnostic[] {
   const errors: ProgramDiagnostic[] = [];
   /** The signed variables nothing ever puts below zero, and every store the program makes, from which they are found. */
   const never = new Set<string>();
@@ -155,6 +158,52 @@ export function typeNumbers(program: Program): ProgramDiagnostic[] {
     if (how === "trunc") return { kind: "binary", op: "/", left: x, right: k(FIXED_ONE), at, label };
     const shifted = how === "floor" ? x : { kind: "binary", op: "+", left: x, right: k(how === "ceil" ? FIXED_ONE - 1 : FIXED_ONE / 2), at, label } as NumExpr;
     return { kind: "binary", op: ">>", left: shifted, right: k(16), at, label };
+  };
+
+  /**
+   * `Math.ceil(a / b)`, `Math.round(n * 1.1)`: worked out in whole numbers where both sides are whole, or one is and the
+   * other a constant of up to four decimals — so that nothing is lost on the way (rounding.ts). Undefined where the
+   * fixed way stands. A side that is more than a variable or a constant is worked out once, into a variable of its own.
+   */
+  const exactly = (how: Rounding, value: NumExpr, spare: VarDecl[] | undefined, at: At, label: string): [NumExpr, NumType] | undefined => {
+    const e = over.get(value) ?? value;
+    if (e.kind !== "binary" || (e.op !== "/" && e.op !== "*")) return undefined;
+    const [lt, rt] = [kinds.get(e.left), kinds.get(e.right)];
+    if (!lt || !rt || lt === "u32" && rt === "fixed") return undefined;
+    const params: Call["params"] = [];
+    const once = (x: NumExpr): NumExpr => {
+      if (x.kind === "const" || x.kind === "var") return x;
+      const decl = spare![params.length];
+      decls.set(decl.id, decl);
+      params.push({ decl, init: x, label });
+      return { kind: "var", id: decl.id };
+    };
+    const given = (made: (...sides: NumExpr[]) => NumExpr, type: NumType, ...sides: NumExpr[]): [NumExpr, NumType] | undefined => {
+      if (sides.some((x) => x.kind !== "const" && x.kind !== "var") && !spare) return undefined;
+      const answer = made(...sides.map(once));
+      if (!params.length) return [answer, type];
+      const decl = spare![2];
+      decls.set(decl.id, decl);
+      if (type === "u32") for (const d of [decl, ...params.map((p) => p.decl)]) d.unsigned = true;
+      return [{ kind: "call", call: { name: `Math.${how}`, at, label, params, result: { decl, kind: "number" }, body: [{ kind: "return", value: answer, at, label }] } }, type];
+    };
+    if (lt !== "fixed" && rt !== "fixed") {
+      if (e.op !== "/" || (how !== "ceil" && how !== "round")) return undefined;
+      return given((a, b) => roundedQuotient(how, a, b, { unsigned: !!e.unsigned, above: nonNegative(e.left) }, at, label), e.unsigned ? "u32" : "i32", e.left, e.right);
+    }
+    // (The whole side times the constant, or over it.)
+    const [n, by] = rt === "fixed" ? [e.left, e.right] : e.op === "*" ? [e.right, e.left] : [undefined, undefined];
+    const of = n && kinds.get(n) !== "fixed" && by?.kind === "const" ? asRatio(by.value, e.op === "/") : undefined;
+    return of && given((x) => ratioRounded(how, x, of, nonNegative(n!), at, label), "i32", n!);
+  };
+  /** What the sides of a product or a quotient were found to be, for the rounding around it. */
+  const kinds = new Map<NumExpr, NumType>();
+  /** A quotient over a fixed number, by the operation it was turned into. */
+  const over = new Map<NumExpr, Extract<NumExpr, { kind: "binary" }>>();
+  /** A quotient of whole numbers, which is one itself: what `hp / max * 100` and `hp / max < 0.3` trip over. */
+  const quotient = (e: NumExpr): e is Extract<NumExpr, { kind: "binary" }> => e.kind === "binary" && e.op === "/" && kinds.has(e.left) && kinds.get(e.left) !== "fixed" && kinds.get(e.right) !== "fixed" && e.left.kind !== "const";
+  const lost = (at: At, note: string) => {
+    if (settled && at.line && !hints.some((h) => h.file === at.file && h.line === at.line && h.label === "whole division")) hints.push({ file: at.file, line: at.line, label: "whole division", note });
   };
 
   /** A table this pass adds to the program, once: the same cells for the game and the simulator. */
@@ -236,8 +285,14 @@ export function typeNumbers(program: Program): ProgramDiagnostic[] {
       case "binary": {
         const [left, lt] = num(e.left);
         const [right, rt] = num(e.right);
+        // `hp / max * 100`: the quotient has lost its fraction before it is multiplied.
+        if (e.op === "*") for (const [q, by] of [[e.left, right], [e.right, left]] as const) {
+          // (`x / 32 * 32` is meant: the place a tile starts at.)
+          if (quotient(q) && by.kind === "const" && !(q.right.kind === "const" && q.right.value === by.value)) lost(e.at, `Whole numbers divide as whole numbers, so the fraction is gone before the product: 30 / 80 * 100 is 0. Multiply first, a * 100 / b, or divide as a fraction, fixed(a) / b * 100.`);
+        }
         e.left = left;
         e.right = right;
+        if (settled) { kinds.set(left, lt); kinds.set(right, rt); }
         const fixedSide = lt === "fixed" || rt === "fixed";
         if (e.op === "<<" || e.op === ">>" || e.op === ">>>") {
           if (fixedSide) { fraction(e.at, lt === "fixed" ? "What this shifts" : "This shift's count", lt === "fixed" ? left : right); return [e, "i32"]; }
@@ -248,7 +303,7 @@ export function typeNumbers(program: Program): ProgramDiagnostic[] {
         }
         if (fixedSide && (e.op === "&" || e.op === "|" || e.op === "^")) {
           // `x | 0`, JavaScript's way of dropping the fraction: Math.trunc(x).
-          if (e.op === "|" && lt === "fixed" && right.kind === "const" && right.value === 0 && !right.fixed) return [settled ? rounded("trunc", left, e.at, e.label) : e, "i32"];
+          if (e.op === "|" && lt === "fixed" && right.kind === "const" && right.value === 0 && !right.fixed) return settled ? exactly("trunc", left, undefined, e.at, e.label) ?? [rounded("trunc", left, e.at, e.label), "i32"] : [e, "i32"];
           fraction(e.at, `What ${e.op} is given`, lt === "fixed" ? left : right);
           return [e, "i32"];
         }
@@ -256,7 +311,12 @@ export function typeNumbers(program: Program): ProgramDiagnostic[] {
           if (lt === "u32" || rt === "u32") mixedFixed(e.at, `This ${e.op === "+" ? "sum" : e.op === "-" ? "difference" : e.op === "*" ? "product" : "division"}`);
           // A fixed number times (or divided by) a whole one is the raw cell's own product (or quotient): nothing to convert.
           if (e.op === "*") return [lt === "fixed" && rt === "fixed" && settled ? fixedOp("fmul", left, right, e.at, e.label) : e, "fixed"];
-          if (e.op === "/") return [rt === "fixed" && settled ? fixedOp("fdiv", asFixed(left, lt, e.at), right, e.at, e.label) : e, "fixed"];
+          if (e.op === "/") {
+            if (rt !== "fixed" || !settled) return [e, "fixed"];
+            const made = fixedOp("fdiv", asFixed(left, lt, e.at), right, e.at, e.label);
+            over.set(made, e);
+            return [made, "fixed"];
+          }
           e.left = asFixed(left, lt, e.at);
           e.right = asFixed(right, rt, e.at);
           return [e, "fixed"];
@@ -290,6 +350,10 @@ export function typeNumbers(program: Program): ProgramDiagnostic[] {
             if (types[0] === "u32") return [e.args[0], "u32"];
             return [e, types[0] === "fixed" ? "fixed" : "i32"];
           case "floor": case "ceil": case "round": case "trunc":
+            {
+              const exact = settled ? exactly(e.name, e.args[0], e.spare, e.at, e.label) : undefined;
+              if (exact) return exact;
+            }
             // Of a whole number, nothing to do.
             if (types[0] !== "fixed") return [settled ? e.args[0] : e, types[0]];
             return [settled ? rounded(e.name, e.args[0], e.at, e.label) : e, "i32"];
@@ -339,6 +403,8 @@ export function typeNumbers(program: Program): ProgramDiagnostic[] {
         if (lt === "fixed" || rt === "fixed") {
           // Both as fixed numbers, compared as the signed cells they are.
           if (lt === "u32" || rt === "u32") mixedFixed(e.at, "This comparison");
+          // `hp / max < 0.3`: a whole number held against a fraction.
+          if ((quotient(e.left) && right.kind === "const" && right.value % FIXED_ONE !== 0) || (quotient(e.right) && left.kind === "const" && left.value % FIXED_ONE !== 0)) lost(e.at, `Whole numbers divide as whole numbers, so this holds a whole number against a fraction: 30 / 80 is 0. Divide as a fraction, fixed(a) / b, or compare whole numbers, a * 100 < b * 30 for a / b < 0.3.`);
           e.left = asFixed(left, lt, e.at);
           e.right = asFixed(right, rt, e.at);
           if (nonNegative(e.left) && nonNegative(e.right)) e.unsigned = true;

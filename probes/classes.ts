@@ -142,7 +142,7 @@ program(() => {
   const odd = squads.filter((s) => s.id % 2 == 1);
   odd[0].note(100);
   odd[0].name = "copy";
-  displayText(`H: ${odd.length} ${odd[0].total} ${odd[0].name} ${squads[1].total} ${squads[1].name} (expect 2 105 copy 5 green)`);
+  displayText(`H: ${odd.length} ${odd[0].total} ${odd[0].name} ${squads[1].total} ${squads[1].name} (expect 2 105 copy 105 copy)`);
 
   sleep(seconds(3));
   const churn: Squad[] = [];

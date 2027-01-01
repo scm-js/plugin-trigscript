@@ -27,7 +27,7 @@
  * Monaco and TypeScript come from the CDN on first open.
  */
 import type { PluginApi } from "@scm-js/plugin-api";
-import { CompileSuperseded, allowlistUrl, gametestUrl, retainCompileWorker } from "./compile";
+import { CompileSuperseded, compiling, allowlistUrl, gametestUrl, retainCompileWorker } from "./compile";
 import type { Allowlist } from "./compiler/allowlist";
 import { addressOfEudError, findEudError, type EudErrorAnswer } from "./compiler/eudError";
 import type { GameTestReport } from "./compiler/gameTests";
@@ -52,6 +52,7 @@ import { MOST_MS, SMOOTH_MS } from "./compiler/remasteredCost";
 import { isTestFile, tableStart, type TestInfo, type TestReport, type TestResult, type TestRunOptions } from "./compiler/testing";
 import { countTests, foldPlayers, idsUnder, marksOf, mergeReport, NO_TESTS, notesOf, playersLabel, stateOf, stateOfCounts, summary, testTree, warningsOf, type TestNode, type TestState, type TestStateName } from "./testState";
 import { testName } from "./service";
+import { refusalAt, sayRefusal } from "./compiler/refusals";
 import { applyMoves, buildTree, filesUnder, folderOf, movesOf, refuseMoves, tabLabels, validFolder, type Moves, type TreeNode } from "./tree";
 import { ProgramSimulation, type ProgramEvent, type ProgramSimulationOptions, type SimBounds, type SimUnitInit } from "./compiler/simulateIr";
 import { positionIn, type BuildRefusal, type MapNames, type OwnBuildEvent, type ScriptArtifact, type ScriptService } from "./service";
@@ -321,6 +322,12 @@ function createWorkspace(svc: ScriptService, options: OpenOptions, mode: Workspa
   let picking = false;
   let diagnostics: ScriptDiagnostic[] = [];
   let result: CompileResult | null = null;
+  /** `result` is not whole: whether the map takes the programs is being found out. */
+  let asking = false;
+  /** Why that could not be found out, when it could not. */
+  let unasked: string | null = null;
+  /** How many checks and compiles this editor has asked for: only the last one's answer is shown. */
+  let checks = 0;
   let simulation: { sim: Simulation; programs: ProgramSimulation | null; result: CompileResult } | null = null;
   /** The programs and variables of the last compile that went through: a typo does not empty the Explorer. */
   let outline: Pick<CompileResult, "programs" | "variables"> | null = null;
@@ -420,7 +427,7 @@ function createWorkspace(svc: ScriptService, options: OpenOptions, mode: Workspa
       const reset = el("button", { type: "button", disabled: !open || now === o.normal }, t("Default ({n})", { n: count(o.normal) })) as HTMLButtonElement;
       const commit = (value: unknown) => {
         const next = o.fit(typeof value === "number" && Number.isFinite(value) ? value : o.normal);
-        if (next !== svc.settings()[o.key]) { svc.writeSettings({ ...svc.settings(), [o.key]: next }); simulation = null; renderSimulation(); }
+        if (next !== svc.settings()[o.key]) { svc.writeSettings({ ...svc.settings(), [o.key]: next }); simulation = null; renderSimulation(); check(); }
         renderSettings();
       };
       input.addEventListener("change", () => commit(input.value === "" ? o.normal : Number(input.value)));
@@ -712,16 +719,17 @@ function createWorkspace(svc: ScriptService, options: OpenOptions, mode: Workspa
   };
 
   /**
-   * A script the build does not take: a warning on the line that says why, while the script is typed, so that the
-   * save that fails to build the programs comes as no surprise.
+   * What keeps the programs out of this map and is no fault of the script's (nobody plays for one of them; a script the
+   * build never takes is an error, among the diagnostics), or that it could not be found out: a warning, so that the save
+   * that fails to build the programs comes as no surprise.
    */
   const ownWarnings = (): ScriptWarning[] => {
-    const refusal = result?.ownRefusal;
-    if (!refusal || !result?.programs.length) return [];
-    const at = /, line (\d+)(?: of (\S+))?$/.exec(refusal);
-    const reason = at ? refusal.slice(0, at.index) : refusal;
-    const message = t("The programs will not be built: TrigScript does not take this yet ({reason}). The map is saved without them.", { reason });
-    return [{ file: at?.[2] ?? ENTRY_FILE, line: at ? Number(at[1]) : 1, message, source: "build" }];
+    if (!result?.programs.length) return [];
+    const source = result.programs[0].source;
+    if (unasked) return [{ file: source.file, line: source.line, message: unasked, source: "build" }];
+    if (!result.ok || !result.ownRefusal) return [];
+    const at = refusalAt(result.ownRefusal);
+    return [{ file: at.file ?? (at.line === null ? source.file : ENTRY_FILE), line: at.line ?? source.line, message: t("The programs will not be built into this map, which is saved without them. {reason}", { reason: sayRefusal(at.reason) }), source: "build" }];
   };
   /**
    * A data set other than the game's own in use (a mod): a word on the first program, that programs work with the
@@ -739,7 +747,7 @@ function createWorkspace(svc: ScriptService, options: OpenOptions, mode: Workspa
     const warnings = allWarnings();
     const eud = eudLines(), found = eudFound?.answer;
     problemsView.badge(diagnostics.length + warnings.length + eud.length);
-    if (diagnostics.length + warnings.length + eud.length === 0) { problemsView.body.replaceChildren(el("div", { className: "tsd-empty" }, !ready ? "" : result ? t("No problems have been detected in the script.") : t("Checking…"))); return; }
+    if (diagnostics.length + warnings.length + eud.length === 0) { problemsView.body.replaceChildren(el("div", { className: "tsd-empty" }, !ready ? "" : !result ? t("Checking…") : asking ? t("No problems in the script so far. Checking whether the map takes its programs…") : t("No problems have been detected in the script."))); return; }
     problemsView.body.replaceChildren(el("ul", { className: "tsd-list" },
       ...diagnostics.map((d) =>
         el("li", { title: d.message, onClick: () => goTo(d.file, d.line, d.column) },
@@ -1125,6 +1133,8 @@ function createWorkspace(svc: ScriptService, options: OpenOptions, mode: Workspa
     const r = info ? tests.results.get(info.id) : undefined;
     if (!info || !r) { resultsView.body.replaceChildren(el("div", { className: "tsd-empty" }, tests.list.length ? t("No test has run yet: they run after a change that compiles, or from the Testing view.") : t("The script has no tests."))); return; }
     const list = el("ul", { className: "tsd-list" });
+    // (Tests run before it is known whether the map takes the programs: what they say then is of no map that can be built.)
+    if (result?.ownRefusal && !result.ok) list.append(el("li", { title: result.diagnostics[0]?.message ?? "", onClick: () => shell.showPanel("problems") }, stateIcon("failed"), el("span", { className: "msg" }, t("The map cannot be built with this script, whatever its tests say: see Problems."))));
     const at = r.at ?? { file: info.file, line: info.line };
     list.append(el("li", { title: t("Go to the test"), onClick: () => goTo(info.file, info.line) },
       stateIcon(r.status === "failed" ? "failed" : r.status === "passed" ? "passed" : "skipped"),
@@ -1239,9 +1249,10 @@ function createWorkspace(svc: ScriptService, options: OpenOptions, mode: Workspa
         el("span", { className: "where" }, where({ file: f.at.file, line: f.at.line }))));
     }
     if (faults.size > SIMULATE_FAULTS) list.append(el("li", { className: "tsd-plain" }, el("span", { className: "frame" }, "…"), el("span", { className: "msg" }, t("and {n} more lines with a fault", { n: faults.size - SIMULATE_FAULTS }))));
-    // What a program asked that the simulator does not know, and read as 0.
-    for (const n of (ps?.notes ?? []).slice(0, SIMULATE_FAULTS)) list.append(el("li", { title: n.message, onClick: () => goTo(n.at.file, n.at.line, n.at.column) },
-      el("span", { className: "frame" }, t("frame {n}", { n: n.frame })), shell.icon("warning"), el("span", { className: "msg" }, n.message), el("span", { className: "where" }, where({ file: n.at.file, line: n.at.line }))));
+    // What a trigger or a program asked that the simulator does not know, and read as 0 or false.
+    const asked = [...sim.notes.map((n) => ({ ...n, at: r.sources[n.trigger] ?? undefined })), ...(ps?.notes ?? [])];
+    for (const { at, ...n } of asked.slice(0, SIMULATE_FAULTS)) list.append(el("li", { title: n.message, onClick: () => { if (at) goTo(at.file, at.line, "column" in at ? at.column : 1); } },
+      el("span", { className: "frame" }, t("frame {n}", { n: n.frame })), shell.icon("warning"), el("span", { className: "msg" }, n.message), el("span", { className: "where" }, at ? where({ file: at.file, line: at.line }) : "")));
     // Hand triggers' events (trigger interpreter) and the programs' (program interpreter), in time order.
     // With several players in the game each line says whose it is, and what several of them did alike in a frame is one line.
     const several = sim.game.players.slots.length > 1;
@@ -1340,7 +1351,7 @@ function createWorkspace(svc: ScriptService, options: OpenOptions, mode: Workspa
     const stale = state?.stale ?? false;
     const programs = outline ? outline.programs.filter((p) => !p.unlisted).length : state?.programs ?? 0;
 
-    problemsItem.set(ready ? { icon: errors ? "error" : "pass", text: String(errors), kind: errors ? "error" : undefined, title: errors ? t("{n, plural, one {# problem} other {# problems}}", { n: errors }) : result ? t("No problems") : t("Checking…"), onClick: () => shell.togglePanel("problems") } : null);
+    problemsItem.set(ready ? { icon: errors ? "error" : asking ? "ellipsis" : "pass", text: String(errors), kind: errors ? "error" : undefined, title: errors ? t("{n, plural, one {# problem} other {# problems}}", { n: errors }) : result && !asking ? t("No problems") : t("Checking…"), onClick: () => shell.togglePanel("problems") } : null);
     blockItem.set(stale ? null : block && !state?.unbuilt
       ? { icon: "check", text: t("{n, plural, one {# trigger} other {# triggers}} at #{start}", { n: block.count, start: block.start + 1 }), title: t("The script's triggers are in the map's trigger list, from #{start}. Click to apply the script again", { start: block.start + 1 }), onClick: () => { void build(); } }
       : { icon: "circle-filled", text: block ? t("Changes not applied") : t("Not applied yet"), title: block
@@ -1385,9 +1396,12 @@ function createWorkspace(svc: ScriptService, options: OpenOptions, mode: Workspa
     showLibraries();
   };
 
-  const applyResult = (r: CompileResult, asked?: TestRunOptions) => {
+  /** `more`: whether the map takes the programs is still to come (`CompileInput.first`). */
+  const applyResult = (r: CompileResult, asked?: TestRunOptions, more = false) => {
     diagnostics = r.diagnostics;
     result = r;
+    asking = more;
+    unasked = null;
     if (r.ok) outline = { programs: r.programs, variables: r.variables };
     simulation = null;
     // A script with problems keeps what its tests last said; one that compiled says what they say now.
@@ -1424,12 +1438,22 @@ function createWorkspace(svc: ScriptService, options: OpenOptions, mode: Workspa
     timer = setTimeout(() => {
       timer = null;
       if (cancelled || !generated) return;
-      const asked = automaticTests();
-      svc.prepare(files, generated, asked).then(
+      const asked = automaticTests(), mine = ++checks;
+      svc.prepare(files, generated, asked, false, (r) => { if (!cancelled && mine === checks) applyResult(r, asked, true); }).then(
         (a) => { if (!cancelled) applyResult(a.compiled, asked); },
-        (err: Error) => { if (!cancelled && !(err instanceof CompileSuperseded)) setStatus("error", t("Compiler: {message}", { message: err.message })); },
+        (err: Error) => {
+          if (cancelled) return;
+          // (Ended by a compile that is no check of this editor's, a save's: asked again when that one is done.)
+          if (err instanceof CompileSuperseded) { if (mine === checks) checkAgain(); return; }
+          setStatus("error", t("Compiler: {message}", { message: err.message }));
+          if (mine === checks && asking) { asking = false; unasked = err.message; render(); }
+        },
       );
     }, CHECK_DELAY_MS);
+  };
+  const checkAgain = () => {
+    if (timer !== null) return;
+    timer = setTimeout(() => { timer = null; if (cancelled) return; if (compiling()) checkAgain(); else check(); }, CHECK_DELAY_MS);
   };
 
   /**
@@ -1439,6 +1463,7 @@ function createWorkspace(svc: ScriptService, options: OpenOptions, mode: Workspa
    */
   const compileNow = async (asked: TestRunOptions = automaticTests(), sounds = false): Promise<ScriptArtifact | null> => {
     if (timer !== null) { clearTimeout(timer); timer = null; }
+    checks++;
     for (let attempt = 0; attempt < 3; attempt++) {
       if (cancelled || !generated) return null;
       try {

@@ -19,12 +19,13 @@
  * falls through one trigger whose conditions failed (13.4 ns); a branch is a trigger that sets its own next pointer to
  * where it goes, put back by an action at the place it went to.
  */
-import { FIELD_AMONG, NOT_A_PLAYER, STACK_DEPTH, acrossWaits, borrowed, eachCall, type ActionVariable, type ArrayDecl, type BoolExpr, type Call, type FuncDecl, type NumExpr, type ProgramErrors, type ReadSource, type Stmt, type TableCell, type TextPart, type VarDecl, type At } from "../ir";
+import { FIELD_AMONG, NOT_A_PLAYER, STACK_DEPTH, CENTRE_TEXT_BYTES, TEXT_FIELD_BYTES, acrossWaits, borrowed, eachCall, type ActionVariable, type ArrayDecl, type BoolExpr, type Call, type FuncDecl, type NumExpr, type ProgramErrors, type ReadSource, type Stmt, type TableCell, type TextPart, type VarDecl, type At } from "../ir";
 import type { Range } from "../ranges";
 import { startCell } from "../numbers";
 import { PlayerGroup, type ActionRecord, type ConditionRecord } from "../../vendor/triggers";
 import { actionDef } from "../../vendor/triggerDefs";
 import { OVERFLOW_FN, errorLine } from "./errors";
+import { sizeOf } from "./outline";
 import { AFTER_END, END, EVEN_BYTES, MOST_ACTS, MOST_CONDS, NOW, PASS_END, STACK, SWITCHES, TRIGGER_BYTES, TRIGGER_OFF, TRIGGER_ON, append, checkGraph, nextOf, type Act, type ActPart, type Compare, type Cond, type Dword, type Graph, type Num, type Region, type Trigger, type Value } from "./graph";
 
 /** The game's tick (frames since the game started), and the fields of the trigger a map of our own wakes by. */
@@ -410,7 +411,8 @@ const FORGET_COUNTS: ActionRecord = { location: 0, text: 0, wav: 0, time: 0, pla
  * 218 bytes each), the game's first free unit (0 makes Create Unit fail with "Cannot create more units", which shows
  * that line), and the player at this computer.
  */
-const CENTRE_LINE = 0x640b60 + 218 * 12, CENTRE_BYTES = 218, FIRST_FREE_UNIT = 0x628438, LOCAL_PLAYER = 0x512684;
+export const CENTRE_LINE = 0x640b60 + 218 * 12, CENTRE_BYTES = CENTRE_TEXT_BYTES + 1;
+const FIRST_FREE_UNIT = 0x628438, LOCAL_PLAYER = 0x512684;
 /** The players' trigger lists: 12 bytes each, +4 the last node, +8 the first (the list's own end, ~(list + 4), when empty). */
 export const TRIGGER_LISTS = 0x51a280;
 /** Where the game keeps the current player: whom Display Text shows to, and what "the current player" names. */
@@ -477,9 +479,10 @@ function settled(e: NumExpr): NumExpr {
   return (e.name === "max" ? r[0] >= c.value : r[1] <= c.value) ? settled(x) : e;
 }
 
-/** About the bytes a printed text's template takes (`Emitter.template`): its texts, 12 for a number and 8 more for a fraction, a char 1, and the end. */
-function centreBytes(parts: TextPart[]): number {
-  return parts.reduce((n, p) => n + (p.kind === "text" ? new TextEncoder().encode(p.text).length : p.kind === "number" ? 15 + (p.fixed ? 9 : 0) : 1), 1);
+/** About the bytes a printed text's template takes (`Emitter.template`): its texts, 12 for a number and 8 more for a fraction, a char 1, a text of a few its longest, and the end. */
+export function centreBytes(parts: TextPart[]): number {
+  const bytes = (text: string) => new TextEncoder().encode(text).length;
+  return parts.reduce((n, p) => n + (p.kind === "text" ? bytes(p.text) : p.kind === "number" ? 15 + (p.fixed ? 9 : 0) : p.kind === "pick" ? 3 + 4 * Math.ceil(Math.max(0, ...p.cases.map((c) => bytes(c.text))) / 4) : 1), 1);
 }
 
 /** Statements with the blocks around them taken away, and the remarks. */
@@ -578,12 +581,12 @@ class Scope {
       case "cond":
         if (e.epd) {
           const l = linear(e.epd);
-          if (!l || l.terms.length > 1 || !l.terms.every((t) => this.ok(t.id))) return this.no("a condition's player it does not lower");
+          if (!l || l.terms.length > 1 || !l.terms.every((t) => this.ok(t.id))) return this.no("a condition's player our build cannot make yet");
           for (const t of l.terms) this.read.add(t.id);
         }
         if (e.amount) {
           const l = linear(e.amount.expr);
-          if (!l || l.terms.length > 1 || !l.terms.every((t) => this.ok(t.id))) return this.no("a condition's amount it does not lower");
+          if (!l || l.terms.length > 1 || !l.terms.every((t) => this.ok(t.id))) return this.no("a condition's amount our build cannot make yet");
           for (const t of l.terms) this.read.add(t.id);
         }
         if (COUNTING.has(e.record.type)) this.counts = true;
@@ -664,6 +667,12 @@ class Scope {
    * one is filled a bit at a time on each copy, so a product reads it only where it is (`Emitter.product`).
    */
   heavy = new Set<string>();
+  /**
+   * The variables no field may be a place of, though a store or a routine reads them by one: a build before found their
+   * writes times their places too many (`Emitter.swamped`). A field takes one from a variable of the emitter's own,
+   * written just before it (`Emitter.near`), and a routine as it takes a heavy one.
+   */
+  late = new Set<string>();
   /**
    * A map of our own: a called function's body as the emitter takes it (rewritten once, `emitBody`), and whether each
    * function met so far is taken (`walking` while its body is looked at: a call of it then is a call of itself).
@@ -774,12 +783,12 @@ class Scope {
   printed(p: TextPart): boolean {
     if (p.kind === "text") return true;
     if (p.kind === "pick") {
-      if ((p.by.kind !== "var" && p.by.kind !== "const") || !p.cases.every((c) => c.when.kind === "const" && (!c.upTo || c.upTo.kind === "const")) || !this.lowers(p.by)) return this.no("a printed text picked by a value it does not lower");
+      if ((p.by.kind !== "var" && p.by.kind !== "const") || !p.cases.every((c) => c.when.kind === "const" && (!c.upTo || c.upTo.kind === "const")) || !this.lowers(p.by)) return this.no("a printed text picked by a value our build cannot make yet");
       this.num(p.by);
       return true;
     }
     if (p.kind !== "number" && p.kind !== "char") return this.no(`a printed ${p.kind === "value" ? "text of the program's" : p.kind === "name" ? "player's name" : "player's colour"}`);
-    if (!this.lowers(p.expr)) return this.no("a printed value it does not lower");
+    if (!this.lowers(p.expr)) return this.no("a printed value our build cannot make yet");
     this.num(p.expr);
     this.prints = true;
     return true;
@@ -792,8 +801,8 @@ class Scope {
   returned(s: Extract<Stmt, { kind: "return" }>): boolean {
     const kind = this.returning[this.returning.length - 1];
     if (s.value === undefined || kind === "void") return true;
-    if (kind === "boolean") return this.test(s.value as BoolExpr) || this.no("a value given back that it does not lower");
-    if (kind !== "number" || !this.lowers(s.value as NumExpr)) return this.no("a value given back that it does not lower");
+    if (kind === "boolean") return this.test(s.value as BoolExpr) || this.no("a value given back that our build cannot make yet");
+    if (kind !== "number" || !this.lowers(s.value as NumExpr)) return this.no("a value given back that our build cannot make yet");
     this.num(s.value as NumExpr);
     return true;
   }
@@ -1000,6 +1009,7 @@ class Scope {
         // (Display Text shows to the current player: a text for others goes to each player of its group in turn —
         // Players 1 to 8, All Players, a force: the map's slots.)
         if (playersOf(s.to, this.owner, this.players) === null) return this.no("a text shown to a group of players other than P1 to P8, All Players and the forces") || this.refuse(s);
+        if (s.fill) return this.stmts(s.fill, false) || this.refuse(s);
         if (s.position === "center" && centreBytes(s.parts) > CENTRE_BYTES) return this.no(`a text at the centre longer than its line (${CENTRE_BYTES} bytes)`) || this.refuse(s);
         if ((s.position === "chat" || s.position === "center") && s.parts.every((p) => this.printed(p))) return true;
         return this.refuse(s);
@@ -1018,7 +1028,7 @@ class Scope {
         const a = this.arrays.get(s.array);
         if (!a || !nativeArray(a) || a.slice || a.values) return this.refuse(s);
         for (const v of [...(s.init ?? []), ...(s.fill ? [s.fill] : [])]) {
-          if (!this.lowers(v as NumExpr)) return this.no("a cell's value it does not lower") || this.refuse(s);
+          if (!this.lowers(v as NumExpr)) return this.no("a cell's value our build cannot make yet") || this.refuse(s);
           this.num(v as NumExpr);
         }
         return true;
@@ -1107,6 +1117,14 @@ interface Multiple { id: string; k: number; c: number }
  * each one more place of that side, which its writes fill.
  */
 const SCALED_BITS = 8;
+/**
+ * The most bytes of map the writes of a variable a field holds may take, one action (`ACT_BYTES`) for each of its places in
+ * each write and a copy (`FILL_BYTES`) for each variable the write reads there: above this it is read where it is used
+ * (`Emitter.swamped`).
+ */
+const FILLS_MOST = 2 ** 21, ACT_BYTES = 40, FILL_BYTES = 250;
+/** What reading a routed variable where it is used costs, in actions: `graph` weighs it against an action for each place a routine's answer goes into. */
+const REFRESH = 5;
 /** How many bits a number of this range has, read from 0 up: 32 when it may be below zero. */
 const width = (r?: Range) => (r && r[0] >= 0 ? (r[1] <= 0 ? 0 : 32 - Math.clz32(r[1])) : 32);
 /** Something a value reads first, into a variable of the emitter's own: a cell, a shift, a product or a quotient. */
@@ -1138,6 +1156,16 @@ interface Co { tick: Dword; at: Dword; reset: Act; yieldTo: string; end: () => v
  * the first slot), its trigger in the tasks' turn, where its body starts, its generation and the number it is known by
  * while it runs (`slot | task << 8 | generation << 16`; 0 when nothing is in it).
  */
+/**
+ * The most triggers the programs of a map are laid out as, the most actions a run's writes come to, and the most parts
+ * of the IR its tasks take over all their slots: past them the
+ * editor would be minutes at it, or run out of memory. (The largest map played took a tenth of that.)
+ */
+export const TRIGGERS_MOST = 400_000;
+const ACTIONS_MOST = 4_000_000, PARTS_MOST = 12_000_000;
+/** Thrown where a program goes past one of them: `emitBody` says it. */
+class TooLarge extends Error {}
+
 interface TaskSlot { call: Call; check: string; entry: string; gen: string; handle: string }
 type StartStmt = Extract<Stmt, { kind: "start" }>;
 
@@ -1258,6 +1286,11 @@ class Emitter {
   /** The `if`s in one trigger whose actions did not fit in it. */
   misfits = new Set<Stmt>();
   /**
+   * The variables with so many places and so many writes that each written into the other is megabytes of map
+   * (`FILLS_MOST`): found by `plan`, and the next build reads them where they are used, from their cells (`Scope.late`).
+   */
+  swamped = new Set<string>();
+  /**
    * A map of our own: the functions a call has reached, each laid out once after the program (`functions()`) — where
    * it starts, and the trigger it ends at, whose next pointer every call sets to where it goes on — and those still
    * to lay out. `depth`: the most loops around a call of it, which its triggers count as theirs.
@@ -1361,8 +1394,12 @@ class Emitter {
   push(p: Omit<Proto, "label"> & { label?: string }): Proto {
     const t: Proto = { label: p.label ?? this.label("t"), conds: p.conds, items: p.items, next: p.next, at: p.at ?? this.at, depth: this.depthBase + this.loops.length, ...(p.keep ? { keep: true } : {}), ...(p.guarded ? { guarded: true } : {}), ...(p.guardOf ? { guardOf: p.guardOf } : {}), ...(this.cold ? { cold: true } : {}), ...(p.off ? { off: true } : {}) };
     this.protos.push(t);
+    if (this.protos.length > this.room) throw new TooLarge();
     return t;
   }
+
+  /** How many triggers there is room for: what the programs before this one left. */
+  room = TRIGGERS_MOST;
 
   /** A label the walk can be sent to, here: an empty trigger (puts-back and writes join it; dropped when it stays empty). */
   land(label: string): void {
@@ -1941,12 +1978,13 @@ class Emitter {
         if (v.field === "modifier") scale = 2 ** 24;
       }
       (record as unknown as Record<string, number>)[v.field] = 0;
-      places[FIELD_PART[v.field]!] = { id: t.id, scale: mul(scale, t.k), add: u(mul(scale, v.l.c) + add) };
+      places[FIELD_PART[v.field]!] = { id: this.near(t.id), scale: mul(scale, t.k), add: u(mul(scale, v.l.c) + add) };
     }
-    // (A text made while the game runs: its template filled first, the action's text field naming it.)
-    const textOf = s.text?.kind === "template" ? this.template(s.text.parts) : undefined;
+    // (A text made while the game runs: its template filled first, or its block made already, the action's text field naming it.)
+    if (s.shows !== undefined) this.block(s.shows, TEXT_FIELD_BYTES + 1);
+    const textOf = s.text?.kind === "template" ? this.template(s.text.parts) : record.type === SET_DEATHS_ACTION ? undefined : s.shows;
     // (A Set Deaths whose amount is a text's number — `Rewriter.tableWrite`'s name — the shift its mask's.)
-    const amountText = s.text?.kind === "text" && record.type === SET_DEATHS_ACTION ? { text: s.text.text, shift: record.location ? 31 - Math.clz32(record.location & -record.location) : 0 } : undefined;
+    const amountText = s.text?.kind === "text" && record.type === SET_DEATHS_ACTION ? { text: s.text.text, ...(s.shows !== undefined ? { block: s.shows } : {}), shift: record.location ? 31 - Math.clz32(record.location & -record.location) : 0 } : undefined;
     const act: Act = { dword: { game: 0 }, modifier: "set", value: 0, record, ...(textOf !== undefined ? { textOf } : {}), ...(amountText ? { amountText } : {}) };
     const items: Item[] = [{ act }, ...this.forgets(record)];
     if (record.type === TRANSMISSION_ACTION) return this.transmission(act, varied.length ? places : undefined);
@@ -2279,7 +2317,8 @@ class Emitter {
       this.branch([{ dword: { game: LOCAL_PLAYER }, compare: "exactly", value: p }], here, s.at);
       this.goto(past);
       this.land(here);
-      this.template(s.parts, CENTRE_LINE);
+      if (s.fill) this.stmts(s.fill);
+      else this.template(s.parts, CENTRE_LINE);
       this.land(past);
     }
     if (players.some((p) => p !== owner)) this.open().items.push(current(owner));
@@ -2387,7 +2426,7 @@ class Emitter {
       // The byte: the number's low eight bits into its place in the dword (a mask), a place of the number; 0x0D when
       // they are 0.
       const word: Dword = { template: id, word: at >> 2 }, shift = 2 ** (8 * (at & 3)), mask = u(0xff * shift);
-      const from = this.alone(linear(part.expr)!, "ch");
+      const from = this.near(this.alone(linear(part.expr)!, "ch"));
       const set: Act = { dword: word, modifier: "set", value: 0, mask };
       this.actPlaces.set(set, { value: { id: from, scale: shift, add: 0 } });
       this.push({ conds: [], items: [{ act: set }] });
@@ -2484,7 +2523,10 @@ class Emitter {
     set(it.r, 0, [{ id: it.v, k: 1 }]);
     const go = this.label("itoago");
     this.jump({ kind: "compare", op: "<", left: { kind: "var", id: it.v }, right: { kind: "const", value: 0 }, at: this.at!, label: "" } as BoolExpr, false, go);
-    set(it.r, 0, [{ id: it.v, k: MAX }]);
+    // (Its size: MAX less it, plus 1. Its cell times -1 would be a trigger a bit.)
+    const size = this.label("itoam"), left = this.home(it.r, 0);
+    this.open().items.push({ route: { from: it.v, into: [{ at: size, field: { act: 1, part: "value" } }] } });
+    this.push({ label: size, conds: [], items: [{ act: { dword: left, modifier: "set", value: MAX } }, { act: { dword: left, modifier: "subtract", value: 0 } }, { act: { dword: left, modifier: "add", value: 1 } }] });
     set(it.neg, 1);
     this.goto(go);
     this.land(it.unsigned);
@@ -3059,7 +3101,7 @@ class Emitter {
 
   /** A sum as a variable times a constant plus a constant, for a field to hold a multiple of: one of the emitter's own when it has more than one variable. */
   multiple(l: Linear, name: string): Multiple {
-    if (l.terms.length === 1) return { id: l.terms[0].id, k: l.terms[0].k, c: l.c };
+    if (l.terms.length === 1 && (l.terms[0].k === 1 || !this.scope.late.has(l.terms[0].id))) return { id: l.terms[0].id, k: l.terms[0].k, c: l.c };
     return { id: this.alone(l, name), k: 1, c: 0 };
   }
 
@@ -3879,6 +3921,15 @@ class Emitter {
     return id;
   }
 
+  /** What a field reads in place of a variable of the program's: the variable itself, or (`Scope.late`) one of the emitter's own it is written into here. */
+  near(id: string): string {
+    if (!this.scope.late.has(id)) return id;
+    const own = `${this.key}.nr${this.n++}`;
+    this.own.add(own);
+    this.write(own, { c: 0, terms: [{ id, k: 1 }] }, false);
+    return own;
+  }
+
   /**
    * A sum as one variable whose places will be fields no refresh reaches — a store's destination or number, a jump's
    * next pointer, a frame's cell: `alone`'s on the Python side; in a map of our own always a variable of the emitter's
@@ -3894,25 +3945,36 @@ class Emitter {
     return id;
   }
 
-  /** A variable of the emitter's own (`pin`) replaced by the variable it stands for, everywhere: its places, its write gone. */
-  fuse(own: string, by: string, pinned: Set<string>): void {
-    const was = this.placesOf(own), home = was[0].dword!, to = this.placesOf(by);
-    append(to, was.slice(1));
-    this.places.delete(own);
-    const key = JSON.stringify(home);
-    for (const p of this.protos) {
-      p.conds = p.conds.map((c) => (JSON.stringify(c.dword) === key ? { ...c, dword: to[0].dword! } : c));
-      p.items = p.items.filter((it) => !("write" in it && it.write.target === own));
+  /**
+   * Each variable of the emitter's own (`pin`) replaced by the variable it stands for, everywhere: its places, its write
+   * gone. All of them in one pass over the triggers: a pass for each took seconds of a handler with a hundred copies.
+   */
+  fuse(pairs: [string, string][], pinned: Set<string>): void {
+    const stands = new Map<string, string[]>();
+    for (const [own, by] of pairs) {
+      append(this.placesOf(by), this.placesOf(own).slice(1));
+      this.places.delete(own);
+      this.writes.delete(own);
+      this.own.delete(own);
+      pinned.delete(own);
+      pinned.add(by);
+      const all = [own, ...(stands.get(own) ?? [])];
+      stands.delete(own);
+      const of = stands.get(by);
+      if (of) append(of, all);
+      else stands.set(by, all);
     }
-    this.writes.delete(own);
-    const rename = <R extends { id: string }>(r: R | undefined): R | undefined => (r && r.id === own ? { ...r, id: by } : r);
-    for (const [label, r] of this.jumpReads) this.jumpReads.set(label, rename(r)!);
+    const now = new Map<string, string>();
+    for (const [by, owns] of stands) for (const own of owns) now.set(own, by);
+    for (const p of this.protos) {
+      p.conds = p.conds.map((c) => ("var" in c.dword && now.has(c.dword.var) ? { ...c, dword: this.placesOf(now.get(c.dword.var)!)[0].dword! } : c));
+      p.items = p.items.filter((it) => !("write" in it && now.has(it.write.target)));
+    }
+    const rename = <R extends { id: string }>(r: R): R => (now.has(r.id) ? { ...r, id: now.get(r.id)! } : r);
+    for (const [label, r] of this.jumpReads) this.jumpReads.set(label, rename(r));
     for (const [act, ap] of this.actPlaces) this.actPlaces.set(act, Object.fromEntries(Object.entries(ap).map(([part, r]) => [part, rename(r)])));
-    for (const [c, r] of this.condReads) this.condReads.set(c, rename(r)!);
-    for (const [c, r] of this.condPlayers) this.condPlayers.set(c, rename(r)!);
-    this.own.delete(own);
-    pinned.delete(own);
-    pinned.add(by);
+    for (const [c, r] of this.condReads) this.condReads.set(c, rename(r));
+    for (const [c, r] of this.condPlayers) this.condPlayers.set(c, rename(r));
   }
 
   /**
@@ -4039,10 +4101,18 @@ class Emitter {
    */
   plan(pinned = new Set<string>()): { copied: Set<string>; order: string[] } {
     const readers = new Map<string, Set<string>>(); // v → the targets whose writes read v
+    const readIn = new Map<string, Map<string, { w: Write; terms: Write["value"]["terms"] }[]>>(); // v → by target, its writes that read v, with where
     const copied = new Set<string>([...this.forced, ...this.results, ...[...this.scope.decls.values()].filter((d) => d.routed).map((d) => d.id)]);
     for (const [target, ws] of this.writes) for (const w of ws) {
       const self = w.value.terms.filter((t) => t.id === target);
       if (self.length && self[0].k !== 1) copied.add(target);
+      for (const id of new Set(w.value.terms.map((t) => t.id))) {
+        let of = readIn.get(id);
+        if (!of) readIn.set(id, (of = new Map()));
+        const at = { w, terms: w.value.terms.filter((t) => t.id === id) }, list = of.get(target);
+        if (list) list.push(at);
+        else of.set(target, [at]);
+      }
       for (const t of w.value.terms) {
         // (A write only an error goes through reads its values from their cells: no place of them, `cold`.)
         if (t.id === target || (w.cold && this.hasCell(t.id))) continue;
@@ -4108,12 +4178,16 @@ class Emitter {
       const count = new Map<string, number>();
       for (const v of out) {
         let n = this.places.get(v)?.length ?? 1;
-        for (const t of readers.get(v) ?? []) for (const w of this.writes.get(t) ?? []) {
-          const k = w.value.terms.filter((x) => x.id === v).length;
-          n += copied.has(t) ? k : k * (count.get(t) ?? 1);
-        }
+        for (const t of readers.get(v) ?? []) for (const { terms } of readIn.get(v)!.get(t)!) n += terms.length * (copied.has(t) ? 1 : count.get(t) ?? 1);
         count.set(v, n);
         if (n > MOST_ACTS && !pinned.has(v) && !this.scope.decls.get(v)?.everywhere) copied.add(v);
+        // (One a field holds is written into each of its places by each of its writes, and what its writes read has a
+        // place for each of those: `other = boss` in the 128 copies of an async handler, and 128 reads of `other.owner`,
+        // came to 25 MB. Such a one is kept from the fields in the next build.)
+        else if (pinned.has(v) && n * (this.writes.get(v) ?? []).reduce((bytes, w) => bytes + ACT_BYTES + FILL_BYTES * w.value.terms.filter((x) => x.id !== v).length, 0) > FILLS_MOST && this.scope.decls.has(v) && !this.own.has(v) && !isTemp(v) && !this.scope.decls.get(v)!.everywhere && !this.scope.late.has(v)) {
+          this.swamped.add(v);
+          copied.add(v);
+        }
       }
       // A variable written in a loop and read only outside it — a sum a loop adds to and a print reads once after it — is
       // kept in its cell alone and read where it is used (graph(): routed): each write one action, not one for each
@@ -4143,9 +4217,7 @@ class Emitter {
         }
         // (Read in another's write, it is refreshed into each place of that one — its cell alone, when that one is copied
         // — at that one's multiple of it.)
-        for (const t of readers.get(v) ?? []) for (const w of this.writes.get(t) ?? []) {
-          const k = w.value.terms.filter((x) => x.id === v);
-          if (!k.length) continue;
+        for (const t of readers.get(v) ?? []) for (const { w, terms: k } of readIn.get(v)!.get(t)!) {
           deepestRead = Math.max(deepestRead, writesAt.get(w) ?? 1);
           const into = copied.has(t) ? [{ scale: 1 }] : this.places.get(t) ?? [{ scale: 1 }];
           for (const pl of into) for (const x of k) read += (writesAt.get(w) ?? 1) * (u(pl.scale * x.k) === 1 ? 5 : 40);
@@ -4153,7 +4225,10 @@ class Emitter {
         // (Only when every read is outside the deepest loop it is written in, as a sum's is: one written and read in the
         // same loop pays a refresh at each turn for each write it saves.)
         const deepestWrite = (this.writes.get(v) ?? []).reduce((most, w) => Math.max(most, writesAt.get(w) ?? 1), 0);
-        if (deepestRead < deepestWrite && read < (weight.get(v) ?? 0) * (n - 1)) copied.add(v);
+        // (A write that reads another variable takes an action a place there too: each is a place of that one. A task's argument, written
+        // for each of its slots at one start(), cost every place in all of them.)
+        const wrote = (this.writes.get(v) ?? []).reduce((sum, w) => sum + (writesAt.get(w) ?? 0) * (1 + w.value.terms.filter((t) => t.id !== v).length), 0);
+        if (deepestRead < deepestWrite && read < wrote * (n - 1)) copied.add(v);
       }
     }
     return { copied, order: out };
@@ -4220,19 +4295,18 @@ class Emitter {
     // The variables of the emitter's own standing for one of the program's in a field, the variable itself there
     // instead, unless the plan copies it.
     const first = this.plan(pinned);
-    let fused = false;
-    for (const [own, by] of this.pins) {
-      if (first.copied.has(by) || first.copied.has(own) || !this.writes.has(own)) continue;
-      this.fuse(own, by, pinned);
-      fused = true;
-    }
-    const { copied, order } = fused ? this.plan(pinned) : first;
+    const pairs = [...this.pins].filter(([own, by]) => !first.copied.has(by) && !first.copied.has(own) && this.writes.has(own));
+    if (pairs.length) this.fuse(pairs, pinned);
+    const { copied, order } = pairs.length ? this.plan(pinned) : first;
+    if (this.swamped.size) return "crowded";
     // Each target's writes expanded once all its places are known — the writes that read it come first in the
     // order, and each action that reads a variable is a place of it.
     const expanded = new Map<Write, WriteAct[]>();
     /** The actions of writes only an error goes through that read a variable: refreshed from its cell before them. */
     const coldActs = new Set<WriteAct>();
+    let actions = 0;
     for (const v of order) for (const w of this.writes.get(v) ?? []) {
+      if ((actions += copied.has(v) ? 1 : this.placesOf(v).length) > ACTIONS_MOST) throw new TooLarge();
       const acts = this.expand(w, copied.has(v));
       expanded.set(w, acts);
       for (const a of acts) {
@@ -4273,29 +4347,47 @@ class Emitter {
     for (const p of this.protos) for (const it of p.items) {
       if ("copy" in it && copied.has(it.copy)) wrote(it.copy, weight(p));
     }
+    // (A value a routine works out goes into each place too, in the triggers that work it out: an action a place, which is weighed
+    // against what a refresh costs. `n = n + 1 & 7` in each of eight copies of a handler filled 833 places.)
+    const filled = new Map<string, number>();
+    for (const p of this.protos) for (const it of p.items) if ("fill" in it && copied.has(it.fill.target)) filled.set(it.fill.target, (filled.get(it.fill.target) ?? 0) + weight(p));
     const routed = new Set<string>();
-    for (const [id, w] of written) {
-      const ps = this.places.get(id) ?? [];
+    /** What the triggers testing each dword of the graph's data weigh. */
+    const dataWeight = new Map<string, number>();
+    for (const q of this.protos) for (const name of new Set(q.conds.flatMap((c) => ("data" in c.dword ? [c.dword.data] : [])))) dataWeight.set(name, (dataWeight.get(name) ?? 0) + weight(q));
+    for (const id of new Set([...written.keys(), ...filled.keys()])) {
+      const ps = this.places.get(id) ?? [], w = written.get(id) ?? 0, f = filled.get(id) ?? 0;
       if (ps.length <= 1 || pinned.has(id) || ps.some((p) => p.synced)) continue;
       let read = 0;
       for (const p of ps.slice(1)) {
         if (p.act) read += weight(protoOf.get(writeOf.get(p.act)!));
         else if (p.dword && "at" in p.dword) read += weight(protoBy.get(p.dword.at));
-        else if (p.dword && "data" in p.dword) for (const q of this.protos) if (q.conds.some((c) => "data" in c.dword && c.dword.data === (p.dword as { data: string }).data)) read += weight(q);
+        else if (p.dword && "data" in p.dword) read += dataWeight.get(p.dword.data) ?? 0;
       }
-      if (read < w * (ps.length - 1) || this.scope.decls.get(id)?.routed) routed.add(id);
+      if (read < w * (ps.length - 1) || REFRESH * read < (w + f) * (ps.length - 1) || this.scope.decls.get(id)?.routed) routed.add(id);
     }
     // (A routed variable this run never writes — the map's events count, written by the run that lays the pass out —
     // is refreshed from its cell all the same: its places are filled by no write of this graph.)
     for (const [id, ps] of this.places) if (ps.length > 1 && !written.has(id) && this.scope.decls.get(id)?.routed) routed.add(id);
     // What a trigger's conditions read of routed variables: the places refreshed before it.
+    // (Found once, by the trigger whose condition each is, or the dword of data: a look at every place for each trigger
+    // took most of the time of a handler with a hundred copies.)
+    type Seen = { id: string; pl: Place; n: number };
+    const condAt = new Map<string, Seen[]>(), dataAt = new Map<string, Seen[]>();
+    let seen = 0;
+    for (const id of routed) for (const pl of this.places.get(id)!.slice(1)) {
+      const d = pl.dword, n = seen++;
+      const [of, key] = d && "at" in d && typeof d.field === "object" && "cond" in d.field ? [condAt, d.at] : d && "data" in d ? [dataAt, d.data] : [];
+      if (!of) continue;
+      const list = of.get(key!);
+      if (list) list.push({ id, pl, n });
+      else of.set(key!, [{ id, pl, n }]);
+    }
     const condReads = (p: Proto): Map<string, Place[]> => {
       const out = new Map<string, Place[]>(coldConds.get(p.label) ?? []);
-      for (const id of routed) for (const pl of this.places.get(id)!.slice(1)) {
-        const d = pl.dword;
-        const here = d && (("at" in d && d.at === p.label && typeof d.field === "object" && "cond" in d.field) || ("data" in d && p.conds.some((c) => "data" in c.dword && c.dword.data === d.data)));
-        if (here) out.set(id, [...(out.get(id) ?? []), pl]);
-      }
+      const data = new Set(p.conds.flatMap((c) => ("data" in c.dword ? [c.dword.data] : [])));
+      const here = [...(condAt.get(p.label) ?? []), ...[...data].flatMap((name) => dataAt.get(name) ?? [])];
+      for (const { id, pl } of here.sort((a, b) => a.n - b.n)) out.set(id, [...(out.get(id) ?? []), pl]);
       return out;
     };
     // A trigger with conditions that reads routed variables is entered through its refreshes: what goes to it goes to them.
@@ -4326,8 +4418,8 @@ class Emitter {
     const copies: { t: Trigger; id: string }[] = [];
     const refreshes: { t: Trigger; places: (Place | WriteAct)[] }[] = [];
     const fills: { t: Trigger; target: string; apart?: boolean }[] = [];
-    /** The copies into dwords of their own (`route`): their `into` is theirs, not the variable's places. */
-    const routes = new Set<Trigger>();
+    /** The triggers that copy something other than a copied variable's places: a refresh, a fill, a route (whose `into` is its own). */
+    const notCopies = new Set<Trigger>();
     /** The actions whose fields are places (a store's): their trigger is the one the proto's label names. */
     const fixed = new Set<Act>();
     let n = 0;
@@ -4423,18 +4515,20 @@ class Emitter {
           const top = this.scope.decls.get(piece.refresh)?.top;
           const t: Trigger = { label: label(), conds: [], acts: [], copy: { from: piece.refresh, into: [], ...(top !== undefined ? { top } : {}) }, ...(p.at ? { at: p.at } : {}) };
           refreshes.push({ t, places: piece.places });
+          notCopies.add(t);
           made.push(t);
           continue;
         }
         if ("route" in piece) {
           const t: Trigger = { label: label(), conds: [], acts: [], copy: { from: piece.route.from, into: piece.route.into.map((dword) => ({ dword, add: piece.route.add ?? 0 })) }, ...(p.at ? { at: p.at } : {}) };
-          routes.add(t);
+          notCopies.add(t);
           made.push(t);
           continue;
         }
         if ("fill" in piece) {
           const t: Trigger = { label: label(), conds: [], acts: [], copy: { from: `@${piece.fill.temp}`, into: [], ...(piece.fill.top !== undefined ? { top: piece.fill.top } : {}) }, ...(p.at ? { at: p.at } : {}) };
           fills.push({ t, target: piece.fill.target, ...(piece.fill.apart ? { apart: true } : {}) });
+          notCopies.add(t);
           made.push(t);
           continue;
         }
@@ -4463,7 +4557,7 @@ class Emitter {
       const last = made[made.length - 1];
       if (last.copy) made.push({ label: `${this.key}.cut${n++}`, conds: [], acts: [] });
       made.forEach((t, i) => {
-        if (t.copy) { if (!routes.has(t) && !refreshes.some((r) => r.t === t) && !fills.some((f) => f.t === t)) copies.push({ t, id: t.copy.from }); }
+        if (t.copy) { if (!notCopies.has(t)) copies.push({ t, id: t.copy.from }); }
         else t.next = i === made.length - 1 ? to(p.next!) : made[i + 1].label;
       });
       append(triggers, made);
@@ -4534,10 +4628,12 @@ class Emitter {
         delete t.copy;
         continue;
       }
+      if (!routed.has(target) && (actions += ps.length) > ACTIONS_MOST) throw new TooLarge();
       for (const p of routed.has(target) ? ps.slice(0, 1) : ps) t.copy!.into.push({ dword: dwordOf(p), add: num(p.add, p.base), ...(p.scale !== 1 ? { scale: p.scale, ...most(target, p) } : {}) });
     }
     // A copied variable's copies: every place but its cell.
     for (const { t, id } of copies) for (const p of this.placesOf(id).slice(1)) {
+      if (++actions > ACTIONS_MOST) throw new TooLarge();
       t.copy!.into.push({ dword: dwordOf(p), add: num(p.add, p.base), ...(p.scale !== 1 ? { scale: p.scale, ...most(id, p) } : {}) });
     }
     // Every way out of the graph passes one trigger at its end, where the branches that went there are put back.
@@ -4641,18 +4737,19 @@ function joinRuns(triggers: Trigger[], keep: Set<string>): void {
   // (Each one taken in noted — the trigger it is now, its first action's place there — and the fields renamed after,
   // in one walk.)
   const moved = new Map<string, { into: string; shift: number }>();
-  for (let i = 0; i + 1 < triggers.length;) {
-    const a = triggers[i], b = triggers[i + 1];
+  // (Those that stay moved up over the ones taken in, and the list cut at the end: a `splice` for each took seconds of a large map.)
+  let at = 0;
+  for (let i = 1; i < triggers.length; i++) {
+    const a = triggers[at], b = triggers[i];
     const falls = a.next === undefined || a.next === b.label;
-    if (!falls || !plain(a) || !plain(b) || keep.has(b.label) || (reached.get(b.label) ?? 0) > (a.next === b.label ? 1 : 0) || a.acts.length + b.acts.length > MOST_ACTS) { i++; continue; }
+    if (!falls || !plain(a) || !plain(b) || keep.has(b.label) || (reached.get(b.label) ?? 0) > (a.next === b.label ? 1 : 0) || a.acts.length + b.acts.length > MOST_ACTS) { triggers[++at] = b; continue; }
+    // (Nothing was taken into `b` yet: it is met here first.)
     moved.set(b.label, { into: a.label, shift: a.acts.length });
-    // (What was taken into `b` before is `a`'s now, further on.)
-    for (const [l, m] of moved) if (m.into === b.label) moved.set(l, { into: a.label, shift: m.shift + a.acts.length });
     a.acts.push(...b.acts);
     a.next = b.next;
     if (b.next === undefined) delete a.next;
-    triggers.splice(i + 1, 1);
   }
+  if (triggers.length) triggers.length = at + 1;
   if (!moved.size) return;
   const move = (x: unknown): void => {
     if (!x || typeof x !== "object") return;
@@ -4826,6 +4923,7 @@ function planTasks(root: Stmt, key: string, known: Map<string, VarDecl>, arrays:
     const a = [...arrays.values()].find((x) => x.task === (st as StartStmt).task);
     if (a) return `an array of a task that runs in more than one slot at a time (${a.name}, line ${st.at.line})`;
   }
+  if ([...many].reduce((n, st) => n + (st as StartStmt).max * sizeOf((st as StartStmt).call.body), 0) > PARTS_MOST) throw new TooLarge();
   // The slots: their numbers' variables, and for each slot after the first, the task's variables renamed.
   // (Declared as the program starts: what is worked out from them — a slot's number from its generation — is kept in
   // places, which a write sets.)
@@ -4896,6 +4994,7 @@ function planTasks(root: Stmt, key: string, known: Map<string, VarDecl>, arrays:
   const ownNames = (s: StartStmt, k: number, rename: Map<string, string>): Map<string, string> => {
     const own = new Map(rename);
     if (!k) return own;
+    own.set(LATCHES, `~${s.task}.${k}`);
     for (const d of declsIn(s.call)) if (d.task === s.task) own.set(d.id, `${d.id}~${k}`);
     for (const o of outside.get(s.task) ?? []) {
       own.set(o.decl.id, `${o.decl.id}~${k}`);
@@ -4949,6 +5048,8 @@ function planTasks(root: Stmt, key: string, known: Map<string, VarDecl>, arrays:
     }
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(o)) out[k] = remake(v, handle, rename);
+    // (What a once() has seen is each slot's own, also where two of its copies share it.)
+    if (o.kind === "edge" && o.latch !== undefined && rename.has(LATCHES)) out.latch = `${o.latch as number}${rename.get(LATCHES)}`;
     return out;
   };
   for (const [task, own] of outside) for (let k = 1; k < plans.get(task)!.n; k++) {
@@ -4962,6 +5063,9 @@ function planTasks(root: Stmt, key: string, known: Map<string, VarDecl>, arrays:
   const made = remake(root, { kind: "const", value: 0 }, new Map()) as Stmt;
   return { root: declares.length ? { kind: "block", body: [...declares, made], at: made.at } : made, slots, once };
 }
+
+/** In a slot's own names: what it adds to the latches its `once()`s share. */
+const LATCHES = "(latches)";
 
 /** Every declaration in a piece of the IR: a `declare`'s, a loop's, a call's parameters and result. */
 function declsIn(x: unknown, out: VarDecl[] = []): VarDecl[] {
@@ -5084,7 +5188,7 @@ function signedMask(e: Extract<BoolExpr, { kind: "compare" }>): BoolExpr | null 
 const isTemp = (id: string) => id.startsWith("@t");
 
 /** Whether a value is a test (true or false) and nothing a number could be. */
-const isTest = (e: NumExpr | BoolExpr): boolean => e.kind === "compare" || e.kind === "and" || e.kind === "or" || e.kind === "not" || e.kind === "test";
+const isTest = (e: NumExpr | BoolExpr): boolean => e.kind === "compare" || e.kind === "cond" || e.kind === "and" || e.kind === "or" || e.kind === "not" || e.kind === "test";
 
 /** Whether a value does something as it is asked: it calls a function, or takes the latch of a `once()` or `rose()`. */
 function holdsCall(x: unknown): boolean {
@@ -5483,7 +5587,7 @@ class Rewriter {
    * dword it is in — masked for a byte, a word or a bit — its amount a place of the value, which is times the field's
    * scale (unless written so) and stopped at the field's top. A player's colour is its byte and the minimap's. A name
    * known when built is its text's number among the map's strings. A top speed is the unit type's flingy's (`speed`).
-   * Null for a name made while the game runs.
+   * Null for a name made while the game runs that `texts.ts` did not make (one it did: `shows`, its block).
    */
   tableWrite(s: Extract<Stmt, { kind: "tableWrite" }>, where: { at: At; label: string }): Stmt[] | null {
     const c = s.cell;
@@ -5493,7 +5597,7 @@ class Rewriter {
       const t = s.value as { kind: string; text?: string };
       if (t.kind !== "text" || t.text === undefined) return null;
       const w = this.cellWrite(this.cellAddress(c), 2, { kind: "const", value: 0 }, where) as Extract<Stmt, { kind: "action" }>;
-      return [{ ...w, text: { kind: "text", text: t.text } } as Stmt];
+      return [{ ...w, text: { kind: "text", text: t.text }, ...(s.shows !== undefined ? { shows: s.shows } : {}) } as Stmt];
     }
     let value: NumExpr;
     if (s.boolean && (s.value as BoolExpr).kind === "const") value = { kind: "const", value: (s.value as Extract<BoolExpr, { kind: "const" }>).value ? 1 : 0 };
@@ -5598,7 +5702,7 @@ class Rewriter {
   players: MapPlayers = ANY_PLAYERS;
 
   /** Each `rose()` and `once()`'s latch: a variable of the emitter's own, by the place in the script. */
-  latches = new Map<BoolExpr | number, string>();
+  latches = new Map<BoolExpr | number | string, string>();
 
   /**
    * A player's race or slot (a byte of the player table: its bits of the dword, moved down) or supply (the race's
@@ -6010,6 +6114,7 @@ class Rewriter {
       case "print": {
         // The values of a printed text, as the emitter takes them and in JavaScript's order: each worked out before a
         // later one's call, a value more than a sum into a variable of the emitter's own first.
+        if (s.fill) return [{ ...s, fill: this.stmts(s.fill) }];
         if (s.parts.every((p) => (p.kind !== "number" && p.kind !== "char") || plain(p.expr))) return [s];
         const pre: Stmt[] = [];
         const valued = s.parts.filter((p): p is Extract<TextPart, { kind: "number" | "char" }> => p.kind === "number" || p.kind === "char");
@@ -6100,8 +6205,8 @@ class Rewriter {
  * the emitter lowers (reading it twice is reading it once) and nothing the value does changes it; the function itself
  * stays, for its other calls.
  */
-function inlined(x: unknown, functions: Map<string, FuncDecl>, depth = 0): unknown {
-  if (Array.isArray(x)) return x.map((y) => inlined(y, functions, depth));
+function inlined(x: unknown, functions: Map<string, FuncDecl>, arrays: Map<string, ArrayDecl>, depth = 0): unknown {
+  if (Array.isArray(x)) return x.map((y) => inlined(y, functions, arrays, depth));
   if (!x || typeof x !== "object") return x;
   const o = x as Record<string, unknown>;
   if (o.kind === "call" && !("label" in o) && depth < 4) {
@@ -6111,7 +6216,7 @@ function inlined(x: unknown, functions: Map<string, FuncDecl>, depth = 0): unkno
     const body = (f ? f.body : c.fn ? undefined : c.body)?.filter((st) => st.kind !== "remark");
     const params = f ? f.params : c.params.map((p) => p.decl);
     const ret = body?.length === 1 && body[0].kind === "return" ? body[0].value : undefined;
-    if (ret && c.result?.kind === "number" && params.length === c.params.length && !named(ret, new Set(params.map((p) => p.id)), functions) && params.every((p) => p.kind === "number" && !p.bits) && c.params.every((p) => linear(p.init as NumExpr) && !moves(p.init as NumExpr, ret, functions))) {
+    if (ret && c.result?.kind === "number" && params.length === c.params.length && !named(ret, new Set(params.map((p) => p.id)), functions, arrays) && params.every((p) => p.kind === "number" && !p.bits) && c.params.every((p) => linear(p.init as NumExpr) && !moves(p.init as NumExpr, ret, functions))) {
       const by = new Map(c.params.map((p) => [p.decl.id, p.init as NumExpr]));
       const put = (e: unknown): unknown => {
         if (Array.isArray(e)) return e.map(put);
@@ -6120,24 +6225,27 @@ function inlined(x: unknown, functions: Map<string, FuncDecl>, depth = 0): unkno
         if (v.kind === "var" && by.has(v.id as string)) return by.get(v.id as string);
         return Object.fromEntries(Object.entries(v).map(([k, w]) => [k, put(w)]));
       };
-      return inlined(put(ret), functions, depth + 1);
+      return inlined(put(ret), functions, arrays, depth + 1);
     }
   }
-  return Object.fromEntries(Object.entries(o).map(([k, v]) => [k, inlined(v, functions, depth)]));
+  return Object.fromEntries(Object.entries(o).map(([k, v]) => [k, inlined(v, functions, arrays, depth)]));
 }
 
 /**
  * Whether a value does more with some variables than read them where it is: a function it calls names one (a local
- * function called from a kept one reaches its variables through the environment that one was handed), or it writes one.
+ * function called from a kept one reaches its variables through the environment that one was handed), it writes one, or
+ * it reads a row of a grid, or of lists that grow, by one: where that begins, or which it is (`last(grid[i])`).
  */
-function named(x: unknown, ids: Set<string>, functions: Map<string, FuncDecl>, seen = new Set<string>(), called = false): boolean {
+function named(x: unknown, ids: Set<string>, functions: Map<string, FuncDecl>, arrays: Map<string, ArrayDecl>, seen = new Set<string>(), called = false): boolean {
   if (!x || typeof x !== "object") return false;
-  if (Array.isArray(x)) return x.some((y) => named(y, ids, functions, seen, called));
+  if (Array.isArray(x)) return x.some((y) => named(y, ids, functions, arrays, seen, called));
   const o = x as Record<string, unknown>;
+  const { slice, through } = (typeof o.array === "string" ? arrays.get(o.array) : undefined) ?? {};
+  if ((slice && (ids.has(slice.offset) || (slice.length !== undefined && ids.has(slice.length)))) || (through && ids.has(through.index))) return true;
   if ((typeof o.target === "string" && ids.has(o.target)) || (called && o.kind === "var" && ids.has(o.id as string))) return true;
   const f = o.kind === undefined && typeof o.fn === "string" && !seen.has(o.fn) ? functions.get(o.fn) : undefined;
-  if (f && named(f.body, ids, functions, seen.add(f.id), true)) return true;
-  return Object.values(o).some((v) => v && typeof v === "object" && named(v, ids, functions, seen, called));
+  if (f && named(f.body, ids, functions, arrays, seen.add(f.id), true)) return true;
+  return Object.values(o).some((v) => v && typeof v === "object" && named(v, ids, functions, arrays, seen, called));
 }
 
 /**
@@ -6167,7 +6275,38 @@ export const refusedAt = (at?: At): string => (at ? `, line ${at.line}${at.file 
  * the game's Display Text — and nothing read that the body did not write first (there is no one to copy it in; a copy
  * within the body is made of triggers by the layout). Returns the graph, or why it cannot be.
  */
-export function emitBody(body: Stmt[], decls: Map<string, VarDecl>, key: string, functions = new Map<string, FuncDecl>(), arrays = new Map<string, ArrayDecl>(), stackDepth = STACK_DEPTH, owner?: number, players: MapPlayers = ANY_PLAYERS, errors?: ProgramErrors, pass?: Stmt[], after?: Stmt[]): Graph | string {
+export function emitBody(body: Stmt[], decls: Map<string, VarDecl>, key: string, functions = new Map<string, FuncDecl>(), arrays = new Map<string, ArrayDecl>(), stackDepth = STACK_DEPTH, owner?: number, players: MapPlayers = ANY_PLAYERS, errors?: ProgramErrors, pass?: Stmt[], after?: Stmt[], room = TRIGGERS_MOST): Graph | string {
+  try {
+    return emitGraph(body, decls, key, functions, arrays, stackDepth, owner, players, errors, pass, after, room);
+  } catch (err) {
+    if (err instanceof TooLarge) return tooLarge(body);
+    throw err;
+  }
+}
+
+/** Why a program is too large: the task most of it is, when it is one laid out many times over. */
+export function tooLarge(body: Stmt[]): string {
+  const most = TRIGGERS_MOST.toLocaleString("en-US"), at = new Map<string, { line: At; copies: number; size: number }>(), seen = new Set<Stmt>();
+  const visit = (x: unknown, looped: boolean): void => {
+    if (!x || typeof x !== "object") return;
+    if (Array.isArray(x)) { for (const y of x) visit(y, looped); return; }
+    const s = x as Stmt & { kind?: string };
+    // (Not the task that listens for an event: its line is the handler's too, which it starts.)
+    if (s.kind === "start" && s.call && !s.listen && !seen.has(s)) {
+      seen.add(s);
+      const id = `${s.at.file}:${s.at.line}:${s.at.column}`, of = at.get(id) ?? { line: s.at, copies: 0, size: 0 }, n = looped ? s.max : 1;
+      at.set(id, { line: s.at, copies: of.copies + n, size: of.size + n * sizeOf(s.call.body) });
+    }
+    const loop = s.kind === "while" || s.kind === "for" || s.kind === "do" || s.kind === "unitLoop" || s.kind === "textLoop";
+    for (const v of Object.values(s)) if (v && typeof v === "object") visit(v, looped || loop);
+  };
+  visit(body, false);
+  const large = [...at.values()].sort((a, b) => b.size - a.size)[0];
+  if (!large || large.copies < 2 || large.size * 2 < sizeOf(body)) return `a program of more than ${most} triggers: make it shorter, or loop over a variable where a loop over a list is written out${refusedAt(body[0]?.at)}`;
+  return `a program of more than ${most} triggers, most of them this task's: it is laid out ${large.copies} times, once for each run of it that can wait at the same time. Give it a smaller { max: … }, or fewer waits${refusedAt(large.line)}`;
+}
+
+function emitGraph(body: Stmt[], decls: Map<string, VarDecl>, key: string, functions: Map<string, FuncDecl>, arrays: Map<string, ArrayDecl>, stackDepth: number, owner: number | undefined, players: MapPlayers, errors: ProgramErrors | undefined, pass: Stmt[] | undefined, after: Stmt[] | undefined, room: number): Graph | string {
   const known = new Map(decls);
   for (const f of functions.values()) {
     for (const p of f.params) known.set(p.id, p);
@@ -6188,7 +6327,7 @@ export function emitBody(body: Stmt[], decls: Map<string, VarDecl>, key: string,
       rw.owner = owner;
       rw.players = players;
       rw.bits = tops;
-      b = rw.stmts(plainFns(inlined(f.body, functions)) as Stmt[]);
+      b = rw.stmts(plainFns(inlined(f.body, functions, arrays)) as Stmt[]);
       bodies.set(id, b);
     }
     return b;
@@ -6206,7 +6345,7 @@ export function emitBody(body: Stmt[], decls: Map<string, VarDecl>, key: string,
   rw.owner = owner;
   rw.players = players;
   rw.bits = tops;
-  const block = rw.stmt(plainFns(inlined({ kind: "block", body, at: body[0]?.at } as Stmt, functions)) as Stmt);
+  const block = rw.stmt(plainFns(inlined({ kind: "block", body, at: body[0]?.at } as Stmt, functions, arrays)) as Stmt);
   // The tasks' slots, each start's planned (and the variables of a slot after the first declared).
   const planned = planTasks(block.length === 1 ? block[0] : ({ kind: "block", body: block, at: body[0]?.at } as Stmt), key, known, arrays, functions);
   if (typeof planned === "string") return planned;
@@ -6232,10 +6371,11 @@ export function emitBody(body: Stmt[], decls: Map<string, VarDecl>, key: string,
     // all players the front end adds, say, after a closure it cannot keep.)
     const refused = [...scope.refused];
     const first = refused.find((s) => scope.whyOf.get(s)?.never) ?? refused[0];
-    return `${scope.whyOf.get(first)?.why || `a ${first.kind} it does not lower`}${refusedAt(first.at)}`;
+    return `${scope.whyOf.get(first)?.why || `a statement our build cannot make yet (${first.kind})`}${refusedAt(first.at)}`;
   }
   const make = (forced: Set<string>, unguarded = new Set<Stmt>()): { e: Emitter; g: Graph | string } => {
     const e = new Emitter(key, scope);
+    e.room = room;
     e.forced = forced;
     e.unguarded = unguarded;
     e.stackDepth = stackDepth;
@@ -6308,13 +6448,18 @@ export function emitBody(body: Stmt[], decls: Map<string, VarDecl>, key: string,
   const forced = new Set<string>(), unguarded = new Set<Stmt>();
   let built = make(forced, unguarded);
   for (let tries = 0; built.g === "crowded" && tries < 16; tries++) {
-    const before = forced.size + unguarded.size;
+    const before = forced.size + unguarded.size + scope.late.size;
     for (const id of built.e.crowded) {
       if (!built.e.own.has(id) && !isTemp(id)) forced.add(id);
       else for (const [target, ws] of built.e.writes) if (ws.some((w) => w.value.terms.some((t) => t.id === id))) forced.add(target);
     }
     for (const s of built.e.misfits) unguarded.add(s);
-    if (forced.size + unguarded.size === before) break;
+    for (const id of built.e.swamped) {
+      forced.add(id);
+      scope.late.add(id);
+      scope.heavy.add(id);
+    }
+    if (forced.size + unguarded.size + scope.late.size === before) break;
     built = make(forced, unguarded);
   }
   const g = built.g === "crowded" ? "a branch with too many actions" : built.g;

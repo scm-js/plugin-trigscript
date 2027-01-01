@@ -10,14 +10,15 @@
  * a run whose player is not in the game is passed over.
  */
 import type { CompileResult } from "../compiler";
-import type { ArrayDecl, FuncDecl, Program, VarDecl } from "../ir";
+import { asksForText, type ArrayDecl, type FuncDecl, type Program, type VarDecl } from "../ir";
 import type { ScriptString } from "../runtime";
+import { outlined } from "./outline";
 import { ActionType, PlayerGroup, TriggerFlag, type TriggerRecord } from "../../vendor/triggers";
-import { ANY_PLAYERS, emitBody, groupSlots, type MapPlayers } from "./emit";
+import { ANY_PLAYERS, TRIGGERS_MOST, emitBody, groupSlots, type MapPlayers } from "./emit";
 import { NOW, type Act, type Cond, type Dword, type Graph, type Num, type Trigger, type Value } from "./graph";
 import { TextPool, knownTexts } from "./texts";
 import { HEAP_GLOBALS, growingArrays, heldVariables, isHeapGlobal, loopScoped } from "./heap";
-import { EVENT_GLOBALS, UNIT_GLOBALS, eventSources, isEventGlobal, unitValues } from "./units";
+import { EVENT_GLOBALS, UNIT_GLOBALS, eventSources, isEventGlobal, killCountsWritten, unitValues } from "./units";
 import { INPUT_GLOBALS, hasInput, inputValues, isInputGlobal, ownInputPlan, type OwnInputPlan, type OwnMap } from "./input";
 import { ownErrors } from "./errors";
 import { sharedCells } from "./shared";
@@ -98,6 +99,8 @@ export interface OwnOptions {
   heapCells?: number;
   /** How many calls deep a function that calls itself may go (`ir.ts`'s `STACK_DEPTH`). */
   stackDepth?: number;
+  /** Only the first of its players' runs of each program: enough to ask whether a program is taken when no map says who plays. */
+  oneRunEach?: boolean;
 }
 
 /** What `emitOwn` takes the map for when the build gave none: the players' slots all human, a 128 by 128 map, the last unit-properties slot. */
@@ -131,7 +134,7 @@ export function emitOwn(r: Pick<CompileResult, "ir" | "triggers" | "strings"> & 
   const values = new Map<string, number[]>();
   // Every program's texts known when built first: the pool is numbered once they are all in, before any is lowered.
   // (What an error needs texts for — an uncaught one said, a stack that ran out — written out before: `errors.ts`.)
-  const pool = new TextPool();
+  const pool = new TextPool(asksForText(r.ir));
   const known: Program[] = [];
   for (const p of r.ir) {
     const k = knownTexts(ownErrors(p), pool, textBase);
@@ -152,13 +155,14 @@ export function emitOwn(r: Pick<CompileResult, "ir" | "triggers" | "strings"> & 
   if (typeof planned === "string") return planned;
   const input = planned;
   const reader = known.findIndex(hasInput);
-  const programs = known.map((p, k) => loopScoped(growingArrays(heldVariables(withInput(unitValues(p, { sources, pass: k === passer }, input?.carrier), k)), options.heapCells)));
+  const written = sources.has("killed") ? killCountsWritten(known, triggers.map((t) => t.record.actions)) : undefined;
+  const programs = known.map((p, k) => loopScoped(growingArrays(heldVariables(withInput(unitValues(p, { sources, pass: k === passer, ...(k === passer && sources.has("killed") ? { written } : {}) }, input?.carrier), k)), options.heapCells)));
   function withInput(p: Program, k: number): Program { return input && (hasInput(p) || k === reader) ? inputValues(p, input, k === reader) : p; }
   // (The weapons' program before the rest, wherever it is in the list.)
   for (const [k, before] of [...programs.entries()].sort(([, a], [, b]) => Number(!!b.first) - Number(!!a.first))) {
-    const slots = ownerSlots(before, players);
+    const all = ownerSlots(before, players), slots = options.oneRunEach && typeof all !== "string" ? all.slice(0, 1) : all;
     if (typeof slots === "string") return slots;
-    const program = sharedCells(before, !!before.perPlayer && slots.length > 1);
+    const program = sharedCells(before, !!before.perPlayer && all.length > 1);
     const decls = new Map<string, VarDecl>();
     const collect = (x: unknown): void => {
       if (Array.isArray(x)) x.forEach(collect);
@@ -182,9 +186,9 @@ export function emitOwn(r: Pick<CompileResult, "ir" | "triggers" | "strings"> & 
     const firstRun = runs.length;
     for (const player of program.perPlayer ? [...slots].sort((a, b) => a - b) : slots.slice(0, 1)) {
       const n = runs.length;
-      const own = program.perPlayer ? asPlayer(program, player) : program;
+      const own = outlined(program.perPlayer ? asPlayer(program, player) : program);
       // (The first run keeps the emitter's names; each other one's are its own, but for what its program shares.)
-      const graph = emitBody(own.body, decls, n ? `own${n}` : "own", own === program ? functions : new Map((own.functions ?? []).map((f) => [f.id, f])), arrays, options.stackDepth, player, players, program.errors, runs.length === firstRun ? program.pass : undefined, runs.length === firstRun ? program.after : undefined);
+      const graph = emitBody(own.body, decls, n ? `own${n}` : "own", own === program ? functions : new Map((own.functions ?? []).map((f) => [f.id, f])), arrays, options.stackDepth, player, players, program.errors, runs.length === firstRun ? program.pass : undefined, runs.length === firstRun ? program.after : undefined, TRIGGERS_MOST - runs.reduce((n, x) => n + x.graph.triggers.length, 0));
       if (typeof graph === "string") return graph;
       const name = (id: string) => (!n || isHeapGlobal(id) || id === NOW || isEventGlobal(id) || isInputGlobal(id) || UNIT_GLOBALS.some((d) => d.id === id) || across.has(id) ? id : shared.has(id) ? (k ? `${id}#p${k}` : id) : `${id}#${n}`);
       const g = n ? renamed(graph, `#${n}`, name) : graph;
@@ -238,7 +242,7 @@ function renamed(g: Graph, suffix: string, name: (id: string) => string): Graph 
   const num = (v: Num): Num => (typeof v === "number" ? v : "epdOf" in v ? { epdOf: name(v.epdOf), plus: v.plus } : { addrOf: name(v.addrOf), plus: v.plus });
   const value = (v: Value): Value => (typeof v === "object" && "label" in v ? { label: label(v.label) } : typeof v === "object" && "epd" in v ? { epd: dword(v.epd) } : num(v));
   const cond = (c: Cond): Cond => ({ ...c, dword: dword(c.dword) });
-  const act = (a: Act): Act => ({ ...a, dword: dword(a.dword), value: value(a.value), ...(a.show !== undefined ? { show: a.show + suffix } : {}), ...(a.textOf !== undefined ? { textOf: a.textOf + suffix } : {}) });
+  const act = (a: Act): Act => ({ ...a, dword: dword(a.dword), value: value(a.value), ...(a.show !== undefined ? { show: a.show + suffix } : {}), ...(a.textOf !== undefined ? { textOf: a.textOf + suffix } : {}), ...(a.amountText?.block !== undefined ? { amountText: { ...a.amountText, block: a.amountText.block + suffix } } : {}) });
   const trigger = (t: Trigger): Trigger => ({
     ...t,
     label: label(t.label),

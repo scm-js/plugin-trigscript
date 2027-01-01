@@ -209,6 +209,8 @@ export interface OwnTriggerInput { record: TriggerRecord; conds: Cond[]; acts: A
  * and the label the walk is sent to it by.
  */
 const ROUTE_DEST = "@route.dest:", ROUTE_NEXT = "@route.next:", ROUTE_CELL = "@route:";
+/** The fewest triggers of single bits (places times bits) that one routine for all the places is worth. */
+const TIMES_LEAST = 2048;
 
 /**
  * A graph's copies made of triggers: the layout routes a variable's cell as eudplib's build routed every read. A
@@ -271,11 +273,51 @@ function expandCopies(graph: Graph): { graph: Graph; routed: Set<string> } {
   const sites = new Map<string, number>();
   for (const t of graph.triggers) if (t.copy && size(t.copy) > 4) sites.set(keyOf(t.copy), (sites.get(keyOf(t.copy)) ?? 0) + 1);
   const shared = new Map<string, { start: string; back: string; copy: NonNullable<T["copy"]> }>();
+  // The same multiples of a variable read in many places — a list's index in each copy of a handler that waits — are
+  // worked out by one routine, into a cell each, and routed from there: the place's own triggers one for each bit were most
+  // of such a map (12 `xs.push(n * 2)` in an async `on.killed()`: 27 MB). Only where that is a good deal of map: the
+  // routine takes about 150 ns more for a place of an array.
+  /** The multiples a copy's places take: each scale, with the most bits a place of it takes. */
+  const multiples = (copy: NonNullable<T["copy"]>) => {
+    const of = new Map<number, number>();
+    for (const p of copy.into) if ((p.scale ?? 1) !== 1) of.set(p.scale!, Math.max(of.get(p.scale!) ?? 0, bitsOf(copy, [p])));
+    return [...of].sort((a, b) => a[0] - b[0]);
+  };
+  const timesKey = (copy: NonNullable<T["copy"]>) => JSON.stringify([copy.from, multiples(copy)]);
+  const timesSites = new Map<string, number>();
+  for (const t of graph.triggers) if (t.copy && t.copy.into.some((p) => (p.scale ?? 1) !== 1) && (sites.get(keyOf(t.copy)) ?? 0) < 2) timesSites.set(timesKey(t.copy), (timesSites.get(timesKey(t.copy)) ?? 0) + 1);
+  const times = new Map<string, { start: string; back: string; from: string; of: [number, number][] }>();
+  const cellTimes = (from: string, scale: number) => `${from}*${scale}`;
+  /** A copy whose multiples a routine works out: the routine, then each place from the cell its value is in. */
+  const timed = (copy: NonNullable<T["copy"]>, label: string, after: string): T[] | null => {
+    const of = multiples(copy), key = timesKey(copy);
+    if ((timesSites.get(key) ?? 0) * Math.max(0, ...of.map(([, bits]) => bits)) < TIMES_LEAST) return null;
+    let s = times.get(key);
+    if (!s) times.set(key, (s = { start: `${label}.times`, back: `${label}.times.back`, from: copy.from, of }));
+    const route = (j: number) => `${label}.route${j}`;
+    return [
+      { label, conds: [], acts: [{ dword: { at: s.back, field: "next" }, modifier: "set", value: { label: route(0) } }], next: s.start },
+      ...copy.into.map((p, j): T => {
+        const id = (p.scale ?? 1) === 1 ? copy.from : cellTimes(copy.from, p.scale!);
+        routed.add(id);
+        return {
+          label: route(j),
+          conds: [],
+          acts: [
+            { dword: p.dword, modifier: "set", value: p.add },
+            { dword: { data: ROUTE_DEST + id }, modifier: "set", value: { epd: p.dword } },
+            { dword: { data: ROUTE_NEXT + id }, modifier: "set", value: { label: j + 1 < copy.into.length ? route(j + 1) : after } },
+          ],
+          next: ROUTE_CELL + id,
+        };
+      }),
+    ];
+  };
   graph.triggers.forEach((t, i) => {
     if (!t.copy) { out.push(t); return; }
     const after = graph.triggers[i + 1]?.label ?? END;
     const key = keyOf(t.copy);
-    if ((sites.get(key) ?? 0) < 2) { append(out, expand(t.copy, t.label, after)); return; }
+    if ((sites.get(key) ?? 0) < 2) { append(out, timed(t.copy, t.label, after) ?? expand(t.copy, t.label, after)); return; }
     let s = shared.get(key);
     if (!s) {
       const start = `${t.label}.shared`;
@@ -284,13 +326,22 @@ function expandCopies(graph: Graph): { graph: Graph; routed: Set<string> } {
     }
     out.push({ label: t.label, conds: [], acts: [{ dword: { at: s.back, field: "next" }, modifier: "set", value: { label: after } }], next: s.start });
   });
-  if (shared.size) {
+  if (shared.size || times.size) {
     // (After the graph, which goes nowhere by falling: its last trigger ends it.)
     const last = out[out.length - 1];
     if (last && last.next === undefined && !last.copy) last.next = END;
     for (const s of shared.values()) {
       append(out, expand(s.copy, s.start, s.back));
       out.push({ label: s.back, conds: [], acts: [], next: END });
+    }
+    for (const { start, back, from, of } of times.values()) {
+      out.push({ label: start, conds: [], acts: of.map(([scale]) => ({ dword: { var: cellTimes(from, scale) }, modifier: "set", value: 0 })) });
+      for (let bit = 0; bit < Math.max(...of.map(([, bits]) => bits)); bit++) out.push({
+        label: `${start}.bit${bit}`,
+        conds: [{ dword: { var: from }, compare: "atLeast", value: 1, mask: 2 ** bit }],
+        acts: of.filter(([, bits]) => bit < bits).map(([scale]) => ({ dword: { var: cellTimes(from, scale) }, modifier: "add", value: u(scale * 2 ** bit) })),
+      });
+      out.push({ label: back, conds: [], acts: [], next: END });
     }
   }
   return { graph: { ...graph, triggers: out }, routed };
@@ -556,7 +607,7 @@ export function layout(input: LayoutInput): OwnMap {
         w32(o + 8, str(a.strings?.wav, r.wav));
         w32(o + 12, r.time);
         w32(o + 16, r.player);
-        w32(o + 20, a.amountText ? u(input.text(a.amountText.text) * 2 ** a.amountText.shift) : r.target);
+        w32(o + 20, a.amountText ? u((a.amountText.block !== undefined ? input.template!(a.amountText.block) : input.text(a.amountText.text)) * 2 ** a.amountText.shift) : r.target);
         dv.setUint16(pad + o + 24 - base, r.unitId, true);
         for (const [at, b] of [[26, r.type], [27, r.modifier], [28, r.flags], [29, r.padding]]) dv.setUint8(pad + o + at - base, b);
         dv.setUint16(pad + o + 30 - base, r.mask, true);

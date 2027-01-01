@@ -50,7 +50,9 @@ describe("units: the front end", () => {
     // (It was: `first(…)?.hp` printed "undefined", and `if (first(…)?.cloaked)` left nothing — the pick's own field.)
     const r = compile(`print(\`\${first({ owner: P1 })?.hp}\`); if (nearest(units.TerranMarine, ${at(2)})?.burrowed) print("b"); let n = first({ owner: P2 })!.hp + 1;`);
     const [print, test, decl] = r.ir[0].body as Stmt[];
-    expect(print).toMatchObject({ kind: "print", parts: [{ kind: "number", expr: { kind: "unitField", field: "hp", unit: { kind: "pick", by: "first" } } }] });
+    // (In a text with whether it is there, for "undefined" where it is not.)
+    const pick = { kind: "pick", by: "first" };
+    expect(print).toMatchObject({ kind: "print", parts: [{ kind: "value", text: { call: { body: [{ init: { kind: "unitField", field: "hp", unit: pick } }, { init: { kind: "unitAlive", unit: pick } }, { kind: "if" }, { kind: "return" }] } } }] });
     expect(test).toMatchObject({ kind: "if", cond: { kind: "unitFlag", flag: "burrowed", unit: { kind: "pick", by: "nearest" } } });
     expect(decl).toMatchObject({ kind: "declare", init: { kind: "binary", op: "+", left: { kind: "unitField", field: "hp", unit: { kind: "pick" } } } });
     expect(run(`let n = 0; n = first({ owner: P1 })!.hp;`).value("n")).toBe(40);
@@ -101,7 +103,7 @@ describe("units: the front end", () => {
   });
   it("a unit needs its null check, as TypeScript has it", () => {
     const r = compileFile(`program(() => { const u = first(); u.kill(); });`);
-    expect(r.diagnostics.map((d) => d.message).join("\n")).toMatch(/possibly 'null'/);
+    expect(r.diagnostics.map((d) => d.message).join("\n")).toBe("u may be no unit at all: ask first, if (u) { … }.");
   });
 });
 
@@ -110,6 +112,10 @@ describe("units: in the simulated game", () => {
     const sim = run(`let n = 0; for (const u of unitsAt(${at(1)})) { n++; u.hp = u.maxHp / 2; }`);
     expect(sim.value("n")).toBe(2);
     expect(sim.units.map((u) => u.hp)).toEqual([20, 25, 17, 35, 1500]);
+  });
+  it("an arrow function gives a unit, or none, as a function does; the owner of none is in no list", () => {
+    const sim = run("const f = (p: Player) => first({ owner: p }), u = f(P2), none = f(P5); print(`${u?.hp ?? -1} ${f(P2)?.type === units.ZergZergling} ${none === null} ${f(P5)?.hp ?? -1}`); if (f(P2)) print(\"there\"); print(`${[P1, P2].includes(none?.owner as Player)} ${[P1, P2].includes(u?.owner as Player)}`);");
+    expect(sim.events.map((e) => e.text)).toEqual(["35 true true -1", "there", "false true"]);
   });
   it("filters: owner, type, the trigger classes, the current player", () => {
     expect(run(`let n = 0; for (const u of unitsOf(P1, { type: units.Men })) n++;`).value("n")).toBe(2);
@@ -266,7 +272,7 @@ describe("units: the methods that take a function (slice 8½)", () => {
 });
 
 describe("units: in the rows of an array of instances (slice 8½, classes)", () => {
-  it("a unit a row, an array of units a row: kept, read, sorted with the row, filtered into rows of their own", () => {
+  it("a unit a row, an array of units a row: kept, read, sorted with the row, the same after filter()", () => {
     const sim = run(`class Squad { members: Unit[] = []; leader: Unit | null = null; constructor(public owner: number) {} add(u: Unit) { this.members.push(u); if (!this.leader) this.leader = u; } get hp() { let t = 0; for (const m of this.members) t += m.hp; return t; } }
       const squads = [new Squad(1), new Squad(0)];
       for (const u of allUnits()) squads[u.owner == P1 ? 1 : 0].add(u);
@@ -280,7 +286,8 @@ describe("units: in the rows of an array of instances (slice 8½, classes)", () 
     expect(sim.value("terrans")).toBe(3);
     expect(sim.value("first")).toBe(3);
     expect(sim.value("leadHp")).toBe(40);
-    expect(sim.value("kept")).toBe(3);
+    // (What filter() gives are the squads themselves: the one popped from is squads[0].)
+    expect(sim.value("kept")).toBe(2);
     expect(sim.value("copy")).toBe(2);
     expect(sim.value("second")).toBe(25);
     expect(sim.faults).toEqual([]);

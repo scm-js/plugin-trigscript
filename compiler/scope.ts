@@ -14,7 +14,7 @@ export type Binding =
    * growing together. `waves[i]` is a record of cells, so what is written through it is written into the array, as an
    * object of a TypeScript array is a reference.
    */
-  | { kind: "records"; name: string; fields: Map<string, ArrayDecl>; cls?: TS.ClassDeclaration; shape?: RowShape; /** A list the script has: the row at an index, its fields read where the build keeps them. Nothing writes one. */ table?: (index: NumExpr) => Extract<Binding, { kind: "record" }>; rows?: readonly unknown[] }
+  | { kind: "records"; name: string; fields: Map<string, ArrayDecl>; cls?: TS.ClassDeclaration; shape?: RowShape; /** A list the script has: the row at an index, its fields read where the build keeps them. Nothing writes one. */ table?: (index: NumExpr) => Extract<Binding, { kind: "record" }>; rows?: readonly unknown[]; /** What a filter() kept, where a field of one is changed: which rows of the list it was made from, `table` giving the row itself. */ kept?: { of: Extract<Binding, { kind: "records" }>; places: ArrayDecl } }
   /** `const names: string[] = []`: an array of texts a program fills — an array of records with the one field `text`, which is what keeps each text's cells and owns its block. */
   | { kind: "texts"; name: string; rows: Extract<Binding, { kind: "records" }> }
   /** A unit kept as its three numbers, each somewhere a number can be: a field of a row (`squads[i].leader`), or of a row held in temporaries. */
@@ -67,7 +67,7 @@ export type Binding =
   /** A function known when the script is built (TrigScript 4, B3): a call of it is a call of its body, inlined or called as any function is. */
   | { kind: "fn"; fn: FnValue }
   /** `number | undefined`, `boolean | undefined` (B9): the value, a variable or a cell, and beside it whether there is one. */
-  | { kind: "maybe"; value: Binding; there: Binding };
+  | { kind: "maybe"; value: Binding; there: Binding; /** Of a parameter nothing asks about: its value may be read as it is. */ plain?: true };
 
 /**
  * A function as a value: where it is written, and the scope it closes over — what the names in its body are bound to
@@ -107,7 +107,7 @@ export type RowField =
   /** An array of units that grows: a handle for each of a unit's three numbers. */
   | { kind: "squad" }
   /** A text: `addr`, `block`, `chars` — where it is, the block of the heap it owns (0 for one of the map's table), its length. The row owns the block. */
-  | { kind: "text" }
+  | { kind: "text"; /** `note?: string`: a row always has one, a record of its own may have none. */ none?: true }
   /** A record, or an instance, inside the row: its fields' columns under its name. */
   | { kind: "record"; shape: RowShape; cls?: TS.ClassDeclaration; /** An instance of a generic class: what its type parameters are. */ typeArgs?: TypeArgs }
   /** A number or a boolean that may be undefined (B9): its column, and `there`, whether it holds one. */

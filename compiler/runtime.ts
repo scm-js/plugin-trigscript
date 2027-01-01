@@ -75,6 +75,11 @@ export const isRead = (v: unknown): v is ReadValue => typeof v === "object" && v
 export interface PrintValue { readonly __trigscript: "print"; readonly text: string; readonly to: number; readonly position: "chat" | "center" }
 /** How many actions and prints the script's own code has made while it was worked out: how a call of the script's that made some and gave nothing back is found. */
 export const made = { n: 0 };
+/**
+ * Whether a player is the one the program runs for, while something is worked out for a program (`isSelf`; it throws where that differs
+ * from one run to another); none while the script itself runs. `asked`: how often it had to be known.
+ */
+export const running: { isSelf?: (player: number) => boolean; asked: number } = { asked: 0 };
 export const isPrint = (v: unknown): v is PrintValue => typeof v === "object" && v !== null && (v as PrintValue).__trigscript === "print";
 
 /**
@@ -144,6 +149,10 @@ const MARK_CLOSE = "\uE001";
 const MARK = /\uE000([nc])(\d+)\uE001/g;
 export const hasTextMark = (text: string): boolean => text.includes(MARK_OPEN);
 const textMark = (letter: "n" | "c", player: number): string => `${MARK_OPEN}${letter}${player}${MARK_CLOSE}`;
+
+/** What JavaScript writes for a record, and what a script whose text has it is told. */
+export const TEXTLESS = "[object Object]";
+export const TEXTLESS_SAID = "This text would show \"[object Object]\": what is put in it is a record, a condition or something else that has no text of its own. Show one of its fields, or a number.";
 
 /** A text as the parts a `print` has: written text, and the names and colours marked in it. */
 export function textParts(text: string): TextPart[] {
@@ -446,6 +455,7 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
     t.actions = items(actions, isAction, "trigger: actions", isCondition, "conditions").map((a) => ({ ...a.record }));
     for (const a of t.actions) {
       const s = a.text > 0 ? collector.strings[a.text - 1] : undefined;
+      if (s && "text" in s && s.text.includes(TEXTLESS)) throw new ScriptError(TEXTLESS_SAID);
       if (s && "text" in s && hasTextMark(s.text)) throw new ScriptError("name() and color() are filled in by a program while the game runs; a trigger's text is fixed when the script is built. Show this text from inside program().");
     }
     if (t.conditions.length > MAX_CONDITIONS) throw new ScriptError(`A trigger holds at most ${MAX_CONDITIONS} conditions (got ${t.conditions.length}).`);
@@ -785,6 +795,30 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
   // After each class at the top of a file (hoist.ts#transformer): what its bodies compute when the script is built, for a
   // program that makes an instance of it.
   rt.__class = (_cls: unknown, d: { at: [number, number]; pos: number; hoisted: () => HoistedThunks }) => { collector.classes.set(`${d.at[0]}:${d.pos}`, { hoisted: d.hoisted }); };
+  /**
+   * A comparison of players, or a list, a Map, a Set, a Record or a switch asked for one, that runs when the script is built (hoist.ts#asksPlayer):
+   * CurrentPlayer is 13 there, and no player's equal; P9 to P12 play nothing, and are never him. For a program it is asked of the player it runs for; at the top of a script nobody can say.
+   */
+  const player = (x: unknown): x is number => typeof x === "number" && x < 8;
+  /** What is to be looked for among `all` in place of `x`: the one of them that is CurrentPlayer, where `x` is him, or 13 where they have him and `x` is that player. */
+  const him = (x: unknown, all: readonly unknown[], strict: boolean): unknown => {
+    const has = all.includes(PlayerGroup.CurrentPlayer);
+    if (x === PlayerGroup.CurrentPlayer ? has || !all.some(player) : !has || !player(x) || all.includes(x)) return x;
+    running.asked++;
+    if (running.isSelf) return x === PlayerGroup.CurrentPlayer ? all.find((p) => player(p) && running.isSelf!(p)) ?? x : running.isSelf(x as number) ? PlayerGroup.CurrentPlayer : x;
+    if (strict && x === PlayerGroup.CurrentPlayer) throw new ScriptError("Which player it runs for is known only in the game, so CurrentPlayer cannot be asked about here, where things are worked out when the script is built: ask it inside a program(), or name the player himself, P1, in place of CurrentPlayer. For a trigger() of several players, make one for each: for (const p of [P1, P2]) trigger(p, …).");
+    return x;
+  };
+  rt.__player = (how: string, strict: boolean, x: unknown, of: unknown): unknown => {
+    if (how === "asked") return running.asked;
+    // (`a == b`: null and undefined are one there.)
+    if (how === "==" && ((x ?? null) === null || (of ?? null) === null)) return (x ?? null) === (of ?? null);
+    if (how === "is" || how === "==") return x === PlayerGroup.CurrentPlayer ? him(x, [of], strict) === of : him(of, [x], strict) === x;
+    if (how === "case") return him(x, of as unknown[], strict);
+    if (how === "[]") return of === null || of === undefined ? (of as unknown as Record<string, unknown>)[x as number] : (of as Record<string, unknown>)[him(x, Object.keys(of as object).map(Number), strict) as number];
+    const list = of as { [m: string]: (x: unknown) => unknown } & Iterable<unknown>;
+    return list[how](him(x, list instanceof Map ? [...list.keys()] : [...list], strict));
+  };
   rt.__fn = (_fn: unknown, d: { at: [number, number]; pos: number; hoisted: () => HoistedThunks }) => { collector.functions.set(`${d.at[0]}:${d.pos}`, { hoisted: d.hoisted }); };
   rt.textColors = TEXT_COLORS;
   rt.__jsx = jsxAtBuild;
@@ -851,7 +885,9 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
             const owners = playersOf(value, "program: owner");
             if (owners.length === 0) throw new ScriptError("program: owner is a player, All Players, a force, or a list of players.");
             const groups: number[] = [PlayerGroup.AllPlayers, PlayerGroup.Force1, PlayerGroup.Force2, PlayerGroup.Force3, PlayerGroup.Force4];
-            for (const o of owners) if (o >= PLAYER_SLOTS && !groups.includes(o)) throw new ScriptError(`program: the owner is a player (P1 … P${PLAYER_SLOTS}), AllPlayers, a force (players.Force1), or a list of players — the program runs once for each of them, with CurrentPlayer as that player.`);
+            // (Players 9 to 12 are nobody at a computer, and the game runs no triggers for them.)
+            for (const o of owners) if (o >= 8 && o < PLAYER_SLOTS) throw new ScriptError(`program: Player ${o + 1} runs no program: the owner is one of P1 … P8, AllPlayers or a force. A program of any of them can use what P${o + 1} owns — unitsOf(P${o + 1}), createUnit(P${o + 1}, …) — and one with no owner is the map's own.`);
+            for (const o of owners) if (o >= PLAYER_SLOTS && !groups.includes(o)) throw new ScriptError(`program: the owner is a player (P1 … P8), AllPlayers, a force (players.Force1), or a list of players — the program runs once for each of them, with CurrentPlayer as that player.`);
             out.owners = [...new Set(owners)];
             out.perPlayer = out.owners.length > 1 || out.owners[0] >= PLAYER_SLOTS;
             out.owned = true;
@@ -899,6 +935,6 @@ export function runtimeNames(names: ScriptNames): string[] {
   out.push("seconds", "minutes", "frames", "cycles", "sleep", "nextFrame", "until", "sync", "select", "local", "start", "rose", "once", "shared", "clamp", "u32", "i32", "fixed");
   out.push(...READER_NAMES, "races", "slots", "name", "color", "print");
   out.push(...UNIT_CALL_NAMES, "colors", ...INPUT_CALL_NAMES, "bounds");
-  out.push("textColors", "ui", "on", "reserveLocation", "cover", "tone", "noise", "silence", "mixdown", "together", "samples", "fm", "pluck", "__jsx", "__fragment", "__class", "__fn", "__listen");
+  out.push("textColors", "ui", "on", "reserveLocation", "cover", "tone", "noise", "silence", "mixdown", "together", "samples", "fm", "pluck", "__jsx", "__fragment", "__class", "__fn", "__listen", "__player");
   return out;
 }

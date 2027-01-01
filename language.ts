@@ -12,7 +12,7 @@
  * (`variableNote`), which takes a `Translate`.
  */
 import type * as TS from "typescript";
-import { compileScript, declarationsFor, filesAreModules, LIB_FILE, normalizePath, scriptCompilerOptions, usableLibraries, variableNote, type CompileResult, type ScriptFiles, type SourceRange } from "./compiler/compiler";
+import { compileScript, declarationsFor, filesAreModules, LIB_FILE, normalizePath, scriptCompilerOptions, usableLibraries, variableNote, withRefusal, type CompileResult, type OwnCheck, type ScriptFiles, type SourceRange } from "./compiler/compiler";
 import { DECLARATIONS_FILE, generateDeclarations } from "./compiler/declarations";
 import { libraryName } from "./compiler/hoist";
 import { isMediaFile } from "./compiler/media";
@@ -276,11 +276,20 @@ export class ScriptLanguage {
 
   /**
    * The script compiled as a build would, its sounds named but not made: `diagnostics` are the errors to show, by file.
-   * The result is kept for the hovers of a program's variables.
+   * The result is kept for the hovers of a program's variables. Whether the build takes the programs is not asked, which
+   * takes about as long again: `refusal` says it, after a pause in the typing.
    */
   check(): CompileResult {
-    this.last = compileScript(this.ts, this.files(), this.names, { lib: this.lib, libraries: this.libraries, sounds: false });
+    this.last = compileScript(this.ts, this.files(), this.names, { lib: this.lib, libraries: this.libraries, sounds: false, own: false });
     return this.last;
+  }
+
+  /**
+   * The last `check` (one made now, when there was none), and whether the build takes its programs: one it never takes is
+   * an error among the `diagnostics`. `own`: the map it is asked for (who plays, its size).
+   */
+  refusal(own?: OwnCheck): CompileResult {
+    return (this.last = withRefusal(this.last ?? this.check(), this.files(), own));
   }
 
   /** The last `check`'s result, if there was one. */

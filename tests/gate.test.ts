@@ -42,7 +42,7 @@ function same(body: string, lines: string[], frames = 2): void {
   expect(sim(body, frames)).toEqual(lines);
   expect(walked(body, frames)).toEqual(lines);
 }
-const refusal = (body: string): string | null => { const r = compile(body); expect(r.diagnostics).toEqual([]); const o = emitOwn(r); return typeof o === "string" ? o : null; };
+const refusal = (body: string): string | null => { const r = compile(body); const o = emitOwn(r); expect(r.ownRefusal).toBe(typeof o === "string" ? o : undefined); return typeof o === "string" ? o : null; };
 
 describe("worked out when the script is built", () => {
   it("a condition of the game in a ?:, a loop's bound or a text ternary is tested in the game, not taken as true", () => {
@@ -125,6 +125,7 @@ describe("a map of our own", () => {
   });
   it("still refuses a function that calls itself with a finally in it, and says why", () => {
     expect(refusal(`let n = 3; function f(d: number): number { if (d <= 0) return 1; try { n += 1; } finally { n += 2; } return f(d - 1) * 2; } print(\`\${f(3)} \${n}\`);`)).toMatch(/which calls itself/);
+    expect(messages(`function f(d: number): number { if (d <= 0) return 1; try { print("a"); } finally { print("b"); } return f(d - 1) * 2; } print(\`\${f(3)}\`);`)).toEqual([expect.stringMatching(/^f\(\) calls itself, and has a try in it: put the try where f\(\) is called/)]);
   });
   it("a shift by a constant out of range as a value", () => {
     same(`let n0 = 65536; let g = 0; g = n0 >> (-7); let h = n0 << 40; print(\`\${g} \${h}\`);`, ["0 0"]);

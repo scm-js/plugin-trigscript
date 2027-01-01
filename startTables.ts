@@ -56,8 +56,9 @@ export function startTables(api: PluginApi, stock: boolean): NonNullable<TestWor
   return out;
 }
 
-/** What each unit type is made with. `shielded`: whether it has shields at all, which the number does not say (it is 100 for a type without). */
+/** What each unit type is made with. `shielded`: whether it has shields at all, which the number does not say (it is 100 for a type without). `size`: how far its box reaches from its centre. */
 export function startStats(api: PluginApi): NonNullable<TestWorld["unitStats"]> {
-  const has = (api as Partial<PluginApi>).data?.units()?.shieldEnable;
-  return Object.fromEntries(api.settings.unitTypes().map((v) => [v.id, { hp: v.hitPoints, shields: v.shields, ...(has && v.id < has.length ? { shielded: has[v.id] !== 0 } : {}) }]));
+  const units = (api as Partial<PluginApi>).data?.units(), has = units?.shieldEnable;
+  return Object.fromEntries(api.settings.unitTypes().map((v) => [v.id, { hp: v.hitPoints, shields: v.shields, ...(has && v.id < has.length ? { shielded: has[v.id] !== 0 } : {}),
+    ...(units?.extentLeft && v.id < units.extentLeft.length ? { size: [units.extentLeft[v.id], units.extentUp[v.id], units.extentRight[v.id], units.extentDown[v.id]] as const } : {}) }]));
 }

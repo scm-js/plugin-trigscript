@@ -19,9 +19,10 @@ import type * as TS from "typescript";
 import type { TriggerRecord } from "../vendor/triggers";
 import { weaponProgram, weaponWarnings } from "./weapons";
 import { MODULE_NAME } from "./api";
-import { isTestFile, listTests, runTests, TestRegistry, TESTING_NAMES, type TestReport, type TestRunOptions } from "./testing";
+import { isTestFile, listTests, runTests, TestRegistry, TESTING_NAMES, type TestReport, type TestRunOptions, type TestWorld } from "./testing";
 import { DECLARATIONS_FILE, generateDeclarations } from "./declarations";
-import { isOnCall, isScriptClass, isScriptFunction, scriptArrow, scriptSources, sharedField, brandOfType, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
+import { declarationOf, isConditionAsBoolean, isConditionType, isOnCall, isScriptClass, isScriptFunction, scriptArrow, scriptSources, sharedField, brandOfType, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
+import { leftOut, namesAsBooleans, NAME_NOT_FOUND, nobodyRuns, nodeAt, plainFault, valuesInTexts } from "./slips";
 import { locate, resolveModule, runModules, STDLIB_DIR, type LinkedFile } from "./link";
 import { isMediaFile, mediaValue } from "./media";
 import { STDLIB, stdlibImports, stdlibPath } from "./stdlib";
@@ -32,6 +33,7 @@ import { typeNumbers } from "./numbers";
 import { rangeNumbers } from "./ranges";
 import type { MapPlayers } from "./backend/emit";
 import { emitOwn } from "./backend/own";
+import { isOfTheMap, refusalAt, sayRefusal } from "./refusals";
 import { markRecursion, settleRecursion } from "./recursion";
 import { inputPlan, numberSyncSlots, type InputPlan } from "./input";
 import { declarations, programDeclarations, type Program, type VarDecl } from "./ir";
@@ -67,6 +69,9 @@ export interface ScriptDiagnostic {
   message: string;
   /** TypeScript's checker, the program compiler, or the script itself throwing when it ran. */
   source: "typescript" | "compiler" | "script";
+  /** TypeScript's number of the fault, for the editor's quick fixes; and whether the file could not be read at all there. */
+  code?: number;
+  syntax?: true;
 }
 
 export interface TriggerSource {
@@ -135,15 +140,25 @@ export interface LineHint {
   note: string;
 }
 
-/** `CurrentPlayer + 1`, `player ${CurrentPlayer}` written in a program's body: 13 and not the player's own number, said on the line. */
-function currentPlayerHints(ts: typeof TS, checker: TS.TypeChecker, body: TS.Node): LineHint[] {
+const IS_13 = " is 13";
+/**
+ * `CurrentPlayer + 1`, `player ${CurrentPlayer}` written in a program's body: 13 and not the player's own number, said on the line.
+ * In a program of several players (`several`) so is what on.key() and on.chat() hand their function: the player it runs for.
+ */
+function currentPlayerHints(ts: typeof TS, checker: TS.TypeChecker, body: TS.Node, several: boolean): LineHint[] {
   const out: LineHint[] = [], sf = body.getSourceFile(), K = ts.SyntaxKind;
   const MATHS = new Set([K.PlusToken, K.MinusToken, K.AsteriskToken, K.SlashToken, K.PercentToken, K.AsteriskAsteriskToken, K.AmpersandToken, K.BarToken, K.CaretToken, K.LessThanLessThanToken, K.GreaterThanGreaterThanToken, K.GreaterThanGreaterThanGreaterThanToken,
     K.PlusEqualsToken, K.MinusEqualsToken, K.AsteriskEqualsToken, K.SlashEqualsToken, K.PercentEqualsToken, K.AmpersandEqualsToken, K.BarEqualsToken, K.CaretEqualsToken]);
+  /** `on.key("Q", (p) => …)` with nobody named (`from`). */
+  const handed = (e: TS.Identifier): boolean => {
+    const p = several ? declarationOf(ts, checker, e) : undefined, fn = p && ts.isParameter(p) ? p.parent : undefined, call = fn?.parent;
+    return !!call && ts.isCallExpression(call) && call.arguments[1] === fn && fn.parameters[0] === p && ts.isPropertyAccessExpression(call.expression) && /^(?:key|chat)$/.test(call.expression.name.text) && isOnCall(ts, checker, call)
+      && (!call.arguments[2] || !checker.getPropertyOfType(checker.getTypeAtLocation(call.arguments[2]), "from"));
+  };
   const is = (x: TS.Expression): boolean => {
     let e = x;
     while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e)) e = e.expression;
-    if (ts.isIdentifier(e)) return libraryName(ts, checker, e) === "CurrentPlayer";
+    if (ts.isIdentifier(e)) return libraryName(ts, checker, e) === "CurrentPlayer" || handed(e);
     return ts.isPropertyAccessExpression(e) && e.name.text === "Current" && ts.isIdentifier(e.expression) && libraryName(ts, checker, e.expression) === "players";
   };
   const isText = (x: TS.Expression) => !!(checker.getTypeAtLocation(x).flags & ts.TypeFlags.StringLike);
@@ -156,16 +171,19 @@ function currentPlayerHints(ts: typeof TS, checker: TS.TypeChecker, body: TS.Nod
     if (ts.isCallExpression(p)) return ts.isPropertyAccessExpression(p.expression) && !!checker.getPropertyOfType(checker.getTypeAtLocation(p.expression.expression), "has") || ts.isPropertyAccessExpression(p.expression) && /^(?:includes|indexOf|lastIndexOf|startsWith|endsWith)$/.test(p.expression.name.text);
     return ts.isParenthesizedExpression(p) && isKey(p);
   };
-  const say = (n: TS.Node, note: string) => {
+  const say = (n: TS.Node, of: TS.Expression, note: string) => {
     const line = sf.getLineAndCharacterOfPosition(n.getStart()).line + 1;
-    if (!out.some((h) => h.line === line)) out.push({ file: sf.fileName, line, label: "CurrentPlayer is 13", note });
+    let e = of;
+    while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e)) e = e.expression;
+    const named = ts.isIdentifier(e) && e.text !== "CurrentPlayer" && libraryName(ts, checker, e) !== "CurrentPlayer" ? e.text : "CurrentPlayer";
+    if (!out.some((h) => h.line === line)) out.push({ file: sf.fileName, line, label: `${named}${IS_13}`, note: named === "CurrentPlayer" ? note : `${named} is CurrentPlayer here, since the program runs for each of its players. ${note.replace("${name(CurrentPlayer)}", `\${name(${named})}`)}` });
   };
   const visit = (n: TS.Node): void => {
     const shown = ts.isTemplateSpan(n) && is(n.expression) && !ts.isTaggedTemplateExpression(n.parent.parent) && !isKey(n.parent) ? n.expression
       : ts.isBinaryExpression(n) && n.operatorToken.kind === K.PlusToken && !isKey(n) ? (is(n.left) && isText(n.right) ? n.left : is(n.right) && isText(n.left) ? n.right : undefined) : undefined;
-    if (shown) say(shown, "CurrentPlayer is 13 as a number, not the player's own, and that is what this text shows. Write ${name(CurrentPlayer)} for the player's name.");
+    if (shown) say(shown, shown, "CurrentPlayer is 13 as a number, not the player's own, and that is what this text shows. Write ${name(CurrentPlayer)} for the player's name.");
     else if ((ts.isBinaryExpression(n) && MATHS.has(n.operatorToken.kind) && (is(n.right) || is(n.left)) && !isText(n)) || (ts.isPrefixUnaryExpression(n) && [K.MinusToken, K.PlusToken, K.TildeToken].includes(n.operator) && is(n.operand)))
-      say(n, "CurrentPlayer is 13 as a number, not the player's own, and that is what this counts with. Keep a number for each player in a list of the program's, let slot = [1, 2, 3, 4, 5, 6, 7, 8]: slot[CurrentPlayer] is the cell of the player the program runs for.");
+      say(n, ts.isPrefixUnaryExpression(n) ? n.operand : is((n as TS.BinaryExpression).left) ? (n as TS.BinaryExpression).left : (n as TS.BinaryExpression).right, "CurrentPlayer is 13 as a number, not the player's own, and that is what this counts with. Keep a number for each player in a list of the program's, let slot = [1, 2, 3, 4, 5, 6, 7, 8]: slot[CurrentPlayer] is the cell of the player the program runs for.");
     ts.forEachChild(n, visit);
   };
   visit(body);
@@ -233,21 +251,24 @@ export interface CompileResult {
    */
   modules?: [string, LinkedFile][];
   /**
-   * Why a map of our own does not take the programs (`backend/own.ts`, `emitOwn`), when the compile was asked
-   * (`CompileOptions.own`) and it does not: the first part it never takes, with its line. Absent when it takes them,
-   * when there are none, or when the script did not compile.
+   * Why a map of our own does not take the programs (`backend/own.ts`, `emitOwn`): the first part it never takes, with
+   * its line. It is among the `diagnostics` too, as an error said to the author (`refusals.ts`), unless it is about the
+   * map and not the script (nobody plays for the program). Absent when the programs are taken, when there are none, when
+   * the script did not compile, or when it was not asked (`CompileOptions.own`).
    */
   ownRefusal?: string;
   /** No errors: `triggers` and `ir` are the complete output. */
   ok: boolean;
 }
 
-/** The map a compile is checked against for a map of our own (`CompileOptions.own`): who plays, and the map's size in pixels. */
+/** The map a compile is checked against for a map of our own (`CompileOptions.own`): who plays, the map's size in pixels, and the script's settings the build is given. */
 export interface OwnCheck {
   players: MapPlayers;
   humans: number[];
   width: number;
   height: number;
+  heapCells?: number;
+  stackDepth?: number;
 }
 
 export interface CompileOptions {
@@ -263,10 +284,11 @@ export interface CompileOptions {
    */
   sounds?: boolean;
   /**
-   * Ask whether a map of our own takes the programs as they are, for this map (`ownRefusal`): what the editor shows
-   * as a problem while the script is typed, so that a map does not change builds without anyone seeing.
+   * The map the programs are to be built into, for asking whether it takes them (`ownRefusal`). A script it never takes is
+   * an error of the script's, whether or not its tests would pass: it is asked without this too, as for a map of any
+   * players. false: not asked here (`withRefusal` asks afterwards).
    */
-  own?: OwnCheck;
+  own?: OwnCheck | false;
   /**
    * Files among `files` that run as entries of their own after the entry, in order — what another plugin contributes
    * to the build (`service.ts`, `contribute`): their `program()`s come after the script's. One that is not among the
@@ -285,12 +307,20 @@ export { LowerError };
 /** `main.ts`, `./x/y.ts`, `x\y.ts` → `x/y.ts`. */
 /** Until 3.3 a unit type was a `Unit`: a script still saying so is told what the name is now, where TypeScript only says the two differ. */
 /** A message with the library's own names for what createUnit() gives and for an action as a script writes them. */
-const plainTypes = (message: string): string => message.replace(/\(OneAction & Unit\) \| null/g, "Unit | null").replace(/OneAction & Unit/g, "Unit").replace(/\bOneAction\b/g, "Action");
+const plainTypes = (message: string): string => message.replace(/\(OneAction & Unit\) \| null/g, "Unit | null").replace(/OneAction & Unit/g, "Unit").replace(/\bOneAction\b/g, "Action").replace(/\b([A-Z]\w+)<number>/g, (all, name: string) => (NAMED.has(name) ? name : all));
+/** The types of the named tables, which TypeScript writes as `Location<number>`. */
+const NAMED: ReadonlySet<string> = new Set(["Player", "UnitType", "Weapon", "Upgrade", "Tech", "Order", "PlayerColor", "Location", "Switch", "Sound", "AiScript", "Race", "Slot"]);
 
 function renamedUnit(message: string): string {
   if (/^Property '\w+' does not exist on type 'OneAction'/.test(message)) return `${message.replace("'OneAction'", "'Action'")}\ncreateUnit() gives the unit it made when it makes one: write a count of 1 there, and a loop for more.`;
   message = plainTypes(message);
-  return /type 'Unit' is not assignable to (parameter of )?type 'UnitType/.test(message) || /type 'UnitType<\d+>' is not assignable to (parameter of )?type 'Unit'/.test(message)
+  // `let open = switchIs(…); open = false;`
+  if (/^Type '(boolean|true|false)' is not assignable to type 'Condition'\.$/.test(message.split("\n")[0])) return "This was given a condition of the game first, and is one by its type. Say that it is true or false where it is declared: let open: boolean = …";
+  // `createUnit(P1, units.TerranMarine, locations.Base, 5)`: a place, a type or a player where how many goes.
+  const count = /Argument of type '(Location|UnitType|Player)' is not assignable to parameter of type 'Count'/.exec(message)?.[1];
+  if (count) return `This is a ${{ Location: "location", UnitType: "unit type", Player: "player" }[count]}, and what goes here is how many units: a number, or "All". Are the arguments in another order?`;
+  if (/^Type 'Number & Brand<"unit">' is missing the following properties from type 'Unit'/.test(message)) return "This is a unit type (units.*), a UnitType; Unit is a unit on the map, which first(), nearest() or createUnit() gives inside program().";
+  return /type 'Unit' is not assignable to (parameter of )?type 'UnitType/.test(message) || /type 'UnitType' is not assignable to (parameter of )?type 'Unit'/.test(message)
     ? `${message}\nA unit type (units.*) is a UnitType; Unit is a unit on the map, inside program().`
     : message;
 }
@@ -299,6 +329,19 @@ function renamedUnit(message: string): string {
 const NO_OVERLOAD = 2769, NOT_THE_PARAMETER = 2345;
 /** TypeScript's: a parameter has no type, as every one of a function no signature takes. */
 const IMPLICIT_ANY = 7006;
+/** TypeScript's: a type has no such member. */
+const NO_SUCH_MEMBER: ReadonlySet<number> = new Set([2339, 2551]);
+/** The call whose function a name is, or is the last part of: `on.death(…)` of `death`. */
+function callOf(ts: typeof TS, sf: TS.SourceFile, start: number, length: number): TS.CallExpression | undefined {
+  let found: TS.CallExpression | undefined;
+  const look = (n: TS.Node): void => {
+    if (n.getStart(sf) > start || n.getEnd() < start + length) return;
+    if (ts.isCallExpression(n) && n.expression.getEnd() === start + length) found = n;
+    ts.forEachChild(n, look);
+  };
+  look(sf);
+  return found;
+}
 /** What the events that hand on more than the unit hand on, and what the game cannot say. */
 const HANDS_ON: Record<string, string> = {
   created: "on.created() hands on the unit.", died: "on.died() hands on the unit.",
@@ -564,7 +607,7 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     for (const path of name ? fileNames : []) {
       const sf = program.getSourceFile(path);
       if (path === from || !scripts.has(path) || !sf?.statements.some((s) => (ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s) || ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s) || ts.isEnumDeclaration(s) ? [s.name] : ts.isVariableStatement(s) ? s.declarationList.declarations.map((x) => x.name) : []).some((n) => !!n && ts.isIdentifier(n) && n.text === name))) continue;
-      return `\n${name} is declared in ${path}: write export before it there, and import it here.`;
+      return ` ${name} is declared in ${path}: write export before it there, and import it here.`;
     }
     return "";
   };
@@ -601,18 +644,35 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     };
     if (scripts.has(path)) look(sf);
   }
+  /** A fault in the script's words: a name another file declares, or what `plainFault` says to write. */
+  const faultSaid = (d: TS.Diagnostic, said: string, file: string): string | undefined => {
+    const elsewhere = NAME_NOT_FOUND.has(d.code) ? declaredElsewhere(said, file) : "";
+    // (TypeScript's advice for such a name is a package or a compiler option, which a script has none of.)
+    const first = NAME_NOT_FOUND.has(d.code) && d.code !== 2552 ? said.replace(/^(Cannot find name '[^']*'\.)[^]*$/, "$1") : said;
+    return elsewhere ? first + elsewhere : plainFault(d, { ts, checker, names, lost: lost.get(d.file!) ?? new Set() }) ?? (first !== said ? first : undefined);
+  };
   // The whole program, not just the scripts: a broken declaration file is a bug worth seeing.
-  for (const d of ts.getPreEmitDiagnostics(program)) {
-    if (d.category !== ts.DiagnosticCategory.Error) continue;
+  const faults = ts.getPreEmitDiagnostics(program).filter((d) => d.category === ts.DiagnosticCategory.Error);
+  const unread = new Set<TS.Diagnostic>(program.getSyntacticDiagnostics());
+  // The names not found in each file; and the calls of one, whose functions' parameters have no type either.
+  const lost = new Map<TS.SourceFile, Set<string>>();
+  for (const d of faults) if (d.file && d.start !== undefined && (NAME_NOT_FOUND.has(d.code) || NO_SUCH_MEMBER.has(d.code))) {
+    const names = lost.get(d.file) ?? new Set<string>();
+    lost.set(d.file, names.add(d.file.text.slice(d.start, d.start + (d.length ?? 0))));
+    const call = callOf(ts, d.file, d.start, d.length ?? 0);
+    if (call) unheard.push({ sf: d.file, from: call.getStart(d.file), to: call.getEnd(), only: [IMPLICIT_ANY] });
+  }
+  for (const d of faults) {
     // `const out = [createUnit(…)]; out.push(displayText(…));`: a list of actions TypeScript takes for one of units, by what is first in it.
     const said = ts.flattenDiagnosticMessageText(d.messageText, "\n");
     if (isListOfUnitsGivenAnAction(said)) continue;
     const sf = d.file;
+    if (sf && d.code === NOT_SPREAD && spreadsCondition(ts, checker, nodeAt(ts, sf, d.start ?? 0, d.length ?? 0))) continue;
     if (unheard.some((x) => x.sf === sf && d.start !== undefined && d.start >= x.from && d.start < x.to && (!x.only || x.only.includes(d.code)))) continue;
     const pos = sf && d.start !== undefined ? position(sf, d.start, d.start + (d.length ?? 0)) : { line: 1, column: 1, endLine: 1, endColumn: 1 };
     const file = sf ? sf.fileName : ENTRY_FILE;
     const where = sf && !scripts.has(sf.fileName) ? `${sf.fileName}: ` : "";
-    diagnostics.push({ file: scripts.has(file) ? file : ENTRY_FILE, ...pos, message: where + (sf && d.code === NO_OVERLOAD && eventFilterFault(ts, checker, sf, d.start ?? 0) || missingLibrary(renamedUnit(said), libraries)) + (d.code === 2304 ? declaredElsewhere(said, file) : ""), source: "typescript" });
+    diagnostics.push({ file: scripts.has(file) ? file : ENTRY_FILE, ...pos, message: where + (sf && d.code === NO_OVERLOAD && eventFilterFault(ts, checker, sf, d.start ?? 0) || (sf && scripts.has(file) && faultSaid(d, said, file)) || missingLibrary(renamedUnit(said), libraries)), source: "typescript", code: d.code, ...(unread.has(d) ? { syntax: true as const } : {}) });
   }
   if (diagnostics.length) return result();
 
@@ -625,6 +685,11 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
   const byPosition = new Map<string, { plan: ProgramPlan; sf: TS.SourceFile; name?: string }>();
   const fileIndex = (sf: TS.SourceFile) => fileNames.indexOf(sf.fileName);
   const buildTime: SourceRange[] = [];
+  const ranWhenBuilt = functionsRun(ts, checker, () => fileNames.map((n) => program.getSourceFile(n)!), plans);
+  /** The files somebody wrote for this script: not the standard library's and not another plugin's. */
+  const written = (name: string): boolean => !name.startsWith(`${STDLIB_DIR}/`) && !name.startsWith(`${LIBRARY_DIR}/`);
+  const inTexts: LineHint[] = [];
+  const idle: (() => void)[] = [];
   for (const name of fileNames) {
     const sf = program.getSourceFile(name)!;
     const visit = (node: TS.Node) => {
@@ -682,7 +747,17 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
       }
     }
     // Outside the programs, a condition or an action is a value: testing one as a boolean is a mistake TypeScript lets pass.
-    checkValuesAsBooleans(ts, checker, sf, plans, (node, message) => nodeError(node, message));
+    checkValuesAsBooleans(ts, checker, sf, plans, ranWhenBuilt, (node, message) => nodeError(node, message));
+    if (written(name)) {
+      // (What the check above has said something of has been told.)
+      const at = (n: TS.Node) => position(sf, n.getStart(sf), n.getEnd());
+      const say = (n: TS.Node, message: string) => { const p = at(n); if (!diagnostics.some((d) => d.file === name && d.line === p.line && d.column === p.column)) nodeError(n, message); };
+      namesAsBooleans(ts, checker, sf, say);
+      // (Said after the run: what `if (score) print("x");` is wrong about first is `score`.)
+      nobodyRuns(ts, checker, sf, (n, message) => { idle.push(() => { if (!planned.has(`${name}:${at(n).line}`)) say(n, message); }); });
+      const inProgram = (n: TS.Node): boolean => { for (let p: TS.Node | undefined = n; p; p = p.parent) if (ts.isFunctionLike(p) || (ts.isExpressionStatement(p) && isTopListener(ts, checker, p))) return true; return false; };
+      if (!isTestFile(name)) inTexts.push(...valuesInTexts(ts, checker, sf, names, inProgram, say));
+    }
   }
   if (diagnostics.length) return result();
   // The plan's errors do not stop the run: a body with a fault still lowers, so every problem shows at once.
@@ -717,13 +792,16 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
   const entries = options.entries ?? [];
   for (const e of entries) if (!scripts.has(normalizePath(e))) diagnostics.push({ file: ENTRY_FILE, line: 1, column: 1, endLine: 1, endColumn: 1, message: `The build names ${e} as an entry, and the script has no such file.`, source: "compiler" });
   if (diagnostics.length) return result();
-  const failure = runModules(linked, entry, runtime, MODULE_NAME, { imported: TESTING_NAMES, then: [...entries.map(normalizePath), ...fileNames.filter(isTestFile).sort()], media: (path) => { const text = media.get(path); return text === undefined ? undefined : mediaValue(path, text); } });
+  const ran = new Set<string>();
+  const failure = runModules(linked, entry, runtime, MODULE_NAME, { ran, imported: TESTING_NAMES, then: [...entries.map(normalizePath), ...fileNames.filter(isTestFile).sort()], media: (path) => { const text = media.get(path); return text === undefined ? undefined : mediaValue(path, text); } });
   collector.running = false;
   if (failure) {
     const line = failure.line ?? 1;
     diagnostics.push({ file: failure.file ?? ENTRY_FILE, line, column: failure.column ?? 1, endLine: line, endColumn: (failure.column ?? 1) + 1, message: failure.message, source: "script" });
     return result();
   }
+
+  for (const say of idle) say();
 
   /* ── The triggers, and the programs as IR ── */
   const sourceOf = (at: [number, number] | null): TriggerSource | null => (at ? { file: fileNames[at[0]] ?? ENTRY_FILE, line: at[1] } : null);
@@ -828,10 +906,16 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     // said at the start(), and not what the walk with it so stumbles on.
     let before: [TS.Node, string][] = [];
     const forTasks: TaskRef[] = [];
+    const faulty = new Set<string>();
+    // The names for a row of a list that is followed as the rows move, and whether a class went by reference for one's sake.
+    let follow = new Set<TS.Node>(), forRows = false, plainRows = false;
     for (;;) {
       const said: [TS.Node, string, "compiler" | "script" | undefined][] = [];
-      emitted = new Structured({ ts, checker, body, owner, owners, perPlayer: entry.options.perPlayer, strings: collector.strings, error: (node, message, source) => { said.push([node, plainTypes(message), source]); }, resolve, classBody, functionBody, shared, boxed, refs, classes: scriptClasses(), files: scriptFiles(), unitTypes: names.unitTypes }).run();
-      if (emitted.boxes?.length || emitted.refs?.length) { for (const d of emitted.boxes ?? []) boxed.add(d); for (const c of emitted.refs ?? []) refs.add(c); if (emitted.refsForTasks) { if (!forTasks.length) before = said.map(([node, message]) => [node, message]); forTasks.push(...emitted.refsForTasks); } continue; }
+      emitted = new Structured({ ts, checker, body, owner, owners, perPlayer: entry.options.perPlayer, strings: collector.strings, error: (node, message, source) => { said.push([node, plainTypes(message), source]); }, resolve, classBody, functionBody, shared, boxed, refs, follow, plainRows, classes: scriptClasses(), files: scriptFiles(), unitTypes: names.unitTypes }).run();
+      if (emitted.refsForRows) forRows = true;
+      if (emitted.boxes?.length || emitted.refs?.length || emitted.follow?.length) { for (const d of emitted.follow ?? []) follow.add(d); for (const d of emitted.boxes ?? []) boxed.add(d); for (const c of emitted.refs ?? []) refs.add(c); if (emitted.refsForTasks) { if (!forTasks.length) before = said.map(([node, message]) => [node, message]); forTasks.push(...emitted.refsForTasks); } continue; }
+      // (By reference something was refused: once more as it was, the rows followed instead.)
+      if (forRows && said.length) { boxed.clear(); refs.clear(); follow = new Set(); forTasks.length = 0; before = []; forRows = false; plainRows = true; continue; }
       const found = said.filter(([node, message]) => !before.some((b) => b[0] === node && b[1] === message));
       if (forTasks.length && (found.length || forTasks.some((t) => t.never))) {
         const lost = forTasks.filter((t) => t.never), cannot = lost.length ? lost : forTasks.filter((t) => t.why);
@@ -839,7 +923,10 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
         if (cannot.length) said.splice(0, said.length, ...said.filter((x) => !found.includes(x)), ...own);
         else for (const x of found) x[1] = `${x[1].replace(/\.$/, "")}. (Its class is kept by reference, because an instance is handed to a start().)`;
       }
-      for (const [node, message, source] of said) nodeError(node, message, source);
+      for (const [node, message, source] of said) {
+        if (!followsFrom(ts, checker, node, message, emitted.undeclared, said)) nodeError(node, message, source);
+        for (let n = node; n; n = n.parent) if (ts.isIterationStatement(n, false)) faulty.add(`${n.getSourceFile().fileName}:${n.getSourceFile().getLineAndCharacterOfPosition(n.getStart()).line + 1}`);
+      }
       break;
     }
     if (entry.options.name) emitted.program.name = entry.options.name;
@@ -849,7 +936,7 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     followed.push(emitted);
     workedOut.push(() => {
     // What every number is read as, written into the operations that care, before anything looks at the program.
-    const mixes = typeNumbers(emitted.program);
+    const mixes = typeNumbers(emitted.program, hints);
     // The values each number can take, for the lowering to take only the bits a value has.
     if (options.ranges !== false) rangeNumbers(emitted.program);
     syncSlots += numberSyncSlots(emitted.program, syncSlots);
@@ -870,9 +957,11 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     const recursion = settleRecursion(emitted.program);
     for (const d of [...mixes, ...check.errors, ...local.errors, ...recursion]) {
       if (planned.has(`${d.at.file}:${d.at.line}`)) continue;
+      // Of a loop with a line that did not compile, nobody knows yet whether it ends.
+      if ("endless" in d && faulty.has(`${d.at.file}:${d.at.line}`)) continue;
       diagnostics.push({ file: d.at.file, line: d.at.line, column: d.at.column, endLine: d.at.line, endColumn: d.at.column + 1, message: d.message, source: "compiler" });
     }
-    hints.push(...check.hints, ...currentPlayerHints(ts, checker, body.plan.body));
+    hints.push(...check.hints, ...currentPlayerHints(ts, checker, body.plan.body, entry.options.perPlayer));
     });
   }
   const told = new Set<string>();
@@ -897,25 +986,80 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     ir.push(defining);
     programs.push({ name: defining.name, owner: 0, owners: [0], perPlayer: false, always: true, unlisted: true, source: collector.weapons[0].at ?? { file: ENTRY_FILE, line: 1 } });
   }
+  for (const h of inTexts) if (!hints.some((x) => x.file === h.file && x.line === h.line && x.label.endsWith(IS_13))) hints.push(h);
+  const importsIt = (from: string, name: string): boolean => program.getSourceFile(from)!.statements.some((st) => (ts.isImportDeclaration(st) || ts.isExportDeclaration(st)) && !!st.moduleSpecifier && ts.isStringLiteralLike(st.moduleSpecifier) && resolveModule(new Set(fileNames), from, st.moduleSpecifier.text) === name);
+  for (const name of fileNames) if (!ran.has(name) && written(name) && !isTestFile(name)) {
+    const by = fileNames.filter((f) => importsIt(f, name)), h = leftOut(ts, checker, program.getSourceFile(name)!, entry, { ran: by.find((f) => ran.has(f)), idle: by.length > 0 });
+    if (h) hints.push(h);
+  }
   const input: InputPlan | null = inputPlan(ir, names.units);
+  // Whether a map of our own takes the programs: before the tests, which say nothing of a script that cannot be built.
+  const ownRefusal = options.own !== false && diagnostics.length === 0 ? refusalOf({ ir, triggers, strings: collector.strings, input }, options.own) : undefined;
+  if (ownRefusal !== undefined) diagnostics.push(...refusalError(ownRefusal, files, programs));
   // The tests: listed whatever else, run when the caller gave them a world and the script is whole.
   let tests: TestReport | null = null;
   if (!registry.empty) {
+    // (A unit's name typed in chat: the names the map goes by, unless the caller's world has its own.)
+    const world: TestWorld = { ...(input?.unitNames ? { unitNames: Object.fromEntries(input.unitNames) } : {}), ...options.tests?.world };
     tests = options.tests && diagnostics.length === 0
-      ? runTests(registry, { triggers, sources, ir, strings: collector.strings, locate: where }, options.tests)
+      ? runTests(registry, { triggers, sources, ir, strings: collector.strings, locate: where }, { ...options.tests, world })
       : { list: listTests(registry).list, results: [], only: [], ms: 0 };
   }
-  // A map of our own asked whether it takes the programs: on a copy, since its passes rewrite what they read.
-  let ownRefusal: string | undefined;
-  if (options.own && ir.length && diagnostics.length === 0) {
-    try {
-      const own = emitOwn({ ir: structuredClone(ir), triggers, strings: collector.strings, input }, options.own.players, 1, { humans: options.own.humans, width: options.own.width, height: options.own.height, cuwp: 64 });
-      if (typeof own === "string") ownRefusal = own;
-    } catch (err) {
-      ownRefusal = `the build failed: ${err instanceof Error ? err.message : String(err)}`;
-    }
-  }
   return result({ ir, input, triggers, sources, strings: collector.strings, sounds: [...collector.sounds.values()], variables, programs, buildTime, hints, tests, ...(registry.empty ? {} : { modules: [...linked] }), ...(ownRefusal !== undefined ? { ownRefusal } : {}) });
+}
+
+/** The map a script is asked about when no map is known: every player in the game and a person, a player or two in each force, as large as maps come. */
+const ANY_MAP: OwnCheck = { players: { slots: [0, 1, 2, 3, 4, 5, 6, 7], forces: [0, 1, 2, 3, 0, 1, 2, 3] }, humans: [0, 1, 2, 3, 4, 5, 6, 7], width: 256 * 32, height: 256 * 32 };
+
+/** Why a map of our own does not take the programs, asked of `map`, or of any map when none is given. On a copy: the build's passes rewrite what they read. */
+function refusalOf(r: Pick<CompileResult, "ir" | "triggers" | "strings" | "input">, map: OwnCheck | undefined): string | undefined {
+  if (!r.ir.length) return undefined;
+  const ask = (m: OwnCheck, oneRunEach: boolean): string | undefined => {
+    try {
+      const own = emitOwn({ ...r, ir: structuredClone(r.ir) }, m.players, 1, { humans: m.humans, width: m.width, height: m.height, cuwp: 64 }, { ...(m.heapCells !== undefined ? { heapCells: m.heapCells } : {}), ...(m.stackDepth !== undefined ? { stackDepth: m.stackDepth } : {}), ...(oneRunEach ? { oneRunEach } : {}) });
+      return typeof own === "string" ? own : undefined;
+    } catch (err) {
+      return `the build failed: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  };
+  if (!map) return ask(ANY_MAP, true);
+  const refusal = ask(map, false);
+  // (Something about the map is said first, whatever else is wrong: the script's own fault goes before it.)
+  return refusal !== undefined && isOfTheMap(refusalAt(refusal).reason) ? ask({ ...ANY_MAP, ...(map.heapCells !== undefined ? { heapCells: map.heapCells } : {}), ...(map.stackDepth !== undefined ? { stackDepth: map.stackDepth } : {}) }, true) ?? refusal : refusal;
+}
+
+/** A refusal as the script's error, on its line: none for one that is about the map. */
+function refusalError(refusal: string, files: ScriptFiles, programs: ProgramInfo[]): ScriptDiagnostic[] {
+  const at = refusalAt(refusal);
+  if (isOfTheMap(at.reason)) return [];
+  // (A refusal of an owner names no line: the first program with such an owner.)
+  const owned = at.line === null ? programs.find((p) => p.owners.some((o) => o > 7 && o < 12))?.source ?? programs[0]?.source : undefined;
+  const line = at.line ?? owned?.line ?? 1, file = at.file ?? owned?.file ?? entryOf(Object.keys(files));
+  const text = (files[file] ?? "").split(/\r?\n/)[line - 1] ?? "", column = text.length - text.trimStart().length + 1;
+  return [{ file, line, column, endLine: line, endColumn: Math.max(column + 1, text.trimEnd().length + 1), message: sayRefusal(at.reason), source: "compiler" }];
+}
+
+/** A compile that was not asked whether a map takes its programs (`own: false`), asked now: the same result when it does. */
+export function withRefusal(r: CompileResult, files: ScriptFiles, own?: OwnCheck): CompileResult {
+  if (!r.ok) return r;
+  const ownRefusal = refusalOf(r, own);
+  if (ownRefusal === undefined) return r;
+  const diagnostics = refusalError(ownRefusal, files, r.programs);
+  return { ...r, ownRefusal, diagnostics, ok: diagnostics.length === 0 };
+}
+
+const NO_VARIABLE = / is not a variable of the program(?: or a condition)?\.$/;
+/** Whether a fault is at a use of a variable that could not be declared, of which an error is said where it is declared. */
+function followsFrom(ts: typeof TS, checker: TS.TypeChecker, node: TS.Node, message: string, undeclared: ReadonlyMap<TS.Node, boolean> | undefined, said: readonly (readonly [TS.Node, ...unknown[]])[]): boolean {
+  if (!undeclared?.size) return false;
+  const within = (n: TS.Node, d: TS.Node): boolean => n.getSourceFile() === d.getSourceFile() && n.pos >= d.pos && n.end <= d.end;
+  const names = (n: TS.Node): boolean => {
+    const d = ts.isIdentifier(n) ? declarationOf(ts, checker, n) : undefined;
+    if (d && (undeclared.get(d) || (undeclared.has(d) && NO_VARIABLE.test(message))) && !within(node, d) && said.some(([x]) => within(x, d))) return true;
+    // (Not into a function written there, whose own faults are its own.)
+    return !(ts.isFunctionLike(n) && n !== node) && !!ts.forEachChild(n, (c) => names(c) || undefined);
+  };
+  return names(node);
 }
 
 /** A program's declarations with the shared ones where they are written; those at the top of a file come first. */
@@ -935,37 +1079,124 @@ function inSource(program: Program): VarDecl[] {
  * errors on every boolean position — `if`, `while`, `for`, `?:`, `!`, `&&`, `||`.
  */
 const isListOfUnitsGivenAnAction = (message: string): boolean => /is not assignable to (parameter of )?type '[^']*OneAction & Unit/.test(message) && /Type 'OneAction' is (missing the following properties from|not assignable to) type '(OneAction & )?Unit'/.test(message);
+/** `{ ...c }` of a condition, which is a boolean to TypeScript and a record when the script is built. */
+const NOT_SPREAD = 2698;
+const spreadsCondition = (ts: typeof TS, checker: TS.TypeChecker, n: TS.Node | undefined): boolean => {
+  const e = n && (ts.isSpreadAssignment(n) ? n.expression : ts.isExpression(n) && ts.isSpreadAssignment(n.parent) ? n : undefined);
+  return !!e && isConditionType(ts, checker, checker.getTypeAtLocation(e));
+};
 
-function checkValuesAsBooleans(ts: typeof TS, checker: TS.TypeChecker, sf: TS.SourceFile, programs: Map<TS.Node, ProgramPlan>, error: (node: TS.Node, message: string) => void) {
+/** The function or class at the top of a file, called by its name, that a place is in. */
+function namedAround(ts: typeof TS, e: TS.Node): TS.Node | undefined {
+  let found: TS.Node | undefined;
+  for (let p = e.parent; p; p = p.parent) if (isScriptFunction(ts, p) || isScriptClass(ts, p)) found = p; else found = scriptArrow(ts, p) ?? found;
+  return found;
+}
+
+/** Whether a function or class at the top of a file is used outside the programs, by the script itself or by another function it runs: asked first when it matters. */
+function functionsRun(ts: typeof TS, checker: TS.TypeChecker, files: () => TS.SourceFile[], programs: Map<TS.Node, ProgramPlan>): (fn: TS.Node) => boolean {
+  let run: Set<TS.Node> | undefined;
+  return (fn) => {
+    if (!run) {
+      const reached = run = new Set<TS.Node>();
+      const visit = (n: TS.Node, own?: TS.Node): void => {
+        // (A name brought in from another file is no use of it yet.)
+        if (ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) return;
+        if (programs.has(n) || (n !== own && (isScriptFunction(ts, n) || isScriptClass(ts, n) || scriptArrow(ts, n)))) return;
+        if (ts.isIdentifier(n)) {
+          const d = declarationOf(ts, checker, n), of = d && (isScriptFunction(ts, d) || isScriptClass(ts, d) ? d : scriptArrow(ts, d));
+          if (of && !reached.has(of)) { reached.add(of); visit(of, of); }
+          return;
+        }
+        ts.forEachChild(n, (c) => visit(c));
+      };
+      for (const sf of files()) visit(sf);
+    }
+    return run.has(fn);
+  };
+}
+
+function checkValuesAsBooleans(ts: typeof TS, checker: TS.TypeChecker, sf: TS.SourceFile, programs: Map<TS.Node, ProgramPlan>, ranWhenBuilt: (fn: TS.Node) => boolean, error: (node: TS.Node, message: string) => void) {
   const isLibraryType = (t: TS.Type, name: string): boolean => {
     if (t.isUnion() || t.isIntersection()) return t.types.some((x) => isLibraryType(x, name));
     const decl = t.symbol?.declarations?.[0];
     return t.symbol?.name === name && !!decl && decl.getSourceFile().fileName === DECLARATIONS_FILE;
   };
+  /** `when` where `typeof when === "boolean"` was asked of it: the script's own true or false, not the condition it may be. */
+  const isPlain = (e: TS.Expression): boolean => {
+    const text = e.getText(sf);
+    const says = (c: TS.Expression): boolean => ts.isParenthesizedExpression(c) ? says(c.expression) : ts.isBinaryExpression(c) && (c.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ? says(c.left) || says(c.right)
+      : (c.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken || c.operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken) && ts.isTypeOfExpression(c.left) && c.left.expression.getText(sf) === text && ts.isStringLiteralLike(c.right) && c.right.text === "boolean");
+    for (let n: TS.Node = e, up = n.parent; up && !ts.isFunctionLike(up); n = up, up = up.parent) {
+      if ((ts.isConditionalExpression(up) && up.whenTrue === n && says(up.condition)) || (ts.isIfStatement(up) && up.thenStatement === n && says(up.expression)) || (ts.isBinaryExpression(up) && up.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && up.right === n && says(up.left))) return true;
+    }
+    return false;
+  };
+  /** Whether what a name may be is a condition, or a true or false the script itself says (`when: Condition | false`): compared with that word, it is asked which. */
+  const orWord = (e: TS.Expression): boolean => {
+    const own = (t: TS.Type | undefined): boolean => !!t?.isUnion() && t.types.some((x) => (x.flags & ts.TypeFlags.BooleanLiteral) !== 0);
+    const of = checker.getSymbolAtLocation(ts.isPropertyAccessExpression(e) ? e.name : e);
+    return own(checker.getTypeAtLocation(e)) || (!!of && own(checker.getTypeOfSymbol(of)));
+  };
+  const isWord = (e: TS.Expression): boolean => ts.isParenthesizedExpression(e) ? isWord(e.expression) : e.kind === ts.SyntaxKind.TrueKeyword || e.kind === ts.SyntaxKind.FalseKeyword;
   const kindOf = (e: TS.Expression): "condition" | "action" | null => {
     const t = checker.getTypeAtLocation(e);
     // (createUnit()'s is a unit too, or null: a function a program calls asks whether it was made.)
-    return isLibraryType(t, "Condition") ? "condition" : isLibraryType(t, "OneAction") && !(isLibraryType(t, "Unit") && inFunction(e)) ? "action" : null;
+    return isConditionType(ts, checker, t) && !checker.isArrayLikeType(t) ? (isPlain(e) ? null : "condition") : isLibraryType(t, "OneAction") && !(isLibraryType(t, "Unit") && inFunction(e)) ? "action" : null;
   };
   const inFunction = (e: TS.Node): boolean => { for (let p = e.parent; p; p = p.parent) if (ts.isFunctionLike(p)) return true; return false; };
+  /** Whether a name is of a condition that may be left out (`when?: Condition`), or, in `filter((c) => !!c)`, of an item that may be none. */
+  const mayBeNone = (e: TS.Expression): boolean => {
+    const t = checker.getTypeAtLocation(e), literal = (x: TS.Type) => (x.flags & ts.TypeFlags.BooleanLiteral ? checker.typeToString(x) : "");
+    return (ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e)) && t.isUnion() && !t.types.some((x) => literal(x) === "true" || (literal(x) === "false" && !filtered(e)))
+      && t.types.some((x) => (x.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)) !== 0 || literal(x) === "false");
+  };
+  /** Whether something is what the function given to a filter() goes by. */
+  const filtered = (e: TS.Node): boolean => {
+    let fn = e.parent;
+    while (fn && !ts.isFunctionLike(fn)) fn = fn.parent;
+    return !!fn && ts.isCallExpression(fn.parent) && ts.isPropertyAccessExpression(fn.parent.expression) && fn.parent.expression.name.text === "filter";
+  };
+  const names = (n: TS.Node | undefined, what: string): boolean => !!n && ((ts.isExpression(n) && n.getText(sf) === what) || !!ts.forEachChild(n, (c) => names(c, what) || undefined));
   const short = (e: TS.Expression) => {
     const text = e.getText(sf).replace(/\s+/g, " ");
     const paren = text.indexOf("(");
     return paren > 0 ? `${text.slice(0, paren)}(…)` : text.length > 32 ? `${text.slice(0, 31)}…` : text;
   };
-  const test = (e: TS.Expression | undefined) => {
+  /** `then`: what is done, or given, where it is so. */
+  const test = (e: TS.Expression | undefined, kind = e && kindOf(e), then?: TS.Node) => {
     if (!e) return;
-    const kind = kindOf(e);
+    if (kind === "condition") {
+      // (`!when`: none, or one that does not hold? JavaScript has the first, a program the second.)
+      if (ts.isPrefixUnaryExpression(e.parent) && !filtered(e) && inFunction(e) && mayBeNone(e)) {
+        const none = checker.getTypeAtLocation(e).isUnion() && (checker.getTypeAtLocation(e) as TS.UnionType).types.some((x) => x.flags & ts.TypeFlags.Undefined) ? "undefined" : "null", what = short(e);
+        error(e.parent, `!${what} says two things of a condition that may be left out: that there is none, or that it does not hold. For none, write ${what} === ${none}; for one that holds or is left out, ${what} === ${none} || ${what}.`);
+        return;
+      }
+      // (A function only programs call is the game's: `if (bring(p, …))` is asked there.)
+      const fn = namedAround(ts, e);
+      if (fn && !ranWhenBuilt(fn)) return;
+      // (`(when?: Condition) => when ? [when] : []`, `conds.filter((c) => !!c)`: whether there is one, which is then used.)
+      if (mayBeNone(e) && (filtered(e) || names(then, e.getText(sf)))) return;
+    }
     if (kind === "condition") error(e, `${short(e)} is a condition — a value the game tests, not a boolean. Put it in a trigger's conditions list (several conditions there must all hold), or test it in an if inside program().`);
     else if (kind === "action") error(e, `${short(e)} is an action, not a boolean: nothing happens until a trigger runs it. Put it in a trigger's actions list, or write it as a statement inside program().`);
   };
   const visit = (node: TS.Node) => {
     if (programs.has(node)) return;
-    if (ts.isIfStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node)) test(node.expression);
+    if (ts.isIfStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node)) test(node.expression, undefined, ts.isIfStatement(node) ? node.thenStatement : undefined);
     else if (ts.isForStatement(node)) test(node.condition);
-    else if (ts.isConditionalExpression(node)) test(node.condition);
+    else if (ts.isConditionalExpression(node)) test(node.condition, undefined, node.whenTrue);
     else if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken) test(node.operand);
-    else if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken || node.operatorToken.kind === ts.SyntaxKind.BarBarToken)) { test(node.left); test(node.right); }
+    else if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken || node.operatorToken.kind === ts.SyntaxKind.BarBarToken)) {
+      test(node.left, undefined, node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ? node.right : node.left);
+      // (`[HARD && bring(…)]`: the condition itself when HARD is, which a list of conditions takes. What tests the whole is told where it does.)
+      if (ts.isExpressionStatement(node.parent)) test(node.right);
+    } else if (ts.isBinaryExpression(node) && [node.left, node.right].some((x) => (checker.getTypeAtLocation(x).flags & ts.TypeFlags.BooleanLike) !== 0) && [ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken].includes(node.operatorToken.kind)) {
+      // (`switchIs(…) === true`.)
+      for (const [x, to] of [[node.left, node.right], [node.right, node.left]]) if (kindOf(x) === "condition" && !(isWord(to) && orWord(x))) test(x);
+    }
+    else if ((ts.isCallExpression(node) || ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) && isConditionAsBoolean(ts, checker, node)) test(node, "condition");
     ts.forEachChild(node, visit);
   };
   visit(sf);

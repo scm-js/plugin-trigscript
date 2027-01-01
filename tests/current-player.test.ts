@@ -6,7 +6,7 @@
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { compileScript } from "../compiler/compiler";
-import { defaultScriptNames } from "../compiler/names";
+import { defaultScriptNames, scriptNames } from "../compiler/names";
 import { buildOwnMap, isRefused } from "../compiler/backend/build";
 import { simulatePrograms } from "../compiler/simulateIr";
 import { defaultLib } from "../bundle/lib.mjs";
@@ -112,7 +112,8 @@ describe("a player of the program against CurrentPlayer", () => {
       const r = compile(`${top}\nprogram(() => { ${body} }, { owner: ${owner} });`);
       expect(r.hints.filter((h) => h.label === "false for Player 1").length).toBe(owner === "P2" ? 0 : 1);
     }
-    for (const [run, player] of [[forOne, 0], [forTwo, 1]] as const) for (const [i, line] of run(body, top, true).entries()) if (line === "true") expect([i, player]).toEqual([0, 1]);
+    // (What the function gives says itself whether there is one: Player 1 is found in the list.)
+    expect([forOne(body, top, true), forTwo(body, top, true)]).toEqual([["false", "true", "false", "false", "false"], ["true", "false", "false", "false", "false"]]);
   });
 
   it("asks a table with gaps nothing past its last key", () => {
@@ -153,6 +154,9 @@ describe("a player of the program against CurrentPlayer", () => {
   });
 
   it("is not so of what is worked out from nobody, and the line says that it is false for Player 1", () => {
+    // (Past the end of a table of the script's he is -1, which plus 1 is not Player 1 either.)
+    for (const p of ["((slots[t] + 1) as Player)", "((slots[t] * 2 + 2) as Player)", "((rows[t % 3]?.p + 1) as Player)", "next(slots[t])", "((w + 1) as Player)"])
+      expect([p, forOne(`const slots: Player[] = [P2, P1], rows = [{ p: P2 }, { p: P1 }], next = (x: Player) => (x + 1) as Player; let t = 0, s = ""; while (t < 4) { const w = slots[t]; s += ${p} === CurrentPlayer ? "y" : "n"; t++; } print(s);`, "", true)]).toEqual([p, ["nnnn"]]);
     const body = (p: string) => `const slots: Player[] = [P2, P1]; let q: Player[] = [P2]; q.push(P1); let t = 0, s = ""; while (t < 4) { s += ${p} === CurrentPlayer ? "y" : "n"; t++; } print(s);`;
     for (const p of ["(Math.min(q[t], 7) as Player)", "(Math.min(slots[t], 7) as Player)", "((slots[t] % 4) as Player)", "((q[t] + 0) as Player)", "(Math.abs(-q[t]) as Player)"]) {
       expect([p, forOne(body(p), "", true)]).toEqual([p, ["nnnn"]]);
@@ -188,14 +192,17 @@ describe("a player of the program against CurrentPlayer", () => {
     each("const m = new Map<number, Player>(); m.set(1, P1); m.set(2, P2); let t = 0, s = \"\"; while (t < 3) { const w = m.get(t); if (w !== undefined) s += isMe(w) ? \"y\" : \"n\"; t++; } print(s);", ["yn"], ["ny"], top);
   });
 
-  it("is not so of a field of a row that is not there, read with ?. and handed on, and the line says so", () => {
+  it("is not so of a field of a row that is not there, read with ?. and handed on, and is so of one that is", () => {
     const top = "type Row = { who: Player; at: { who: Player } };\nconst ROWS: Row[] = [{ who: P2, at: { who: P2 } }];\nclass Round { who?: Player; begin(p?: Player) { this.who = p; } }";
     const before = "const rows: Row[] = [{ who: P2, at: { who: P2 } }], round = new Round(), order: Player[] = [], o: { w: Player } = { w: P2 }, m = new Map<number, Player>(); let t = 0, n = 0, w: Player | undefined = P2, a: Player = P2, b: Player = P2;\nconst tell = async (p?: Player) => { if (p === CurrentPlayer) n++; await nextFrame(); }, look = (i: number) => rows[i]?.who;";
     const ways = (no: string) => [[`order.push(${no}!);`, "order[order.length - 1] === CurrentPlayer"], [`round.begin(${no});`, "round.who === CurrentPlayer"], [`o.w = ${no}!;`, "o.w === CurrentPlayer"], [`m.set(1, ${no}!);`, "m.get(1) === CurrentPlayer"], [`[a, b] = [${no}!, a];`, "a === CurrentPlayer"], [`w = ${no};`, "w === CurrentPlayer"], [`const c = ${no};`, "c === CurrentPlayer"], [`start(tell(${no}), { max: 4 });`, "n > 0"]];
     for (const no of ["rows[t]?.who", "ROWS[t]?.who", "rows[t]?.at.who", "rows[t]?.at?.who", "rows[t]?.at!.who", "look(t)"]) {
       const source = `${top}\nprogram(async () => { ${before} while (t < 3) { let s = "";\n${ways(no).map(([take, is]) => `{ ${take} s += ${is} ? "y" : "n"; }`).join("\n")}\nprint(s); t++; await nextFrame(); } });`;
       expect([no, ...printed(source, true)]).toEqual([no, "nnnnnnnn", "nnnnnnnn", "nnnnnnnn"]);
-      expect(compile(source).hints.filter((h) => h.label === "false for Player 1").length, no).toBeGreaterThan(5);
+      // (With a row of Player 1 after it, he is told from the rows that are not there. The task that is started runs after the line that asks.)
+      const his = source.replaceAll("[{ who: P2, at: { who: P2 } }]", "[{ who: P2, at: { who: P2 } }, { who: P1, at: { who: P1 } }]");
+      expect([no, ...printed(his, true)]).toEqual([no, "nnnnnnnn", "yyyyyyyn", "nnnnnnny"]);
+      expect(compile(his).hints.filter((h) => h.label === "false for Player 1"), no).toEqual([]);
     }
     // (With no `?.` JavaScript stops where there is no row: what is read is somebody.)
     expect(forOne("const rows: { who: Player }[] = [{ who: P2 }]; rows.push({ who: P1 }); const order: Player[] = []; let t = 0; while (t < 2) { order.push(rows[t].who); print(`${order[t] === CurrentPlayer}`); t++; }")).toEqual(["false", "true"]);
@@ -217,6 +224,24 @@ describe("a player of the program against CurrentPlayer", () => {
       expect([field, no, ...got(`${u} u.${field} = ${no}; print(\`\${(u.${field} as Player) === CurrentPlayer}\`);`, past)]).toEqual([field, no, "false", 1]);
     }
     expect(printed("program(async () => { let n = 0; while (n < 2) { n++; const m = chatted(P1, \"kick {p}\"); print(`${m!.p as Player === CurrentPlayer}`); await nextFrame(); } });")).toEqual(["false", "false"]);
+  });
+
+  it("is so of Player 1, and not of nobody, out of a row that may not be there and out of a function that may give nothing", () => {
+    const rows = "const R: { o: Player }[] = [{ o: P1 }]; R.push({ o: P2 }); const c = new Kept();", every = "for (let k = 0; k < 4; k++) {";
+    each(`${rows} ${every} let w: Player | undefined = R[k]?.o; if (k > 9) w = P3; const o: { w?: Player } = { w: R[k]?.o }; c.w = R[k]?.o; const t = k < 5 ? R[k]?.o : undefined; print(\`\${w === CurrentPlayer} \${o.w === CurrentPlayer} \${c.w === CurrentPlayer} \${is(R[k]?.o)} \${t === CurrentPlayer} \${(R[k]?.o ?? P3) === CurrentPlayer}\`); }`,
+      ["true true true true true true", ...Array(3).fill("false false false false false false")], ["false false false false false false", "true true true true true true", ...Array(2).fill("false false false false false false")],
+      "class Kept { w: Player | undefined = undefined; } function is(p: Player | undefined) { return p === CurrentPlayer; }");
+    each(`const l: Player[] = [P1]; l.push(P2); const m = new Map<number, Player>(); m.set(0, P1); m.set(1, P2); ${every} const w = pass(l[k]), g = m.get(k), f = () => g; print(\`\${w === CurrentPlayer} \${pass(m.get(k)) === CurrentPlayer} \${at(l, k) !== CurrentPlayer} \${f() === CurrentPlayer} \${(pass(l[k]) ?? P3) === CurrentPlayer}\`); }`,
+      ["true true false true true", ...Array(3).fill("false false true false false")], ["false false true false false", "true true false true true", ...Array(2).fill("false false true false false")],
+      "function pass(p: Player | undefined) { return p; } function at(l: Player[], k: number): Player | undefined { return l[k]; }");
+  });
+
+  it("is so of the owner of a unit that is there, kept in a name, a field or handed on, and not of the owner of none", () => {
+    const r = compile(`class Kept { w: Player | undefined = undefined; } function is(p: Player | undefined) { return p === CurrentPlayer; }
+program(() => { const c = new Kept(); for (let k = 0; k < 2; k++) { const u = first({ type: units.TerranFirebat }), w = u?.owner; let l = u?.owner; if (k > 9) l = P2; const r = { o: u?.owner }; c.w = u?.owner;
+  print(\`\${w === CurrentPlayer} \${CurrentPlayer !== w} \${l === CurrentPlayer} \${r.o === CurrentPlayer} \${c.w === CurrentPlayer} \${is(u?.owner)} \${is(w)} \${w! === CurrentPlayer} \${(w ?? P3) === CurrentPlayer}\`); createUnit(P1, units.TerranFirebat, 1, locations.Anywhere); } });`);
+    expect(r.diagnostics.map((d) => d.message)).toEqual([]);
+    expect(simulatePrograms(r.ir, 4, { strings: r.strings, players: [0, 1] }).events.filter((e) => e.text !== undefined).map((e) => e.text)).toEqual(["false true false false false false false false false", "true false true true true true true true true"]);
   });
 
   it("asked by a loop that is gone through once, because the answer is known to be no, needs no wait", () => {
@@ -287,10 +312,65 @@ describe("a place by CurrentPlayer", () => {
   });
 });
 
+describe("a player known when the script is built against CurrentPlayer", () => {
+  const top = "const HOST: Player = P1, ME = CurrentPlayer, CFG = { host: P2, all: [P1, P3] };\n";
+  it("is asked of the player the program runs for, by whatever name either has", () => {
+    each("print(`${CurrentPlayer === HOST} ${HOST !== CurrentPlayer} ${ME == CFG.host} ${players.CurrentPlayer === HOST} ${CFG.all[1] === ME} ${CurrentPlayer === AllPlayers} ${CurrentPlayer === ME}`); if (CurrentPlayer === HOST) print(\"host\"); const me = CurrentPlayer, is = me === HOST, n = is ? 5 : 7; print(`${n}`); const seat = { host: CurrentPlayer === HOST }; if (!seat.host) print(\"guest\"); for (const p of [P1, P2]) if (p === CurrentPlayer) print(p === P1 ? \"one\" : \"two\");",
+      ["true false false true false false true", "host", "5", "one"], ["false true true false false false true", "7", "guest", "two"], top);
+  });
+
+  it("is so in a function of the script's, in a method and in what a list is asked with", () => {
+    each("const inner = (p: Player) => p === CurrentPlayer; const t = new Seat(P2); print(`${isMe(HOST)} ${mine(P2)} ${isHost()} ${inner(P2)} ${t.mine()} ${Seat.host()} ${[P1, P2].some((p) => p === CurrentPlayer)} ${[P1, P2].findIndex((p) => p === CurrentPlayer)} ${[P1, P2, P3].filter((p) => p !== CurrentPlayer).length}`);",
+      ["true false true false false true true 0 2"], ["false true false true true false true 1 2"],
+      `${top}const isMe = (p: Player) => p === CurrentPlayer, isHost = () => CurrentPlayer === HOST; function mine(p: Player) { return CurrentPlayer === p; } class Seat { constructor(public p: Player) {} mine() { return this.p === CurrentPlayer; } static host() { return HOST === CurrentPlayer; } }`);
+  });
+
+  it("is so of a parameter's default, in a function that is one expression too", () => {
+    each("print(`${host()} ${host(P1)} ${self()} ${add(k)}`);", ["false true true 6"], ["true false true 6"], "const host = (p: Player = P2) => p === CurrentPlayer, self = (p = CurrentPlayer) => p === CurrentPlayer, COST = 4, add = (n: number, more = COST) => n + more; let k = shared(2);");
+  });
+
+  it("is so of a place in a constant list of players, written with or without their type", () => {
+    for (const type of ["", ": Player[]", ": readonly Player[]"])
+      each("let turn = 0; for (let k = 0; k < 3; k++) { if (ORDER[turn] === CurrentPlayer) print(`turn ${k}`); if (ROWS[turn].who !== CurrentPlayer) print(`not ${k}`); turn = (turn + 1) % 3; }", ["turn 1", "not 1", "not 2"], ["not 0", "turn 2", "not 2"],
+        `const ORDER${type} = [P3, P1, P2], ROWS = [{ who: P1, n: 1 }, { who: P2, n: 2 }, { who: P3, n: 3 }];`);
+  });
+
+  it("is what the script says it is where the script runs, and in a trigger's lists", () => {
+    expect(compile("const same = (p: Player) => p === CurrentPlayer; trigger(P1, [always()], [setDeaths(P1, units.TerranMarine, \"set\", same(P1) ? 1 : same(CurrentPlayer) ? 2 : 3)]);").triggers[0].actions[0]).toMatchObject({ target: 2 });
+  });
+});
+
+describe("CurrentPlayer looked for", () => {
+  it("in a list, a Map or a Set the script has, is the player the program runs for", () => {
+    each("print(`${TEAM.includes(CurrentPlayer)} ${TEAM.indexOf(CurrentPlayer)} ${TEAM.lastIndexOf(CurrentPlayer)} ${[P1, P3].includes(CurrentPlayer)} ${IN.has(CurrentPlayer)} ${BONUS.get(CurrentPlayer) ?? 0} ${BONUS.has(CurrentPlayer)}`); if (!IN.has(CurrentPlayer)) print(\"out\"); print(`${HAS} ${BONUS.get(P2)}`);",
+      ["false -1 -1 true true 5 true", "true 6"], ["true 1 1 false false 6 true", "out", "true 6"],
+      "const TEAM = [P3, P2], IN = new Set([P1, P4]), BONUS = new Map([[P1, 5], [P2, 6]]), HAS = TEAM.includes(P2);");
+    each("print(`${WHO.includes(CurrentPlayer)} ${M.get(CurrentPlayer) ?? 0}`);", ["true 7"], ["true 7"], "const WHO = [P5, CurrentPlayer], M = new Map([[CurrentPlayer, 7], [P2, 1]]);");
+  });
+  it("is known where a text or a modifier has to be, and a function that hides the question is said", () => {
+    each("print(NAMES.get(CurrentPlayer) ?? \"nobody\"); print(`hi ${NAMES.get(CurrentPlayer) ?? \"-\"}`); setDeaths(P1, units.TerranMarine, TEAM.includes(CurrentPlayer) ? \"add\" : \"set\", 1);",
+      ["nobody", "hi -"], ["two", "hi two"], "const NAMES = new Map([[P2, \"two\"], [P3, \"three\"]]), TEAM = [P2, P4];");
+    each("setDeaths(P3, units.TerranMarine, \"set\", 7); setDeaths(P3, units.TerranMarine, how(CurrentPlayer), 5); print(`${deaths(P3, units.TerranMarine)}`);",
+      ["12"], ["5"], "const how = (p: Player) => p === P1 ? \"add\" : \"set\";");
+  });
+  it("in a switch, as what it goes over and as a case", () => {
+    each("switch (CurrentPlayer) { case P1: print(\"one\"); break; case P2: print(\"two\"); } let p: Player = P1; p = CurrentPlayer; switch (p) { case P2: print(\"2\"); break; default: print(\"-\"); } let k = 0; k++; if (k > 0) p = P1; switch (p) { case P3: print(\"3\"); break; case CurrentPlayer: print(\"me\"); break; default: print(\"other\"); } print(`${nm(CurrentPlayer)} ${nm(P2)}`);",
+      ["one", "-", "me", "first second"], ["two", "2", "other", "second second"], "const nm = (p: Player) => { switch (p) { case P1: return \"first\"; case P2: return \"second\"; default: return \"?\"; } };");
+    each("for (const q of [P1, P2, P3] as Player[]) switch (q) { case P3: print(\"c\"); break; case CurrentPlayer: print(\"m\"); break; default: print(\"o\"); }", ["m", "o", "c"], ["o", "m", "c"]);
+    each("let u = first({ owner: P1 }); switch (u?.owner) { case CurrentPlayer: print(\"me\"); break; case undefined: print(\"none\"); break; default: print(\"?\"); }", ["none"], ["none"]);
+  });
+  it("in a list of the program's, and by a function he is given to", () => {
+    each("const own: Player[] = [P3]; own.push(P2); print(`${own.includes(CurrentPlayer)} ${own.indexOf(CurrentPlayer)} ${own.lastIndexOf(CurrentPlayer)}`); own.push(CurrentPlayer); print(`${own.includes(CurrentPlayer)}`);",
+      ["false -1 -1", "true"], ["true 1 1", "true"]);
+    each("print(`${isIn(CurrentPlayer)} ${isIn(P2)} ${isIn(P3)} ${first(CurrentPlayer)} ${first(P1)}`); let p: Player = P3; let k = 0; k++; if (k > 0) p = P2; print(`${isIn(p)} ${TEAM.indexOf(p)}`);",
+      ["false true false true true", "true 1"], ["true true false false true", "true 1"], "const TEAM = [P4, P2], S = new Set(TEAM), isIn = (p: Player) => TEAM.includes(p) && S.has(p), first = (p: Player) => p === P1;");
+  });
+});
+
 describe("CurrentPlayer as a number", () => {
   it("is 13, in sums, texts and what the script's own functions work out, and in what the game is given", () => {
-    each("const n = CurrentPlayer + 1; print(`${CurrentPlayer} ${n} ${Math.max(CurrentPlayer, 1)} ${CurrentPlayer < P2} ${f(CurrentPlayer)} ${T[CurrentPlayer]} ${isMe(P1)}`);", ["13 14 13 false 1301 7 false"], ["13 14 13 false 1301 7 false"],
-      "const f = (n: number) => n * 100 + 1, T: Record<number, number> = { [CurrentPlayer]: 7, 1: 5 }, isMe = (p: Player) => p === CurrentPlayer;");
+    each("const n = CurrentPlayer + 1; print(`${CurrentPlayer} ${n} ${Math.max(CurrentPlayer, 1)} ${CurrentPlayer < P2} ${f(CurrentPlayer)} ${T[CurrentPlayer]}`);", ["13 14 13 false 1301 7"], ["13 14 13 false 1301 7"],
+      "const f = (n: number) => n * 100 + 1, T: Record<number, number> = { [CurrentPlayer]: 7, 1: 5 };");
     const text = JSON.stringify(compile("program(() => { let n = 1; setDeaths(CurrentPlayer, units.TerranMarine, \"add\", n); }, { owner: [P1, P2] });").ir);
     expect(text).not.toContain("\"self\"");
     expect(text).toContain("\"player\":13");
@@ -323,4 +403,248 @@ describe("a known player against CurrentPlayer, in a program for several", () =>
   it("is refused for what is wrong with the line itself, not for that", () => {
     expect(errors("const SEATS: Player[] = [P1, P2];\nprogram(() => { for (const p of SEATS) { const how = p === CurrentPlayer ? \"add\" : \"set\"; setResources(p, how, 5, \"gold\"); } }, { owner: [P1, P2] });")).toEqual([expect.stringContaining("gold")]);
   });
+});
+
+describe("a player of a record that is taken out, looked up or found", () => {
+  const R = "type R = { id: number; who: Player; opt?: Player };";
+  const rows = "const rs: R[] = [{ id: 0, who: P1, opt: P1 }]; rs.push({ id: 1, who: P2 }); rs.push({ id: 2, who: P1, opt: P2 });";
+  /** Of the first player's rows (0 and 2) the first is his too in `opt`; of the second's the last is. */
+  const read = (r: string) => `print(\`\${${r}?.who === CurrentPlayer} \${${r}?.opt === CurrentPlayer}\`);`;
+  const mine = ["true true", "false false", "true false", "false false"], his = ["false false", "true false", "false true", "false false"];
+  const back = (x: string[]) => [...x.slice(0, 3).reverse(), x[3]];
+
+  it("by its place, at(), find() and a filtered list, one past the end being nobody's", () => {
+    for (const r of ["rs[k]", "rs.at(k)", "rs.find((x) => x.id === k)", "rs.findLast((x) => x.id === k)", "rs.filter((x) => x.id >= 0).at(k)"]) each(`${rows} for (let k = 0; k < 4; k++) { const r = ${r}; ${read("r")} }`, mine, his, R, true);
+  });
+  it("by shift() and pop(), worked out where it stands", () => {
+    each(`${rows} for (let k = 0; k < 4; k++) { const r = rs.shift(); ${read("r")} }`, mine, his, R);
+    each(`${rows} for (let k = 0; k < 4; k++) { const r = rs.pop(); ${read("r")} }`, back(mine), back(his), R);
+    each(`${rows} for (let k = 0; k < 4; k++) print(\`\${k < 3 && rs.shift()?.who === CurrentPlayer} \${rs.length}\`);`, ["true 2", "false 1", "true 0", "false 0"], ["false 2", "true 1", "false 0", "false 0"], R);
+  });
+  it("in a name that may hold no record, and in one taken off it", () => {
+    each(`${rows} let q: R | null = null; for (let k = 0; k < 4; k++) { q = rs.find((x) => x.id === k) ?? null; ${read("q")} }`, mine, his, R);
+    each(`${rows} let q: R | null = null; for (let k = 0; k < 4; k++) { q = rs.shift() ?? null; const w = q?.who, o = q?.opt; print(\`\${w === CurrentPlayer} \${o === CurrentPlayer} \${w === undefined} \${is(o)}\`); }`,
+      ["true true false true", "false false false false", "true false false false", "false false true false"], ["false false false false", "true false false false", "false true false true", "false false true false"], `${R} const is = (p: Player | undefined) => p === CurrentPlayer;`);
+  });
+  it("of a name of a row that has moved since", () => {
+    each(`${rows} const r = rs[0]; rs.shift(); print(\`\${r.who === CurrentPlayer} \${rs[0].who === CurrentPlayer} \${r.opt === CurrentPlayer}\`);`, ["true false true"], ["false true false"], R);
+  });
+  it("of an instance, kept by reference or not", () => {
+    for (const next of ["", "next: B | null = null; "]) {
+      const top = `class B { ${next}constructor(public id: number, public who: Player, public opt?: Player) {} }`, made = "const rs: B[] = []; rs.push(new B(0, P1, P1)); rs.push(new B(1, P2)); rs.push(new B(2, P1, P2));";
+      for (const r of ["rs.at(k)", "rs.find((x) => x.id === k)"]) each(`${made} for (let k = 0; k < 4; k++) { const r = ${r}; ${read("r")} const w = r?.who; print(\`\${w === CurrentPlayer} \${w === undefined}\`); }`,
+        ["true true", "true false", "false false", "false false", "true false", "true false", "false false", "false true"], ["false false", "false false", "true false", "true false", "false true", "false false", "false false", "false true"], top, true);
+    }
+  });
+});
+
+describe("CurrentPlayer handed on", () => {
+  it("from one function of the script's to another", () => { expect(printed("const TEAM = [P1, P3]; const inTeam = (p: Player) => TEAM.includes(p); const enemy = (p: Player) => !inTeam(p); const cost = (p: Player) => inTeam(p) ? 5 : 9; program(() => { print(`${inTeam(CurrentPlayer)} ${enemy(CurrentPlayer)} ${cost(CurrentPlayer)}`); }, { owner: [P1, P2] });")).toEqual(["true false 5", "false true 9"]); });
+  it("to one that hands him on, and to one that names him itself", () => { expect(printed("const isHost = (p: Player) => p === P1; const pay = (p: Player) => isHost(p) ? 10 : 1; const me = () => isHost(CurrentPlayer) ? \"H\" : \"G\"; const LIST = [1, 7, 9]; program(() => { print(`${isHost(CurrentPlayer)} ${pay(CurrentPlayer)} ${me()} ${LIST.filter((q) => isHost(CurrentPlayer) || q > 5).length}`); }, { owner: [P1, P2] });")).toEqual(["true 10 H 3", "false 1 G 2"]); });
+  it("to a task", () => { expect(printed("const isHost = (p: Player) => p === P1; async function role(p: Player) { await nextFrame(); print(isHost(p) ? \"host\" : \"guest\"); } program(async () => { await role(CurrentPlayer); }, { owner: [P1, P2] });")).toEqual(["host", "guest"]); });
+  it("to a function that looks him up: a text", () => { expect(printed("const NAMES = new Map<Player, string>([[P1, \"one\"], [P3, \"three\"]]); const nm = (p: Player) => NAMES.get(p) ?? \"nobody\"; program(() => { let p: Player = P3, k = 0; k++; if (k > 2) p = P1; print(nm(p)); print(nm(CurrentPlayer)); }, { owner: [P1, P2] });")).toEqual(["three", "one", "three", "nobody"]); });
+  it("a number, after a player of the program", () => { expect(printed("const COST = new Map<Player, number>([[P1, 5], [P3, 7]]); const c = (p: Player) => COST.get(p) ?? 1; program(() => { let p: Player = P3, k = 0; k++; if (k > 2) p = P1; print(`${c(p)} ${c(CurrentPlayer)}`); }, { owner: [P1, P2] });")).toEqual(["7 5", "7 1"]); });
+  it("a number, and the other first", () => { expect(printed("const COST = new Map<Player, number>([[P1, 5], [P3, 7]]); const c = (p: Player) => COST.get(p) ?? 1; program(() => { let p: Player = P3; print(`${c(CurrentPlayer)}`); print(`${c(p)}`); }, { owner: [P1, P2] });")).toEqual(["5", "7", "1", "7"]); });
+  it("in an instance, and through two functions", () => { expect(printed("const BONUS = new Map<Player, number>([[P1, 5], [P2, 6]]); const bonus = (p: Player) => BONUS.get(p) ?? 0; const twice = (p: Player) => bonus(p) * 2; class Seat { constructor(public who: Player) {} worth() { return twice(this.who); } } program(() => { const s = new Seat(CurrentPlayer); print(`${twice(CurrentPlayer)} ${s.worth()} ${twice(P2)}`); }, { owner: [P1, P2] });")).toEqual(["10 10 12", "12 12 12"]); });
+  it("in a table that has CurrentPlayer", () => { expect(printed("const M = new Map<Player, string>([[CurrentPlayer, \"me\"], [P1, \"one\"]]); const N = new Map<Player, number>([[CurrentPlayer, 3], [P1, 4]]); const t = (p: Player) => M.get(p) ?? \"-\"; program(() => { print(`${t(CurrentPlayer)} ${M.get(CurrentPlayer) ?? \"-\"} ${N.get(CurrentPlayer) ?? 0}`); }, { owner: [P1, P2] });")).toEqual(["me me 3", "me me 3"]); });
+  it("and a plain 13 is one", () => { expect(printed("const M = new Map<number, number>([[13, 5], [2, 7]]); const c = (p: number) => M.get(p) ?? 1; program(() => { let k = 12; k++; print(`${c(k)} ${c(13)} ${c(2)}`); }, { owner: [P1, P2] });")).toEqual(["5 5 7", "5 5 7"]); });
+});
+
+describe("CurrentPlayer kept", () => {
+  it("in a let, a const, a field, a record, a list, one side of a ?:", () => { expect(printed("class T { constructor(public p: Player) {} host() { return this.p === P1; } } program(() => { let p: Player = CurrentPlayer; let k = 0; k++; print(`${p === P1}`); const q: Player = CurrentPlayer; print(`${q === P1}`); const t = new T(CurrentPlayer); print(`${t.host()}`); const o = { p: CurrentPlayer }; print(`${o.p === P1}`); const l = [CurrentPlayer]; print(`${l[0] === P1}`); print(`${(k > 0 ? CurrentPlayer : P3) === P1}`); }, { owner: P1 });")).toEqual(["true", "true", "true", "true", "true", "true"]); });
+  it("in lists that grow, given on, and in a loop", () => { expect(printed("interface Seat { who: Player; n: number } class T { constructor(public p: Player) {} } const f = (p: Player) => p === P1; program(() => { let k = 0; k++; const seats: Seat[] = []; seats.push({ who: CurrentPlayer, n: 1 }); seats.push({ who: P3, n: 2 }); for (const s of seats) print(`${s.who === P1} ${s.who !== P1} ${s.who === P3}`); const l: Player[] = [P3]; l.push(CurrentPlayer); print(`${l[k] === P1} ${l[k] === l[0]} ${l.filter((p) => p === P2).length}`); let q: Player = P3; if (k > 0) q = CurrentPlayer; print(`${f(q)} ${q === P2} ${f(CurrentPlayer)}`); let z: Player = CurrentPlayer; while (z === P1) z = P4; print(`${z === P4}`); const ts = [new T(CurrentPlayer), new T(P1)]; print(`${ts[k - 1].p === P1} ${ts[k].p === ts[k - 1].p}`); }, { owner: [P1, P2] });")).toEqual(["true false false", "false true true", "true false 0", "true false true", "true", "true true", "false true false", "false true true", "false false 1", "false true false", "false", "false false"]); });
+  it("is a key of a Map as the player himself", () => { expect(printed("program(() => { const m = new Map<Player, number>(); m.set(P1, 4); m.set(P2, 5); let p: Player = CurrentPlayer; print(`${m.get(p) ?? 0} ${m.has(p)}`); m.set(p, 9); print(`${m.get(P1)} ${m.get(P2)} ${m.size}`); m.delete(p); print(`${m.size}`); }, { owner: [P1, P2] });")).toEqual(["4 true", "9 5 2", "1", "5 true", "4 9 2", "1"]); });
+  it("is a key of a Record of texts", () => { expect(printed("const PRICE: Partial<Record<Player, string>> = { [P1]: \"a\", [P2]: \"b\" }; const t = (p: Player) => PRICE[p] ?? \"-\"; program(() => { let p: Player = CurrentPlayer; print(`${t(p)} ${t(CurrentPlayer)} ${t(P3)} ${PRICE[p] ?? \"=\"} ${PRICE[CurrentPlayer] ?? \"=\"}`); }, { owner: [P1, P2] });")).toEqual(["a a - a a", "b b - b b"]); });
+  it("is a key of a Record of numbers", () => { expect(printed("const COST: Partial<Record<Player, number>> = { [P1]: 4, [P2]: 5 }; const FULL: Record<number, number> = { 0: 1, 1: 2 }; const L = [7, 8, 9]; const t = (p: Player) => COST[p] ?? 0; program(() => { let p: Player = CurrentPlayer; print(`${t(p)} ${t(CurrentPlayer)} ${t(P3)} ${COST[p] ?? 1} ${COST[CurrentPlayer] ?? 1}`); }, { owner: [P1, P2] });")).toEqual(["4 4 0 4 4", "5 5 0 5 5"]); });
+  it("is a place in a list", () => { expect(printed("program(() => { const lives = [3, 4, 5]; let p: Player = CurrentPlayer; lives[p] -= 1; lives[p]--; print(`${lives[p]} ${lives[0]} ${lives[1]}`); const rows = [{ g: 1 }, { g: 2 }]; rows[p].g += 5; print(`${rows[0].g} ${rows[1].g}`); }, { owner: [P1, P2] });")).toEqual(["1 1 4", "6 2", "2 3 2", "1 7"]); });
+});
+
+describe("a switch over a player who may be nobody", () => {
+  it("takes P1 for himself, and nothing for nothing", () => { expect(printed("function word(p?: Player) { switch (p) { case undefined: print(\"nobody\"); break; case P1: print(\"one\"); break; default: print(\"other\"); } } const PRICE: Record<string, number> = { a: 0, b: 4 }; function nul(n: number | null) { switch (n) { case null: print(\"null\"); break; case 0: print(\"zero\"); break; default: print(\"some\"); } } program(() => { word(P1); word(CurrentPlayer); word(P2); word(); const v = PRICE.a; switch (v) { case undefined: print(\"undef\"); break; case 0: print(\"zero\"); break; } nul(0); nul(null); nul(3); let k = 0; k++; nul(k - 1); nul(k); }, { owner: [P1, P2] });")).toEqual(["one", "one", "other", "nobody", "zero", "zero", "null", "some", "zero", "some", "one", "other", "other", "nobody", "zero", "zero", "null", "some", "zero", "some"]); });
+  it("and one of two values, whichever was asked", () => { expect(printed("const PRICE = new Map<number, Player>([[1, P1], [2, P3]]); class T { foe?: Player; pick() { return this.foe; } } program(() => { let k = 1; k++; const t = new T(); const g = (n: number) => PRICE.get(n); let last: Player | undefined = CurrentPlayer; print(`${(k > 5 ? last : g(k)) ?? P4} ${(k > 5 ? last : g(k + 5)) ?? P4} ${(k > 1 ? g(1) : last) ?? P4}`); t.foe = P1; print(`${(k > 5 ? last : t.pick()) ?? P4} ${(k < 5 ? t.pick() : g(1)) ?? P4}`); }, { owner: [P1, P2] });")).toEqual(["2 3 0", "0 0", "2 3 0", "0 0"]); });
+});
+
+describe("a player asked about where the script runs", () => {
+  const SAID = expect.stringMatching(/^Which player it runs for is known only in the game, so CurrentPlayer cannot be asked about here/);
+  it("is refused, in what is worked out at the top", () => {
+    for (const line of ["const HOST = CurrentPlayer === P1;", "const N = CurrentPlayer === P1 ? 10 : 1;", "const FOES = [P1, P2].filter((p) => p !== CurrentPlayer);", "const T = [P1, P2]; const IN = T.includes(CurrentPlayer);", "const isHost = (p: Player) => p === P1; const H = isHost(CurrentPlayer);"])
+      expect(errors(`${line} program(() => { print("a"); }, { owner: [P1, P2] });`)).toEqual([SAID]);
+  });
+  it("is asked in the game in a function or a class a program uses", () => { expect(printed("const isMe = (p: Player) => p === CurrentPlayer; const H = { me: (p: Player) => p === CurrentPlayer, isMe }; class T { constructor(public p: Player) {} mine() { return this.p === CurrentPlayer; } } on.died({ owner: P1 }, (u) => { if (CurrentPlayer === P1) print(\"x\"); }); program(() => { print(`${isMe(P1)} ${new T(P1).mine()} ${[P1, P2].filter((p) => p !== CurrentPlayer).length}`); }, { owner: [P1, P2] });")).toEqual(["true true 1", "false false 1"]); });
+});
+
+describe("a condition of the game a function gives", () => {
+  it("says under a name what it said there", () => { expect(printed("const five = (p: Player) => deaths(p, units.ZergDrone, \">=\", 3); program(() => { const had = five(P1); setDeaths(P1, units.ZergDrone, \"set\", 5); if (!had && five(P1)) print(\"changed\"); else print(\"same\"); }, { owner: P1 });")).toEqual(["changed"]); });
+  it("and in a record", () => { expect(printed("const five = (p: Player) => deaths(p, units.ZergDrone, \">=\", 3); program(() => { const had = { a: five(P1) }; setDeaths(P1, units.ZergDrone, \"set\", 5); if (!had.a && five(P1)) print(\"changed\"); else print(\"same\"); }, { owner: P1 });")).toEqual(["changed"]); });
+  it("is refused in a list, which keeps the condition itself", () => {
+    expect(errors("const five = (p: Player) => deaths(p, units.ZergDrone, \">=\", 3); program(() => { const was = [five(P1), five(P2)]; if (was[0]) print(\"a\"); });")[0]).toMatch(/^five\(P1\) is a condition of the game, which a list keeps as one: .* have five\(\) give a boolean/);
+  });
+  it("and is a boolean there of a function that says boolean", () => { expect(printed("const five = (p: Player): boolean => deaths(p, units.ZergDrone, \">=\", 3); program(() => { const had = [five(P1), five(P2)]; const r = { a: five(P1) }; setDeaths(P1, units.ZergDrone, \"set\", 5); if (!had[0] && five(P1)) print(\"changed\"); else print(\"same\"); if (!r.a && five(P1)) print(\"changed\"); else print(\"same\"); }, { owner: P1 });")).toEqual(["changed", "changed"]); });
+});
+
+describe("CurrentPlayer, wherever his 13 comes from", () => {
+  it("looked for in a list", () => { expect(printed("const TEAM = [P1, P3]; program(() => { let p: Player = CurrentPlayer; print(`${TEAM.includes(p)} ${TEAM.indexOf(p)} ${TEAM.lastIndexOf(p)}`); }, { owner: P1 });")).toEqual(["true 0 0"]); });
+  it("what a function gives", () => { expect(printed("const me = () => CurrentPlayer; program(() => { print(`${me() === P1}`); }, { owner: P1 });")).toEqual(["true"]); });
+  it("a default", () => { expect(printed("const f = (p = CurrentPlayer) => p === P1; program(() => { print(`${f()}`); }, { owner: P1 });")).toEqual(["true"]); });
+  it("a pattern", () => { expect(printed("program(() => { const { who } = { who: CurrentPlayer }; print(`${who === P1}`); }, { owner: P1 });")).toEqual(["true"]); });
+  it("in an instance", () => { expect(printed("const TEAM = [P1, P3]; class Seat { constructor(public who: Player) {} red() { return TEAM.includes(this.who); } } program(() => { print(`${new Seat(CurrentPlayer).red()}`); }, { owner: P1 });")).toEqual(["true"]); });
+  it("with the types written", () => { expect(printed("const TEAM: Player[] = [P1, P3]; const me = (): Player => CurrentPlayer; program(() => { let p: Player = CurrentPlayer; print(`${TEAM.includes(p)} ${me() === P1} ${TEAM.includes(me())}`); }, { owner: P1 });")).toEqual(["true true true"]); });
+  it("in a list written out", () => { expect(printed("interface Seat { who: Player } program(() => { const seats: Seat[] = [{ who: CurrentPlayer }, { who: P2 }]; print(`${seats[0].who === P1} ${seats[1].who === P1}`); for (const s of seats) print(`${s.who === P1}`); }, { owner: P1 });")).toEqual(["true false", "true", "false"]); });
+  it("handed on", () => { expect(printed("const TEAM: Player[] = [P1, P3]; const inTeam = (p: Player) => TEAM.includes(p); program(() => { print(`${inTeam(CurrentPlayer)}`); const ps: Player[] = [CurrentPlayer, P2]; print(`${ps.map((p) => inTeam(p)).length} ${ps.filter((p) => p === P1).length} ${ps.includes(P1)}`); }, { owner: P1 });")).toEqual(["true", "2 1 true"]); });
+  it("for several players", () => { expect(printed("const TEAM = [P1, P3]; const me = () => CurrentPlayer; const f = (p = CurrentPlayer) => p === P1; class Seat { constructor(public who: Player) {} red() { return TEAM.includes(this.who); } } program(() => { let p: Player = CurrentPlayer; print(`${TEAM.includes(p)} ${TEAM.indexOf(p)} ${me() === P1} ${f()} ${new Seat(CurrentPlayer).red()} ${TEAM.includes(me())} ${me() !== P3}`); const { who } = { who: CurrentPlayer }; print(`${who === P1} ${who === P2}`); }, { owner: [P1, P2] });")).toEqual(["true 0 true true true true true", "true false", "false -1 false false false false true", "false true"]); });
+  it("in a list of the program's", () => { expect(printed("program(() => { const l: Player[] = [P3]; let p: Player = CurrentPlayer, k = 0; k++; l.push(P1); print(`${l.includes(p)} ${l.indexOf(p)} ${l.lastIndexOf(p)}`); l[k] = p; print(`${l.includes(P1)} ${l.includes(P2)} ${l.indexOf(CurrentPlayer)}`); }, { owner: [P1, P2] });")).toEqual(["true 1 1", "true false 1", "false -1 -1", "false true 1"]); });
+  it("a switch, a Record, a Map", () => { expect(printed("const me = () => CurrentPlayer; const PRICE: Record<number, number> = { [P1]: 5, [P2]: 7 }; const M = new Map<Player, string>([[P1, \"one\"], [P2, \"two\"]]); program(() => { switch (me()) { case P1: print(\"one\"); break; case P2: print(\"two\"); break; default: print(\"none\"); } print(`${PRICE[me()]} ${M.get(me()) ?? \"-\"} ${M.has(me())} ${me() === CurrentPlayer}`); }, { owner: [P1, P2] });")).toEqual(["one", "5 one true true", "two", "7 two true true"]); });
+  it("as one of a list, for himself", () => { expect(printed("const me = (): Player => CurrentPlayer; const S = new Set<Player>([P1, CurrentPlayer]); program(() => { print(`${me() === P1} ${me() === P2} ${S.has(P2)} ${S.has(P3)} ${S.has(CurrentPlayer)}`); }, { owner: P2 });")).toEqual(["false true true false true"]); });
+  it("in a function two programs use", () => { expect(printed("const T: Player[] = [P1]; const me = (): Player => CurrentPlayer; function mine() { const x = me() === P1; return x ? \"P1\" : \"other\"; } const plain = () => T.filter((p) => p === me()).length; program(() => { print(mine()); print(`${plain()}`); }, { owner: P1 }); program(() => { print(mine()); print(`${plain()}`); }, { owner: P2 });")).toEqual(["P1", "1", "other", "0"]); });
+  it("through a function asked in a program", () => { expect(printed("function startGold() { return CurrentPlayer === P1 ? 100 : 50; } program(() => { let gold = startGold(); gold++; print(`${gold}`); }, { owner: P1 });")).toEqual(["101"]); });
+});
+
+describe("CurrentPlayer given to a function that builds triggers", () => {
+  const amounts = (source: string) => { const r = compile(source); expect(r.diagnostics.map((d) => d.message)).toEqual([]); return r.triggers.flatMap((t) => t.actions.filter((a) => a.type === 26).map((a) => [t.players.indexOf(1), a.player, a.target])); };
+  it("asks nothing of him where it compares another player", () => {
+    expect(amounts("function reward(owner: Player, to: Player) { trigger(owner, [always()], [setResources(to, \"add\", owner === P1 ? 50 : 100, \"ore\")]); } reward(P1, CurrentPlayer); reward(P2, CurrentPlayer);")).toEqual([[0, 13, 50], [1, 13, 100]]);
+    expect(amounts("const tax = (to: Player, from: Player) => { for (const p of [P1, P2]) { if (p === from) continue; trigger(p, [always()], [setResources(to, \"add\", 5, \"ore\")]); } }; tax(CurrentPlayer, P2);")).toEqual([[0, 13, 5]]);
+    expect(amounts("const all = (owners: Player[], to: Player) => { for (const p of owners.filter((p) => p !== P3)) trigger(p, [always()], [setResources(to, \"add\", 5, \"ore\")]); }; all([P1, P3, P2], CurrentPlayer);")).toEqual([[0, 13, 5], [1, 13, 5]]);
+  });
+  it("nor where his name is looked up, or the word itself is asked about", () => {
+    expect(amounts("const label: Partial<Record<Player, number>> = { [P1]: 1, [P2]: 2 }; const give = (to: Player) => trigger(P1, [always()], [setResources(to, \"add\", label[to] ?? 9, \"ore\")]); give(CurrentPlayer); give(P2);")).toEqual([[0, 13, 9], [0, 1, 2]]);
+    expect(amounts("const S = new Set<Player>([P1, CurrentPlayer]); trigger(P1, [always()], [setResources(P1, \"add\", S.has(CurrentPlayer) ? 3 : 4, \"ore\")]);")).toEqual([[0, 0, 3]]);
+    expect(amounts("const give = (to: Player) => trigger(P1, [always()], [setResources(to, \"add\", to === CurrentPlayer ? 3 : 4, \"ore\")]); give(CurrentPlayer); give(P2);")).toEqual([[0, 13, 3], [0, 1, 4]]);
+  });
+  it("is refused where it is him that is compared", () => {
+    for (const source of ["const isRed = (p: Player) => p === P1; const RED = isRed(CurrentPlayer); trigger(P1, [always()], [displayText(RED ? \"red\" : \"not\")]);", "const T: Player[] = [P1, P2]; const isRed = (n: number, p: Player) => { const q = p; return T.includes(q); }; const two = (a: Player) => isRed(1, a); trigger(P1, [always()], [displayText(two(CurrentPlayer) ? \"red\" : \"not\")]);", "function startGold() { return CurrentPlayer === P1 ? 100 : 50; } const GOLD = startGold(); program(() => { let gold = GOLD; gold++; print(`${gold}`); }, { owner: P1 });", "const isHost = () => CurrentPlayer === P1; const HOST = isHost(); program(() => { print(HOST ? \"host\" : \"guest\"); }, { owner: P1 });", "const C = { start: () => (CurrentPlayer === P1 ? 5 : 6) }; const G = C.start(); program(() => { let g = G; g++; print(`${g}`); }, { owner: P1 });", "const N = (() => { const t: Player[] = [P1]; return t.includes(CurrentPlayer) ? 1 : 2; })(); program(() => { let g = N; g++; print(`${g}`); }, { owner: P1 });"]) expect(errors(source)).toEqual([expect.stringMatching(/^Which player it runs for is known only in the game, so CurrentPlayer cannot be asked about here, .* name the player himself, P1, in place of CurrentPlayer\. For a trigger\(\) of several players, make one for each: for \(const p of \[P1, P2\]\) trigger\(p, …\)\.$/)]);
+  });
+});
+
+describe("a condition that may be left out", () => {
+  const Q = "interface Q { name: string; when?: Condition } const QS: Q[] = [{ name: \"a\", when: deaths(P1, units.TerranMarine, \">=\", 5) }, { name: \"b\" }];";
+  it("is asked for by === undefined", () => { expect(forOne("for (const q of QS) print(`${q.name} ${open(q) ? \"open\" : \"shut\"}`);", `${Q} const open = (q: Q) => q.when === undefined || q.when;`)).toEqual(["a shut", "b open"]); });
+  it("is not told by a !, which says two things", () => {
+    for (const source of ["interface Q { name: string; when?: Condition } const QS: Q[] = [{ name: \"a\", when: deaths(P1, units.TerranMarine, \">=\", 5) }, { name: \"b\" }]; const open = (q: Q) => !q.when || q.when; program(() => { for (const q of QS) print(`${q.name} ${open(q) ? \"open\" : \"shut\"}`); });", "const ok = (when?: Condition) => !when || when; program(() => { print(`${ok(deaths(P1, units.TerranMarine, \">=\", 5)) ? \"open\" : \"shut\"} ${ok() ? \"open\" : \"shut\"}`); });", "const gate = (when?: Condition) => { if (!when) return true; if (when) return true; return false; }; program(() => { print(`${gate(deaths(P1, units.TerranMarine, \">=\", 5)) ? \"open\" : \"shut\"} ${gate() ? \"open\" : \"shut\"}`); });", "const dead = (c?: Condition) => !!c; const D = dead(deaths(P1, units.TerranMarine, \">=\", 5)); program(() => { print(D ? \"t\" : \"f\"); });"]) expect(errors(source)[0]).toMatch(/^!(q\.when|when|c) says two things of a condition that may be left out: that there is none, or that it does not hold\. For none, write (q\.when|when|c) === undefined; /);
+  });
+  it("is tested at the top only for what is then done with it", () => {
+    for (const source of ["const CONF = { hard: Math.max(1, 2) > 1 }; const rich = CONF.hard && deaths(P1, units.TerranMarine, \">=\", 5); const greet = rich ? \"Welcome back\" : \"Hello\"; program(() => { print(greet); });", "const mk = (p: Player | null) => p !== null && deaths(p, units.TerranMarine, \">=\", 5); const c = mk(P1); trigger(P1, [c ? always() : never()], [displayText(\"x\")]);"]) expect(errors(source)[0]).toMatch(/^(rich|c) is a condition . a value the game tests, not a boolean\./);
+    for (const source of ["const add = (text: string, when?: Condition) => trigger(P1, when ? [when] : [always()], [displayText(text)]); add(\"a\"); add(\"b\", deaths(P1, units.TerranMarine, \">=\", 5));", "const cs = [deaths(P1, units.TerranMarine, \">=\", 5), undefined, always()].filter((c) => !!c) as Condition[]; trigger(P1, cs, [displayText(\"x\")]);"]) expect(errors(source)).toEqual([]);
+  });
+});
+
+describe("rows a program changes by which player CurrentPlayer is", () => {
+  it("between changes of all of them", () => { expect(printed("interface M { name: string; hp: number } const heal = (m: M, n: number) => { m.hp += n; }; const healAll = (l: M[], n: number) => { for (const m of l) m.hp += n; }; const total = (l: M[]) => { let t = 0; for (const m of l) t += m.hp; return t; }; program(() => { const ms: M[] = [{ name: \"a\", hp: 1 }, { name: \"b\", hp: 2 }, { name: \"c\", hp: 4 }]; ms.forEach((m) => { m.hp += 1; }); if (CurrentPlayer === P1) heal(ms[0], 5); ms.forEach((m) => { m.hp += 1; }); print(`${ms[0].hp} ${ms[1].hp} ${ms[2].hp}`); }, { owner: [P1, P2] });")).toEqual(["8 4 6","3 4 6"]); });
+  it("and rows added up before, on one side and the other", () => { expect(printed("interface M { name: string; hp: number } const heal = (m: M, n: number) => { m.hp += n; }; const healAll = (l: M[], n: number) => { for (const m of l) m.hp += n; }; const total = (l: M[]) => { let t = 0; for (const m of l) t += m.hp; return t; }; program(() => { const ms: M[] = [{ name: \"a\", hp: 1 }, { name: \"b\", hp: 2 }, { name: \"c\", hp: 4 }]; heal(ms[1], total(ms)); if (CurrentPlayer === P1) print(`x${total(ms)}`); else heal(ms[2], total(ms)); ms.forEach((m, i) => { m.hp += i; }); for (const m of ms) { heal(m, CurrentPlayer === P2 ? 3 : 4); print(`${m.hp}`); } print(`${ms[0].hp} ${ms[1].hp} ${ms[2].hp}`); }, { owner: [P1, P2] });")).toEqual(["x14","5","14","10","5 14 10","4","13","23","4 13 23"]); });
+  it("under an if that asks", () => { expect(printed("interface M { name: string; hp: number } const heal = (m: M, n: number) => { m.hp += n; }; program(() => { const ms: M[] = [{ name: \"a\", hp: 1 }, { name: \"b\", hp: 2 }]; if (CurrentPlayer === P1) heal(ms[0], 5); print(`${ms[0].hp} ${ms[1].hp}`); }, { owner: [P1, P2] });")).toEqual(["6 2","1 2"]); });
+  it("by a number that does", () => { expect(printed("interface M { name: string; hp: number } const heal = (m: M, n: number) => { m.hp += n; }; program(() => { const ms: M[] = [{ name: \"a\", hp: 1 }, { name: \"b\", hp: 2 }]; heal(ms[0], CurrentPlayer === P1 ? 5 : 1); print(`${ms[0].hp} ${ms[1].hp}`); }, { owner: [P1, P2] });")).toEqual(["6 2","2 2"]); });
+  it("under a not", () => { expect(printed("interface M { name: string; hp: number } program(() => { const ms: M[] = [{ name: \"a\", hp: 1 }, { name: \"b\", hp: 2 }]; if (CurrentPlayer !== P1) ms.forEach((m) => { m.hp += 5; }); print(`${ms[0].hp} ${ms[1].hp}`); }, { owner: [P1, P2] });")).toEqual(["1 2","6 7"]); });
+  it("on both sides", () => { expect(printed("interface M { name: string; hp: number } program(() => { const ms: M[] = [{ name: \"a\", hp: 1 }, { name: \"b\", hp: 2 }]; if (CurrentPlayer === P1) ms.forEach((m) => { m.hp += 5; }); else ms.forEach((m) => { m.hp += 1; }); print(`${ms[0].hp} ${ms[1].hp}`); }, { owner: [P1, P2] });")).toEqual(["6 7","2 3"]); });
+  it("asked by another name", () => { expect(printed("interface M { name: string; hp: number } const heal = (m: M, n: number) => { m.hp += n; }; program(() => { const ms: M[] = [{ name: \"a\", hp: 1 }, { name: \"b\", hp: 2 }]; const me = CurrentPlayer; if (me === P1) heal(ms[0], 5); print(`${ms[0].hp} ${ms[1].hp}`); }, { owner: [P1, P2] });")).toEqual(["6 2","1 2"]); });
+  it("each row by a number that asks", () => { expect(printed("interface M { name: string; hp: number } const heal = (m: M, n: number) => { m.hp += n; }; program(() => { const ms: M[] = [{ name: \"a\", hp: 1 }, { name: \"b\", hp: 2 }]; for (const m of ms) heal(m, CurrentPlayer === P1 ? 5 : 1); print(`${ms[0].hp} ${ms[1].hp}`); }, { owner: [P1, P2] });")).toEqual(["6 7","2 3"]); });
+  it("by a function that changes them all", () => { expect(printed("interface M { name: string; hp: number } const healAll = (l: M[], n: number) => { for (const m of l) m.hp += n; }; program(() => { const ms: M[] = [{ name: \"a\", hp: 1 }, { name: \"b\", hp: 2 }]; healAll(ms, CurrentPlayer === P2 ? 5 : 1); print(`${ms[0].hp} ${ms[1].hp}`); }, { owner: [P1, P2] });")).toEqual(["2 3","6 7"]); });
+  it("by a function that asks it itself", () => { expect(printed("interface M { name: string; hp: number } const heal2 = (m: M, p: Player) => { m.hp += p === P1 ? 5 : 1; }; program(() => { const ms: M[] = [{ name: \"a\", hp: 1 }, { name: \"b\", hp: 2 }]; heal2(ms[0], CurrentPlayer); print(`${ms[0].hp} ${ms[1].hp}`); }, { owner: [P1, P2] });")).toEqual(["6 2","2 2"]); });
+  it("by what a function says of it", () => { expect(printed("interface M { name: string; hp: number } const heal = (m: M, n: number) => { m.hp += n; }; const isOne = (p: Player) => p === P1; program(() => { const ms: M[] = [{ name: \"a\", hp: 1 }, { name: \"b\", hp: 2 }]; heal(ms[0], isOne(CurrentPlayer) ? 5 : 1); print(`${ms[0].hp} ${ms[1].hp}`); }, { owner: [P1, P2] });")).toEqual(["6 2","2 2"]); });
+  it("by a table's number", () => { expect(printed("interface M { name: string; hp: number } const heal = (m: M, n: number) => { m.hp += n; }; const T: Record<number, number> = { 0: 4, 1: 7 }; program(() => { const ms: M[] = [{ name: \"a\", hp: 1 }, { name: \"b\", hp: 2 }]; heal(ms[0], T[CurrentPlayer]); print(`${ms[0].hp} ${ms[1].hp}`); }, { owner: [P1, P2] });")).toEqual(["5 2","8 2"]); });
+  it("as one of a list", () => { expect(printed("interface M { name: string; hp: number } const heal = (m: M, n: number) => { m.hp += n; }; program(() => { const ms: M[] = [{ name: \"a\", hp: 1 }, { name: \"b\", hp: 2 }]; for (const p of [P1, P2]) if (p === CurrentPlayer) heal(ms[p], 5); print(`${ms[0].hp} ${ms[1].hp}`); }, { owner: [P1, P2] });")).toEqual(["6 2","1 7"]); });
+});
+
+describe("a helper that asks who CurrentPlayer is, inside a condition of the game", () => {
+  it("how many, one owner", () => { expect(printed("const goal = (p: Player) => (p === P8 ? 5 : 3); program(() => { if (deaths(CurrentPlayer, units.TerranMarine, \">=\", goal(CurrentPlayer))) print(\"d\"); else print(\"a\"); });")).toEqual(["a"]); });
+  it("the unit's kind", () => { expect(printed("const hero = (p: Player) => (p === P8 ? units.ZergZergling : units.TerranMarine); program(() => { if (deaths(CurrentPlayer, hero(CurrentPlayer), \">=\", 1)) print(\"d\"); else print(\"a\"); }, { owner: [P1, P2] });")).toEqual(["a","a"]); });
+  it("of another player", () => { expect(printed("const box = (p: Player) => (p === CurrentPlayer ? units.TerranMarine : units.TerranGhost); program(() => { print(deaths(P3, box(P3), \">=\", 1) ? \"in\" : \"out\"); });")).toEqual(["out"]); });
+  it("in an until(), and a player in a let", () => { expect(printed("const goal = (p: Player) => (p === P1 ? 0 : 3); const same = (a?: Player | null, b?: Player | null) => a == b; program(async () => { await until(deaths(CurrentPlayer, units.TerranMarine, \">=\", goal(P1))); print(\"x\"); let p: Player = CurrentPlayer; print(`${goal(p)} ${goal(CurrentPlayer)} ${same(null, undefined)} ${same(p, P1)} ${same(p, null)}`); if (deaths(CurrentPlayer, units.TerranMarine, \">=\", goal(CurrentPlayer))) print(\"d\"); }, { owner: [P1, P2] });")).toEqual(["x","0 0 true false false","d","x","3 3 true false false"]); });
+  it("is each player's own number", () => {
+    each("setDeaths(CurrentPlayer, units.TerranMarine, \"set\", 4); print(deaths(CurrentPlayer, units.TerranMarine, \">=\", goal(CurrentPlayer)) ? \"enough\" : \"short\"); if (deaths(CurrentPlayer, units.TerranMarine, \"==\", goal(CurrentPlayer) - 1)) print(\"one short\");", ["short", "one short"], ["enough"], "const goal = (p: Player) => (p === P1 ? 5 : 3);");
+  });
+  it("a count, a filter and the numbers of a kind", () => {
+    const TYPE = "const T = new Map<Player, UnitType>([[P1, units.ZergZergling]]); const type = (p: Player) => T.get(p) ?? units.TerranMarine;";
+    expect(errors(`${TYPE} program(() => { print(\`\${countUnits(CurrentPlayer, type(CurrentPlayer))} \${stats(type(CurrentPlayer)).maxHp} \${kills(CurrentPlayer, type(CurrentPlayer))}\`); for (const w of unitsOf(CurrentPlayer, { type: type(CurrentPlayer) })) w.kill(); }, { owner: [P1, P2] });`)).toEqual([]);
+  });
+});
+
+describe("a register of players the script keeps", () => {
+  it("is not asked with CurrentPlayer, whose place in it only the game knows", () => {
+    for (const source of [
+      "const seen: Player[] = []; const idx = (p: Player) => { const i = seen.indexOf(p); if (i >= 0) return i; seen.push(p); return seen.length - 1; }; program(() => { print(`${idx(CurrentPlayer)}`); print(`${idx(P2)}`); print(`${idx(P3)}`); }, { owner: [P1, P2] });",
+      "const seen: Player[] = []; const idx = (p: Player) => { const i = seen.indexOf(p); if (i >= 0) return i; seen.push(p); return seen.length - 1; }; program(() => { print(`${idx(CurrentPlayer)}`); print(`${idx(P2)}`); print(`${idx(P3)}`); }, { owner: P1 });",
+      "const seen: Player[] = []; const idx = (p: Player) => { const i = seen.indexOf(p); if (i >= 0) return i; seen.push(p); return seen.length - 1; }; program(() => { print(`${idx(CurrentPlayer)} ${idx(P2)} ${idx(P3)}`); }, { owner: P1 });",
+      "const slots: { who: Player; n: number }[] = []; const slot = (p: Player) => { const s = slots.find((x) => x.who === p); if (s) return s.n; slots.push({ who: p, n: slots.length + 1 }); return slots.length; }; program(() => { print(`${slot(CurrentPlayer)}`); print(`${slot(P3)}`); }, { owner: [P1, P2] });",
+    ]) expect(errors(source)[0]).toMatch(/^(idx|slot)\(\) changes (seen|slots), which was made when the script was built, and asks which player CurrentPlayer is, which is known only in the game\. Make (seen and idx|slots and slot)\(\) inside the program, or name the player himself: (idx|slot)\(P1\)\.$/);
+  });
+  it("is asked with a player named, and one that only notes, or is the function's own, with any", () => {
+    expect(printed("const seen: Player[] = []; const idx = (p: Player) => { const i = seen.indexOf(p); if (i >= 0) return i; seen.push(p); return seen.length - 1; }; program(() => { let k = 0; while (k < 2) { print(`${idx(P2)} ${idx(P3)}`); k++; } print(`${CurrentPlayer === P1}`); }, { owner: [P1, P2] });")).toEqual(["0 1","0 1","true","0 1","0 1","false"]);
+    expect(printed("const pick = (p: Player) => { const l: Player[] = []; l.push(P1); return l.includes(p); }; program(() => { print(`${pick(CurrentPlayer)}`); }, { owner: [P1, P2] });")).toEqual(["true","false"]);
+    expect(printed("const log: string[] = []; const isOne = (p: Player) => { log.push(\"asked\"); return p === P1; }; program(() => { print(`${isOne(CurrentPlayer)}`); }, { owner: [P1, P2] });")).toEqual(["true","false"]);
+  });
+});
+
+describe("CurrentPlayer in a script's own triggers, asked about by its helpers", () => {
+  /** Each trigger as its owners, then what it asks and does: the kind, the player, the number or the one it is given to, the text. */
+  const lines = (source: string) => {
+    const r = compileScript(ts, { "main.ts": source }, scriptNames({ locations: ["Base", "Hill"].map((name, index) => ({ index, name })), switchNames: [] }), { lib: LIB, own: OWN });
+    expect(r.diagnostics.map((d) => d.message)).toEqual([]);
+    const texts = r.strings as { text: string }[];
+    return r.triggers.map((t) => `${t.players.flatMap((on, i) => (on ? [i] : [])).join()}: ${t.conditions.map((c) => `${c.type} ${c.player} ${c.amount}`).join(", ")} -> ${t.actions.map((a) => `${a.type} ${a.player} ${a.target}${a.text ? ` ${texts[a.text - 1].text}` : ""}`).join(", ")}`);
+  };
+  it.each<[string, string, string[]]>([
+    ["a row found by a player, in a table that has him", "const ROWS = [{ who: P7, n: 1 }, { who: CurrentPlayer, n: 2 }, { who: P8, n: 3 }]; const row = ROWS.find((r) => r.who === P8)!; trigger(P1, [deaths(row.who, units.Men, \">=\", row.n)], [victory()]);", ["0: 15 7 3 -> 1 0 0"]],
+    ["a register, one trigger for each", "const done = new Set<Player>(); function clean(p: Player) { if (done.has(p)) return; done.add(p); trigger([P1, P2], [always()], [removeUnit(p, units.ZergLarva)]); } clean(P8); clean(CurrentPlayer); clean(CurrentPlayer); clean(P8);", ["0,1: 22 0 0 -> 24 7 0", "0,1: 22 0 0 -> 24 13 0"]],
+    ["a text picked by a player", "const f = (p: Player) => (p === P12 ? \"rescue\" : \"gift\"); trigger([P1, P2], [always()], [displayText(f(CurrentPlayer))]);", ["0,1: 22 0 0 -> 9 0 0 gift"]],
+    ["a loop over players, told apart", "for (const p of [CurrentPlayer, P1, P2]) trigger(P1, [deaths(p, units.Men, \">=\", 1)], [displayText(`${p === CurrentPlayer ? \"You\" : \"He\"} lost a man`)]);", ["0: 15 13 1 -> 9 0 0 You lost a man", "0: 15 0 1 -> 9 0 0 He lost a man", "0: 15 1 1 -> 9 0 0 He lost a man"]],
+    ["some() of a list that has him", "trigger(P1, [[CurrentPlayer, P1].some((p) => p === P1) ? always() : never()], [victory()]); trigger(P1, [[P1, CurrentPlayer].some((p) => p === P1) ? always() : never()], [victory()]);", ["0: 22 0 0 -> 1 0 0", "0: 22 0 0 -> 1 0 0"]],
+    ["a list that is filled, him once", "const u: Player[] = []; function one(p: Player) { if (!u.includes(p)) { u.push(p); trigger(P1, [always()], [removeUnit(p, units.ZergLarva)]); } } one(CurrentPlayer); one(P1); one(CurrentPlayer); for (const p of [CurrentPlayer, P2, CurrentPlayer]) if (!u.includes(p)) u.push(p); trigger(P1, [always()], u.map((p) => removeUnit(p, units.ZergLarva)));", ["0: 22 0 0 -> 24 13 0", "0: 22 0 0 -> 24 0 0", "0: 22 0 0 -> 24 13 0, 24 0 0, 24 1 0"]],
+    ["a table that may not have him", "const T: Partial<Record<Player, string>> = { [P1]: \"one\", [P2]: \"two\" }; for (const p of [CurrentPlayer, P1, P2]) trigger(P1, [deaths(p, units.Men, \">=\", 1)], [displayText(T[p] ?? \"You\")]);", ["0: 15 13 1 -> 9 0 0 You", "0: 15 0 1 -> 9 0 0 one", "0: 15 1 1 -> 9 0 0 two"]],
+    ["rows put together by player", "const L = [{ p: P1, n: 1 }, { p: CurrentPlayer, n: 2 }, { p: P1, n: 3 }]; const by = new Map<Player, number[]>(); for (const { p, n } of L) { const g = by.get(p); if (g) g.push(n); else by.set(p, [n]); } for (const [p, ns] of by) trigger(P1, [always()], ns.map((n) => setResources(p, \"add\", n, \"ore\")));", ["0: 22 0 0 -> 26 0 1, 26 0 3", "0: 22 0 0 -> 26 13 2"]],
+    ["every pair", "const all: Player[] = [CurrentPlayer, P7, P8]; for (const a of all) for (const b of all) if (a !== b) trigger(P1, [always()], [setResources(a, \"add\", 1, \"ore\"), removeUnit(b, units.ZergLarva)]);", ["0: 22 0 0 -> 26 13 1, 24 6 0", "0: 22 0 0 -> 26 13 1, 24 7 0", "0: 22 0 0 -> 26 6 1, 24 13 0", "0: 22 0 0 -> 26 6 1, 24 7 0", "0: 22 0 0 -> 26 7 1, 24 13 0", "0: 22 0 0 -> 26 7 1, 24 6 0"]],
+    ["an error where both are one", "function pay(from: Player, to: Player) { if (from === to) throw new Error(\"same\"); trigger(P1, [always()], [setResources(from, \"subtract\", 5, \"ore\"), setResources(to, \"add\", 5, \"ore\")]); } pay(CurrentPlayer, P2); pay(P1, CurrentPlayer);", ["0: 22 0 0 -> 26 13 5, 26 1 5", "0: 22 0 0 -> 26 0 5, 26 13 5"]],
+    ["an instance", "class Camp { constructor(public owner: Player) {} build() { const boss = this.owner === P8; trigger(P1, [always()], [setResources(this.owner, \"add\", boss ? 50 : 5, \"ore\")]); } } new Camp(CurrentPlayer).build(); new Camp(P8).build();", ["0: 22 0 0 -> 26 13 5", "0: 22 0 0 -> 26 7 50"]],
+    ["one of the neutral players", "const neutral = (p: Player) => [P9, P10, P11, P12].includes(p); trigger(P1, [always()], [setResources(CurrentPlayer, \"add\", neutral(CurrentPlayer) ? 1 : 2, \"ore\")]);", ["0: 22 0 0 -> 26 13 2"]],
+    ["a switch", "for (const p of [CurrentPlayer, P1]) { let n = 0; switch (p) { case P1: n = 1; break; case CurrentPlayer: n = 2; break; default: n = 3; } trigger(P1, [always()], [setResources(p, \"add\", n, \"ore\")]); } for (const p of [CurrentPlayer, P1]) { let n = 0; switch (p) { case P1: n = 1; break; default: n = 3; } trigger(P1, [always()], [setResources(p, \"add\", n, \"ore\")]); }", ["0: 22 0 0 -> 26 13 2", "0: 22 0 0 -> 26 0 1", "0: 22 0 0 -> 26 13 3", "0: 22 0 0 -> 26 0 1"]],
+    ["a callback", "trigger(P1, [always()], [CurrentPlayer, P1].map((p) => setResources(p, \"add\", p === CurrentPlayer ? 9 : 8, \"ore\")));", ["0: 22 0 0 -> 26 13 9, 26 0 8"]],
+    ["a record's field, or him where it has none", "function pay2(o: { from: Player; to?: Player }) { trigger(P1, [always()], [setResources(o.to ?? CurrentPlayer, \"add\", o.from === P1 ? 5 : 6, \"ore\")]); } pay2({ from: CurrentPlayer }); pay2({ from: P1 });", ["0: 22 0 0 -> 26 13 6", "0: 22 0 0 -> 26 13 5"]],
+    ["a Map of its own, asked for a player named", "class Homes extends Map<Player, Location> { at(p: Player) { return super.get(p) ?? locations.Base; } } const s = new Homes([[P1, locations.Hill]]); trigger([P1, P2], [bring(CurrentPlayer, units.Men, s.at(P1), \">=\", 1)], [victory()]);", ["0,1: 3 13 1 -> 1 0 0"]],
+    ["a Set of its own", "class Seen extends Set<Player> { once(p: Player) { if (super.has(p)) return false; super.add(p); return true; } } const seen = new Seen(); for (const p of [CurrentPlayer, P1, CurrentPlayer]) if (seen.once(p)) trigger(P1, [always()], [setResources(p, \"add\", 1, \"ore\")]);", ["0: 22 0 0 -> 26 13 1", "0: 22 0 0 -> 26 0 1"]],
+    ["a check that there is nobody", "const same = (a?: Player | null, b?: Player | null) => a == b; const me: Player = CurrentPlayer; trigger(P1, [always()], [setResources(me, \"add\", same(null, undefined) ? 1 : 2, \"ore\")]);", ["0: 22 0 0 -> 26 13 1"]],
+    ["fields that may be nobody", "function pay(o: { from?: Player; to?: Player | null }) { if (o.from != o.to) trigger(o.from ?? P1, [always()], [setResources(o.to ?? CurrentPlayer, \"add\", 5, \"ore\")]); } pay({ to: null }); pay({ from: P1, to: P2 });", ["0: 22 0 0 -> 26 1 5"]],
+  ])("%s", (_, source, want) => { expect(lines(source)).toEqual(want); });
+  it("is refused for what would be kept of the answer", () => {
+    for (const source of ["const HOST = CurrentPlayer === P1; trigger(P1, [HOST ? always() : never()], [victory()]);", "const C = { me: CurrentPlayer }; const X = C.me === P1; trigger(P1, [X ? always() : never()], [victory()]);"]) expect(errors(source)).toHaveLength(1);
+  });
+});
+
+describe("a condition, or a yes or no", () => {
+  const count = (source: string) => { const r = compile(source); expect(r.diagnostics.map((d) => d.message)).toEqual([]); return r.triggers.map((t) => `${t.conditions.map((c) => c.type).join()} -> ${t.actions.map((a) => a.type).join()}`); };
+  it("is told apart by === false, === true and typeof", () => {
+    expect(count("function rule(a: Action, when: Condition | false) { if (when === false) return; trigger(P1, [when], [a]); } rule(victory(), false); rule(draw(), always());")).toEqual(["22 -> 56"]);
+    expect(count("const cs: (Condition | false)[] = [always(), false]; for (const c of cs) if (c !== false) trigger(P1, [c], [victory()]);")).toEqual(["22 -> 1"]);
+    expect(count("function rule(a: Action, when: Condition | true) { trigger(P1, when === true ? [always()] : [when], [a]); } rule(victory(), true); rule(draw(), never());")).toEqual(["22 -> 1", "23 -> 56"]);
+    expect(count("function rule(a: Action, when: Condition | boolean = true) { trigger(P1, [typeof when === \"boolean\" ? (when ? always() : never()) : when], [a]); } rule(victory()); rule(draw(), false); rule(victory(), deaths(P1, units.Men, \">=\", 1));")).toEqual(["22 -> 1", "23 -> 56", "15 -> 1"]);
+    expect(count("const mk = (p: Player | null) => p !== null && deaths(p, units.TerranMarine, \">=\", 5); const c = mk(P1); trigger(P1, [c === false ? always() : c], [displayText(\"x\")]);")).toEqual(["15 -> 9"]);
+  });
+  it("is not one where it can only be a condition", () => {
+    expect(errors("const c = deaths(P1, units.Men, \">=\", 1); trigger(P1, [c === true ? always() : never()], [victory()]);")).toHaveLength(1);
+    expect(errors("const mk = (p: Player | null) => p !== null && deaths(p, units.TerranMarine, \">=\", 5); const c = mk(P1); trigger(P1, [c ? always() : never()], [displayText(\"x\")]);")[0]).toMatch(/is a condition — a value the game tests, not a boolean\./);
+  });
+  it("is the same condition when it is copied", () => { expect(count("const c = deaths(CurrentPlayer, units.Men, \">=\", 1); const c2 = { ...c }; trigger(P1, [c2], [victory()]);")).toEqual(["15 -> 1"]); });
+});
+
+describe("CurrentPlayer beside a player the script has in a list or a record, where he is not among them", () => {
+  it.each<[string, string]>([
+    ["a field of a record", "const CFG = { host: P1, n: 5 }; trigger([P1, P2], [always()], [displayText(CFG.host === CurrentPlayer ? \"You are the host\" : \"You are a guest\")]);"],
+    ["a place of a list", "const SEATS = [P1, P2]; trigger([P1, P2], [always()], [displayText(SEATS[0] === CurrentPlayer ? \"You are the host\" : \"You are a guest\")]);"],
+    ["each player of a loop", "for (const p of [P1, P2]) trigger([P1, P2], [always()], [setResources(CurrentPlayer, \"add\", p === CurrentPlayer ? 100 : 1, \"ore\")]);"],
+    ["each with his place", "for (const [i, p] of [P1, P2].entries()) trigger([P1, P2], [always()], [setResources(CurrentPlayer, \"add\", p === CurrentPlayer ? 100 : i, \"ore\")]);"],
+    ["a row found by who it is of", "const ROWS = [{ who: P7, n: 1 }, { who: P2, n: 2 }]; const n = (p: Player) => ROWS.find((r) => r.who === p)?.n ?? 5; trigger([P1, P2], [always()], [setResources(CurrentPlayer, \"add\", n(CurrentPlayer), \"ore\")]);"],
+    ["some() of a list", "const TEAM = [P7, P2]; const n = (p: Player) => TEAM.some((x) => x === p) ? 1 : 5; trigger([P1, P2], [always()], [setResources(CurrentPlayer, \"add\", n(CurrentPlayer), \"ore\")]);"],
+    ["a Set that players were put in", "const TEAM = new Set<Player>(); TEAM.add(P1); TEAM.add(P2); const n = (p: Player) => TEAM.has(p) ? 1 : 5; trigger([P1, P2], [always()], [setResources(CurrentPlayer, \"add\", n(CurrentPlayer), \"ore\")]);"],
+    ["a field, in a function he is given to", "const CFG = { host: P1, n: 5 }; const n = (p: Player) => CFG.host === p ? 1 : 5; trigger([P1, P2], [always()], [setResources(CurrentPlayer, \"add\", n(CurrentPlayer), \"ore\")]);"],
+    ["a loop in one", "const n = (p: Player) => { for (const x of [P1, P2]) if (x === p) return 1; return 5; }; trigger([P1, P2], [always()], [setResources(CurrentPlayer, \"add\", n(CurrentPlayer), \"ore\")]);"],
+  ])("%s: refused, for nobody can say who he is", (_, source) => { expect(errors(source)).toEqual([expect.stringContaining("Which player it runs for is known only in the game")]); });
+});
+
+describe("a list of the script's own whose rows are changed for one player, or have a unit type in them", () => {
+  it.each<[string, string, string[]]>([
+    ["with a unit type in them", "interface M { hp: number; type: UnitType } const heal = (m: M, n: number) => { m.hp += n; }; program(() => { const ms: M[] = [{ hp: 1, type: units.TerranMarine }, { hp: 2, type: units.TerranGhost }]; if (CurrentPlayer === P1) heal(ms[0], 5); print(`${ms[0].hp}`); }, { owner: [P1, P2] });", ["6", "1"]],
+    ["through entries()", "interface M { hp: number; type: UnitType } const heal = (m: M, n: number) => { m.hp += n; }; program(() => { const ms: M[] = [{ hp: 1, type: units.TerranMarine }, { hp: 2, type: units.TerranGhost }]; if (CurrentPlayer === P2) for (const [i, m] of ms.entries()) heal(m, i + 1); print(`${ms[0].hp} ${ms[1].hp}`); }, { owner: [P1, P2] });", ["1 2", "2 4"]],
+    ["of numbers alone, through entries()", "interface M { hp: number; type: number } const heal = (m: M, n: number) => { m.hp += n; }; program(() => { const ms: M[] = [{ hp: 1, type: 1 }, { hp: 2, type: 2 }]; if (CurrentPlayer === P2) for (const [i, m] of ms.entries()) heal(m, i + 1); print(`${ms[0].hp} ${ms[1].hp}`); }, { owner: [P1, P2] });", ["1 2", "2 4"]],
+    ["in every turn of a loop", "interface M { hp: number; type: UnitType } const heal = (m: M, n: number) => { m.hp += n; }; program(() => { const ms: M[] = [{ hp: 1, type: units.TerranMarine }, { hp: 2, type: units.TerranGhost }]; for (let i = 0; i < 3; i++) heal(ms[0], 1); print(`${ms[0].hp}`); });", ["4"]],
+    ["where the program does not come by", "interface M { hp: number; type: UnitType } const heal = (m: M, n: number) => { m.hp += n; }; program(() => { const ms: M[] = [{ hp: 1, type: units.TerranMarine }, { hp: 2, type: units.TerranGhost }]; let k = 0; if (k > 3) heal(ms[0], 5); print(`${ms[0].hp}`); });", ["1"]],
+    ["where it does", "interface M { hp: number; type: UnitType } const heal = (m: M, n: number) => { m.hp += n; }; program(() => { const ms: M[] = [{ hp: 1, type: units.TerranMarine }, { hp: 2, type: units.TerranGhost }]; heal(ms[0], 5); print(`${ms[0].hp} ${ms[0].type === units.TerranMarine}`); });", ["6 true"]],
+  ])("%s", (_, source, want) => { expect(printed(source)).toEqual(want); });
 });

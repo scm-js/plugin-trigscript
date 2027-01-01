@@ -100,27 +100,28 @@ export function ownMaps(own: Own, laid: OwnMap, ir: readonly Program[], stringsB
     }
     return { index: run.program, name: program.name ?? null, perPlayer: !!program.perPlayer, owners: [run.player], vars, arrays };
   });
-  const variables: VariableMap = { heap: null, cells: heapRegion === undefined ? null : heapRegion + CELL_VALUE, strings: STRINGS, programs };
+  const variables: VariableMap = { heap: null, cells: heapRegion === undefined ? null : heapRegion + CELL_VALUE, strings: STRINGS, programs, ...(own.input ? { carrier: own.input.carrier } : {}) };
 
   const lines = [
     "TRIGSCRIPT-MAP " + JSON.stringify({ payload: triggers.payload, count: rows.length }),
     ...chunks(rows, 400).map((part) => "TRIGSCRIPT-ROWS " + JSON.stringify(part)),
-    "TRIGSCRIPT-VARS " + JSON.stringify({ programs: programs.length, heap: variables.heap, cells: variables.cells, strings: variables.strings }),
+    "TRIGSCRIPT-VARS " + JSON.stringify({ programs: programs.length, heap: variables.heap, cells: variables.cells, strings: variables.strings, carrier: variables.carrier }),
     ...programs.map((p) => "TRIGSCRIPT-PROGRAM " + JSON.stringify(p)),
   ];
   return { triggers, variables, lines };
 }
 
 function variableRow(d: VarDecl, cellOf: (id: string) => number | null, textBase: number): GameVariable {
-  const base = { id: d.id, kind: d.kind, text: d.kind === "text" ? d.text ?? "id" : null, bits: d.bits ?? null, unsigned: !!d.unsigned, rowed: false, stride: 4 };
+  const base = { id: d.id, kind: d.kind, text: d.kind === "text" ? d.text ?? "id" : null, bits: d.bits ?? null, unsigned: !!d.unsigned, ...(d.fixed ? { fixed: true } : {}), rowed: false, stride: 4 };
   if (d.kind === "unit") return { ...base, cells: { ptr: cellOf(`${d.id}@e`), uid: cellOf(`${d.id}@k`) }, epd: true };
-  if (d.kind === "text" && d.text === "made") return { ...base, cells: { addr: cellOf(`${d.id}@e`), len: cellOf(`${d.id}@n`) }, epd: true };
+  // (One of known texts that a made one is copied into is kept as a made one: `texts.ts`.)
+  if (d.kind === "text" && (d.text === "made" || cellOf(`${d.id}@e`) !== null)) return { ...base, text: "made", cells: { addr: cellOf(`${d.id}@e`), len: cellOf(`${d.id}@n`) }, epd: true };
   if (d.kind === "text") return { ...base, cells: { value: cellOf(d.id) }, textBase };
   return { ...base, cells: { value: cellOf(d.id) } };
 }
 
 function arrayRow(a: ArrayDecl, rename: (id: string) => string, laid: OwnMap, cellOf: (id: string) => number | null): GameArray {
-  const base = { id: a.id, kind: a.kind, bits: a.bits ?? null, unsigned: !!a.unsigned, length: a.length, rowed: false };
+  const base = { id: a.id, kind: a.kind, bits: a.bits ?? null, unsigned: !!a.unsigned, ...(a.fixed ? { fixed: true } : {}), length: a.length, rowed: false };
   // One that grows: its handle's cells, its block among the heap's (`heap.ts`).
   const ptr = cellOf(`${a.id}@p`), len = cellOf(`${a.id}@n`);
   if (ptr !== null || len !== null) return { ...base, dynamic: true, ptr, len, stride: 4 };

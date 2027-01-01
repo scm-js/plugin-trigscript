@@ -55,9 +55,9 @@ ${kw}type Upgrade<N extends number = number> = N & Brand<"upgrade">;
 /** A technology (techs.*, or a raw techdata.dat id), for stats(). */
 ${kw}type Tech<N extends number = number> = N & Brand<"tech">;
 /** An order (orders.*, or a raw orders.dat id): what a unit is doing. */
-${kw}type Order<N extends number = number> = N & Brand<"order">;
+${kw}type Order<N extends number = number> = N & Brand<"order"> & { readonly __given?: boolean };
 /** The orders the Order action gives: orders.Move, orders.Patrol and orders.AttackMove ("move", "patrol", "attack"). */
-${kw}type OrderOfAction = ${Object.values(ORDER_OF_VERB).map((n) => `Order<${n}>`).join(" | ")};
+${kw}type OrderOfAction = Order & { readonly __given?: true };
 /** A player colour (colors.*), for stats(player).color. */
 ${kw}type PlayerColor<N extends number = number> = N & Brand<"color">;
 ${kw}type ColorName = __COLOR_NAMES__;
@@ -73,8 +73,8 @@ ${kw}type AiScript<N extends number = number> = N & Brand<"aiScript">;
 ${kw}type Race<N extends number = number> = N & Brand<"race">;
 /** What holds a player's slot (slots.*), as slot() returns it. */
 ${kw}type Slot<N extends number = number> = N & Brand<"slot">;
-/** A unit count: a number, or "All". */
-${kw}type Count = number | "All";
+/** A unit count: a number, or "All". A location, a unit type or a player is none. */
+${kw}type Count = RawNumber | u8 | u16 | u32 | fixed | "All";
 /** A number of a program that stays within 0 … 255: stored below zero it is 0, above 255 it is 255. A plain \`number\` is signed and wraps. */
 ${kw}type u8 = number & Brand<"u8">;
 /** A number of a program that stays within 0 … 65 535: stored below zero it is 0, above 65 535 it is 65 535. */
@@ -97,7 +97,7 @@ ${kw}type fixed = number & Brand<"fixed">;
 ${kw}type GameFunction<F extends (...args: never[]) => unknown> = F & { readonly __game: true };
 
 /** A condition, as returned by bring(...), deaths(...), …: give it to trigger(), or test it in an if inside program(). */
-${kw}interface Condition { readonly __condition: true; }
+${kw}type Condition = boolean & { readonly __condition: true };
 /** An action, as returned by displayText(...), setDeaths(...), …: give it to trigger(), or call it as a statement inside program(). null is no action. */
 ${kw}type Action = OneAction | null;
 ${kw}interface OneAction { readonly __action: true; }
@@ -148,7 +148,10 @@ ${kw}interface Unit {
   kills: number;
   /** What the unit is doing: \`if (u.orderId == orders.Move)\`. orders.PlayerGuard is standing guard, orders.AttackUnit attacking. */
   readonly orderId: Order;
-  /** The unit the order is aimed at (the one followed, attacked, mined …), or null when it is aimed at a place or at nothing. */
+  /**
+   * The unit the order is aimed at (the one followed, attacked, mined …), or null when it is aimed at a place or at nothing. Of a tank or a Goliath
+   * that fires while it drives, the unit its guns aim at.
+   */
   readonly orderTarget: Unit | null;
   /**
    * The unit this one was last sent toward by an order at a unit, or null. Kept after that order ends, when
@@ -214,13 +217,17 @@ ${kw}interface Unit {
    * for changing the game. on.attacked() is what tells a program of a hit.
    */
   readonly underAttack: boolean;
-  /** True while the unit's order is aimed at another unit (attacking, following, repairing …). */
+  /** True while the unit's order is aimed at another unit (attacking, following, repairing …), or the guns of a driving tank or Goliath are. */
   readonly hasTarget: boolean;
   /** True while the unit rides in a transport or a bunker. */
   readonly inTransport: boolean;
   /** Send the unit somewhere, as the Order action does, this unit alone. */
   order(order: "move" | "patrol" | "attack", target: Location): void;
-  /** Hand the unit to another player. */
+  /**
+   * Hand the unit to another player. The game's own count of a player's units, which countUnits() and command() ask when
+   * they are given no location, does not change with it, and is one too few once the unit dies: after a give(), count with a
+   * location, countUnits(P2, units.TerranMarine, locations.Anywhere).
+   */
   give(player: Player): void;
   /**
    * Kill the unit. With \`by\` it is that player's kill: on.killed() hears of it, and the game's tables of kills and deaths
@@ -266,12 +273,13 @@ ${kw}interface Unit {
 }
 /**
  * Which units a loop or a pick looks at; a part left out matches all. units.Men, units.Buildings and units.Factories
- * work as a type.
+ * work as a type. A Siege Tank or a Goliath is one unit, though the game keeps its guns as a second one: only a filter that
+ * names the guns' type (units.GoliathTurret) finds them.
  */
 ${kw}interface UnitFilter {
   type?: UnitType;
   owner?: Player;
-  /** Inside this location. */
+  /** Its centre is inside this location. */
   at?: Location;
 }
 /** A key keyPressed() knows. F2 to F6 are not among them: StarCraft: Remastered reports no press of them. */
@@ -298,7 +306,7 @@ ${kw}interface ProgramOptions {
 
 const COLOR_NAMES = Object.keys(PLAYER_COLORS).map((w) => JSON.stringify(w)).join(" | ");
 const TEXT_COLOR_TABLE = Object.entries(TEXT_COLORS).map(([w, n]) => `readonly ${w}: ${n}`).join("; ");
-const COLOR_TABLE = Object.entries(PLAYER_COLORS).map(([w, n]) => `readonly ${w}: PlayerColor<${n}>`).join("; ");
+const COLOR_TABLE = Object.keys(PLAYER_COLORS).map((w) => `readonly ${w}: PlayerColor`).join("; ");
 
 function choiceTypes(kw: string): string {
   const out: string[] = [];
@@ -445,7 +453,10 @@ ${kw}function minerals(player: Player): number;
 ${kw}function gas(player: Player): number;
 /** A player's minerals, gas, or both added up: what accumulate() compares. */
 ${kw}function resources(player: Player, resource: ResourceKind | number): number;
-/** How many units of a type a player has — at a location (what bring() compares) or anywhere (what command() compares). */
+/**
+ * How many units of a type a player has — at a location (what bring() compares) or anywhere (what command() compares). At a
+ * location counts every unit that touches it, one at its edge too; unitsAt() and first({ at }) take the units whose centre is inside.
+ */
 ${kw}function countUnits(player: Player, unit: UnitType, location?: Location): number;
 /** How many units of a type a player has killed: what kill() compares. */
 ${kw}function kills(player: Player, unit: UnitType): number;
@@ -467,9 +478,9 @@ ${kw}function hasLeft(player: Player): boolean;
  */
 ${kw}function supply(player: Player, of?: "used" | "max" | "provided", race?: Race): number;
 /** The races, as race() returns them and supply() takes them. */
-${kw}const races: { readonly Zerg: Race<0>; readonly Terran: Race<1>; readonly Protoss: Race<2> };
+${kw}const races: { readonly Zerg: Race; readonly Terran: Race; readonly Protoss: Race };
 /** What a slot can hold, as slot() returns it. */
-${kw}const slots: { readonly Empty: Slot<0>; readonly Computer: Slot<1>; readonly Human: Slot<2>; readonly Rescuable: Slot<3>; readonly Neutral: Slot<7> };
+${kw}const slots: { readonly Empty: Slot; readonly Computer: Slot; readonly Human: Slot; readonly Rescuable: Slot; readonly Neutral: Slot };
 /**
  * Units on the map, inside program() only. Each of these looks through the game's 1700 unit slots when the
  * line runs — once or a few times a second is nothing, every frame for every player adds up (the editor
@@ -496,13 +507,16 @@ ${kw}interface UnitSet extends Iterable<Unit> {
   reduce(fn: (so: number, unit: Unit) => number, start: number): number;
   reduce(fn: (so: boolean, unit: Unit) => boolean, start: boolean): boolean;
 }
-/** The units inside a location: \`for (const u of unitsAt(locations.Pen, { owner: P2 })) u.kill();\` */
+/**
+ * The units inside a location: \`for (const u of unitsAt(locations.Pen, { owner: P2 })) u.kill();\` A unit is inside when its
+ * centre is, so one just stepping in is counted by bring() and countUnits() a little before it is here.
+ */
 ${kw}function unitsAt(location: Location, filter?: Omit<UnitFilter, "at">): UnitSet;
 /** A player's units: \`for (const u of unitsOf(CurrentPlayer, { type: units.TerranMarine })) u.heal(10);\` */
 ${kw}function unitsOf(player: Player, filter?: Omit<UnitFilter, "owner">): UnitSet;
 /** Every unit on the map the filter matches. */
 ${kw}function allUnits(filter?: UnitFilter): UnitSet;
-/** The first unit the filter matches, or null; a set of units — \`first(unitsAt(locations.Base, { owner: P1 }))\` — is its filter. */
+/** The first unit the filter matches, or null; a set of units — \`first(unitsAt(locations.Base, { owner: P1 }))\` — is its filter. \`at\` goes by the unit's centre, as unitsAt() does. */
 ${kw}function first(filter?: UnitFilter | UnitSet): Unit | null;
 /** The unit of a type nearest to the centre of a location, or null; units.AnyUnit for any type. */
 ${kw}function nearest(unit: UnitType, location: Location, filter?: Omit<UnitFilter, "type">): Unit | null;
@@ -890,9 +904,11 @@ ${kw}const on: {
   died(filter: UnitType | UnitFilter, handler: (unit: DeadUnit) => void, options?: EventOptions): Task;
   /**
    * A unit is killed in a fight — shot, burned, caught in a storm — and the function is handed what it was, where, and
-   * the player whose attack killed it. A unit a trigger or a program kills or removes, or one that goes down with its
-   * transport, has no killer and is not handed on (on.died() hears every one); nor does one its own player killed (a
-   * storm on your own units), for which the game keeps no attacker, as it counts no kill.
+   * the player whose attack killed it, also when that attack lands after the unit that fired it is gone. A unit a trigger
+   * or a program kills or removes, one that goes down with its transport, or one Spawn Broodlings takes is not
+   * handed on (on.died() hears every one); nor is one its own player killed (a storm on your own units), for which the
+   * game keeps no attacker, as it counts no kill. Whose a shot is that outlives its unit is read from the counts of kills(): of a type whose
+   * counts the map writes itself, with setMemory(), \`by\` is who hurt the unit before that shot.
    * \`on.killed({ owner: P8, by: P1 }, (u, by) => setResources(by, "add", 25, "ore"))\`
    */
   killed(handler: (unit: DeadUnit, by: Player) => void, options?: EventOptions): Task;
@@ -925,7 +941,7 @@ ${kw}const on: {
    *
    * It does not run for: healing, Stim, burning, Plague's ticks, EMP, the owner's own fire, what a script does to a unit
    * (damage(), \`u.hp = …\`), a hit in the frame the unit comes onto the map, and one whose attacker is gone: a Scourge,
-   * a storm that outlives its owner. (on.killed() has the kill, if an attacker was known.) A trigger() that gives hit
+   * a storm that outlives its owner. (on.killed() has the kill and whose it is.) A trigger() that gives hit
    * points back every frame hides every hit; a program hides none.
    *
    * A list looked up with \`by\` has 8 cells, P1 to P8. An async handler is a task for each hit; if 16 are still waiting,
@@ -1014,7 +1030,7 @@ function signature(kw: string, ident: string, def: ConditionDef | ActionDef, kin
   const unit = kind === "Action" && (def.type === ActionType.CreateUnit || def.type === ActionType.CreateUnitWithProperties);
   const returns = kind;
   const params = all.map((p) => `${p.name}${p.optional ? "?" : ""}: ${argType(p.arg.kind)}`);
-  const doc = def.args.length ? `${def.name} — ${def.args.map((a) => a.label).join(", ")}` : def.name;
+  const doc = def.args.length ? `${def.name} — ${def.args.map((a) => a.label).join(", ")}${def.type === ActionType.Wait ? ". In a program: sleep()" : ""}` : def.name;
   let out = `/** ${doc}${unit ? ". Any other count: an action." : ""} */\n${kw}function ${ident}(${params.join(", ")}): ${returns};`;
   // One unit is a value: the unit made. Of any other count which one would it be?
   if (unit) out = `/** ${doc}. ${def.type === ActionType.CreateUnit ? "In a program, a count of 1 gives the unit, or null when there is no room: const u = createUnit(…); if (u) u.hp = 20;" : "A count of 1 gives the unit, as createUnit() does."} */\n${kw}function ${ident}(${all.map((p) => `${p.name}${p.optional ? "?" : ""}: ${p.arg.kind === "count" ? "1" : argType(p.arg.kind)}`).join(", ")}): (OneAction & Unit) | null;\n${out}`;
@@ -1029,10 +1045,18 @@ function signature(kw: string, ident: string, def: ConditionDef | ActionDef, kin
   return `${out}\n/** ${def.name}, as a number: what the condition compares, read inside program(). */\n${kw}function ${ident}(${read.join(", ")}): number;`;
 }
 
+/**
+ * The names of a table are typed by what they are and not by their number: `let leader = P1; leader = P2` and
+ * `[units.TerranMarine].includes(u.type)` are a player and a unit type, where `Player<0>` would be one player for good.
+ * (The number is the hover's to say, `mapNameNote` in language.ts.) An order the Order action gives has a type of its own.
+ */
+const GIVEN: ReadonlySet<number> = new Set(Object.values(ORDER_OF_VERB));
+const typeOf = (t: NameTable, value: number): string => (t.type === "Order" && GIVEN.has(value) ? "OrderOfAction" : t.type);
+
 function tableDecl(kw: string, t: NameTable, keep: (key: string, index: number) => boolean = () => true, note?: string): string {
   const lines = [`/** ${t.doc} */`, `${kw}const ${t.object}: {`];
   if (note) lines.push(`  // ${note}`);
-  for (const e of t.entries) e.keys.forEach((k, i) => { if (keep(k, i)) lines.push(`  readonly ${propertyKey(k)}: ${t.type}<${e.value}>;`); });
+  for (const e of t.entries) e.keys.forEach((k, i) => { if (keep(k, i)) lines.push(`  readonly ${propertyKey(k)}: ${typeOf(t, e.value)};`); });
   lines.push("};");
   return lines.join("\n");
 }
@@ -1171,10 +1195,10 @@ function localNamespace(kw: string, typeKw: string): string {
 function playerAliases(kw: string, names: ScriptNames, compact: boolean): string {
   const lines: string[] = [];
   for (const e of names.players.entries) {
-    if (e.value < PLAYER_SLOTS) lines.push(`/** ${e.keys[1]} */\n${kw}const ${e.keys[0]}: Player<${e.value}>;`);
+    if (e.value < PLAYER_SLOTS) lines.push(`/** ${e.keys[1]} */\n${kw}const ${e.keys[0]}: Player;`);
   }
-  lines.push(`/** The player the trigger or program is running for.${compact ? "" : " `if (by === CurrentPlayer) lives[CurrentPlayer] -= 1;` in a program is about that player; as a number it is 13, whoever he is."} */\n${kw}const CurrentPlayer: Player<13>;`);
-  lines.push(`/** Every player. */\n${kw}const AllPlayers: Player<17>;`);
+  lines.push(`/** The player the trigger or program is running for.${compact ? "" : " `if (by === CurrentPlayer) lives[CurrentPlayer] -= 1;` in a program is about that player; as a number it is 13, whoever he is."} */\n${kw}const CurrentPlayer: Player;`);
+  lines.push(`/** Every player. */\n${kw}const AllPlayers: Player;`);
   return lines.join("\n");
 }
 
@@ -1196,7 +1220,7 @@ function tables(kw: string, names: ScriptNames, compact: boolean): string {
     tableDecl(kw, names.units, (k) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(k), unitNameNote(names)),
     tableDecl(kw, names.locations),
     tableDecl(kw, names.switches, (k) => { const m = /^Switch(\d+)$/.exec(k); return m ? Number(m[1]) <= 16 : !isDefaultSwitch(k); }, "Switch1 … Switch256 exist; the first sixteen are listed. A switch given a name in the map is listed by that name."),
-    `/** AI scripts, by StarEdit name ("Terran Custom Level") or four-character code. */\n${kw}const ${names.aiScripts.object}: { readonly [name: string]: AiScript<number> };`,
+    `/** AI scripts, by StarEdit name ("Terran Custom Level") or four-character code. */\n${kw}const ${names.aiScripts.object}: { readonly [name: string]: AiScript };`,
     ...[names.weapons, names.upgrades, names.techs, names.orders].map((t) => tableDecl(kw, t, identifierKey)),
   ].join("\n");
 }
@@ -1249,6 +1273,8 @@ declare function __class(cls: unknown, descriptor: unknown): void;
 declare function __listen(descriptor: unknown, at?: unknown): void;
 /** What the build adds after each function at the top of a file, for a program that calls it with its own values. Not for scripts. */
 declare function __fn(fn: unknown, descriptor: unknown): void;
+/** What the build puts in place of a comparison of two players that runs when the script is built. Not for scripts. */
+declare function __player(how: string, strict: boolean, x?: unknown, of?: unknown): unknown;
 declare const __fragment: string;
 interface ArrayConstructor {
   new <T = number>(arrayLength: number): T[];
@@ -1299,6 +1325,8 @@ export interface Sim {
   morph(unit: SimUnit, type: UnitType): this;
   /** A unit to a location's centre, or to a point in pixels. */
   move(unit: SimUnit, to: Location | { x: number; y: number }): this;
+  /** A player has so much ore or gas from now on: \`sim.setResources(P1, 500, "ore")\`. Everybody starts with 0, unless the game gives the map's players their minerals. */
+  setResources(player: Player, amount: number, resource: "ore" | "gas"): this;
 
   /** Run the game for so many frames (24 a second at Fastest). */
   frames(n?: number): this;
@@ -1322,7 +1350,7 @@ export interface Sim {
   selectUnits(units: readonly SimUnit[], player?: Player): this;
 
   count(player: Player, type: UnitType, at?: Location): number;
-  /** The units on the map: the oldest first in the simulator, not in the game. */
+  /** The units on the map, the oldest first until the game uses a dead unit's place again. */
   units(filter?: { owner?: Player; type?: UnitType; at?: Location }): SimUnit[];
   resources(player: Player): { ore: number; gas: number };
   deaths(player: Player, type: UnitType): number;

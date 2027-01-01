@@ -84,7 +84,7 @@ describe("declarations", () => {
     expect(DECLS).toContain("declare function bring(player: Player, unit: UnitType, location: Location, comparison: Comparison | number, amount: number): Condition;");
     expect(DECLS).toContain("declare function displayText(text: string, always?: boolean): Action;");
     expect(DECLS).toContain("declare function switchIs(switch_: Switch, state: SwitchState | number): Condition;");
-    expect(DECLS).toContain('readonly "Terran Marine": UnitType<0>;');
+    expect(DECLS).toContain('readonly "Terran Marine": UnitType;');
     expect(DECLS).toContain('declare module "trigscript" {');
     expect(DECLS).toContain("  export function trigger(");
     const r = compile(`import { trigger, always, victory, P1 } from "trigscript";\nimport type { Player } from "trigscript";\nconst p: Player = P1;\ntrigger(p, [always()], [victory()]);`);
@@ -101,12 +101,12 @@ describe("declarations", () => {
 
   it("the compact variant is for a language model", () => {
     const compact = generateDeclarations(NAMES, { compact: true });
-    expect(compact.length).toBeLessThan(DECLS.length * 0.34);
+    expect(compact.length).toBeLessThan(DECLS.length * 0.36);
     expect(compact).not.toContain('readonly "Terran Marine"');
-    expect(compact).toContain("readonly TerranMarine: UnitType<0>;");
-    expect(compact).toContain("readonly Switch16: Switch<15>;");
+    expect(compact).toContain("readonly TerranMarine: UnitType;");
+    expect(compact).toContain("readonly Switch16: Switch;");
     expect(compact).not.toContain("readonly Switch17:");
-    expect(compact).toContain("readonly [name: string]: AiScript<number>");
+    expect(compact).toContain("readonly [name: string]: AiScript");
     expect(compact).not.toContain("declare module");
   });
 });

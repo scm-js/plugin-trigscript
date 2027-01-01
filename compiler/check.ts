@@ -10,8 +10,13 @@
  */
 import { askValues, bodiesOf, declarations, eachCall, isTextExpr, isUnitExpr, mapText, mapTextOperands, mapTextParts, programDeclarations, type ArrayDecl, type At, type BoolExpr, type Call, type FuncDecl, type NumExpr, type Program, type Stmt, type TextExpr, type TextMap, type UnitExpr, type VarDecl } from "./ir";
 import type { LineHint } from "./compiler";
+import { ActionType } from "../vendor/triggers";
 
-export interface ProgramDiagnostic { at: At; message: string }
+/** The actions that make units, whose count is their `modifier`. */
+const MAKES: ReadonlySet<number> = new Set([ActionType.CreateUnit, ActionType.CreateUnitWithProperties]);
+
+/** `endless`: a loop that would freeze the game, as far as what compiled of it says. */
+export interface ProgramDiagnostic { at: At; message: string; endless?: boolean }
 
 /** A program's faults, each with the node it is at, and what its lines are worth a word about. */
 export function checkProgram(program: Program): { errors: ProgramDiagnostic[]; hints: LineHint[] } {
@@ -147,6 +152,31 @@ function checkTextLoops(body: Stmt[], out: ProgramDiagnostic[]) {
   });
 }
 
+/**
+ * The actions a body comes to with no `if` on the way: those inside one are left out, and those after one that may leave
+ * (`if (!n) return;`), for what is asked there may be the very thing (`if (w.count > 0) createUnit(…)` over a list of the script's).
+ */
+function unasked(body: Stmt[], visit: (s: Stmt) => void): void {
+  const goes = (s: Stmt): boolean => { let out = false; statements([s], (t) => { if (t.kind === "return" || t.kind === "break" || t.kind === "continue" || t.kind === "throw") out = true; }); return out; };
+  /** Whether what follows the list is still come to whatever was asked. */
+  const list = (xs: Stmt[]): boolean => {
+    for (const s of xs) {
+      switch (s.kind) {
+        case "if": case "switch": case "try": if (goes(s)) return false; break;
+        case "while": case "do": case "for": case "unitLoop": case "textLoop": list(s.body); break;
+        case "unrolled": s.iterations.forEach(list); break;
+        case "parallel": s.branches.forEach(list); break;
+        case "call": case "start": list(s.call.body); break;
+        case "block": if (!list(s.body)) return false; break;
+        case "return": case "break": case "continue": case "throw": return false;
+        default: visit(s);
+      }
+    }
+    return true;
+  };
+  list(body);
+}
+
 /** What a loop over units, or a pick, costs: a word at the end of the line. */
 function scans(program: Program, out: LineHint[]) {
   const SLOTS = "every unit on the map (the game's unit table, as far as the units in use reach)";
@@ -161,6 +191,8 @@ function scans(program: Program, out: LineHint[]) {
   for (const body of bodiesOf(program)) statements(body, (s) => { if (s.kind === "for" && s.sorts) hint(s.at, "sorts in the frame", `${s.sorts} is sorted where it stands, within the frame: each item is taken in hand and the ones that go after it moved up. Nearly in order already, that is a pass over the list; in no order it is the length squared — a few dozen items are nothing, a few hundred every frame will be felt.`); });
   // A call that stands in an expression (`unitsOf(P1).some(…)` in an if) has statements of its own, which the walk over statements does not reach.
   const everywhere = (body: Stmt[], visit: (s: Stmt) => void) => { statements(body, visit); expressions(body, (e) => { if (e.kind === "call") statements(e.call.body, visit); }); };
+  // createUnit() with a count of 0 known when the script is built.
+  for (const body of bodiesOf(program)) unasked(body, (s) => { if (s.kind === "action" && MAKES.has(s.record.type) && s.record.modifier === 0 && !s.variables?.some((v) => v.field === "modifier")) hint(s.at, "0 makes one unit", "A count of 0 that is known when the script is built makes one unit: the game's own Create Unit does. A count held in a variable that comes to 0 makes none. For none here, leave the line out, or put it under an if."); });
   // on.order() / on.morphed(): the frame's events pass looks at every unit on the map, for as long as the game runs.
   for (const body of bodiesOf(program)) everywhere(body, (s) => { if (s.kind === "unitLoop" && (s.source === "ordered" || s.source === "morphed")) hint(s.at, "watches every unit", `Every frame, for the rest of the game, each unit on the map has its ${s.source === "ordered" ? "order" : "type"} looked at: about 100 conditions and actions a unit (on.order() and on.morphed() together, about 140), so 200 units cost about 20,000 a frame of Remastered's 500,000. Paid once however many listeners there are.`); });
   // on.attacked(): the same, and five things of each.
@@ -419,7 +451,7 @@ function checkSleeps(body: Stmt[], out: ProgramDiagnostic[], functions: Map<stri
           if (fn?.result) own.add(fn.result.decl.id);
           if ([...assigned([{ kind: "call", call: c, at: s.at, label: s.label }], functions)].some((id) => !own.has(id))) moves = true;
         });
-        if (!moves && !sleepsOnEveryPath(s.body) && !leaves(s.body) && !(s.kind === "do" && always(s.cond, false))) out.push({ at: s.at, message: s.cond
+        if (!moves && !sleepsOnEveryPath(s.body) && !leaves(s.body) && !(s.kind === "do" && always(s.cond, false))) out.push({ at: s.at, endless: true, message: s.cond
           ? "This loop's condition never changes inside it, and no path around it sleeps. A program runs until it sleeps or ends, all within one frame of the game, so this loop would never give the frame back and the game would freeze. Add sleep(frames(1)) inside it, or change what it tests."
           : "A loop without an end needs a sleep() on every path around it. A program runs until it sleeps or ends, all within one frame of the game, so this loop would freeze the game. Add sleep(frames(1)) at the end of its body." });
         s.body.forEach(stmt);
