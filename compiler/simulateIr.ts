@@ -1761,6 +1761,8 @@ export class ProgramSimulation {
   readonly selections = new Map<number, SimUnit[]>();
   /** A player selects units: what \`local.selected\` reads at their computer, and what select() makes it. */
   selectUnits(units: readonly SimUnit[], player = this.player): this { this.selections.set(player, units.slice(0, 12)); return this; }
+  /** As the map at the start of a frame: a unit that is gone leaves the selection, and the ones after it move up. Until then its slot is still taken. */
+  private letGo(): void { for (const [player, units] of this.selections) if (units.some((u) => !u.alive)) this.selections.set(player, units.filter((u) => u.alive)); }
   /** The unit in a slot of the selection at the computer a program reads (\`localRead\`'s), if it is still there. */
   selectedUnit(index: number): SimUnit | null {
     const u = this.selections.get(this.sendingFrom ?? this.slotOf(13))?.[index];
@@ -1799,7 +1801,7 @@ export class ProgramSimulation {
         const slot = /^local\.selection\[(\d+)\]$/.exec(name);
         if (!slot) return undefined;
         const u = this.selections.get(at)?.[Number(slot[1])];
-        return u?.alive ? u.slot + 1 : 0;
+        return u ? u.slot + 1 : 0;
       }
     }
   }
@@ -2108,6 +2110,7 @@ export class ProgramSimulation {
 
   /** One frame: every program in order, from where it left off. */
   step(): void {
+    this.letGo();
     this.eventsPass();
     this.visionStep();
     // What was done since the last frame is what this one finds, and only this one.

@@ -229,7 +229,20 @@ export function eventSources(x: unknown, out = new Set<EventSource>()): Set<Even
   for (const v of Object.values(o)) if (v && typeof v === "object") eventSources(v, out);
   return out;
 }
-export const UNIT_GLOBALS: readonly VarDecl[] = [{ id: UNIT_END, name: "(units)", kind: "number", shared: true, routed: true, global: true, at: { file: "", line: 0, column: 0 } }];
+/**
+ * The units `select()` put in this computer's selection, one pair of cells for each it can take: the EPD of its record (0
+ * for none) and its uniqueness byte. The same in every program, and different on every computer.
+ */
+const CHOSEN = Array.from({ length: 12 }, (_, i) => ({ e: `@unit.sel.e${i}`, k: `@unit.sel.k${i}` }));
+/** The most units a `select()` of these programs takes, 0 where there is none. */
+export function selectMost(x: unknown): number {
+  if (!x || typeof x !== "object") return 0;
+  const o = x as { kind?: string; units?: unknown };
+  let most = o.kind === "select" && Array.isArray(o.units) ? Math.min(o.units.length, 12) : 0;
+  for (const v of Object.values(o)) if (v && typeof v === "object") most = Math.max(most, selectMost(v));
+  return most;
+}
+export const UNIT_GLOBALS: readonly VarDecl[] = [{ id: UNIT_END, name: "(units)", kind: "number", shared: true, routed: true, global: true, at: { file: "", line: 0, column: 0 } }, ...CHOSEN.flatMap(({ e, k }) => [[e, UNIT_MOST], [k, 255]] as const).map(([id, top]): VarDecl => ({ id, name: "(selected)", kind: "number", shared: true, routed: true, global: true, top, at: { file: "", line: 0, column: 0 } }))];
 /**
  * Each player's list of units: its first unit (a pointer a player, 0 for none), and a unit's place in its owner's list —
  * the unit before it and the one after it (pointers). A pointer read with its two low bits left out is its EPD plus the
@@ -318,17 +331,19 @@ function isStmtList(x: unknown): x is Stmt[] {
 /**
  * `events`: the sources the map's programs' events loop over, and whether this program lays out the map's one events
  * pass (`Program.pass`) — the first program that has any, or the first of all in a map with on.attacked(). `written`: `killCountsWritten`.
+ * `chosen`: `selectMost` of the map's programs; `lets`: whether this program lays out what lets go of a selected unit that is gone.
  */
 /**
  * `carrier`: the type of the input's carrier units (`input.ts`), which a walk of the table passes over — a hidden
  * unit of Player 12's with a human's owner byte, which no script means.
  */
-export function unitValues(program: Program, events?: { sources: Set<EventSource>; pass: boolean; written?: ReadonlySet<number> }, carrier?: number): Program {
+export function unitValues(program: Program, events?: { sources: Set<EventSource>; pass: boolean; written?: ReadonlySet<number>; chosen?: number; lets?: boolean }, carrier?: number): Program {
   if (events?.sources.has("attacked")) program = rereading(program);
-  if (!hasUnits(program) && !events?.pass) return program;
+  if (!hasUnits(program) && !events?.pass && !events?.lets) return program;
   let here: At = program.at;
   let made = 0;
   const fresh = (what: string) => `@u.${what}${made++}`;
+  const chosen = events?.chosen ?? 0;
   const owner = !program.perPlayer && program.owners.length <= 1 && program.owner >= 0 && program.owner < 8 ? program.owner : undefined;
 
   // ── the IR's own pieces ──
@@ -1435,6 +1450,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     body.push(...when(cmp(">=", n, k(1)), [
       ...Array.from({ length: SELECTION_MOST }, (_, i) => when(cmp("<=", n, k(i)), [poke(k(SELECTION + i), k(0))])).flat(),
       poke(k(PANEL), k(1), 0xff),
+      ...CHOSEN.slice(0, chosen).flatMap((c, j) => (j < us.length ? when(alive(us[j]), [set(c.e, us[j].e), set(c.k, ks[j])], [set(c.e, k(0))]) : [set(c.e, k(0))])),
       dec(L, peek(k(QUEUED))),
       // (Only when the queue has room for it, as eudplib's QueueGameCommand.)
       ...when(cmp(">=", peek(k(QUEUE_MOST)), ranged(bin("+", bin("+", V(L), k(4)), bin("*", n, k(2))), 0, 0x7fffffff)), [
@@ -1445,6 +1461,36 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     ]));
     pre.push(...when(cmp("==", peek(k(LOCAL)), who), body));
   };
+
+  /**
+   * Each frame, on every computer: a unit `select()` chose that has died or was taken away leaves this computer's selection,
+   * the ones after it move up, and the panel is told. The game does this itself for units the player selected (their sprites
+   * are marked), and for what the orders go to; of a written selection it keeps the address, which the next unit made in that
+   * place then has. What the player has selected since is only looked through for the one that is gone.
+   */
+  const unselected = (): Stmt[] => CHOSEN.slice(0, chosen).flatMap((c) => {
+    const e = ranged(V(c.e), 0, UNIT_MOST);
+    return when(cmp(">=", e, k(1)), when({ kind: "not", expr: alive({ e, k: ranged(V(c.k), 0, 255), none: true, killed: true }) }, [
+      ...routine("unselect", [[e, UNIT_MOST]], ([gone]) => {
+        const P = fresh("gone"), I = fresh("i"), N = fresh("n"), W = fresh("was");
+        const i = ranged(V(I), 0, SELECTION_MOST), n = ranged(V(N), 0, SELECTION_MOST);
+        const on = (id: string): Stmt => set(id, bin("+", V(id), k(1)));
+        return [
+          dec(P, bin("+", bin("*", gone, k(4)), k(DEATHS))), dec(I, k(0), SELECTION_MOST), dec(N, k(0), SELECTION_MOST), dec(W, k(0)),
+          { kind: "while", cond: cmp("<", i, k(SELECTION_MOST)), body: [
+            set(W, peek(bin("+", k(SELECTION), i))),
+            ...when(cmp("!=", V(W), V(P)), [...when(cmp("<", n, i), [poke(bin("+", k(SELECTION), n), V(W))]), on(N)]),
+            on(I),
+          ], ...at() } as Stmt,
+          ...when(cmp("<", n, k(SELECTION_MOST)), [
+            poke(k(PANEL), k(1), 0xff),
+            { kind: "while", cond: cmp("<", n, k(SELECTION_MOST)), body: [poke(bin("+", k(SELECTION), n), k(0)), on(N)], ...at() } as Stmt,
+          ]),
+        ];
+      }),
+      set(c.e, k(0)),
+    ]));
+  });
 
   /** Two units the same unit of the game (and there is one). */
   const same = (a: Unit, b: Unit, pre: Stmt[]): BoolExpr => {
@@ -1787,7 +1833,9 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
   const body = stmts(program.body);
   // The map's events pass, and its lists, in the program that lays it out; the lists in every program that reads them.
   const sources = events?.sources ?? new Set<EventSource>();
-  const passed = events?.pass && sources.size ? { pass: pass(sources) } : {};
+  here = AT0;
+  const passes = [...(events?.lets ? unselected() : []), ...(events?.pass && sources.size ? pass(sources) : [])];
+  const passed = passes.length ? { pass: passes } : {};
   const lists = sources.size ? [MADE, ...(sources.has("attacked") ? [HIT, HIT_WAS] : []), ...(sources.has("died") || sources.has("killed") ? [GONE] : []), ...(sources.has("ordered") ? [TURNED, TURNED_WAS] : []), ...(sources.has("morphed") ? [CHANGED, CHANGED_WAS] : [])] : [];
   const arrays = [...(program.arrays ?? []), ...lists.map((id): ArrayDecl => ({ id, name: "(events)", kind: "number", length: EVENT_CAP, shared: true, at: AT0 }))];
   if (usesMe) body.unshift(dec(ME_ID, peek(k(CURRENT))));

@@ -18,7 +18,7 @@ import { ANY_PLAYERS, TRIGGERS_MOST, emitBody, groupSlots, type MapPlayers } fro
 import { NOW, type Act, type Cond, type Dword, type Graph, type Num, type Trigger, type Value } from "./graph";
 import { TextPool, knownTexts } from "./texts";
 import { HEAP_GLOBALS, growingArrays, heldVariables, isHeapGlobal, loopScoped } from "./heap";
-import { EVENT_GLOBALS, UNIT_GLOBALS, eventSources, isEventGlobal, killCountsWritten, unitValues } from "./units";
+import { EVENT_GLOBALS, UNIT_GLOBALS, eventSources, isEventGlobal, killCountsWritten, selectMost, unitValues } from "./units";
 import { INPUT_GLOBALS, hasInput, inputValues, isInputGlobal, ownInputPlan, type OwnInputPlan, type OwnMap } from "./input";
 import { ownErrors } from "./errors";
 import { sharedCells } from "./shared";
@@ -149,6 +149,8 @@ export function emitOwn(r: Pick<CompileResult, "ir" | "triggers" | "strings"> & 
   // (With on.attacked() by the first program of all, whether it has events or not: the pass is then ahead of whatever a
   // program writes of a unit's hit points in the frame, as the simulator's is, and every hit is heard.)
   const passer = sources.has("attacked") ? 0 : known.findIndex((p) => eventSources(p).size);
+  // (What select() chose and is gone is let go of in a pass of the first program of all, ahead of whatever reads the selection.)
+  const chosen = selectMost(known);
   // (The players' input likewise: its passes laid out by the first program that reads them.)
   // (The names a `{…:unit}` capture of a typed line knows: the ones the compile listed for eudplib's build.)
   const planned = ownInputPlan(known, map, r.input?.unitNames);
@@ -156,7 +158,7 @@ export function emitOwn(r: Pick<CompileResult, "ir" | "triggers" | "strings"> & 
   const input = planned;
   const reader = known.findIndex(hasInput);
   const written = sources.has("killed") ? killCountsWritten(known, triggers.map((t) => t.record.actions)) : undefined;
-  const programs = known.map((p, k) => loopScoped(growingArrays(heldVariables(withInput(unitValues(p, { sources, pass: k === passer, ...(k === passer && sources.has("killed") ? { written } : {}) }, input?.carrier), k)), options.heapCells)));
+  const programs = known.map((p, k) => loopScoped(growingArrays(heldVariables(withInput(unitValues(p, { sources, pass: k === passer, chosen, lets: chosen > 0 && k === 0, ...(k === passer && sources.has("killed") ? { written } : {}) }, input?.carrier), k)), options.heapCells)));
   function withInput(p: Program, k: number): Program { return input && (hasInput(p) || k === reader) ? inputValues(p, input, k === reader) : p; }
   // (The weapons' program before the rest, wherever it is in the list.)
   for (const [k, before] of [...programs.entries()].sort(([, a], [, b]) => Number(!!b.first) - Number(!!a.first))) {

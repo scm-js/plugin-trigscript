@@ -6418,6 +6418,8 @@ function emitGraph(body: Stmt[], decls: Map<string, VarDecl>, key: string, funct
       e.stmt(afterStmt);
       e.goto(AFTER_END);
     }
+    // (The functions only the passes call.)
+    while (e.pending.length) e.functions();
     e.settleThrown();
     e.emitDigits();
     if (start) {

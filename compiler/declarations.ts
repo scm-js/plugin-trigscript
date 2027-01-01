@@ -1168,7 +1168,7 @@ function localNamespace(kw: string, typeKw: string): string {
     ` * What a player has selected becomes these units — at their computer (the panel shows them) and in the orders every`,
     ` * computer runs for them, as if they had dragged a box round them: a Select command, sent from their computer as`,
     ` * MSQC sends one. The units may be any, Local ones too: select(P1, local.selected) is safe. Up to twelve, written out;`,
-    ` * the selection circles may not follow.`,
+    ` * the selection circles may not follow. One that dies or is removed leaves the selection, and the others stay.`,
     ` */`,
     `${kw}function select(player: Player, units: Unit | readonly Unit[]): void;`,
   );

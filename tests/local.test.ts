@@ -9,7 +9,11 @@ import { compileScript, type CompileResult } from "../compiler/compiler";
 import { defaultScriptNames } from "../compiler/names";
 import { ProgramSimulation } from "../compiler/simulateIr";
 import { ActionType } from "../vendor/triggers";
+import { buildOwnMap, isRefused } from "../compiler/backend/build";
 import { defaultLib } from "../bundle/lib.mjs";
+import { OWN } from "./randomRun";
+import { scenario } from "./ownScenario";
+import { walkBuiltMap, type GameDwords } from "./ownWalk";
 
 const LIB = defaultLib();
 const NAMES = defaultScriptNames();
@@ -191,6 +195,66 @@ describe("the selection", () => {
       if (u) print(\`\${u.type} of \${local.selectionCount}\`);
     });`);
     expect(printed(base(r).run(4))).toEqual(["2:106 of 1", "3:0 of 2"]);
+  });
+  it("in the simulator, a unit that is gone leaves it and the ones after it move up", () => {
+    const r = compile(`program(async () => {
+      const cc = first({ owner: P1, type: units.TerranCommandCenter }), m = first({ owner: P1, type: units.TerranMarine });
+      if (m) if (cc) select(P1, [m, cc]);
+      await sleep(frames(1));
+      if (m) m.remove();
+      await sleep(frames(1));
+      const u = local.selected;
+      if (u) print(\`\${u.type} of \${local.selectionCount}\`);
+      if (cc) cc.kill();
+      await sleep(frames(1));
+      print(\`\${local.selected ? "one" : "none"} of \${local.selectionCount}\`);
+    });`);
+    expect(printed(base(r).run(6)).map((l) => l.slice(2))).toEqual(["106 of 1", "none of 0"]);
+  });
+  describe("in the map, a unit select() chose", () => {
+    const SLOTS = 0x6284b8, PANEL = 0x59723c, LOCAL = 0x512684;
+    const MARINE = 1699, GHOST = 1698, MEDIC = 1697, at = (place: number) => 0x59cca8 + 336 * place;
+    /** A unit in a place of the game's table, alive: its sprite, its owner and order, its type and its uniqueness byte. */
+    const put = (g: GameDwords, place: number, type: number, uid: number) => { g.write(at(place) + 0x0c, 0x1000); g.write(at(place) + 0x4c, 3 << 8); g.write(at(place) + 0x64, type); g.write(at(place) + 0xa4, uid << 8); };
+    const gone = (g: GameDwords, place: number) => { g.write(at(place) + 0x4c, 0); g.write(at(place) + 0x0c, 0); };
+    /** The places selected at the start of each frame, each change said once; \`!\` after them when the panel was told since. */
+    function selected(body: string, game: (frame: number, g: GameDwords) => void, computer = 0): string[] {
+      const source = `program(async () => { const a = first({ type: units.TerranMarine })!, b = first({ type: units.TerranGhost })!, c = first({ type: units.TerranMedic })!; ${body} while (true) await nextFrame(); }, { owner: P1 });`;
+      const r = compileScript(ts, { "main.ts": source }, NAMES, { lib: LIB, own: OWN });
+      expect(r.diagnostics.map((d) => d.message)).toEqual([]);
+      const out = buildOwnMap({ chk: scenario(), compiled: r });
+      if (isRefused(out)) throw new Error(out.refused);
+      const said: string[] = [];
+      walkBuiltMap(out.chk, out.stats.players, out.stats.entries, 30, undefined, (frame, g) => {
+        if (frame <= 1) { g.write(LOCAL, computer); put(g, MARINE, 0, 1); put(g, GHOST, 1, 1); put(g, MEDIC, 34, 1); }
+        const slots = Array.from({ length: 12 }, (_, i) => g.read(SLOTS + 4 * i)).map((p) => (p ? (p - at(0)) / 336 : 0));
+        while (slots.length && !slots[slots.length - 1]) slots.pop();
+        const now = slots.join() + (g.read(PANEL) & 0xff ? "!" : "");
+        g.write(PANEL, 0);
+        if (now !== (said[said.length - 1] ?? "").replace("!", "")) said.push(now);
+        game(frame, g);
+      });
+      return said;
+    }
+    it("leaves the selection when it dies, and the next unit in its place is not selected", () => {
+      expect(selected("select(P1, a);", (frame, g) => { if (frame === 8) gone(g, MARINE); if (frame === 9) put(g, MARINE, 32, 2); })).toEqual(["1699!", "!"]);
+      // (The place taken by another in the very frame.)
+      expect(selected("select(P1, a);", (frame, g) => { if (frame === 8) put(g, MARINE, 32, 2); })).toEqual(["1699!", "!"]);
+    });
+    it("leaves the others of its group, in their order, also when two go at once", () => {
+      expect(selected("select(P1, [a, b, c]);", (frame, g) => { if (frame === 8) gone(g, MARINE); if (frame === 12) gone(g, MEDIC); })).toEqual(["1699,1698,1697!", "1698,1697!", "1698!"]);
+      expect(selected("select(P1, [a, b, c]);", (frame, g) => { if (frame === 8) { gone(g, GHOST); gone(g, MEDIC); } })).toEqual(["1699,1698,1697!", "1699!"]);
+    });
+    it("leaves what was selected since as it is, by the player or by another select()", () => {
+      const byHand = (frame: number, g: GameDwords) => { if (frame === 8) { g.write(SLOTS, at(MEDIC)); g.write(SLOTS + 4, at(GHOST)); } if (frame === 12) gone(g, MARINE); };
+      expect(selected("select(P1, a);", byHand)).toEqual(["1699!", "1697,1698"]);
+      expect(selected("select(P1, [a, c]); await sleep(frames(4)); select(P1, b);", (frame, g) => { if (frame === 12) { gone(g, MARINE); gone(g, MEDIC); } if (frame === 16) gone(g, GHOST); })).toEqual(["1699,1697!", "1698!", "!"]);
+      // (Added to by hand: only the one that is gone leaves.)
+      expect(selected("select(P1, a);", (frame, g) => { if (frame === 8) g.write(SLOTS + 4, at(GHOST)); if (frame === 12) gone(g, MARINE); })).toEqual(["1699!", "1699,1698", "1698!"]);
+    });
+    it("is nothing to the other computers", () => {
+      expect(selected("select(P1, a);", (frame, g) => { if (frame === 4) g.write(SLOTS, at(MARINE)); if (frame === 8) gone(g, MARINE); }, 1)).toEqual(["1699"]);
+    });
   });
   it("under a test of a Local value, as it travels as a command", () => {
     compile(`program(() => { const m = first({ owner: P1, type: units.TerranMarine }); if (local.mouse.x > 300) if (m) select(P1, m); });`);
