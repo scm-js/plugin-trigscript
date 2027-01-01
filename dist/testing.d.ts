@@ -755,7 +755,8 @@ export type NumExpr =
 	kind: "element";
 	array: string;
 	index: NumExpr;
-	at: At;
+	at: At; /** Whether it is a place of the array is asked beside it: one that is not is no mistake. */
+	asked?: true;
 }
 /**
  * One of the three numbers a unit is kept as: where it is in the game's unit table (`ptr`, 0 for none), the same as an
@@ -861,7 +862,8 @@ export type NumExpr =
  * zero), or with `unsigned` of a whole number read from 0 up, the root still a fixed; `atan2` of (y, x) is the angle in radians, a fixed from −π to π, read from `table`, an array of the program
  * whose 1 025 cells are atan(i / 1 024), between its cells; `sin` / `cos` of (x, scale) read `table`, the 4 096 cells
  * sin(2π i / 4 096), at fmul(x, scale) (a quarter turn on for `cos`), between its cells. The front end also gives
- * `floor` / `ceil` / `round` / `trunc`, which `numbers.ts` turns into the operations above and no backend meets.
+ * `floor` / `ceil` / `round` / `trunc`, which `numbers.ts` turns into the operations above and no backend meets
+ * (`spare`: two variables it may keep the sides of a product or a quotient in, and one for what comes out).
  */
  | {
 	kind: "intrinsic";
@@ -869,6 +871,7 @@ export type NumExpr =
 	args: NumExpr[];
 	unsigned?: boolean;
 	table?: string;
+	spare?: VarDecl[];
 	at: At;
 	label: string;
 }
@@ -914,20 +917,22 @@ export type NumExpr =
  */
 export type TextExpr = {
 	kind: "text";
-	text: string;
+	text: string; /** `NO_TEXT` the script itself gives (undefined): told from the empty text. */
+	told?: true;
 } | {
 	kind: "textVar";
 	id: string;
 } | {
 	kind: "textOf";
 	array: string;
-	index: NumExpr;
+	index: NumExpr; /** The script asks whether there is one: past the end is no mistake. */
+	asked?: true;
 	at: At;
 }
 /**
  * A text kept in cell `index` of three arrays — where it is, the block of the heap it owns (0 for a text of the map's
  * table, which owns none), its length in characters: a row's (`waves[i].name`). Looked at, as a variable's is. Cells
- * that were never given a text are 0, which is the empty text.
+ * that were never given a text are 0, which is no text (`NO_TEXT`).
  */
  | {
 	kind: "textAt";
@@ -935,6 +940,7 @@ export type TextExpr = {
 	block: string;
 	chars: string;
 	index: NumExpr;
+	asked?: true;
 	at: At;
 }
 /** A template, texts joined with `+`, `String(n)`: the parts one after another. */
@@ -951,12 +957,13 @@ export type TextExpr = {
 	at: At;
 	label: string;
 }
-/** The characters from `start` (0 when absent) up to `end` (the text's end when absent), both already inside 0 … length: `slice`, `substring`, `s[i]`, `at`, `charAt`. */
+/** The characters from `start` (0 when absent) up to `end` (the text's end when absent), both already inside 0 … length: `slice`, `substring`, `s[i]`, `at`, `charAt`. `one`: a character by its place, which is no text past either end (`s[i]`, `at`). */
  | {
 	kind: "textSlice";
 	of: TextExpr;
 	start?: NumExpr;
 	end?: NumExpr;
+	one?: true;
 	at: At;
 	label: string;
 }
@@ -1016,7 +1023,8 @@ export type BoolExpr = {
 	kind: "element";
 	array: string;
 	index: NumExpr;
-	at: At;
+	at: At; /** Whether it is a place of the array is asked beside it: one that is not is no mistake. */
+	asked?: true;
 }
 /** `flags.pop()` of an array of booleans; false when it is empty. */
  | {
@@ -1089,12 +1097,12 @@ export type BoolExpr = {
 	at: At;
 	label: string;
 }
-/** `rose(c)` / `once(c)`: an edge on a condition, with a latch of its own, or the one all with the same number share (the copies of a handler, one a player). */
+/** `rose(c)` / `once(c)`: an edge on a condition, with a latch of its own, or the one all with the same `latch` share: the copies of a handler, one a player, and those of a `finally`, one a way out. (A map of our own gives each slot of a task its own.) */
  | {
 	kind: "edge";
 	edge: "rose" | "once";
 	cond: BoolExpr;
-	latch?: number;
+	latch?: number | string;
 	at: At;
 	label: string;
 } | {
@@ -1105,12 +1113,13 @@ export type BoolExpr = {
 	at: At;
 	label: string;
 }
-/** Two texts compared: the same characters, or the order of their characters' numbers (which is JavaScript's for every character the game draws). */
+/** Two texts compared: the same characters, or the order of their characters' numbers (which is JavaScript's for every character the game draws). With `NO_TEXT`: whether there is one. */
  | {
 	kind: "textCompare";
 	op: CompareOp;
 	left: TextExpr;
-	right: TextExpr;
+	right: TextExpr; /** One of them may be none, which the empty text is not. */
+	none?: true;
 	at: At;
 	label: string;
 }
@@ -1389,13 +1398,14 @@ export type Stmt =
 	at: At;
 	label: string;
 }
-/** `stats(units.TerranMarine).minerals = 25`. `scaled`: the value is already what the cell stores (a fraction known when the script was built); `boolean`: the value is a truth value, stored 1 or 0. */
+/** `stats(units.TerranMarine).minerals = 25`. `scaled`: the value is already what the cell stores (a fraction known when the script was built); `boolean`: the value is a truth value, stored 1 or 0. `shows`: a map of our own only, for a name made while the map is played: the block it was made into just before. */
  | {
 	kind: "tableWrite";
 	cell: TableCell;
 	value: NumExpr | BoolExpr | TextExpr;
 	scaled?: boolean;
 	boolean?: boolean;
+	shows?: string;
 	at: At;
 	label: string;
 }
@@ -1548,6 +1558,8 @@ export type Stmt =
  * game reads the string again whenever it draws; past `TEXT_FIELD_BYTES` it is cut.
  *
  * `made`: a unit variable that takes the unit a Create Unit of one unit made, or none when the game made none.
+ *
+ * `shows`: a map of our own only (`compiler/backend/texts.ts`): the block its text was made into just before.
  */
  | {
 	kind: "action";
@@ -1555,6 +1567,7 @@ export type Stmt =
 	variables?: ActionVariable[];
 	text?: TextExpr;
 	made?: string;
+	shows?: string;
 	at: At;
 	label: string;
 }
@@ -1599,12 +1612,16 @@ export type Stmt =
 /**
  * Text with values in it, shown to `to` — a slot, 13 for the current player, All Players or a
  * force — in the chat area or on the line in the middle of the screen the game's own errors use.
+ *
+ * `fill`: a map of our own only, at the centre (`compiler/backend/texts.ts`): what writes the text into that line, in
+ * place of `parts`, on the computers of those who see it.
  */
  | {
 	kind: "print";
 	parts: TextPart[];
 	to: number;
 	position: "chat" | "center";
+	fill?: Stmt[];
 	at: At;
 	label: string;
 }
@@ -1848,6 +1865,11 @@ export interface SimUnit {
 	hurtBy?: number;
 	/** The hit points it had as a unit's own damage() killed it: what the turn that has it in hand still reads. */
 	hadHp?: number;
+	/** The frame it was killed or removed in, and whether it died: how long its record still has its numbers (`World.recorded`). */
+	left?: {
+		frame: number;
+		died: boolean;
+	};
 	/** What `hit` leaves behind the whole points, in 256ths: how far under `hp` the hit points are, how far over `shields` the shields, while those still read as the hit left them. */
 	part?: {
 		hp: number;
@@ -1879,6 +1901,19 @@ export interface SimUnitProperties {
 	hallucinated?: boolean;
 	invincible?: boolean;
 }
+/** What a type is made with, and how far its box reaches left, up, right and down of its centre (units.dat's dimensions). */
+export interface UnitStats {
+	hp?: number;
+	shields?: number;
+	energy?: number;
+	shielded?: boolean;
+	size?: readonly [
+		left: number,
+		up: number,
+		right: number,
+		down: number
+	];
+}
 export interface PlayersOptions {
 	/** The slots in the game — the map's human and computer players. Absent: the one simulated player, and every force is that one. */
 	players?: readonly number[];
@@ -1906,12 +1941,7 @@ export interface WorldOptions extends PlayersOptions {
 	/** Whether a unit type is of a trigger class (229 any, 230 men, 231 buildings, 232 factories); default by id range. */
 	unitClass?: (type: number, cls: number) => boolean;
 	/** The hit points and shields a type is made with; default 1 and 0. */
-	unitStats?: (type: number) => {
-		hp?: number;
-		shields?: number;
-		energy?: number;
-		shielded?: boolean;
-	} | undefined;
+	unitStats?: (type: number) => UnitStats | undefined;
 	/** What a Create Unit with Properties slot sets, by the slot's number in the action. */
 	properties?: (slot: number) => SimUnitProperties | undefined;
 }
@@ -1921,12 +1951,7 @@ export declare class World {
 	readonly locations: Map<number, SimBounds>;
 	readonly players: Players;
 	/** What a type is made with. Replaceable: the programs' simulation answers from the tables a program may have written. */
-	stats: (type: number) => {
-		hp?: number;
-		shields?: number;
-		energy?: number;
-		shielded?: boolean;
-	} | undefined;
+	stats: (type: number) => UnitStats | undefined;
 	/** A unit died by `kill`: the death is the caller's to count, in the table its script's counters are in. */
 	onDeath: (unit: SimUnit) => void;
 	private readonly table;
@@ -1940,6 +1965,10 @@ export declare class World {
 	private readonly properties;
 	/** Kills by player and type of what was killed. */
 	private readonly killed;
+	/** Units lost in fights, by player and type: the same deaths the caller counts, which a script can set, kept as the game keeps them. */
+	private readonly lost;
+	/** Ore and gas by player slot, 0 at the start, as Set Resources leaves them. */
+	private readonly stocks;
 	constructor(options: WorldOptions, only: number);
 	/** A unit on the map, in the place the game hands out next. Null when the table is full, as the game makes no unit then. */
 	make(init: SimUnitInit): SimUnit | null;
@@ -1958,6 +1987,14 @@ export declare class World {
 	 * says so for all three (TrigScript 4, A2, 2026-10-16), as the editor's trigger reference does for Kill Unit.
 	 */
 	gone(unit: SimUnit, killed: boolean, by?: number, fought?: boolean): void;
+	/** The game's frame, for what goes by how long ago something was. The caller's to give. */
+	now: () => number;
+	/**
+	 * Whether a unit's record still has its numbers: while it is on the map, in the frame it is killed or removed (it goes in the
+	 * units' next turn), and for some frames more while it is dying. The 1.16.1 game keeps those for as long as the type's death is
+	 * shown: 13 to 27 frames for most types, 8 for a Defiler, none for a Broodling (measured). Here it is the 8 for all but that one.
+	 */
+	recorded(unit: SimUnit): boolean;
 	/**
 	 * An attack of `by`'s reached a unit: the mark the game leaves (+0x90), none for a unit of the player's own. The pass of
 	 * the programs' events (`ProgramSimulation`) hands a unit so marked to on.attacked() when it has less `life` than the pass
@@ -1998,6 +2035,12 @@ export declare class World {
 	private inside;
 	/** The living units of these owners (any, when undefined), of a type or a class, inside a location — in table order. */
 	matching(owners: readonly number[] | undefined, type?: number, location?: number): SimUnit[];
+	/**
+	 * The same as the game's conditions and actions at a location take them: a unit whose box touches the location is in it,
+	 * edges included, where a program's loop goes by the unit's centre. (Measured in the 1.16.1 game: Bring, Kill, Remove, Give, Move,
+	 * Modify and Move Location.) Without the type's size, its centre is all there is to go by.
+	 */
+	private touching;
 	/** The living units a program's loop comes to (TrigScript 4): oldest first, as `living` says. */
 	listed(owners: readonly number[] | undefined, type?: number, location?: number): SimUnit[];
 	/** Whether a unit, living or as it died, is of these owners (any, when undefined), of a type or a class, inside a location. */
@@ -2013,14 +2056,32 @@ export declare class World {
 	}): void;
 	/** The kills these players have of a type or a class. */
 	kills(owners: readonly number[], type: number): number;
-	/** The number a unit condition compares, as `current` asks it; undefined for a condition that is not about units. */
+	/** The units of a class these players lost in fights: what the game answers Deaths of Men and the like from, whatever Set Deaths wrote. */
+	losses(owners: readonly number[], cls: number): number;
+	/** Of a class, the game has a total of men, one of buildings and one of factories; Any Unit is the first two together. */
+	private tally;
+	/** A slot's ore and gas, to read or to write. */
+	stockOf(slot: number): [
+		ore: number,
+		gas: number
+	];
+	/** The ore and gas of these players together. */
+	resources(owners: readonly number[]): [
+		ore: number,
+		gas: number
+	];
+	/** The number a condition about units or resources compares, as `current` asks it; undefined for one about anything else. */
 	quantity(c: ConditionRecord, current: number): number | undefined;
-	/** Whether a unit condition holds; undefined for a condition that is not about units. */
+	/** Whether a condition about units or resources holds; undefined for one about anything else. */
 	holds(c: ConditionRecord, current: number): boolean | undefined;
-	/** The first `count` of a list; 0 is all of them. */
-	private some;
 	/**
-	 * An action on units, done as `current`. True when it was one of the world's — the caller
+	 * The units of these owners an action at a location takes, `count` of them (0: all). The game goes through the edges of the units' boxes from the
+	 * left of the location to its right, so whose left edge comes first is first (one that sticks out on the left goes by its right edge), whatever
+	 * their age, and of several at the same place the newest.
+	 */
+	private taken;
+	/**
+	 * An action on units or resources, done as `current`. True when it was one of the world's — the caller
 	 * logs it either way. `made`, when given, receives the units a Create Unit made.
 	 */
 	act(a: ActionRecord, current: number, made?: SimUnit[]): boolean;
@@ -2066,6 +2127,13 @@ export declare class Simulation {
 	readonly game: World;
 	readonly events: SimulationEvent[];
 	readonly switches: Uint8Array<ArrayBuffer>;
+	/** The triggers' conditions nothing here answers (the countdown, scores), once each: they were taken as false. */
+	readonly notes: {
+		trigger: number;
+		frame: number;
+		player: number;
+		message: string;
+	}[];
 	private readonly deaths;
 	/** Trigger × player, for the triggers that ran without Preserve. */
 	private readonly done;
@@ -2081,7 +2149,7 @@ export declare class Simulation {
 	/** The game's pass countdown: a pass on the frame it is found at 0. */
 	private countdown;
 	constructor(triggers: TriggerRecord[], options?: SimulationOptions);
-	/** A player's deaths of a unit; a group's are its players' together. */
+	/** A player's deaths of a unit; a group's are its players' together. Of a class (Any Unit, Men, Buildings, Factories), the units lost in fights. */
 	death(player: number, unit: number): number;
 	/** Set for a player, or for each player of a group. */
 	setDeath(player: number, unit: number, value: number): void;
@@ -2243,12 +2311,7 @@ export interface TestWorld {
 	/** The computer players among `players`: a Transmission of theirs does nothing. */
 	computers?: number[];
 	/** By unit type. */
-	unitStats?: Record<number, {
-		hp?: number;
-		shields?: number;
-		energy?: number;
-		shielded?: boolean;
-	}>;
+	unitStats?: Record<number, UnitStats>;
 	/**
 	 * What the game's tables start with, a list by index under the cell's name ("weapon.damage"), in the script's units: what
 	 * stats() reads before a program writes. Of a cell that is not in it the simulator says, where a program reads it, that it does not know.
@@ -2305,6 +2368,7 @@ export interface TestWorldLike {
 		x: number;
 		y: number;
 	}): this;
+	setResources(player: number, amount: number, resource: "ore" | "gas"): this;
 	press(key: string, player?: number): this;
 	click(button?: "left" | "right" | "middle", player?: number): this;
 	type(line: string, player?: number): this;
@@ -2372,6 +2436,9 @@ export interface ScriptDiagnostic {
 	message: string;
 	/** TypeScript's checker, the program compiler, or the script itself throwing when it ran. */
 	source: "typescript" | "compiler" | "script";
+	/** TypeScript's number of the fault, for the editor's quick fixes; and whether the file could not be read at all there. */
+	code?: number;
+	syntax?: true;
 }
 export interface TriggerSource {
 	file: string;
@@ -2479,20 +2546,23 @@ export interface CompileResult {
 		LinkedFile
 	][];
 	/**
-	 * Why a map of our own does not take the programs (`backend/own.ts`, `emitOwn`), when the compile was asked
-	 * (`CompileOptions.own`) and it does not: the first part it never takes, with its line. Absent when it takes them,
-	 * when there are none, or when the script did not compile.
+	 * Why a map of our own does not take the programs (`backend/own.ts`, `emitOwn`): the first part it never takes, with
+	 * its line. It is among the `diagnostics` too, as an error said to the author (`refusals.ts`), unless it is about the
+	 * map and not the script (nobody plays for the program). Absent when the programs are taken, when there are none, when
+	 * the script did not compile, or when it was not asked (`CompileOptions.own`).
 	 */
 	ownRefusal?: string;
 	/** No errors: `triggers` and `ir` are the complete output. */
 	ok: boolean;
 }
-/** The map a compile is checked against for a map of our own (`CompileOptions.own`): who plays, and the map's size in pixels. */
+/** The map a compile is checked against for a map of our own (`CompileOptions.own`): who plays, the map's size in pixels, and the script's settings the build is given. */
 export interface OwnCheck {
 	players: MapPlayers;
 	humans: number[];
 	width: number;
 	height: number;
+	heapCells?: number;
+	stackDepth?: number;
 }
 export interface CompileOptions {
 	/** The standard library's declarations (`lib.es2023.d.ts` and what it references, concatenated). */
@@ -2507,10 +2577,11 @@ export interface CompileOptions {
 	 */
 	sounds?: boolean;
 	/**
-	 * Ask whether a map of our own takes the programs as they are, for this map (`ownRefusal`): what the editor shows
-	 * as a problem while the script is typed, so that a map does not change builds without anyone seeing.
+	 * The map the programs are to be built into, for asking whether it takes them (`ownRefusal`). A script it never takes is
+	 * an error of the script's, whether or not its tests would pass: it is asked without this too, as for a map of any
+	 * players. false: not asked here (`withRefusal` asks afterwards).
 	 */
-	own?: OwnCheck;
+	own?: OwnCheck | false;
 	/**
 	 * Files among `files` that run as entries of their own after the entry, in order — what another plugin contributes
 	 * to the build (`service.ts`, `contribute`): their `program()`s come after the script's. One that is not among the

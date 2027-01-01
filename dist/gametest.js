@@ -787,8 +787,13 @@ var MODULE_NAME = "trigscript";
 
 // compiler/world.ts
 var UNIT_SLOTS = 1700;
-var FACTORIES = /* @__PURE__ */ new Set([106, 111, 113, 114, 131, 132, 133, 154, 155, 160, 167]);
-var inClass = (type, cls) => cls === 229 ? true : cls === 230 ? type < 106 : cls === 231 ? type >= 106 && type <= 202 : FACTORIES.has(type);
+var U32 = 4294967296;
+var share = (maxHp, percent) => Math.max(1, Math.floor(maxHp * 256 * Math.min(100, Math.max(0, percent)) / 100));
+var FACTORIES = /* @__PURE__ */ new Set([106, 111, 113, 114, 130, 131, 132, 133, 154, 155, 160, 167]);
+var NEITHER = /* @__PURE__ */ new Set([33, 35, 36, 59, 85, 97, 101, 105, 128, 129, 176, 177, 178, 188, 191, 192, 193, 194, 195, 196, 197, 198, 199, 202]);
+var inClass = (type, cls) => cls === 229 ? true : cls === 230 ? type < 106 && !NEITHER.has(type) : cls === 231 ? type >= 106 && type <= 202 && !NEITHER.has(type) : FACTORIES.has(type);
+var DYING_FRAMES = 8;
+var BROODLING = 40;
 var Players = class {
   /** The slots in the game, in order. */
   slots;
@@ -857,6 +862,10 @@ var World = class {
   properties;
   /** Kills by player and type of what was killed. */
   killed = /* @__PURE__ */ new Map();
+  /** Units lost in fights, by player and type: the same deaths the caller counts, which a script can set, kept as the game keeps them. */
+  lost = /* @__PURE__ */ new Map();
+  /** Ore and gas by player slot, 0 at the start, as Set Resources leaves them. */
+  stocks = /* @__PURE__ */ new Map();
   constructor(options, only) {
     this.players = new Players(options, only);
     this.classOf = options.unitClass ?? inClass;
@@ -937,16 +946,15 @@ var World = class {
     const s = this.stats(type) ?? {};
     const maxHp = Math.max(1, s.hp ?? 1);
     const maxShields = this.shieldsOf(type);
-    const part = (max, percent, least) => percent === void 0 ? max : Math.max(least, Math.ceil(max * Math.min(100, Math.max(0, percent)) / 100));
-    return this.make({
+    const { hpPercent, shieldPercent } = properties ?? {};
+    const unit = this.make({
       type,
       owner,
       x,
       y,
       maxHp,
       maxShields,
-      hp: part(maxHp, properties?.hpPercent, 1),
-      shields: part(maxShields, properties?.shieldPercent, 0),
+      shields: shieldPercent === void 0 ? maxShields : Math.floor(maxShields * Math.min(100, Math.max(0, shieldPercent)) / 100),
       energy: properties?.energyPercent === void 0 ? s.energy ?? 0 : Math.floor(200 * Math.min(100, Math.max(0, properties.energyPercent)) / 100),
       resources: properties?.resources ?? 0,
       cloaked: properties?.cloaked ?? false,
@@ -954,6 +962,8 @@ var World = class {
       hallucinated: properties?.hallucinated ?? false,
       invincible: properties?.invincible ?? false
     });
+    if (unit && hpPercent !== void 0) this.setPoints(unit, share(maxHp, hpPercent));
+    return unit;
   }
   /**
    * Off the map, its place free for the next unit made. `killed`: it died. `fought`: it died in the game — shot, or
@@ -964,6 +974,8 @@ var World = class {
   gone(unit, killed, by, fought = true) {
     if (!unit.alive) return;
     unit.alive = false;
+    unit.left = { frame: this.now(), died: killed };
+    unit.orderId = 0;
     if (this.table[unit.slot] === unit) {
       this.table[unit.slot] = null;
       this.free.splice(Math.min(1, this.free.length), 0, unit.slot);
@@ -973,7 +985,20 @@ var World = class {
     if (by === unit.owner) by = void 0;
     if (by !== void 0) unit.killedBy = by;
     this.onDeath(unit);
+    this.lost.set(unit.type * 4096 + unit.owner, (this.lost.get(unit.type * 4096 + unit.owner) ?? 0) + 1);
     if (by !== void 0) this.killed.set(unit.type * 4096 + by, (this.killed.get(unit.type * 4096 + by) ?? 0) + 1);
+  }
+  /** The game's frame, for what goes by how long ago something was. The caller's to give. */
+  now = () => 0;
+  /**
+   * Whether a unit's record still has its numbers: while it is on the map, in the frame it is killed or removed (it goes in the
+   * units' next turn), and for some frames more while it is dying. The 1.16.1 game keeps those for as long as the type's death is
+   * shown: 13 to 27 frames for most types, 8 for a Defiler, none for a Broodling (measured). Here it is the 8 for all but that one.
+   */
+  recorded(unit) {
+    if (unit.alive || !unit.left) return unit.alive;
+    const since = this.now() - unit.left.frame;
+    return since <= 0 || unit.left.died && unit.type !== BROODLING && since <= DYING_FRAMES;
   }
   /**
    * An attack of `by`'s reached a unit: the mark the game leaves (+0x90), none for a unit of the player's own. The pass of
@@ -1078,6 +1103,19 @@ var World = class {
   matching(owners, type, location) {
     return this.living().filter((u) => this.fits(u, owners, type, location));
   }
+  /**
+   * The same as the game's conditions and actions at a location take them: a unit whose box touches the location is in it,
+   * edges included, where a program's loop goes by the unit's centre. (Measured in the 1.16.1 game: Bring, Kill, Remove, Give, Move,
+   * Modify and Move Location.) Without the type's size, its centre is all there is to go by.
+   */
+  touching(owners, type, location) {
+    const box = location === void 0 || location === 0 ? void 0 : this.locations.get(location);
+    if (!box) return this.matching(owners, type, location);
+    return this.matching(owners, type).filter((u) => {
+      const [left, up, right, down] = this.stats(u.type)?.size ?? [0, 0, 0, 0];
+      return u.x + right >= box.left && u.x - left <= box.right && u.y + down >= box.top && u.y - up <= box.bottom;
+    });
+  }
   /** The living units a program's loop comes to (TrigScript 4): oldest first, as `living` says. */
   listed(owners, type, location) {
     return this.matching(owners, type, location);
@@ -1101,26 +1139,58 @@ var World = class {
   }
   /** The kills these players have of a type or a class. */
   kills(owners, type) {
+    return this.tally(this.killed, owners, type);
+  }
+  /** The units of a class these players lost in fights: what the game answers Deaths of Men and the like from, whatever Set Deaths wrote. */
+  losses(owners, cls) {
+    return this.tally(this.lost, owners, cls);
+  }
+  /** Of a class, the game has a total of men, one of buildings and one of factories; Any Unit is the first two together. */
+  tally(counts2, owners, asked) {
+    const counted = (type) => asked === 229 ? this.classOf(type, 230) || this.classOf(type, 231) : asked >= 230 && asked <= 232 ? this.classOf(type, asked) : type === asked;
     let n = 0;
-    for (const [key, count] of this.killed) if (owners.includes(key % 4096) && (type >= 229 && type <= 232 ? this.classOf(Math.floor(key / 4096), type) : Math.floor(key / 4096) === type)) n += count;
+    for (const [key, count] of counts2) if (owners.includes(key % 4096) && counted(Math.floor(key / 4096))) n += count;
     return n;
   }
+  /** A slot's ore and gas, to read or to write. */
+  stockOf(slot) {
+    let r = this.stocks.get(slot);
+    if (!r) {
+      r = [0, 0];
+      this.stocks.set(slot, r);
+    }
+    return r;
+  }
+  /** The ore and gas of these players together. */
+  resources(owners) {
+    let ore = 0, gas = 0;
+    for (const p of owners) if (p < 12) {
+      const s = this.stockOf(p);
+      ore += s[0];
+      gas += s[1];
+    }
+    return [ore % U32, gas % U32];
+  }
   /* ── conditions ── */
-  /** The number a unit condition compares, as `current` asks it; undefined for a condition that is not about units. */
+  /** The number a condition about units or resources compares, as `current` asks it; undefined for one about anything else. */
   quantity(c2, current) {
     const owners = this.players.of(c2.player, current);
     switch (c2.type) {
       case ConditionType.Bring:
-        return this.matching(owners, c2.unitId, c2.location).length;
+        return this.touching(owners, c2.unitId, c2.location).length;
       case ConditionType.Command:
         return this.matching(owners, c2.unitId).length;
       case ConditionType.Kill:
         return this.kills(owners, c2.unitId);
+      case ConditionType.Accumulate: {
+        const [ore, gas] = this.resources(owners);
+        return c2.resource === ResourceType.Ore ? ore : c2.resource === ResourceType.Gas ? gas : (ore + gas) % U32;
+      }
       default:
         return void 0;
     }
   }
-  /** Whether a unit condition holds; undefined for a condition that is not about units. */
+  /** Whether a condition about units or resources holds; undefined for one about anything else. */
   holds(c2, current) {
     const n = this.quantity(c2, current);
     if (n !== void 0) return compare(n, c2.comparison, c2.amount);
@@ -1128,19 +1198,30 @@ var World = class {
     const least = c2.type === ConditionType.CommandTheLeast || c2.type === ConditionType.CommandTheLeastAt;
     if (!most && !least) return void 0;
     const at = c2.type === ConditionType.CommandTheMostAt || c2.type === ConditionType.CommandTheLeastAt ? c2.location : void 0;
-    const mine = this.matching([current], c2.unitId, at).length;
+    const mine = this.touching([current], c2.unitId, at).length;
     return this.players.slots.filter((p) => p !== current).every((p) => {
-      const theirs = this.matching([p], c2.unitId, at).length;
+      const theirs = this.touching([p], c2.unitId, at).length;
       return most ? mine >= theirs : mine <= theirs;
     });
   }
   /* ── actions ── */
-  /** The first `count` of a list; 0 is all of them. */
-  some(list, count) {
-    return count > 0 ? list.slice(0, count) : list;
+  /**
+   * The units of these owners an action at a location takes, `count` of them (0: all). The game goes through the edges of the units' boxes from the
+   * left of the location to its right, so whose left edge comes first is first (one that sticks out on the left goes by its right edge), whatever
+   * their age, and of several at the same place the newest.
+   */
+  taken(owners, a2, count = a2.modifier) {
+    const list = this.touching(owners, a2.unitId, a2.location);
+    if (!(count > 0)) return list;
+    const from = this.locations.get(a2.location)?.left ?? 0;
+    const edge = (u) => {
+      const [left, , right] = this.stats(u.type)?.size ?? [0, 0, 0];
+      return u.x - left >= from ? u.x - left : u.x + right;
+    };
+    return list.reverse().sort((a3, b) => edge(a3) - edge(b)).slice(0, count);
   }
   /**
-   * An action on units, done as `current`. True when it was one of the world's — the caller
+   * An action on units or resources, done as `current`. True when it was one of the world's — the caller
    * logs it either way. `made`, when given, receives the units a Create Unit made.
    */
   act(a2, current, made3) {
@@ -1164,44 +1245,54 @@ var World = class {
         for (const u of this.matching(owners, a2.unitId)) this.gone(u, false);
         return true;
       case ActionType.KillUnitAt:
-        for (const u of this.some(this.matching(owners, a2.unitId, a2.location), a2.modifier)) this.gone(u, true, void 0, false);
+        for (const u of this.taken(owners, a2)) this.gone(u, true, void 0, false);
         return true;
       case ActionType.RemoveUnitAt:
-        for (const u of this.some(this.matching(owners, a2.unitId, a2.location), a2.modifier)) this.gone(u, false);
+        for (const u of this.taken(owners, a2)) this.gone(u, false);
         return true;
       case ActionType.GiveUnits: {
         const to = this.players.of(a2.target, current)[0];
-        if (to !== void 0 && to < 12) for (const u of this.some(this.matching(owners, a2.unitId, a2.location), a2.modifier)) this.setOwner(u, to);
+        if (to !== void 0 && to < 12) for (const u of this.taken(owners, a2)) this.setOwner(u, to);
         return true;
       }
       case ActionType.MoveUnit: {
         const { x, y } = this.centreOf(a2.target);
-        for (const u of this.some(this.matching(owners, a2.unitId, a2.location), a2.modifier)) {
+        for (const u of this.taken(owners, a2)) {
           u.x = x;
           u.y = y;
         }
         return true;
       }
       case ActionType.MoveLocation: {
-        const u = this.matching(owners, a2.unitId, a2.location)[0];
+        const u = this.taken(owners, a2, 1)[0];
         const p = u ?? this.centreOf(a2.location);
         this.centre(a2.target, p.x, p.y);
         return true;
       }
       case ActionType.ModifyHitPoints:
-        for (const u of this.some(this.matching(owners, a2.unitId, a2.location), a2.modifier)) u.hp = Math.max(1, Math.ceil(u.maxHp * Math.min(100, a2.target) / 100));
+        for (const u of this.taken(owners, a2)) this.setPoints(u, share(u.maxHp, a2.target));
         return true;
       case ActionType.ModifyShields:
-        for (const u of this.some(this.matching(owners, a2.unitId, a2.location), a2.modifier)) u.shields = Math.ceil(u.maxShields * Math.min(100, a2.target) / 100);
+        for (const u of this.taken(owners, a2)) u.shields = Math.floor(u.maxShields * Math.min(100, a2.target) / 100);
         return true;
       case ActionType.ModifyEnergy:
-        for (const u of this.some(this.matching(owners, a2.unitId, a2.location), a2.modifier)) u.energy = Math.floor(200 * Math.min(100, a2.target) / 100);
+        for (const u of this.taken(owners, a2)) u.energy = Math.floor(200 * Math.min(100, a2.target) / 100);
         return true;
       case ActionType.ModifyResourceAmount:
-        for (const u of this.some(this.matching(owners, a2.unitId, a2.location), a2.modifier)) u.resources = Math.min(65535, a2.target >>> 0);
+        for (const u of this.taken(owners, a2)) u.resources = Math.min(65535, a2.target >>> 0);
         return true;
+      case ActionType.SetResources: {
+        const n = a2.target >>> 0;
+        const set = (cur) => a2.modifier === SetModifier.SetTo ? n : a2.modifier === SetModifier.Add ? (cur + n) % U32 : Math.max(0, cur - n);
+        for (const slot of owners) if (slot < 12) {
+          const stock = this.stockOf(slot);
+          if (a2.unitId === ResourceType.Ore || a2.unitId === ResourceType.OreAndGas) stock[0] = set(stock[0]);
+          if (a2.unitId === ResourceType.Gas || a2.unitId === ResourceType.OreAndGas) stock[1] = set(stock[1]);
+        }
+        return true;
+      }
       case ActionType.SetInvincibility:
-        for (const u of this.matching(owners, a2.unitId, a2.location)) u.invincible = a2.modifier === UnitState.Enable ? true : a2.modifier === UnitState.Disable ? false : !u.invincible;
+        for (const u of this.touching(owners, a2.unitId, a2.location)) u.invincible = a2.modifier === UnitState.Enable ? true : a2.modifier === UnitState.Disable ? false : !u.invincible;
         return true;
       default:
         return false;
@@ -1210,6 +1301,18 @@ var World = class {
 };
 
 // compiler/simulate.ts
+var UNMODELLED = {
+  [ConditionType.CountdownTimer]: "the countdown timer",
+  [ConditionType.Opponents]: "how many opponents are left",
+  [ConditionType.Score]: "a player's score",
+  [ConditionType.HighestScore]: "who has the highest score",
+  [ConditionType.LowestScore]: "who has the lowest score",
+  [ConditionType.MostKills]: "who has the most kills",
+  [ConditionType.LeastKills]: "who has the least kills",
+  [ConditionType.MostResources]: "who has the most resources",
+  [ConditionType.LeastResources]: "who has the least resources"
+};
+var unmodelled = (type, then) => UNMODELLED[type] ? `The simulator does not know ${UNMODELLED[type]}: ${then}.` : void 0;
 var FOREVER = 4294967295;
 var Simulation = class {
   triggers;
@@ -1221,6 +1324,8 @@ var Simulation = class {
   game;
   events = [];
   switches = new Uint8Array(SWITCH_COUNT);
+  /** The triggers' conditions nothing here answers (the countdown, scores), once each: they were taken as false. */
+  notes = [];
   deaths = /* @__PURE__ */ new Map();
   /** Trigger × player, for the triggers that ran without Preserve. */
   done = /* @__PURE__ */ new Set();
@@ -1243,8 +1348,9 @@ var Simulation = class {
     this.game = new World(options, this.player);
     this.game.onDeath = (u) => this.deaths.set(u.type * 4096 + u.owner, (this.deaths.get(u.type * 4096 + u.owner) ?? 0) + 1 >>> 0);
   }
-  /** A player's deaths of a unit; a group's are its players' together. */
+  /** A player's deaths of a unit; a group's are its players' together. Of a class (Any Unit, Men, Buildings, Factories), the units lost in fights. */
   death(player, unit) {
+    if (unit >= 229 && unit <= 232) return this.game.losses(this.game.players.of(player, this.current), unit);
     let n = 0;
     for (const p of this.game.players.of(player, this.current)) n += this.deaths.get(unit * 4096 + p) ?? 0;
     return n >>> 0;
@@ -1309,7 +1415,7 @@ var Simulation = class {
         if (!this.game.players.owns(t.players, player)) continue;
         let copy = this.copies.get(key);
         if (!copy?.executing) {
-          if (!t.conditions.every((c2) => this.condition(c2))) continue;
+          if (!t.conditions.every((c2) => this.condition(c2, i))) continue;
           if (++runs > limit) throw new Error(`More than ${limit} trigger runs in one cycle.`);
           copy = { executing: true, at: 0, preserved: copy?.preserved || (t.flags & TriggerFlag.Preserve) !== 0, started: /* @__PURE__ */ new Set() };
           this.copies.set(key, copy);
@@ -1336,7 +1442,7 @@ var Simulation = class {
     this.cycle++;
     if (this.options.everyFrame) this.countdown = 0;
   }
-  condition(c2) {
+  condition(c2, trigger) {
     if (c2.flags & ConditionFlag.Disabled) return true;
     switch (c2.type) {
       case ConditionType.Always:
@@ -1349,8 +1455,12 @@ var Simulation = class {
         return c2.comparison === SwitchState.Set ? this.switches[c2.resource] === 1 : this.switches[c2.resource] === 0;
       case ConditionType.ElapsedTime:
         return this.options.condition?.(c2, this) ?? compare2(Math.floor(this.frame / 16), c2.comparison, c2.amount);
-      default:
-        return this.options.condition?.(c2, this) ?? this.game.holds(c2, this.current) ?? false;
+      default: {
+        const held = this.options.condition?.(c2, this) ?? this.game.holds(c2, this.current);
+        const message = held === void 0 ? unmodelled(c2.type, "this is false here, and the game has an answer of its own") : void 0;
+        if (message && !this.notes.some((n) => n.trigger === trigger && n.message === message)) this.notes.push({ trigger, frame: this.frame, player: this.current, message });
+        return held ?? false;
+      }
     }
   }
   /** Runs an action of a copy; false when it holds the trigger there (a Wait or a Transmission with its time to run). */
@@ -1458,6 +1568,16 @@ var NO_UNIT_TYPE = 228;
 var UNIT_FLAGS2 = ["hallucinated", "cloaked", "burrowed", "invincible", "underAttack", "speedUpgrade", "hasTarget", "inTransport", "opticalFlare"];
 var TEXT_BYTES = 1023;
 var TEXT_FIELD_BYTES = 255;
+var CENTRE_TEXT_BYTES = 217;
+var NO_TEXT = "\0no text\0";
+var wholeText = (s) => s === NO_TEXT ? "" : s;
+function asksForText(x, seen = /* @__PURE__ */ new Set()) {
+  if (!x || typeof x !== "object" || seen.has(x)) return false;
+  seen.add(x);
+  const o = x;
+  if (o.told || o.kind === "textCompare" && (o.none || o.left?.text === NO_TEXT || o.right?.text === NO_TEXT)) return true;
+  return Object.values(o).some((v) => asksForText(v, seen));
+}
 var TEXT_KINDS = /* @__PURE__ */ new Set(["text", "textVar", "textOf", "textAt", "template", "textTernary", "textSlice", "textPad", "textRepeat", "textCall", "built"]);
 var isTextExpr = (e) => TEXT_KINDS.has(e.kind);
 var innerText = (t, f) => f.text ? f.text(t) : mapText(t, f);
@@ -1508,6 +1628,37 @@ var ERROR_CODES = { Error: 1, RangeError: 2, TypeError: 3 };
 var STACK_OVERFLOW_MESSAGE = "Maximum call stack size exceeded";
 function bodiesOf(program) {
   return [program.body, ...(program.functions ?? []).map((f) => f.body)];
+}
+function variableNamesOf(ids) {
+  const out = /* @__PURE__ */ new Set();
+  for (const { id } of ids) {
+    const name = /^[\p{L}_$][\p{L}\p{N}_$]*(?=$|[.#]| \(ptr\)#)/u.exec(id)?.[0];
+    if (name) out.add(name);
+  }
+  return [...out];
+}
+function rowsOfColumns(name, columns, text, unit) {
+  const of = /* @__PURE__ */ new Map();
+  for (const { id, cells } of columns) {
+    const unitPart = id.startsWith(`${name} (`) ? /^ \((ptr|epd|uid)\)#/.exec(id.slice(name.length)) : null;
+    const field = id.startsWith(`${name}.`) ? id.slice(name.length + 1) : unitPart ? `(unit).${unitPart[1]}` : void 0;
+    if (field !== void 0) of.set(field.split("#")[0], cells);
+  }
+  if (!of.size) return void 0;
+  const parts = (field, names) => {
+    const base = names.reduce((b, n) => field.endsWith(`.${n}`) ? field.slice(0, -n.length - 1) : b, "");
+    return base && names.every((n) => of.has(`${base}.${n}`)) ? base : void 0;
+  };
+  const rows = [];
+  for (const [field, cells] of of) {
+    const said = parts(field, ["addr", "block", "chars"]), held = parts(field, ["ptr", "epd", "uid"]), first = said ? `${said}.addr` : held ? `${held}.ptr` : field;
+    if (first !== field) continue;
+    const other = said ? of.get(`${said}.chars`) : held ? of.get(`${held}.uid`) : cells;
+    cells.forEach((cell, i) => {
+      (rows[i] ??= {})[said ?? held ?? field] = said ? text(cell, other[i]) : held ? unit(cell, other[i]) : cell;
+    });
+  }
+  return of.has("(text).addr") ? rows.map((r) => r["(text)"]) : of.has("(unit).ptr") ? rows.map((r) => r["(unit)"]) : rows;
 }
 function programDeclarations(program) {
   return [...(program.sharedVars ?? []).map((s) => s.decl), ...declarations(program.body), ...functionDeclarations(program)];
@@ -1892,9 +2043,9 @@ function declarations(body) {
 }
 
 // compiler/fixedMath.ts
-var U32 = 0x100000000n;
+var U322 = 0x100000000n;
 var magnitude = (v) => BigInt(v < 0 ? -v : v);
-var signedCell = (m, negative) => Number(BigInt.asIntN(32, (negative ? U32 - m % U32 : m) % U32));
+var signedCell = (m, negative) => Number(BigInt.asIntN(32, (negative ? U322 - m % U322 : m) % U322));
 function fixedMul(a2, b) {
   return signedCell(magnitude(a2) * magnitude(b) >> 16n, a2 < 0 !== b < 0);
 }
@@ -1913,6 +2064,14 @@ function fixedSqrt(v, whole2 = false) {
   if (whole2) return v >>> 0 >= 2 ** 30 ? 2147483647 : signedCell(isqrt(BigInt(v >>> 0) << 32n), false);
   if (v <= 0) return 0;
   return signedCell(isqrt(BigInt(v) << 16n), false);
+}
+function fixedValue(raw) {
+  const exact = raw / 65536;
+  for (let places = 0; places < 6; places++) {
+    const v = Number(exact.toFixed(places));
+    if (Math.round(v * 65536) === raw) return v;
+  }
+  return exact;
 }
 var FIXED_PI = Math.round(Math.PI * 65536);
 var FIXED_HALF_PI = Math.round(Math.PI / 2 * 65536);
@@ -1949,6 +2108,10 @@ function fixedText(v) {
   const sign = v < 0 && (whole2 || places) ? "-" : "";
   return sign + String(whole2) + (places ? "." + String(places).padStart(4, "0").replace(/0+$/, "") : "");
 }
+
+// compiler/rounding.ts
+var DENOMINATORS = Array.from({ length: 1e4 }, (_, i) => i + 1).filter((d) => 1e4 % d === 0);
+var MOST = 2 ** 29;
 
 // compiler/numbers.ts
 var FIXED_ONE = 65536;
@@ -2363,7 +2526,7 @@ var FOG_SHAPES = [
 var FOG_SIZE = 256;
 var FRAMES_PER_SECOND = 24;
 var FRAMES_PER_GAME_SECOND = 16;
-var U322 = 4294967296;
+var U323 = 4294967296;
 var noSuch = (what, value, then) => `The ${what} here is ${(value | 0).toLocaleString("en-US")}, and there is no such ${what} (${what === "player" ? "P1 is 0, P12 is 11, CurrentPlayer is 13" : "locations go from 1 to 255"}): ${then}.`;
 var HELD_GRACE = 2;
 var SLOT_COLOR_CODES = [8, 14, 15, 16, 17, 21, 22, 23];
@@ -2394,6 +2557,7 @@ function cutTo(s, bytes2) {
   return out;
 }
 function compareTexts(a2, b) {
+  if (a2 === NO_TEXT || b === NO_TEXT) return Number(a2 !== NO_TEXT) - Number(b !== NO_TEXT);
   const x = [...a2], y = [...b];
   for (let i = 0; i < x.length && i < y.length; i++) {
     const d = x[i].codePointAt(0) - y[i].codePointAt(0);
@@ -2462,6 +2626,8 @@ var ProgramRun = class {
   body;
   done = false;
   steps = 0;
+  /** Where the statement being run is: for what a condition of the game's in it has to say. */
+  line;
   /** How many calls deep the program is in functions that call themselves: frames on the stack. Nothing is on it between frames. */
   depth = 0;
   /** The bodies being run apart from the one that called them, innermost last (`Apart`). */
@@ -2523,7 +2689,7 @@ var ProgramRun = class {
     starts.sort((a2, b) => a2.task - b.task);
     for (const start of starts) {
       const slots = Array.from({ length: start.max }, () => ({ exec: null, apart: [], gen: 0, ran: 0, vars: /* @__PURE__ */ new Map(), units: /* @__PURE__ */ new Map(), texts: /* @__PURE__ */ new Map(), arrays: /* @__PURE__ */ new Map(), latches: /* @__PURE__ */ new Map() }));
-      this.pools.push({ start, vars: decls.filter((d) => d.task === start.task).map((d) => d.id), arrays: (program.arrays ?? []).filter((a2) => a2.task === start.task), slots, said: false });
+      this.pools.push({ start, vars: [...new Set(decls.filter((d) => d.task === start.task).map((d) => d.id))], arrays: (program.arrays ?? []).filter((a2) => a2.task === start.task), slots, said: false });
     }
   }
   *run() {
@@ -2688,7 +2854,8 @@ var ProgramRun = class {
   }
   /**
    * The cell an index names, or undefined past either end — where the game reads 0 and drops a store without a word.
-   * Here it is said (`faults`): an index off the end is a mistake in every script that has one.
+   * Here it is said (`faults`): an index off the end is a mistake in every script that has one, but where the script asks
+   * for just that beside it (`asked`, no `what`).
    */
   *cell(array, index, at, what) {
     const a2 = this.arrays.get(array);
@@ -2700,12 +2867,12 @@ var ProgramRun = class {
       const j = (Number(this.read(a2.decl.slice.offset)) | 0) + i;
       const length3 = a2.decl.slice.length !== void 0 ? Number(this.read(a2.decl.slice.length)) | 0 : a2.decl.length;
       if (i >= 0 && i < length3 && j >= 0 && j < (of.decl.dynamic ? of.cells.length : of.decl.length)) return { decl: a2.decl, cells: of.cells, i: j };
-      this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a2.decl.name}[${i}] is past the end of the row (its length is ${length3}): ${what}.` });
+      if (what) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a2.decl.name}[${i}] is past the end of the row (its length is ${length3}): ${what}.` });
       return void 0;
     }
     const length2 = a2.decl.dynamic ? a2.cells.length : a2.decl.length;
     if (i >= 0 && i < length2) return { ...a2, i };
-    this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a2.decl.name.replace(/ \((?:has|there)\)$/, "")}[${i}] is past the end of the array (its length is ${length2}): ${what}.` });
+    if (what && !a2.decl.name.endsWith(" (has)")) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `${a2.decl.name.replace(/ \(there\)$/, "")}[${i}] is past the end of the array (its length is ${length2}): ${what}.` });
     return void 0;
   }
   /**
@@ -2833,10 +3000,10 @@ var ProgramRun = class {
     if (u && (e.kind === "unitVar" && this.asDied.has(e.id) || this.sim.fallen.has(u))) return u;
     return u?.alive ? u : null;
   }
-  /** The unit a number is read of: one the program killed in this frame still has its own, as in the game, where it dies in the units' next turn. */
+  /** The unit a number is read of: one that was killed still has its own while its record does, as in the game. */
   *reading(e) {
     const u = yield* this.unit(e);
-    return u && this.sim.felled.has(u) ? u : yield* this.living(e);
+    return u && this.sim.game.recorded(u) ? u : yield* this.living(e);
   }
   *unitDo(e, verb, at) {
     const u = yield* this.living(e);
@@ -2850,7 +3017,6 @@ var ProgramRun = class {
       case "remove":
         if (by !== void 0) u.hp = 0;
         this.sim.game.gone(u, verb.do === "kill", by, by !== void 0);
-        this.sim.felled.add(u);
         this.sim.unitEvent(this, verb.do === "kill" ? ActionType.KillUnit : ActionType.RemoveUnit, u, at);
         break;
       case "give": {
@@ -2900,7 +3066,6 @@ var ProgramRun = class {
         this.sim.wrote(u);
         if (u.hp === 0) {
           this.sim.game.gone(u, true, by, by !== void 0);
-          this.sim.felled.add(u);
           this.sim.unitEvent(this, ActionType.KillUnit, u, at);
         }
         break;
@@ -2921,7 +3086,7 @@ var ProgramRun = class {
       case "var":
         return Number(this.read(e.id)) | 0;
       case "element": {
-        const c2 = yield* this.cell(e.array, e.index, e.at, "it reads 0");
+        const c2 = yield* this.cell(e.array, e.index, e.at, e.asked ? "" : "it reads 0");
         return c2 ? Number(c2.cells[c2.i]) | 0 : 0;
       }
       case "length":
@@ -2965,7 +3130,7 @@ var ProgramRun = class {
         return 0;
       }
       case "read":
-        return this.sim.read(e.read) | 0;
+        return this.sim.read(e.read, e.at, this.player) | 0;
       case "unitField": {
         const u = yield* this.reading(e.unit);
         if (u && e.field === "morphingInto" && !MORPH_ORDERS.includes(u.orderId)) return NO_UNIT_TYPE;
@@ -2976,7 +3141,7 @@ var ProgramRun = class {
         const a2 = yield* this.reading(e.from), b = yield* this.reading(e.to);
         if (!a2 || !b) return 0;
         const box = (u) => {
-          const side = (key) => this.sim.tableRead({ name: "unit.dimensions", base: UNIT_DIMENSIONS, stride: 8, index: u.type, key, width: 2 });
+          const side = (key) => this.sim.tableRead({ name: "unit.dimensions", base: UNIT_DIMENSIONS, stride: 8, index: u.type, key, width: 2 }) || (this.sim.game.stats(u.type)?.size?.[key / 2] ?? 0);
           return { left: u.x - side(0), top: u.y - side(2), right: u.x + side(4) + 1, bottom: u.y + side(6) + 1 };
         };
         const p = box(a2), q = box(b);
@@ -3017,20 +3182,20 @@ var ProgramRun = class {
       case "call":
         return Number(yield* this.call(e.call)) | 0;
       case "textLength": {
-        const t = yield* this.text(e.of);
+        const t = yield* this.whole(e.of);
         this.used(t);
         return [...t.s].length;
       }
       case "textIndexOf": {
-        const t = yield* this.text(e.of);
-        const find = yield* this.text(e.find);
+        const t = yield* this.whole(e.of);
+        const find = yield* this.whole(e.find);
         const from = e.from ? Math.max(0, yield* this.num(e.from)) : 0;
         this.used(t, find);
         const at = t.s.indexOf(find.s, [...t.s].slice(0, from).join("").length);
         return at < 0 ? -1 : [...t.s.slice(0, at)].length;
       }
       case "textCode": {
-        const t = yield* this.text(e.of);
+        const t = yield* this.whole(e.of);
         const i = yield* this.num(e.index);
         this.used(t);
         return [...t.s][i]?.codePointAt(0) ?? -1;
@@ -3072,33 +3237,39 @@ var ProgramRun = class {
         const code = (yield* this.num(p.expr)) & 255;
         if (code) out += String.fromCharCode(code);
       } else if (p.kind === "value") {
-        const v = yield* this.text(p.text);
+        const v = yield* this.whole(p.text);
         used.push(v);
         out += v.s;
       } else out += this.sim.partText(p);
     }
     return out;
   }
+  /** A text that is shown, measured or put in another: none reads as the empty one. */
+  *whole(e) {
+    const v = yield* this.text(e);
+    return v.s === NO_TEXT ? { ...v, s: "" } : v;
+  }
   *text(e) {
+    const none = this.sim.asksForText ? NO_TEXT : "";
     switch (e.kind) {
       case "text":
-        return { s: e.text, room: 0, taken: true };
+        return { s: e.text === NO_TEXT ? none : e.text, room: 0, taken: true };
       case "textVar": {
         const v = this.textVars.get(e.id);
         if (!v) throw new Error(`The variable ${e.id} was read before it was declared.`);
         return { ...v, taken: false };
       }
       case "textAt": {
-        const c2 = yield* this.cell(e.addr, e.index, e.at, "it reads as no text");
+        const c2 = yield* this.cell(e.addr, e.index, e.at, e.asked ? "" : "it reads as no text");
         const held = c2 ? this.cellTexts.get(c2.cells[c2.i]) : void 0;
-        return { s: held?.s ?? "", room: held?.room ?? 0, taken: false };
+        return { s: held?.s ?? none, room: held?.room ?? 0, taken: false };
       }
       case "textOf": {
         const a2 = this.arrays.get(e.array);
         const i = yield* this.num(e.index);
         const found = a2?.decl.texts?.[i];
-        if (found === void 0) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at: e.at, message: `${a2?.decl.name ?? e.array}[${i}] is past the end of the list (its length is ${a2?.decl.texts?.length ?? 0}): it reads an empty text.` });
-        return { s: found ?? "", room: 0, taken: true };
+        if (found === void 0 && !e.asked) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at: e.at, message: `${a2?.decl.name ?? e.array}[${i}] is past the end of the list (its length is ${a2?.decl.texts?.length ?? 0}): it reads an empty text.` });
+        return { s: found === void 0 || found === NO_TEXT ? none : found, room: 0, taken: true };
       }
       case "template": {
         const used = [];
@@ -3112,18 +3283,22 @@ var ProgramRun = class {
         return { ...this.owned(v, e.at), taken: true };
       }
       case "textSlice": {
-        const of = yield* this.text(e.of);
+        const of = yield* this.whole(e.of);
         const chars = [...of.s];
         const start = e.start ? Math.min(chars.length, Math.max(0, yield* this.num(e.start))) : 0;
         const end = e.end ? Math.min(chars.length, Math.max(0, yield* this.num(e.end))) : chars.length;
+        if (e.one && start >= end) {
+          this.used(of);
+          return { s: none, room: 0, taken: true };
+        }
         const out = this.made(chars.slice(start, Math.max(start, end)).join(""), e.at);
         this.used(of);
         return out;
       }
       case "textPad": {
-        const of = yield* this.text(e.of);
+        const of = yield* this.whole(e.of);
         const width = yield* this.num(e.width);
-        const fill = yield* this.text(e.with);
+        const fill = yield* this.whole(e.with);
         const chars = [...of.s], pad = [...fill.s];
         let padding = "";
         if (pad.length) for (let i = 0; chars.length + i < width; i++) padding += pad[i % pad.length];
@@ -3132,7 +3307,7 @@ var ProgramRun = class {
         return out;
       }
       case "textRepeat": {
-        const of = yield* this.text(e.of);
+        const of = yield* this.whole(e.of);
         const n = yield* this.num(e.count);
         const out = this.made(n >= 1 ? of.s.repeat(Math.min(n, Math.ceil((TEXT_BYTES + 1) / Math.max(1, bytesOf(of.s))))) : "", e.at, Math.max(0, n) * bytesOf(of.s));
         this.used(of);
@@ -3166,11 +3341,11 @@ var ProgramRun = class {
     if (old?.room) this.sim.heap.give(old.room);
     this.textVars.set(id, v);
   }
-  /** A made text where the game shows at most `TEXT_FIELD_BYTES` of one: an action's field, a unit type's name. */
-  shown(v, at, where) {
-    if (!v.room || bytesOf(v.s) <= TEXT_FIELD_BYTES) return v.s;
-    this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `This text is ${bytesOf(v.s)} bytes, and ${where} shows ${TEXT_FIELD_BYTES} of a text that was made: it is cut off there, as it is in the game.` });
-    return cutTo(v.s, TEXT_FIELD_BYTES);
+  /** A made text where the game shows at most `most` bytes of one: an action's field, a unit type's name, the centre of the screen. */
+  shown(v, at, where, most = TEXT_FIELD_BYTES) {
+    if (!v.room || bytesOf(v.s) <= most) return v.s;
+    this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `This text is ${bytesOf(v.s)} bytes, and ${where} shows ${most} of a text that was made: it is cut off there, as it is in the game.` });
+    return cutTo(v.s, most);
   }
   /** A number as the game takes one: the 32 bits from 0 up. What goes to a unit, a table, an action or the map is never below zero by then (the compiler saw to it). */
   *amount(e) {
@@ -3181,11 +3356,11 @@ var ProgramRun = class {
       case "const":
         return e.value;
       case "cond":
-        return this.sim.condition(e.record);
+        return this.sim.condition(e.record, this.line, this.player);
       case "var":
         return Boolean(this.read(e.id));
       case "element": {
-        const c2 = yield* this.cell(e.array, e.index, e.at, "it reads false");
+        const c2 = yield* this.cell(e.array, e.index, e.at, e.asked ? "" : "it reads false");
         return c2 ? Boolean(c2.cells[c2.i]) : false;
       }
       case "pop":
@@ -3261,8 +3436,8 @@ var ProgramRun = class {
         return e.op === "==" ? d === 0 : e.op === "!=" ? d !== 0 : e.op === "<" ? d < 0 : e.op === "<=" ? d <= 0 : e.op === ">" ? d > 0 : d >= 0;
       }
       case "textTest": {
-        const of = yield* this.text(e.of);
-        const find = yield* this.text(e.find);
+        const of = yield* this.whole(e.of);
+        const find = yield* this.whole(e.find);
         this.used(of, find);
         return e.test === "startsWith" ? of.s.startsWith(find.s) : e.test === "endsWith" ? of.s.endsWith(find.s) : of.s.includes(find.s);
       }
@@ -3384,7 +3559,8 @@ var ProgramRun = class {
     return "next";
   }
   *stmt(s, ctx) {
-    this.step();
+    if (s.label !== "(closures)") this.step();
+    this.line = s.at;
     switch (s.kind) {
       case "declare": {
         this.declare(s.decl);
@@ -3412,7 +3588,7 @@ var ProgramRun = class {
         this.cellTexts.set(key, v);
         addr.cells[i] = key;
         block.cells[i] = v.room ? key : 0;
-        chars.cells[i] = [...v.s].length;
+        chars.cells[i] = [...wholeText(v.s)].length;
         return "next";
       }
       case "releaseText": {
@@ -3470,6 +3646,7 @@ var ProgramRun = class {
         }
         const value = yield* this.amount(s.value);
         if (!u?.alive) return "next";
+        if (field === "hp" && value === 0) u.hadHp = u.hp;
         u[field] = Math.min(value, UNIT_FIELD_MAX[field] ?? 4294967295);
         if (u.part && (field === "hp" || field === "shields")) u.part = { ...u.part, ...field === "hp" ? { under: 0 } : { over: 0 } };
         if (field === "shields" && !u.maxShields) u.shields = 0;
@@ -3486,7 +3663,7 @@ var ProgramRun = class {
         return "next";
       case "tableWrite": {
         if (isTextExpr(s.value)) {
-          const v = yield* this.text(s.value);
+          const v = yield* this.whole(s.value);
           this.sim.tableWrite(s.cell, 0, false, this.shown(v, s.at, "a unit type's name"));
           this.used(v);
           return "next";
@@ -3613,7 +3790,7 @@ var ProgramRun = class {
       }
       case "switch": {
         const v = yield* this.num(s.value);
-        let from = s.cases.findIndex((c2) => c2.value !== null && (c2.value | 0) === v);
+        let from = s.cases.findIndex((c2) => c2.value !== null && !Number.isNaN(c2.value) && (c2.value | 0) === v);
         if (from < 0) from = s.cases.findIndex((c2) => c2.value === null);
         if (from < 0) return "next";
         for (let i = from; i < s.cases.length; i++) {
@@ -3669,16 +3846,19 @@ var ProgramRun = class {
       }
       case "action": {
         const record = { ...s.record };
-        let wrong;
+        let wrong, nobody = false;
         for (const v of s.variables ?? []) {
           const value = yield* this.amount(v.expr);
           record[v.field] = value;
           if (v.among && !isAmong(value, v.among)) wrong ??= { of: v, value };
+          if (v.field === "modifier" && value === 0) nobody = true;
         }
         if (wrong) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at: s.at, message: noSuch(wrong.of.among === FIELD_AMONG.location ? "location" : "player", wrong.value, "the action is not done") });
+        if (nobody && !wrong) return "next";
         if (s.text) {
-          const v = yield* this.text(s.text);
-          if (!wrong) this.sim.act(this, record, s.at, this.shown(v, s.at, "this action"));
+          const v = yield* this.whole(s.text);
+          const whole2 = s.text.kind === "template" && s.text.parts.every((p) => p.kind === "text" || p.kind === "number" || p.kind === "char");
+          if (!wrong) this.sim.act(this, record, s.at, whole2 ? v.s : this.shown(v, s.at, "this action"));
           this.used(v);
           return "next";
         }
@@ -3692,7 +3872,7 @@ var ProgramRun = class {
         const used = [];
         const text = yield* this.parts(s.parts, used);
         this.used(...used);
-        this.sim.print(this, text, s.to, s.at);
+        this.sim.print(this, s.position === "center" ? this.shown({ s: text, room: 1 }, s.at, "the line at the centre of the screen", CENTRE_TEXT_BYTES) : text, s.to, s.at);
         return "next";
       }
       case "buildText": {
@@ -3845,39 +4025,51 @@ var ProgramRun = class {
   }
   /** A text variable's characters by its source name (the last declared with that name). */
   textValue(name) {
-    return this.called([...this.textVars, ...this.common.textVars], name)?.s;
+    const held = this.called([...this.textVars, ...this.common.textVars], name);
+    return held && wholeText(held.s);
   }
   /**
    * What the source calls `name`, whatever it is: a number, a boolean, a text, an array's cells, a unit (null for none or
-   * one that is gone), a record as an object of its fields, an array of records as a list of them. Undefined for no such name.
+   * one that is gone), a record as an object of its fields, an array of records as a list of them. A number with a fraction
+   * is that number, not its cell. Undefined for no such name, and for one not declared yet (`names`).
    */
   lookup(name) {
+    const fixed = this.fixed ??= new Set([...programDeclarations(this.program), ...this.program.arrays].filter((d) => d.fixed).map((d) => d.id));
+    const plain = (id, v) => fixed.has(id) && typeof v === "number" ? fixedValue(v) : v;
     const own = (entries) => [...entries].some(([id]) => !this.ofFunctions.has(id) && (id === name || id.startsWith(`${name}#`)));
-    const value = this.value(name), text = this.textValue(name);
+    const value = this.called(this.everyVar().map(([id, v]) => [id, plain(id, v)]), name), text = this.textValue(name);
     if (text !== void 0 && (value === void 0 || own([...this.textVars, ...this.common.textVars]) && !own([...this.common.vars, ...this.vars]))) return text;
     const list = this.list(name);
     if (value !== void 0 && (list === void 0 || own([...this.common.vars, ...this.vars]))) return value;
-    if (list !== void 0) return [...list];
+    if (list !== void 0) {
+      let of = "";
+      for (const id of this.arrays.keys()) if (id === name || id.startsWith(`${name}#`)) of = id;
+      return list.map((v) => plain(of, v));
+    }
     for (const id of [...this.unitVars.keys(), ...this.common.unitVars.keys()]) if (id === name || id.startsWith(`${name}#`)) return this.unitValue(name);
     const field = (id) => id.startsWith(`${name}.`) ? id.slice(name.length + 1).split("#")[0] : null;
     const record = {};
     for (const [id, v] of this.everyVar()) {
       const f = field(id);
-      if (f && !f.includes(" (")) record[f] = v;
+      if (f && !f.includes(" (")) record[f] = plain(id, v);
     }
     for (const [id, v] of [...this.textVars, ...this.common.textVars]) {
       const f = field(id);
-      if (f) record[f] = v.s;
+      if (f) record[f] = wholeText(v.s);
     }
     if (Object.keys(record).length) return record;
-    const rows = [];
-    for (const [id, a2] of this.arrays) {
-      const f = field(id);
-      if (f) a2.cells.forEach((cell, i) => {
-        (rows[i] ??= {})[f] = cell;
-      });
-    }
-    return rows.length ? rows : void 0;
+    return rowsOfColumns(name, [...this.arrays].map(([id, a2]) => ({ id, cells: a2.cells.map((c2) => plain(id, c2)) })), (key) => wholeText(this.cellTexts.get(key)?.s ?? ""), (ptr, uid) => {
+      const u = ptr >= 1 ? this.sim.game.at(ptr - 1, uid) : null;
+      return u?.alive ? u : null;
+    });
+  }
+  fixed;
+  /**
+   * What `lookup` can be asked for: the names of the program's variables and arrays, declared yet or not, `theirs` those of the
+   * functions it calls among them. (A started task's are in its slots, where `lookup` does not go.)
+   */
+  names(theirs = false) {
+    return variableNamesOf([...programDeclarations(this.program), ...this.program.arrays].filter((d) => d.task === void 0 && (theirs || !this.ofFunctions.has(d.id))));
   }
   /** An array's cells by its name in the source. */
   list(name) {
@@ -3937,8 +4129,6 @@ var ProgramSimulation = class {
   /** What the programs wrote into the game's tables, as the cell stores it; a name as its text. */
   tables = /* @__PURE__ */ new Map();
   tableOf;
-  /** Ore and gas by player slot, as the programs' own setResources actions leave them. */
-  resources = /* @__PURE__ */ new Map();
   /** The typed-line patterns of all the programs, in the order the game tries them: the first that matches a line is the one that line is. */
   chats = [];
   unitByName;
@@ -3961,6 +4151,8 @@ var ProgramSimulation = class {
   cycle = 0;
   /** The world is the caller's, run on the game's schedule: the programs run in its passes, and its frame is the game's. */
   shared;
+  /** Whether any of the programs asks if there is a text. */
+  asksForText;
   /**
    * The game's frame the programs stand in. A world of the caller's says (a map with a program has a pass every frame
    * from frame 2, and the programs run in it); one of their own has the programs run every frame from frame 1.
@@ -3983,6 +4175,7 @@ var ProgramSimulation = class {
     });
     this.game = this.world.game;
     this.shared = options.world !== void 0;
+    this.asksForText = asksForText(programs);
     if (options.world) {
       for (const [n, b] of Object.entries(options.locations ?? {})) this.game.locations.set(Number(n), { ...b });
       for (const u of options.units ?? []) this.game.make(u);
@@ -4005,6 +4198,7 @@ var ProgramSimulation = class {
       const g = given(type) ?? {};
       return { ...g, hp: this.tableRead(cellOf("maxHp", type)) || g.hp, shields: this.tableRead(cellOf("maxShields", type)) || g.shields };
     };
+    this.game.now = () => this.frame;
     this.unitByName = options.unitByName ?? (() => void 0);
     for (const s of inputsOf(programs).sources) if (s.source === "chat" && !this.chats.some((c2) => c2.pattern === s.pattern)) this.chats.push(parseChatPattern(s.pattern));
     this.heldKeys = inputsOf(programs).sources.some((s) => s.source === "key" && s.held);
@@ -4037,8 +4231,8 @@ var ProgramSimulation = class {
     for (const o of p.owners?.length ? p.owners : [p.owner]) for (const slot of players.of(o, this.world.player)) if (players.slots.includes(slot) && !out.includes(slot)) out.push(slot);
     return out.sort((a2, b) => a2 - b);
   }
-  /** Deaths, switches, always and never against the world; anything else the caller's, else false. */
-  condition(c2) {
+  /** Deaths, switches, always and never against the world; anything else the caller's, else false. `at`: the program's line that asks. */
+  condition(c2, at, player = this.player) {
     switch (c2.type) {
       case ConditionType.Always:
         return true;
@@ -4051,8 +4245,15 @@ var ProgramSimulation = class {
       }
       case ConditionType.Switch:
         return c2.comparison === SwitchState.Set ? this.world.switches[c2.resource] === 1 : this.world.switches[c2.resource] === 0;
-      default:
-        return this.conditionOf?.(c2, this.world) ?? this.game.holds(c2, this.world.current) ?? false;
+      default: {
+        const held = this.conditionOf?.(c2, this.world) ?? this.game.holds(c2, this.world.current);
+        const why = held === void 0 && at ? unmodelled(c2.type, "this is false here, and the game has an answer of its own") : void 0;
+        if (why && !this.asked.has(c2)) {
+          this.asked.add(c2);
+          this.note(why, at, player);
+        }
+        return held ?? false;
+      }
     }
   }
   /** The players a player number means, to the run that is running. */
@@ -4065,50 +4266,29 @@ var ProgramSimulation = class {
   }
   /** A player's ore and gas; a group's are its players' together. */
   resourcesOf(player) {
-    let ore = 0, gas = 0;
-    for (const p of this.slotsOf(player)) if (p < 12) {
-      const s = this.stockOf(p);
-      ore += s[0];
-      gas += s[1];
-    }
-    return [ore % U322, gas % U322];
-  }
-  stockOf(slot) {
-    let r = this.resources.get(slot);
-    if (!r) {
-      r = [0, 0];
-      this.resources.set(slot, r);
-    }
-    return r;
+    return this.game.resources(this.slotsOf(player));
   }
   /** The quantity a comparing condition tests, where the simulation holds it. */
   quantity(c2) {
     switch (c2.type) {
       case ConditionType.Deaths:
         return this.world.death(c2.player, c2.unitId);
-      case ConditionType.Accumulate: {
-        const slots = this.slotsOf(c2.player).filter((p) => p < 12);
-        if (slots.length === 0) return void 0;
-        let ore = 0, gas = 0;
-        for (const p of slots) {
-          const s = this.stockOf(p);
-          ore += s[0];
-          gas += s[1];
-        }
-        return (c2.resource === ResourceType.Ore ? ore : c2.resource === ResourceType.Gas ? gas : ore + gas) % U322;
-      }
       case ConditionType.ElapsedTime:
         return Math.floor((this.shared ? this.world.frame : this.cycle) / FRAMES_PER_GAME_SECOND);
       default:
         return this.game.quantity(c2, this.world.current);
     }
   }
-  /** What a read finds: the caller's answer, else the simulation's own, else 0. */
-  read(r) {
+  /** What a read finds: the caller's answer, else the simulation's own, else 0. `at`: where the program reads it. */
+  read(r, at, player = this.player) {
     if (r.source === "player" && r.fact === "self") return this.slotOf(r.player);
     const given = this.readOf?.(r, this);
-    if (given !== void 0) return Math.max(0, Math.trunc(given)) % U322;
-    if (r.source === "condition") return this.quantity(r.record) ?? 0;
+    if (given !== void 0) return Math.max(0, Math.trunc(given)) % U323;
+    if (r.source === "condition") {
+      const n = this.quantity(r.record), why = n === void 0 && at ? unmodelled(r.record.type, "this reads 0, and the game has a number of its own") : void 0;
+      if (why) this.note(why, at, player);
+      return n ?? 0;
+    }
     if (r.source === "player" && r.fact === "slot") return this.game.players.slots.includes(this.slotOf(r.player)) ? 2 : 0;
     return 0;
   }
@@ -4132,6 +4312,10 @@ var ProgramSimulation = class {
   selectUnits(units, player = this.player) {
     this.selections.set(player, units.slice(0, 12));
     return this;
+  }
+  /** As the map at the start of a frame: a unit that is gone leaves the selection, and the ones after it move up. Until then its slot is still taken. */
+  letGo() {
+    for (const [player, units] of this.selections) if (units.some((u) => !u.alive)) this.selections.set(player, units.filter((u) => u.alive));
   }
   /** The unit in a slot of the selection at the computer a program reads (\`localRead\`'s), if it is still there. */
   selectedUnit(index) {
@@ -4178,7 +4362,7 @@ var ProgramSimulation = class {
         const slot = /^local\.selection\[(\d+)\]$/.exec(name);
         if (!slot) return void 0;
         const u = this.selections.get(at)?.[Number(slot[1])];
-        return u?.alive ? u.slot + 1 : 0;
+        return u ? u.slot + 1 : 0;
       }
     }
   }
@@ -4255,11 +4439,15 @@ var ProgramSimulation = class {
   cellKey(c2) {
     return `${c2.name}:${c2.player ? this.slotOf(c2.index) : c2.index}${c2.key !== void 0 ? `:${c2.base.toString(16)}:${c2.key}` : ""}`;
   }
-  /** What a program asked of the game's tables that the caller does not know, once a line and column of a table: it read 0. */
+  /** What a program asked that the simulator does not know, once a line: a column of the game's tables nobody has numbers for, the countdown, a score. It read 0, or false. */
   notes = [];
   unknown(c2, at, player) {
     const [table, field] = c2.name.split("."), what = `${table === "upgrade" ? "an" : "a"} ${table === "tech" ? "technology" : table === "unit" ? "unit type" : table}'s ${field}`;
-    const message = `The simulator does not know ${what} before a program writes it: this reads 0, and the game has a number of its own.`;
+    this.note(`The simulator does not know ${what} before a program writes it: this reads 0, and the game has a number of its own.`, at, player);
+  }
+  /** The conditions a note was made for. */
+  asked = /* @__PURE__ */ new Set();
+  note(message, at, player) {
     if (!this.notes.some((n) => n.message === message && n.at.file === at.file && n.at.line === at.line)) this.notes.push({ at, frame: this.frame, player, message });
   }
   /** A cell copied into another as it is: known or not. */
@@ -4390,16 +4578,6 @@ var ProgramSimulation = class {
   /** An action a program takes: the world's own kinds are applied, the rest logged. */
   /** An action done; the units a Create Unit made. */
   act(run, a2, at, programText) {
-    if (a2.type === ActionType.SetResources) {
-      const n = a2.target >>> 0;
-      const set = (cur) => a2.modifier === SetModifier.SetTo ? n : a2.modifier === SetModifier.Add ? (cur + n) % U322 : Math.max(0, cur - n);
-      for (const slot of this.slotsOf(a2.player)) {
-        if (slot >= 12) continue;
-        const stock = this.stockOf(slot);
-        if (a2.unitId === ResourceType.Ore || a2.unitId === ResourceType.OreAndGas) stock[0] = set(stock[0]);
-        if (a2.unitId === ResourceType.Gas || a2.unitId === ResourceType.OreAndGas) stock[1] = set(stock[1]);
-      }
-    }
     if (a2.type === ActionType.CenterView) this.centerCamera(run.player, a2.location);
     switch (a2.type) {
       case ActionType.SetDeaths:
@@ -4450,8 +4628,6 @@ var ProgramSimulation = class {
   events_ = { created: [], died: [], killed: [], ordered: [], morphed: [], attacked: [] };
   /** The units an attack killed that this frame's pass hands to on.attacked(): read as they died in it. */
   fallen = /* @__PURE__ */ new Set();
-  /** The units a program killed or removed in this frame. */
-  felled = /* @__PURE__ */ new Set();
   /** Whether a program of the script listens to on.attacked(). */
   hearsAttacks;
   /** A program wrote a unit's hit points or shields: what the pass finds it has lost starts from there. */
@@ -4469,7 +4645,6 @@ var ProgramSimulation = class {
     const out = { created: [], died: [], killed: [], ordered: [], morphed: [], attacked: [] };
     const attacks = this.hearsAttacks ??= this.runs.some((r) => hears(r.program, "attacked"));
     this.fallen.clear();
-    this.felled.clear();
     for (const [u, last] of [...this.seen].reverse()) {
       if (attacks) {
         if (u.hurtBy !== void 0 && out.attacked.length >= EVENT_CAP) continue;
@@ -4521,6 +4696,7 @@ var ProgramSimulation = class {
   }
   /** One frame: every program in order, from where it left off. */
   step() {
+    this.letGo();
     this.eventsPass();
     this.visionStep();
     this.current = this.queued;
@@ -4779,6 +4955,23 @@ function checkHit(amount, by, seen) {
   if (by !== void 0 && !(Number.isInteger(by) && by >= 0 && by < 12)) throw new ExpectError("hit: by is one player, P1 to P12: the one whose attack it is");
   if (!seen) throw new ExpectError("hit: the script has not seen this unit yet, so on.attacked() would miss the hit: run sim.frames(2) after the unit is made, then hit it");
 }
+function readByName(program, lookup, names) {
+  const get = (key) => {
+    const value = lookup(key);
+    if (value !== void 0 || key === "then" || key === "toJSON" || key in Object.prototype || names(true).includes(key)) return value;
+    const own = names(false), first = own.slice(0, 12).join(", ") + (own.length > 12 ? ` and ${own.length - 12} more` : "");
+    throw new ExpectError(`sim.program(${program === 0 ? "" : brief(program)}).${key}: the test can read no variable of that name. ${own.length ? `It can read ${first}.` : "There is none to read."} Not among them are what never changes and is known when the script is built (declare it at the top of the file, and the test can use it by its name) and what a started or async function declares.`);
+  };
+  return new Proxy({}, { get: (_, key) => typeof key === "string" ? get(key) : void 0, has: (_, key) => typeof key === "string" && lookup(key) !== void 0 });
+}
+function unitGiven(unit, what) {
+  if (!unit || typeof unit !== "object" || !("alive" in unit)) throw new ExpectError(`${what}: there is no such unit: what was given is ${unit === void 0 ? "undefined" : brief(unit)}. sim.units(\u2026)[0] is undefined when no unit matches, and sim.place(\u2026) gives fewer units where there is no room.`);
+}
+function resourceAmount(amount, resource) {
+  if (resource !== "ore" && resource !== "gas") throw new ExpectError(`setResources: the resource is "ore" or "gas", not ${brief(resource)}: sim.setResources(P1, 500, "ore")`);
+  if (typeof amount !== "number" || !Number.isInteger(amount) || amount < 0 || amount > 4294967295) throw new ExpectError(`setResources: the amount is a whole number from 0 up, not ${brief(amount)}`);
+  return amount;
+}
 var FIRST_TURN = 2;
 function tableStart(tables, cell) {
   if (!tables || cell.key !== void 0 || !/^(unit|weapon|upgrade|tech)\./.test(cell.name)) return void 0;
@@ -4867,25 +5060,30 @@ var TestSim = class {
   }
   /** What a fight is in a test. `by`: the player the kill is counted for. */
   kill(unit, by) {
+    unitGiven(unit, "kill");
     this.world.game.slain(unit, by);
     return this;
   }
   hit(unit, amount, options = {}) {
+    unitGiven(unit, "hit");
     if (!unit.alive) return this;
     checkHit(amount, options.by, this.frame >= FIRST_TURN && this.there.has(unit));
     this.world.game.hit(unit, amount, options.by);
     return this;
   }
   remove(unit) {
+    unitGiven(unit, "remove");
     this.world.game.gone(unit, false);
     return this;
   }
   give(unit, to) {
+    unitGiven(unit, "give");
     this.world.game.setOwner(unit, to);
     return this;
   }
   /** A unit turns into another type and stays the same unit: the new type's hit points and shields, in the same part of them. */
   morph(unit, type) {
+    unitGiven(unit, "morph");
     if (!unit.alive) return this;
     const s = this.world.game.stats(type) ?? {};
     const maxHp = Math.max(1, s.hp ?? unit.maxHp), maxShields = this.world.game.shieldsOf(type);
@@ -4896,11 +5094,17 @@ var TestSim = class {
   }
   /** A unit to a location's centre, or to a point. */
   move(unit, to) {
+    unitGiven(unit, "move");
     const p = typeof to === "number" ? this.world.game.centreOf(to) : to;
     if (unit.alive) {
       unit.x = p.x;
       unit.y = p.y;
     }
+    return this;
+  }
+  setResources(player, amount, resource) {
+    const n = resourceAmount(amount, resource);
+    for (const slot of this.owners(player)) if (slot < 12) this.world.game.stockOf(slot)[resource === "ore" ? 0 : 1] = n;
     return this;
   }
   /* ── what the players do ── */
@@ -4965,7 +5169,7 @@ var TestSim = class {
    * A program's variables by the names in the source: numbers, booleans, texts, arrays, a
    * record as an object, a unit (null for none). The program by its name (its `name`
    * option) or its place in the script; of a per-player program, `player`'s. A name the
-   * program does not have is undefined.
+   * program does not have is an error that says those it has.
    */
   program(name = 0, player) {
     const run = this.programs.runOf(name, player);
@@ -4973,7 +5177,7 @@ var TestSim = class {
       const runs = this.programs.runs.filter((r) => !r.program.first), known = [...new Set(runs.map((r) => r.program.name).filter(Boolean))];
       throw new Error(typeof name === "number" ? `There is no program ${name}: the script has ${new Set(runs.map((r) => r.index)).size}.` : `There is no program named "${name}"${player !== void 0 ? ` that runs for P${player + 1}` : ""}. ${known.length ? `Named: ${known.join(", ")}.` : 'A program is named by its option: program(() => { \u2026 }, { name: "waves" }).'}`);
     }
-    return new Proxy({}, { get: (_, key) => typeof key === "string" ? run.lookup(key) : void 0, has: (_, key) => typeof key === "string" && run.lookup(key) !== void 0 });
+    return readByName(name, (key) => run.lookup(key), (theirs) => run.names(theirs));
   }
   /** What was shown, in order: to everybody, or what one player saw. */
   printed(player) {
@@ -4999,6 +5203,10 @@ var TestSim = class {
       out.push({ frame: e.frame, order: i, player: e.player, text: say(e.action, e.text), ...at ? { file: at.file, line: at.line } : {} });
     });
     this.programs.events.forEach((e, i) => out.push({ frame: e.frame, order: this.world.events.length + i, player: e.player, text: say(e.action, e.text), file: e.at.file, line: e.at.line }));
+    this.world.notes.forEach((n) => {
+      const at = sourceOf(n.trigger);
+      out.push({ frame: n.frame, order: -1, player: n.player, text: n.message, ...at ? { file: at.file, line: at.line } : {} });
+    });
     this.programs.notes.forEach((n) => out.push({ frame: n.frame, order: -1, player: n.player, text: n.message, file: n.at.file, line: n.at.line }));
     return out.sort((a2, b) => a2.frame - b.frame || a2.order - b.order).map(({ order: _order, ...e }) => e);
   }
@@ -5867,14 +6075,14 @@ function halftone(w, h, grey, cw, ch, diffuse) {
       });
       return inside2 ? { tiles, centre } : null;
     };
-    const share = (tiles) => tiles.reduce((n, i) => n + (lit[i] ? 0 : 1), 0) / area;
+    const share2 = (tiles) => tiles.reduce((n, i) => n + (lit[i] ? 0 : 1), 0) / area;
     const want = sum / seen / 255 + err[cy * cols + cx];
     let best = null, bestShare = 0;
     for (const [k, shape] of FOG_SHAPES.entries()) {
       if (shape[0].length > x1 - x0 + 2 || shape.length > y1 - y0 + 2) break;
       const at = place(shape);
       if (!at) continue;
-      const s = share(at.tiles);
+      const s = share2(at.tiles);
       if (Math.abs(s - want) < Math.abs(bestShare - want)) {
         best = { ...at, shape: k };
         bestShare = s;
@@ -7528,6 +7736,7 @@ function context(now, previous, width, height, x, y) {
 var DEATHS_TABLE_ADDRESS = 5808996;
 var isRead = (v) => typeof v === "object" && v !== null && v.__trigscript === "read";
 var made2 = { n: 0 };
+var running = { asked: 0 };
 var isPrint = (v) => typeof v === "object" && v !== null && v.__trigscript === "print";
 var isUnitQuery = (v) => typeof v === "object" && v !== null && v.__trigscript === "units";
 var isUnitPick = (v) => typeof v === "object" && v !== null && v.__trigscript === "pick";
@@ -7542,6 +7751,8 @@ var MARK_OPEN = "\uE000";
 var MARK_CLOSE = "\uE001";
 var hasTextMark = (text) => text.includes(MARK_OPEN);
 var textMark = (letter, player) => `${MARK_OPEN}${letter}${player}${MARK_CLOSE}`;
+var TEXTLESS = "[object Object]";
+var TEXTLESS_SAID = 'This text would show "[object Object]": what is put in it is a record, a condition or something else that has no text of its own. Show one of its fields, or a number.';
 var READ_ARITY = new Map(
   [...CONDITION_IDENTS].filter(([, def]) => def.args.some((a2) => a2.kind === "comparison") && def.args.some((a2) => a2.kind === "amount")).map(([ident, def]) => [ident, def.args.length - 2])
 );
@@ -7764,6 +7975,7 @@ function createRuntime(names, collector, options = {}) {
     t.actions = items(actions, isAction, "trigger: actions", isCondition, "conditions").map((a2) => ({ ...a2.record }));
     for (const a2 of t.actions) {
       const s = a2.text > 0 ? collector.strings[a2.text - 1] : void 0;
+      if (s && "text" in s && s.text.includes(TEXTLESS)) throw new ScriptError(TEXTLESS_SAID);
       if (s && "text" in s && hasTextMark(s.text)) throw new ScriptError("name() and color() are filled in by a program while the game runs; a trigger's text is fixed when the script is built. Show this text from inside program().");
     }
     if (t.conditions.length > MAX_CONDITIONS) throw new ScriptError(`A trigger holds at most ${MAX_CONDITIONS} conditions (got ${t.conditions.length}).`);
@@ -7845,24 +8057,24 @@ function createRuntime(names, collector, options = {}) {
     return n;
   };
   const conditionRead = (ident, type, fields) => read(ident, { source: "condition", record: { ...emptyCondition(), type, comparison: Comparison.AtLeast, ...fields } });
-  const resourceRead = (ident, player, kind) => conditionRead(ident, ConditionType.Accumulate, { player: argValue("player", player, `${ident}: player`), resource: argValue("resource", kind, `${ident}: resource`) });
-  rt.minerals = reader((player) => resourceRead("minerals", player, "ore"));
-  rt.gas = reader((player) => resourceRead("gas", player, "gas"));
-  rt.resources = reader((player, kind) => resourceRead("resources", player, kind));
-  rt.countUnits = reader((player, unit, location) => {
-    const fields = { player: argValue("player", player, "countUnits: player"), unitId: argValue("unit", unit, "countUnits: unit"), flags: ConditionFlag.UnitTypeUsed };
+  const resourceRead = (ident, player2, kind) => conditionRead(ident, ConditionType.Accumulate, { player: argValue("player", player2, `${ident}: player`), resource: argValue("resource", kind, `${ident}: resource`) });
+  rt.minerals = reader((player2) => resourceRead("minerals", player2, "ore"));
+  rt.gas = reader((player2) => resourceRead("gas", player2, "gas"));
+  rt.resources = reader((player2, kind) => resourceRead("resources", player2, kind));
+  rt.countUnits = reader((player2, unit, location) => {
+    const fields = { player: argValue("player", player2, "countUnits: player"), unitId: argValue("unit", unit, "countUnits: unit"), flags: ConditionFlag.UnitTypeUsed };
     return location === void 0 ? conditionRead("countUnits", ConditionType.Command, fields) : conditionRead("countUnits", ConditionType.Bring, { ...fields, location: argValue("location", location, "countUnits: location") });
   });
-  rt.kills = reader((player, unit) => conditionRead("kills", ConditionType.Kill, { player: argValue("player", player, "kills: player"), unitId: argValue("unit", unit, "kills: unit"), flags: ConditionFlag.UnitTypeUsed }));
+  rt.kills = reader((player2, unit) => conditionRead("kills", ConditionType.Kill, { player: argValue("player", player2, "kills: player"), unitId: argValue("unit", unit, "kills: unit"), flags: ConditionFlag.UnitTypeUsed }));
   rt.countdown = reader(() => conditionRead("countdown", ConditionType.CountdownTimer, {}));
   rt.elapsed = reader(() => conditionRead("elapsed", ConditionType.ElapsedTime, {}));
   rt.races = Object.freeze({ Zerg: 0, Terran: 1, Protoss: 2 });
   rt.slots = Object.freeze({ Empty: 0, Computer: 1, Human: 2, Rescuable: 3, Neutral: 7 });
-  rt.race = reader((player) => read("race", { source: "player", fact: "race", player: onePlayer(player, "race: player", 12) }));
-  rt.slot = reader((player) => read("slot", { source: "player", fact: "slot", player: onePlayer(player, "slot: player", 12) }));
-  rt.isHuman = reader((player) => read("isHuman", { source: "player", fact: "slot", player: onePlayer(player, "isHuman: player", 12) }, 2));
-  rt.hasLeft = reader((player) => read("hasLeft", { source: "player", fact: "left", player: onePlayer(player, "hasLeft: player") }, 1));
-  rt.supply = reader((player, of = "used", race) => {
+  rt.race = reader((player2) => read("race", { source: "player", fact: "race", player: onePlayer(player2, "race: player", 12) }));
+  rt.slot = reader((player2) => read("slot", { source: "player", fact: "slot", player: onePlayer(player2, "slot: player", 12) }));
+  rt.isHuman = reader((player2) => read("isHuman", { source: "player", fact: "slot", player: onePlayer(player2, "isHuman: player", 12) }, 2));
+  rt.hasLeft = reader((player2) => read("hasLeft", { source: "player", fact: "left", player: onePlayer(player2, "hasLeft: player") }, 1));
+  rt.supply = reader((player2, of = "used", race) => {
     if (of !== "used" && of !== "max" && of !== "provided") throw new ScriptError(`supply: expected "used", "max" or "provided", got ${describe(of)}.`);
     let r = null;
     if (race !== void 0 && race !== null) {
@@ -7870,7 +8082,7 @@ function createRuntime(names, collector, options = {}) {
       if (n !== 0 && n !== 1 && n !== 2) throw new ScriptError(`supply: the race is races.Zerg, races.Terran or races.Protoss, got ${describe(race)}.`);
       r = n;
     }
-    return read("supply", { source: "supply", of, race: r, player: onePlayer(player, "supply: player", 12) });
+    return read("supply", { source: "supply", of, race: r, player: onePlayer(player2, "supply: player", 12) });
   });
   const onlyInProgram = (ident, how) => {
     throw new ScriptError(`${ident}() is about the units in the game, which exist while it runs: ${how}, inside program().`);
@@ -7907,7 +8119,7 @@ function createRuntime(names, collector, options = {}) {
     return { __trigscript: "pick", by, filter, ident, ...near !== void 0 ? { near } : {}, valueOf: fail, toString: fail };
   };
   rt.unitsAt = (location, filter) => query("unitsAt", filterOf("unitsAt", filter, { at: argValue("location", location, "unitsAt: location") }));
-  rt.unitsOf = (player, filter) => query("unitsOf", filterOf("unitsOf", filter, { owner: integer(player, "unitsOf: player") }));
+  rt.unitsOf = (player2, filter) => query("unitsOf", filterOf("unitsOf", filter, { owner: integer(player2, "unitsOf: player") }));
   rt.allUnits = (filter) => query("allUnits", filterOf("allUnits", filter, {}));
   rt.first = (filter) => pick("first", "first", filterOf("first", filter, {}));
   rt.randomUnit = (filter) => pick("randomUnit", "random", filterOf("randomUnit", filter, {}));
@@ -7916,7 +8128,7 @@ function createRuntime(names, collector, options = {}) {
     if (near === 0 || near > 255) throw new ScriptError("nearest: the location to be near is one of locations.*.");
     return pick("nearest", "nearest", filterOf("nearest", filter, { type: argValue("unit", unit, "nearest: unit") }), near);
   };
-  rt.underMouse = (player, filter) => {
+  rt.underMouse = (player2, filter) => {
     let within = 48;
     let rest = filter;
     if (filter !== void 0 && filter !== null && typeof filter === "object" && !Array.isArray(filter) && "within" in filter) {
@@ -7927,7 +8139,7 @@ function createRuntime(names, collector, options = {}) {
         within = w;
       }
     }
-    const who = onePlayer(player, "underMouse: player", 8);
+    const who = onePlayer(player2, "underMouse: player", 8);
     return { ...pick("underMouse", "nearest", filterOf("underMouse", rest, {})), mouse: who, within };
   };
   const inputValue = (ident, input, boolean) => {
@@ -7940,25 +8152,25 @@ function createRuntime(names, collector, options = {}) {
     if (collector.running) throw new ScriptError(`${what.split(":")[0]}() asks what a player does while the game runs: use it inside program().`);
     return onePlayer(v, what, 8);
   };
-  const keyRead = (what) => (player, key) => {
+  const keyRead = (what) => (player2, key) => {
     const name = typeof key === "string" ? keyName(key) : null;
     const deaf = typeof key === "string" ? DEAF_KEYS[key.trim().toUpperCase()] : void 0;
     if (deaf) throw new ScriptError(`${what}: ${deaf}.`);
     if (!name) throw new ScriptError(`${what}: the key is one of ${KEY_NAMES.slice(0, 3).map((k) => JSON.stringify(k)).join(", ")} \u2026 "F1" \u2026 "Space", "Enter", "Escape", "Left" \u2026; got ${describe(key)}.`);
-    return inputValue(`${what}(\u2026, ${JSON.stringify(name)})`, { source: "key", key: name, player: human(player, `${what}: player`), ...what === "keyHeld" ? { held: true } : {} }, true);
+    return inputValue(`${what}(\u2026, ${JSON.stringify(name)})`, { source: "key", key: name, player: human(player2, `${what}: player`), ...what === "keyHeld" ? { held: true } : {} }, true);
   };
   rt.keyPressed = keyRead("keyPressed");
   rt.keyHeld = keyRead("keyHeld");
-  rt.clicked = (player, button = "left") => {
+  rt.clicked = (player2, button = "left") => {
     const b = typeof button === "string" ? button.trim().toLowerCase() : "";
     if (!MOUSE_BUTTONS.includes(b)) throw new ScriptError(`clicked: the button is "left", "right" or "middle", got ${describe(button)}.`);
-    return inputValue(`clicked(\u2026, ${JSON.stringify(b)})`, { source: "click", button: b, player: human(player, "clicked: player") }, true);
+    return inputValue(`clicked(\u2026, ${JSON.stringify(b)})`, { source: "click", button: b, player: human(player2, "clicked: player") }, true);
   };
-  rt.mouse = (player) => {
-    const who = human(player, "mouse: player");
+  rt.mouse = (player2) => {
+    const who = human(player2, "mouse: player");
     return Object.freeze({ __trigscript: "mouse", x: inputValue("mouse(\u2026).x", { source: "mouse", axis: "x", player: who }, false), y: inputValue("mouse(\u2026).y", { source: "mouse", axis: "y", player: who }, false) });
   };
-  rt.chatted = (player, pattern) => {
+  rt.chatted = (player2, pattern) => {
     if (typeof pattern !== "string") throw new ScriptError(`chatted: the pattern is text such as "-give {n}", got ${describe(pattern)}.`);
     let parsed;
     try {
@@ -7966,7 +8178,7 @@ function createRuntime(names, collector, options = {}) {
     } catch (err) {
       throw new ScriptError(err instanceof Error ? err.message : String(err));
     }
-    const who = human(player, "chatted: player");
+    const who = human(player2, "chatted: player");
     const values6 = {};
     parsed.captures.forEach((c2, i) => {
       values6[c2.name] = inputValue(`chatted(\u2026).${c2.name}`, { source: "chat", pattern, capture: i, player: who }, false);
@@ -8135,6 +8347,24 @@ function createRuntime(names, collector, options = {}) {
   rt.__class = (_cls, d) => {
     collector.classes.set(`${d.at[0]}:${d.pos}`, { hoisted: d.hoisted });
   };
+  const player = (x) => typeof x === "number" && x < 8;
+  const him = (x, all, strict) => {
+    const has = all.includes(PlayerGroup.CurrentPlayer);
+    if (x === PlayerGroup.CurrentPlayer ? has || !all.some(player) : !has || !player(x) || all.includes(x)) return x;
+    running.asked++;
+    if (running.isSelf) return x === PlayerGroup.CurrentPlayer ? all.find((p) => player(p) && running.isSelf(p)) ?? x : running.isSelf(x) ? PlayerGroup.CurrentPlayer : x;
+    if (strict && x === PlayerGroup.CurrentPlayer) throw new ScriptError("Which player it runs for is known only in the game, so CurrentPlayer cannot be asked about here, where things are worked out when the script is built: ask it inside a program(), or name the player himself, P1, in place of CurrentPlayer. For a trigger() of several players, make one for each: for (const p of [P1, P2]) trigger(p, \u2026).");
+    return x;
+  };
+  rt.__player = (how, strict, x, of) => {
+    if (how === "asked") return running.asked;
+    if (how === "==" && ((x ?? null) === null || (of ?? null) === null)) return (x ?? null) === (of ?? null);
+    if (how === "is" || how === "==") return x === PlayerGroup.CurrentPlayer ? him(x, [of], strict) === of : him(of, [x], strict) === x;
+    if (how === "case") return him(x, of, strict);
+    if (how === "[]") return of === null || of === void 0 ? of[x] : of[him(x, Object.keys(of).map(Number), strict)];
+    const list = of;
+    return list[how](him(x, list instanceof Map ? [...list.keys()] : [...list], strict));
+  };
   rt.__fn = (_fn, d) => {
     collector.functions.set(`${d.at[0]}:${d.pos}`, { hoisted: d.hoisted });
   };
@@ -8163,8 +8393,8 @@ function createRuntime(names, collector, options = {}) {
     if (!isProgramDescriptor(body)) throw new ScriptError("on.\u2026() at the top of a script is written directly, as a statement of its own.");
     collector.entries.push({ kind: "program", descriptor: body, options: { owners: [0], perPlayer: false }, at: isAt(at) ? at : null });
   };
-  rt.name = (player) => textMark("n", onePlayer(player, "name: player", 12));
-  rt.color = (player) => textMark("c", onePlayer(player, "color: player", 12));
+  rt.name = (player2) => textMark("n", onePlayer(player2, "name: player", 12));
+  rt.color = (player2) => textMark("c", onePlayer(player2, "color: player", 12));
   rt.print = (text, options2) => {
     if (builtText(text) !== void 0) text = builtText(text);
     if (typeof text !== "string") throw new ScriptError(`print: expected text, got ${describe(text)}.`);
@@ -8199,7 +8429,8 @@ function createRuntime(names, collector, options = {}) {
             const owners = playersOf(value, "program: owner");
             if (owners.length === 0) throw new ScriptError("program: owner is a player, All Players, a force, or a list of players.");
             const groups = [PlayerGroup.AllPlayers, PlayerGroup.Force1, PlayerGroup.Force2, PlayerGroup.Force3, PlayerGroup.Force4];
-            for (const o of owners) if (o >= PLAYER_SLOTS && !groups.includes(o)) throw new ScriptError(`program: the owner is a player (P1 \u2026 P${PLAYER_SLOTS}), AllPlayers, a force (players.Force1), or a list of players \u2014 the program runs once for each of them, with CurrentPlayer as that player.`);
+            for (const o of owners) if (o >= 8 && o < PLAYER_SLOTS) throw new ScriptError(`program: Player ${o + 1} runs no program: the owner is one of P1 \u2026 P8, AllPlayers or a force. A program of any of them can use what P${o + 1} owns \u2014 unitsOf(P${o + 1}), createUnit(P${o + 1}, \u2026) \u2014 and one with no owner is the map's own.`);
+            for (const o of owners) if (o >= PLAYER_SLOTS && !groups.includes(o)) throw new ScriptError(`program: the owner is a player (P1 \u2026 P8), AllPlayers, a force (players.Force1), or a list of players \u2014 the program runs once for each of them, with CurrentPlayer as that player.`);
             out.owners = [...new Set(owners)];
             out.perPlayer = out.owners.length > 1 || out.owners[0] >= PLAYER_SLOTS;
             out.owned = true;
@@ -8238,7 +8469,8 @@ var isAt = (v) => Array.isArray(v) && v.length === 2 && typeof v[0] === "number"
 // compiler/declarations.ts
 var COLOR_NAMES = Object.keys(PLAYER_COLORS).map((w) => JSON.stringify(w)).join(" | ");
 var TEXT_COLOR_TABLE = Object.entries(TEXT_COLORS).map(([w, n]) => `readonly ${w}: ${n}`).join("; ");
-var COLOR_TABLE = Object.entries(PLAYER_COLORS).map(([w, n]) => `readonly ${w}: PlayerColor<${n}>`).join("; ");
+var COLOR_TABLE = Object.keys(PLAYER_COLORS).map((w) => `readonly ${w}: PlayerColor`).join("; ");
+var GIVEN = new Set(Object.values(ORDER_OF_VERB));
 
 // compiler/hoist.ts
 var ON_EVENTS = ["created", "died", "killed", "order", "morphed", "attacked", "chat", "key"];
@@ -8283,6 +8515,7 @@ function runModules(files, entry, library, moduleName, options = {}) {
     const linked = files.get(file);
     const module = { exports: {} };
     cache2.set(file, module);
+    options.ran?.add(file);
     const require2 = (spec) => {
       if (spec === moduleName) return library;
       if (spec.startsWith(`${moduleName}/`)) {
@@ -8418,6 +8651,12 @@ function mapPosition(mapJson, line, column) {
   return best;
 }
 
+// compiler/slips.ts
+var SHOWS = /* @__PURE__ */ new Set([...[...ACTION_IDENTS].filter(([id, d]) => id !== "comment" && d.args.some((a2) => a2.kind === "text")).map(([id]) => id), "print"]);
+
+// compiler/check.ts
+var MAKES = /* @__PURE__ */ new Set([ActionType.CreateUnit, ActionType.CreateUnitWithProperties]);
+
 // compiler/local.ts
 var SHOWN = /* @__PURE__ */ new Set([ActionType.PlayWav, ActionType.DisplayText, ActionType.CenterView, ActionType.MinimapPing, ActionType.SetMissionObjectives]);
 
@@ -8425,14 +8664,16 @@ var SHOWN = /* @__PURE__ */ new Set([ActionType.PlayWav, ActionType.DisplayText,
 var FLAGS2 = new Set(UNIT_FLAGS2);
 
 // compiler/backend/emit.ts
-var U323 = 2 ** 32;
+var U324 = 2 ** 32;
 var SIGN = 2 ** 31;
-var MAX = U323 - 1;
+var MAX = U324 - 1;
 var CENTRE_LINE = 6556512 + 218 * 12;
+var CENTRE_BYTES = CENTRE_TEXT_BYTES + 1;
 var UNIT_TABLE_ADDRESS = 5885096;
 var UNIT_TABLE_EPD = (UNIT_TABLE_ADDRESS - 5808996) / 4;
 var ANY_PLAYERS = { slots: [0, 1, 2, 3, 4, 5, 6, 7], forces: [0, 0, 0, 0, 0, 0, 0, 0] };
 var MINIMAP_COLOR_OFFSET2 = 5774806 - 5774710;
+var FILLS_MOST = 2 ** 21;
 
 // compiler/backend/texts.ts
 var UNIT_KINDS = /* @__PURE__ */ new Set(["unitNull", "unitVar", "pick", "unitAt", "selected", "unitOrderTarget", "unitMoveTarget"]);
@@ -8485,6 +8726,7 @@ var DEATHS2 = 5808996;
 var epd2 = (address) => (address - DEATHS2) / 4;
 var UNIT_TABLE2 = epd2(5885096);
 var STRIDE = 336 / 4;
+var PLACES = 1700;
 var FIRST_FREE_UNIT = epd2(6456376);
 var CURRENT2 = epd2(6621616);
 var MRGN2 = epd2(5823584);
@@ -8493,6 +8735,7 @@ var MAX_SHIELDS = epd2(6688256);
 var SHIELDED = epd2(6703024);
 var GROUPS = epd2(6698912);
 var DIMENSIONS = epd2(UNIT_DIMENSIONS);
+var TOTALS = [[8, epd2(5774964), epd2(5775012)], [16, epd2(5775300), epd2(5775348)], [32, epd2(5775588), epd2(5775636)]];
 var word = (byte, bytes2) => {
   const dword = byte >> 2, shift = 8 * (byte & 3);
   return { dword, mask: bytes2 === 4 ? 4294967295 : (2 ** (8 * bytes2) - 1) * 2 ** shift >>> 0, shift };
@@ -8503,6 +8746,7 @@ var UID = word(165, 1);
 var OWNER = word(76, 1);
 var ORDER = word(77, 1);
 var TYPE = word(100, 2);
+var UNIT_MOST = UNIT_TABLE2 + STRIDE * PLACES;
 var ORDER_STATE = word(78, 1);
 var X = word(40, 2);
 var Y = word(42, 2);
@@ -8545,6 +8789,7 @@ var ORDER_TARGET2 = 92 >> 2;
 var MOVE_TARGET = 20 >> 2;
 var MATRIX_HP = word(274, 2);
 var MATRIX_POINTS = 250 * 256;
+var UNIT_END = "@unit.end";
 var MADE_N = "@ev.madeN";
 var GONE_N = "@ev.goneN";
 var TURNED_N = "@ev.turnedN";
@@ -8561,6 +8806,11 @@ var AT02 = { file: "", line: 0, column: 0 };
 var EVENT_GLOBALS = [MADE_N, GONE_N, TURNED_N, CHANGED_N, EV_RECORD, EV_BOUNDARY, EV_TOUCHED, EV_OWNERS, HIT_N, EV_KEPT, EV_KEPT_FIRST, EV_SLEW].map((id) => ({ id, name: "(events)", kind: "number", shared: true, routed: true, global: true, at: AT02 }));
 var LAST_ATTACKER = word(144, 1);
 var GUNS = Object.values(TURRET);
+var HULLS = Object.keys(TURRET).map(Number);
+var SUBUNIT = 112 >> 2;
+var KILL_COUNTS = epd2(5798052);
+var CHOSEN = Array.from({ length: 12 }, (_, i) => ({ e: `@unit.sel.e${i}`, k: `@unit.sel.k${i}` }));
+var UNIT_GLOBALS = [{ id: UNIT_END, name: "(units)", kind: "number", shared: true, routed: true, global: true, at: { file: "", line: 0, column: 0 } }, ...CHOSEN.flatMap(({ e, k }) => [[e, UNIT_MOST], [k, 255]]).map(([id, top]) => ({ id, name: "(selected)", kind: "number", shared: true, routed: true, global: true, top, at: { file: "", line: 0, column: 0 } }))];
 var FIRST_UNIT2 = epd2(6456312);
 var PREV_UNIT = 104 >> 2;
 var NEXT_UNIT2 = 108 >> 2;
@@ -8582,12 +8832,19 @@ var ANY_MAP = { humans: ANY_PLAYERS.slots, width: 128 * 32, height: 128 * 32, cu
 // compiler/recursion.ts
 var FLAGS3 = new Set(UNIT_FLAGS2);
 
+// compiler/held.ts
+var COPIES = /* @__PURE__ */ new Set(["filter", "slice", "concat", "toSorted", "toReversed", "toSpliced", "with"]);
+var GIVES = /* @__PURE__ */ new Set(["at", "find", "findLast"]);
+var TELLS = /* @__PURE__ */ new Set([...COPIES, ...GIVES, "get", "sort", "reverse", "fill", "values", "reduce", "reduceRight", "map", "flatMap", "push", "unshift", "set", "add"]);
+
 // compiler/closures.ts
 var FN_BASE = 1 << 20;
 var QUEUED3 = 1 << 24;
 
 // compiler/structured.ts
 var OBJECT_TAG = 1 << 22;
+var MAX_STATEMENTS = 1e5;
+var WRITTEN_OUT = `The program is more than ${MAX_STATEMENTS.toLocaleString("en-US")} statements once its loops and calls are written out. A loop over a list, or with a bound known when the script is built, is a copy of its body for each turn, a call of a function that waits is a copy of the function, and those inside one another multiply. Loop over a variable instead \u2014 let i = 0; while (i < n) { \u2026; i++ } \u2014 or call such a function in fewer places.`;
 var MADE_TEXT_ACTIONS = /* @__PURE__ */ new Set([ActionType.SetMissionObjectives, ActionType.Transmission, ActionType.LeaderboardControl, ActionType.LeaderboardControlAt, ActionType.LeaderboardResources, ActionType.LeaderboardKills, ActionType.LeaderboardPoints, ActionType.LeaderboardGoalControl, ActionType.LeaderboardGoalControlAt, ActionType.LeaderboardGoalResources, ActionType.LeaderboardGoalKills, ActionType.LeaderboardGoalPoints, ActionType.LeaderboardGreed]);
 var COUNT_ACTIONS = /* @__PURE__ */ new Set([ActionType.CreateUnit, ActionType.CreateUnitWithProperties, ActionType.KillUnitAt, ActionType.RemoveUnitAt, ActionType.GiveUnits]);
 var MAX_TABLE = 1 << 20;
@@ -8597,6 +8854,7 @@ var MAKES_UNIT = /* @__PURE__ */ new Set([ActionType.CreateUnit, ActionType.Crea
 var ENTRY_FILE = "main.ts";
 var ENTRY_TSX = "main.tsx";
 var entryOf = (files) => [...files].includes(ENTRY_TSX) ? ENTRY_TSX : ENTRY_FILE;
+var ANY_MAP2 = { players: { slots: [0, 1, 2, 3, 4, 5, 6, 7], forces: [0, 1, 2, 3, 0, 1, 2, 3] }, humans: [0, 1, 2, 3, 4, 5, 6, 7], width: 256 * 32, height: 256 * 32 };
 
 // compiler/gameVariables.ts
 var DEATHS3 = 5808996;
@@ -8610,7 +8868,7 @@ function readVariableMap(lines) {
     else if (line.startsWith(PROGRAM)) programs.push(JSON.parse(line.slice(PROGRAM.length)));
   }
   if (!head || programs.length !== head.programs) return null;
-  return { heap: head.heap, ...head.cells != null ? { cells: head.cells } : {}, strings: head.strings, programs: programs.sort((a2, b) => a2.index - b.index) };
+  return { heap: head.heap, ...head.cells != null ? { cells: head.cells } : {}, strings: head.strings, ...head.carrier !== void 0 ? { carrier: head.carrier } : {}, programs: programs.sort((a2, b) => a2.index - b.index) };
 }
 function listCellAt(map, ptr, i) {
   if (map.cells != null) return map.cells + 72 * (ptr + i);
@@ -8627,7 +8885,7 @@ function programVariables(game, map, name = 0, player) {
   const who = player ?? p.owners[0] ?? 0;
   const { m, u8 } = game;
   const raw = (at, rowed, stride = 4) => at == null ? 0 : m.getUint32(rowed ? at + stride * who : at, true);
-  const num2 = (v, t) => t.kind === "boolean" ? v !== 0 : t.bits || t.unsigned ? v >>> 0 : v | 0;
+  const num2 = (v, t) => t.kind === "boolean" ? v !== 0 : t.fixed ? fixedValue(v | 0) : t.bits || t.unsigned ? v >>> 0 : v | 0;
   const cString = (at) => {
     let end = at;
     while (end < u8.length && end - at < MOST_TEXT && u8[end] !== 0) end++;
@@ -8688,16 +8946,9 @@ function programVariables(game, map, name = 0, player) {
       if (f && v.kind !== "unit" && !(v.kind !== "text" && f.includes(" ("))) record[f] = value(v);
     }
     if (Object.keys(record).length) return record;
-    const rows = [];
-    for (const arr of p.arrays) {
-      const f = field(arr.id);
-      if (f) cells(arr).forEach((cell, i) => {
-        (rows[i] ??= {})[f] = cell;
-      });
-    }
-    return rows.length ? rows : void 0;
+    return rowsOfColumns(n, p.arrays.filter((arr) => arr.id.startsWith(n)).map((arr) => ({ id: arr.id, cells: cells(arr) })), (addr) => addr ? cString(DEATHS3 + 4 * addr >>> 0) : "", (ptr, uid) => ptr ? game.unitAt(DEATHS3 + 4 * ptr >>> 0, uid << 8) : null);
   };
-  return new Proxy({}, { get: (_, key) => typeof key === "string" ? lookup(key) : void 0, has: (_, key) => typeof key === "string" && lookup(key) !== void 0 });
+  return readByName(name, lookup, (theirs) => variableNamesOf([...p.vars.filter((v) => theirs || !v.inner), ...p.arrays]));
 }
 
 // compiler/gameSim.ts
@@ -8735,6 +8986,12 @@ function desyncMessage(d, names = /* @__PURE__ */ new Map()) {
   const own = theirs ? ` (${theirs} of the build's own cells differed too; some are each computer's own on purpose.)` : "";
   return `the players' games stopped agreeing at frame ${d.frame}: ${what}${more}.${notes}${before}${own}`;
 }
+var LOST = [5774964, 5775300, 5775588];
+var KILLED = [5775012, 5775348, 5775636];
+var PLAYERS2 = 5762784;
+var ALLIANCES = 5822004;
+var GROUPS2 = 6698912;
+var CLASS_BITS = [8, 16, 32];
 var UNITS = 5885096;
 var UNIT_BYTES = 336;
 var UNIT_COUNT = 1700;
@@ -8764,6 +9021,7 @@ var IGNORES_ARMOUR = 84;
 var DAMAGE_ROW = 5331848 + 4 * 20;
 var UNIT_SIZE = 6693248;
 var BUTTON_BITS = { left: 2, right: 8, middle: 32 };
+var PASSES_ALL = 10485760;
 var FRAMES_PER_SECOND2 = 24;
 var UNTIL_FRAMES2 = 2400;
 var LOCATIONS_READY = 2;
@@ -8785,7 +9043,8 @@ function readLocations(game) {
 }
 function readUnitStats(game) {
   const out = {};
-  for (let t = 0; t < 228; t++) out[t] = { hp: Math.floor(game.m.getInt32(MAX_HP2 + 4 * t, true) / 256), shields: game.m.getUint16(MAX_SHIELDS2 + 2 * t, true), shielded: game.u8[SHIELDED2 + t] !== 0 };
+  const size = (type, side) => game.m.getUint16(UNIT_DIMENSIONS + 8 * type + 2 * side, true);
+  for (let t = 0; t < 228; t++) out[t] = { hp: Math.floor(game.m.getInt32(MAX_HP2 + 4 * t, true) / 256), shields: game.m.getUint16(MAX_SHIELDS2 + 2 * t, true), shielded: game.u8[SHIELDED2 + t] !== 0, size: [size(t, 0), size(t, 1), size(t, 2), size(t, 3)] };
   return out;
 }
 function readTables(game) {
@@ -8799,7 +9058,18 @@ function readTables(game) {
   for (const c2 of WEAPON_COLUMNS) out[`weapon.${c2.name}`] = list(TABLE_SIZE.weapon, (i) => at(c2.base + c2.width * i, c2.width));
   return out;
 }
-var clean = (text) => text.replace(/[\x01-\x1f]/g, "");
+var clean = (line) => {
+  const text = line.replace(/[\x01-\x1f]/g, "");
+  if (!/[\x80-\xff]/.test(text) || /[^\x00-\xff]/.test(text)) return text;
+  const bytes2 = Uint8Array.from(text, (c2) => c2.charCodeAt(0));
+  for (let cut = 0; cut < 4 && cut < bytes2.length; cut++) {
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes2.subarray(0, bytes2.length - cut));
+    } catch {
+    }
+  }
+  return text;
+};
 var GameUnit = class {
   slot;
   uid;
@@ -9106,6 +9376,7 @@ var GameSim = class {
    * one is called first, the unit and the killer handed to it as the game hands them, then the unit is killed.
    */
   kill(unit, by) {
+    unitGiven(unit, "kill");
     if (!unit.alive) return this;
     this.game.call(COUNT_DEATH, { edi: UNITS + UNIT_BYTES * unit.slot, edx: by ?? unit.owner, ecx: 0 });
     if (by !== void 0) {
@@ -9128,6 +9399,7 @@ var GameSim = class {
    * written where an attack leaves it (+0x90), but for one of the unit's own, as the game does.
    */
   hit(unit, amount, options = {}) {
+    unitGiven(unit, "hit");
     if (!unit.alive) return this;
     checkHit(amount, options.by, this.game.frame >= FIRST_TURN && this.there.has(unit));
     const { m, u8 } = this.game, at = UNITS + UNIT_BYTES * unit.slot, by = options.by;
@@ -9145,6 +9417,7 @@ var GameSim = class {
     return this;
   }
   remove(unit) {
+    unitGiven(unit, "remove");
     return this.onOne(unit, (loc) => this.act(this.record(ActionType.RemoveUnitAt, { location: loc, player: unit.owner, unit: unit.type, count: 1 }), unit.owner));
   }
   noRoom() {
@@ -9154,12 +9427,23 @@ var GameSim = class {
     throw new ExpectError("morph: the lifted game turns a unit into another type only through a player's command, which a test cannot give yet; test on.morphed() in the simulator.");
   }
   give(unit, to) {
+    unitGiven(unit, "give");
     return this.onOne(unit, (loc) => this.act(this.record(ActionType.GiveUnits, { location: loc, player: unit.owner, number: to, unit: unit.type, count: 1 }), unit.owner));
   }
   move(unit, to) {
+    unitGiven(unit, "move");
     const b = typeof to === "number" ? this.location(to) : { left: to.x, top: to.y, right: to.x, bottom: to.y };
     if (!b) throw new ExpectError(`move: there is no location ${String(to)}`);
     return this.scratch(SCRATCH_TO, b, (dest) => this.onOne(unit, (loc) => this.act(this.record(ActionType.MoveUnit, { location: loc, player: unit.owner, number: dest, unit: unit.type, count: 1 }), unit.owner)));
+  }
+  setResources(player, amount, resource) {
+    const n = resourceAmount(amount, resource);
+    for (const p of this.owners(player)) {
+      const at = (resource === "ore" ? ORE : GAS) + 4 * p;
+      this.game.m.setUint32(at, n, true);
+      this.game.wrote?.(at, 4);
+    }
+    return this;
   }
   /* ── what the players do: at their own computer ── */
   held = [];
@@ -9257,28 +9541,43 @@ var GameSim = class {
     if (player < 12) return [player];
     if (player === 13) return [this.game.localPlayer];
     if (player === 17) return Array.from({ length: 12 }, (_, i) => i);
-    throw new ExpectError(`player ${player}: only one player, Current Player or All Players are read in the game yet`);
+    const { u8 } = this.game, me = this.game.localPlayer;
+    const plays = Array.from({ length: 8 }, (_, p) => p).filter((p) => u8[PLAYERS2 + 36 * p + 8] === 1 || u8[PLAYERS2 + 36 * p + 8] === 2);
+    if (player >= 18 && player <= 21) return plays.filter((p) => u8[PLAYERS2 + 36 * p + 10] === player - 17);
+    if (player === 14 || player === 15) return plays.filter((p) => p !== me && u8[ALLIANCES + 12 * me + p] !== 0 === (player === 15));
+    throw new ExpectError(`player ${player}: a test in the game reads one player, Current Player, All Players, a force, allies or foes`);
   }
   within(u, at) {
     const b = this.location(at);
     return !!b && u.x >= b.left && u.x <= b.right && u.y >= b.top && u.y <= b.bottom;
   }
+  /** Whether a type is the one asked for, or of the class asked for: Any Unit, Men, Buildings, Factories, by the game's own flags. */
+  typed(type, asked) {
+    return asked === void 0 || asked === 229 || (asked >= 230 && asked <= 232 ? (this.game.u8[GROUPS2 + type] & CLASS_BITS[asked - 230]) !== 0 : type === asked);
+  }
   units(filter = {}) {
     const owners = filter.owner === void 0 ? null : this.owners(filter.owner);
-    return [...this.slots()].sort((a2, b) => a2 - b).map((s) => this.unit(s)).filter((u) => (owners === null || owners.includes(u.owner)) && (filter.type === void 0 || u.type === filter.type) && (filter.at === void 0 || this.within(u, filter.at)));
+    const { carrier } = this.variables ?? {};
+    return [...this.slots()].sort((a2, b) => a2 === 0 ? -1 : b === 0 ? 1 : b - a2).map((s) => this.unit(s)).filter((u) => !(u.type === carrier && (this.game.m.getUint32(UNITS + UNIT_BYTES * u.slot + 220, true) & PASSES_ALL) === PASSES_ALL) && (owners === null || owners.includes(u.owner)) && this.typed(u.type, filter.type) && (filter.at === void 0 || this.within(u, filter.at)));
   }
   count(player, type, at) {
     return this.units({ owner: player, type, at }).length;
   }
   resources(player) {
     const m = this.game.m;
-    return { ore: m.getUint32(ORE + 4 * player, true), gas: m.getUint32(GAS + 4 * player, true) };
+    const of = (table) => this.owners(player).reduce((n, p) => n + m.getUint32(table + 4 * p, true), 0);
+    return { ore: of(ORE), gas: of(GAS) };
   }
   deaths(player, type) {
-    return this.game.m.getUint32(DEATHS4 + 4 * (player + 12 * type), true);
+    return this.counted(player, type, DEATHS4, LOST);
   }
   kills(player, type) {
-    return this.owners(player).reduce((n, p) => n + this.game.m.getUint32(KILLS3 + 4 * (p + 12 * type), true), 0);
+    return this.counted(player, type, KILLS3, KILLED);
+  }
+  /** A type's cell of a table, or of a class the total the game's own condition reads; a group's are its players' together. */
+  counted(player, type, table, [men, buildings, factories]) {
+    const from = type === 229 ? [men, buildings] : type === 230 ? [men] : type === 231 ? [buildings] : type === 232 ? [factories] : [table + 48 * type];
+    return this.owners(player).reduce((n, p) => from.reduce((sum, at) => sum + this.game.m.getUint32(at + 4 * p, true), n), 0);
   }
   switch(n) {
     return (this.game.u8[SWITCHES2 + (n >> 3)] >> (n & 7) & 1) === 1;
