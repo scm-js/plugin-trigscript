@@ -814,6 +814,8 @@ export class Moved {
     if (!el) return [];
     const add = (t: TS.Type): void => {
       const type = checker.getNonNullableType(t);
+      // (Records that have not all the same fields: `[one, { hp: 2 }]`.)
+      if (type.isUnion()) return type.types.forEach(add);
       if (kinds.includes(type) || kinds.length > 12 || !(type.flags & ts.TypeFlags.Object) || checker.isArrayType(type) || checker.isTupleType(type) || type.getCallSignatures().length || type.symbol?.declarations?.some((d) => d.getSourceFile().isDeclarationFile)) return;
       kinds.push(type);
       for (const p of type.getProperties()) add(checker.getTypeOfSymbol(p));

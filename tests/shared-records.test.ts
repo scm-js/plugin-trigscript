@@ -854,3 +854,15 @@ describe("what a function gives that was made outside, `heal(pick(0), 3)`,", () 
 describe("a record with a pair in it, in a list beside one written out", () => {
   it("is the same record, though the pair goes by the type of a list there", () => expect(messages("interface U { n: number; at: [number, number] } program(() => { const P: U[] = [{ n: 2, at: [7, 7] }, { n: 4, at: [3, 6] }]; const l = [P[0], { n: 6, at: [4, 2] }]; for (const u of l) u.at[0]++; print(`${P[0].at[0]} ${l[0].at[0]}`); });")[0]).toMatch(/^P\[0\] is in l itself in TypeScript, and here l holds a copy of it: u\.at\[0\] \(line 1\) changes a field of such a record\./));
 });
+
+describe("records that have not all the same fields, in a list whose type is not written,", () => {
+  const H = "const heal = (m: { hp: number }, n: number) => { m.hp += n; };";
+  const L = "const one = { hp: 9, armor: 1 }; const ms = [one, { hp: 2 }]; let k = 0;";
+  const show = "print(`${ms[0].hp} ${ms[1].hp}`);";
+  it("filter(), changed by a helper under an if", () => prints(`${H} program(() => { ${L} if (k < 3) for (const m of ms.filter((q) => q.hp > 4)) heal(m, 1); ${show} });`, ["10 2"]));
+  it("filter(), in a loop", () => prints(`${H} program(() => { ${L} while (k < 2) { for (const m of ms.filter((q) => q.hp > 4)) heal(m, 1); k++; } ${show} });`, ["11 2"]));
+  it("filter(), changed where it stands", () => prints(`program(() => { ${L} if (k < 3) for (const m of ms.filter((q) => q.hp > 4)) m.hp++; ${show} });`, ["10 2"]));
+  it("slice(), and a filtered list with a name", () => prints(`${H} program(() => { ${L} if (k < 3) { const big = ms.filter((q) => q.hp > 4); for (const m of big) heal(m, 1); for (const m of ms.slice(0, 1)) heal(m, 2); } ${show} });`, ["12 2"]));
+  it("and the record's own name asked after that is refused", async () => expect((await messages(`${H} program(() => { ${L} if (k < 3) for (const m of ms.filter((q) => q.hp > 4)) heal(m, 1); print(\`\${one.hp}\`); });`))[0]).toMatch(/one is in ms itself/));
+  it("the helper under an if that does not hold", () => prints(`${H} program(() => { ${L} if (k > 3) for (const m of ms.filter((q) => q.hp > 4)) heal(m, 1); ${show} });`, ["9 2"]));
+});

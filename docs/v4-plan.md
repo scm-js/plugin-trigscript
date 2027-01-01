@@ -3980,10 +3980,6 @@ the ledger is the list it can be written again from at 4.0.
 - The developer experience round (built 2026-12-29, the section of that name). Nothing of it was played in Remastered, and the editor's marks were not looked at in a browser. What is left is silent,
   or refused with what to write. The scripts quoted were run again on 2026-12-31, nearly all of them, in JavaScript, in the simulator and on the built map.
   *Worth mending first: silently wrong.* The built map does what the simulator does in all of them.
-  - *`filter()` and `slice()` of a list whose records have not all the same fields*, where one of them has a name and the list's type is not written: `const one = { hp: 9, armor: 1 }; const ms = [one, { hp: 2 }];`
-    and `for (const m of ms.filter((q) => q.hp > 4)) m.hp++`, or `heal(m, 1)`: the hits are not in `ms`. The same with `st.one`, and with the filtered list in a `const`. With `const ms: M[]` it is right, and so are
-    `find()`, a loop over `ms` itself, and records that all have the same fields. *Under an `if`, `heal()` was right before this round*; in a `while` it was wrong then too. The cause is `changes()` in `moved.ts`: the type of
-    a row is a union there, which `add()` passes over, so no change is found and the list is a copy. Looking at each type of the union (one line) mended every form tried; it is not in, and the whole suite was not run with it.
   - *A function or a method that reads what was made outside, called before and after a change*: `const show = () => { print(`${T.a.hp}`); }`, and `show(); heal(T.a, 2); show();` shows the first value twice. The function is
     written once, with the value of its first call. Written out, or with `T` made in the program, it is right. As before this round. `heal()` could be refused there, as it is in a loop.
   - *A list known at build, changed through a parameter of a function*: `const f = (y: number[]) => { if (k > 0) bump(y); }; f(a);` changes `a` once, when the map is built. So do `while (k < 2) bump(y)` and
