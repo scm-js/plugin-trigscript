@@ -8350,7 +8350,8 @@ take no frame longer than 47 ms, ten seconds of `every()` are 241 frames, and a 
 *A unit `select()` chose that is gone* (found in that play, as old as `select()`). When it died or was removed the game took it out of what the orders go to and not out of this computer's selection (`0x6284B8`): the panel went on showing it, or
 the next unit made in its place, and `local.selected` was that one. The cells `select()` writes are remembered now, a unit's place and its uniqueness byte, and a pass of the first program (`unselected` in `units.ts`) looks at them each
 frame on every computer. One that is gone is taken out of the slots that still hold it, the ones after it move up, and the panel is told. What the player has clicked since is left alone. A map with `select()` is 16 to 50 KB larger for it, up to 80
-with twelve units at once; of 3,331 scripts the 3,319 without it are the same byte for byte. `probes/game-select.tsx` has the cases, in the lifted 1.16.1 game and the simulator. Whether the panel goes empty is for Remastered: `probes/select-play.tsx`.
+with twelve units at once; of 3,331 scripts the 3,319 without it are the same byte for byte. `probes/game-select.tsx` has the cases, in the lifted 1.16.1 game and the simulator. Played in Remastered the same day (`probes/select-play.tsx`): the panel goes
+empty a frame after the unit is gone, a group goes on with the others, and a Medic clicked by hand stays.
 
 A check that the compiler never reads a variable ahead of its declaration was built and taken out again. It caught one script of 14,000, which was refused for something else already, and it refused
 loops over units that are right.

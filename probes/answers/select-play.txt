@@ -1,6 +1,8 @@
 TrigScript select play: the panel after a selected unit is gone
 ================================================================
 
+Played in Remastered 2027-01-01, from a recording: right in all four parts. The panel goes empty a frame after the unit is gone.
+
 The map: trigscript-select-play.scx, beside this file ("TrigScript select play" in the lobby). In Remastered, play it alone, game
 type Use Map Settings, as Player 1, and leave the computers in. It runs by itself for about 40 seconds.
 
@@ -11,10 +13,10 @@ What to send: a recording of the whole screen. That is enough. The second line o
 to show at that moment.
 
 1. Part 1: a Marine, then nothing, and still nothing when a Firebat stands in its place:
-  ->
+  -> yes: a Marine, nothing, nothing.
 2. Part 2: a Siege Tank, then nothing (in the play of 2027-01-01 it was a "Goliath Turret"):
-  ->
+  -> yes: a Siege Tank, nothing.
 3. Part 3: three units, two, a Ghost, nothing:
-  ->
+  -> yes: three pictures, two (Ghost and Medic), the Ghost, nothing.
 4. Part 4: after your click the Medic, also when the Marine is gone, then nothing:
-  ->
+  -> yes: the Medic stays, then nothing.
