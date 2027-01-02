@@ -237,6 +237,8 @@ export class Collector {
   readonly functions = new Map<string, { hoisted: () => HoistedThunks }>();
   /** What each shared() variable at the top of a file starts as, by where its declaration stands. */
   readonly shared = new Map<string, unknown>();
+  /** What is said where a program follows: CurrentPlayer was asked about as one more player, which is only right where nothing but triggers comes of it. */
+  oneMore?: ScriptError;
   readonly strings: ScriptString[] = [];
   /** The clips the script plays, as the files the map's archive gets, by their names there (`sound.ts`). */
   readonly sounds = new Map<string, ClipFile>();
@@ -809,22 +811,42 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
     if (x === PlayerGroup.CurrentPlayer ? has || !all.some(player) : !has || !player(x) || all.includes(x)) return x;
     running.asked++;
     if (running.isSelf) return x === PlayerGroup.CurrentPlayer ? all.find((p) => player(p) && running.isSelf!(p)) ?? x : running.isSelf(x as number) ? PlayerGroup.CurrentPlayer : x;
-    if (strict && x === PlayerGroup.CurrentPlayer) throw new ScriptError("Which player it runs for is known only in the game, so CurrentPlayer cannot be asked about here, where things are worked out when the script is built: ask it inside a program(), or name the player himself, P1, in place of CurrentPlayer. For a trigger() of several players, make one for each: for (const p of [P1, P2]) trigger(p, …)." + also);
+    if (strict && x === PlayerGroup.CurrentPlayer) throw unknownPlayer(also);
     return x;
   };
-  rt.__player = (how: string, strict: boolean, x: unknown, of: unknown): unknown => {
+  const unknownPlayer = (also = ""): ScriptError => new ScriptError("Which player it runs for is known only in the game, so CurrentPlayer cannot be asked about here, where things are worked out when the script is built: ask it inside a program(), or name the player himself, P1, in place of CurrentPlayer. For a trigger() of several players, make one for each: for (const p of [P1, P2]) trigger(p, …)." + also);
+  /** Which cells of a list each helper filled by the players it was given (`seen[p] = true`). */
+  const filled = new WeakMap<object, Map<string, string>>();
+  const nothing = (v: unknown): boolean => v === undefined || v === null || v === false || v === 0 || v === "";
+  /** Whether CurrentPlayer is one more player in a list, as `given` (hoist.ts#listPlace) asks it: where he is not certain to go into triggers alone, the script may have no program. */
+  const oneMore = (given: string | undefined, of: object, there: boolean, writes: boolean): boolean => {
+    if (!given || running.isSelf || !Array.isArray(of)) return false;
+    const [by, none, stays] = given.split("|"), cells = filled.get(of);
+    const kept = (writes || none !== "") && Object.keys(of).every((k) => cells?.get(k) === by || nothing(of[Number(k)]));
+    if (!kept && !(none === "said" && !there)) return false;
+    running.asked++;
+    if (stays) return true;
+    const why = unknownPlayer(" Beside a program() he is one more player only to a helper that does nothing with the answer but make triggers, and a list with a name of its own that nothing else uses.");
+    if (collector.entries.some((e) => e.kind === "program")) throw why;
+    collector.oneMore ??= why;
+    return true;
+  };
+  rt.__player = (how: string, strict: boolean, x: unknown, of: unknown, given?: string): unknown => {
     if (how === "asked") return running.asked;
     // (`a == b`: null and undefined are one there.)
     if (how === "==" && ((x ?? null) === null || (of ?? null) === null)) return (x ?? null) === (of ?? null);
     if (how === "is" || how === "==") return x === PlayerGroup.CurrentPlayer ? him(x, [of], strict) === of : him(of, [x], strict) === x;
     if (how === "case") return him(x, of as unknown[], strict);
-    // (`PRICE[p]`, `START[p]`, `START.at(p)`; "[13]" of a list the script keeps by player, whose cell 13 is his.)
+    // (`PRICE[p]`, `START[p]`, `START.at(p)`)
     if (how.startsWith("[") || how === "at" || how === "charAt") {
-      const keys = of === null || of === undefined ? [] : Object.keys(of as object).map(Number), there = keys.includes(PlayerGroup.CurrentPlayer);
-      const own = there && ((how.startsWith("[13]") && !running.isSelf) || hasCurrent(of as object | string)), writes = how.endsWith("=");
-      const place = writes && (own || !there) ? x : him(x, own ? keys : keys.filter((k) => k !== PlayerGroup.CurrentPlayer), strict || there,
+      const keys = of === null || of === undefined ? [] : Object.keys(of as object).map(Number), there = keys.includes(PlayerGroup.CurrentPlayer), writes = how === "[]=";
+      // (The fourteenth cell of a long list is his where a helper that was given him filled it.)
+      const own = there && (hasCurrent(of as object | string) || (!running.isSelf && !!given && !!filled.get(of as object)?.has(String(PlayerGroup.CurrentPlayer)))), his = x === PlayerGroup.CurrentPlayer;
+      const place = (writes && (own || !there)) || (his && !own && keys.some(player) && oneMore(given, of as object, there, writes)) ? x : him(x, own ? keys : keys.filter((k) => k !== PlayerGroup.CurrentPlayer), strict || there,
         there ? " The fourteenth cell of a long list is not taken for his. For something of his own beside the players', keep a table: const names: Partial<Record<Player, string>> = { [P1]: \"red\", [CurrentPlayer]: \"you\" }." : "");
-      return writes ? place : how.startsWith("[") ? (of as Record<string, unknown>)[place as number] : (of as { [m: string]: (x: unknown) => unknown })[how](place);
+      if (writes && given && typeof of === "object" && of) { if (!filled.has(of)) filled.set(of, new Map()); filled.get(of)!.set(String(place), given.split("|")[0]); }
+      if (writes) return place;
+      return how === "[]" ? (of as Record<string, unknown>)[place as number] : (of as { [m: string]: (x: unknown) => unknown })[how](place);
     }
     const list = of as { [m: string]: (x: unknown) => unknown } & Iterable<unknown>;
     return list[how](him(x, list instanceof Map ? [...list.keys()] : [...list], strict));
@@ -851,6 +873,7 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
   // the start of the game (hoist.ts#transformer).
   rt.__listen = (body: unknown, at?: unknown) => {
     if (!isProgramDescriptor(body)) throw new ScriptError("on.…() at the top of a script is written directly, as a statement of its own.");
+    if (collector.oneMore) throw collector.oneMore;
     collector.entries.push({ kind: "program", descriptor: body, options: { owners: [0], perPlayer: false }, at: isAt(at) ? at : null });
   };
 
@@ -915,6 +938,7 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
         }
       }
     }
+    if (collector.oneMore) throw collector.oneMore;
     collector.entries.push({ kind: "program", descriptor: body, options: out, at: isAt(at) ? at : null });
   };
   rt.random = () => { throw new ScriptError("random() is a coin toss and random(n) a number from 0 to n − 1, both made by the game: use them inside program()."); };
