@@ -2593,7 +2593,12 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       let init: TS.Expression = from;
       while (ts.isParenthesizedExpression(init) || ts.isAsExpression(init) || ts.isSatisfiesExpression(init) || ts.isNonNullExpression(init)) init = init.expression;
       const mine = inside(d) && ts.isCallExpression(init) && !!functionOf(init);
-      if (!(mine && by.arguments.some((a) => !functionNamed(a) && !hoistable(a))) && writtenAsBuilt(d, [by], true) && !perhapsIn(by) && !reader.acrossChange(by, [changes]) && !keptBy(d, changes.path, by) && (inside(d) || ((!hoistable(by) || !turns(by)) && !asksAgain(by, d)))) { if (inside(d)) plan.builtLists.add(d); seenTo.add(by); return; }
+      if (!(mine && by.arguments.some((a) => !functionNamed(a) && !hoistable(a))) && writtenAsBuilt(d, [by], true) && !perhapsIn(by) && !reader.acrossChange(by, [changes]) && !keptBy(d, changes.path, by) && (inside(d) || ((!hoistable(by) || !turns(by)) && !asksAgain(by, d)))) {
+        if (inside(d)) plan.builtLists.add(d);
+        // (An instance made outside is judged at the call yet, by how often the program comes to it: `changedAtBuild`.)
+        if (!inside(d) || !instanceOutside(from)) seenTo.add(by);
+        return;
+      }
       // (`const t = f;` of a parameter: by what its calls hand it.)
       const own = inside(d) && ownRecord(from), twice = own ? heldByName(checker.getTypeAtLocation(d.name), changes.fields) : undefined;
       if (own && !twice) return;
@@ -2610,6 +2615,14 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
         : `${inside(d) ? `What ${d.name.text} is` : d.name.text} ${done} Make ${inside(d) ? "it" : d.name.text} inside the program.`);
     });
     return said;
+  };
+  /** `BOSS`, `BOSS.pos`, or a name in the program for it, of an instance made outside. */
+  const instanceOutside = (e: TS.Expression, seen = new Set<TS.Node>()): boolean => {
+    while (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e) || ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAsExpression(e)) e = e.expression;
+    const d = ts.isIdentifier(e) ? nameOf(e) : undefined;
+    if (!d || seen.has(d) || !ts.isVariableDeclaration(d) || !d.initializer) return false;
+    seen.add(d);
+    return inside(d) ? instanceOutside(d.initializer, seen) : isTop(d) && !hoistable(d.initializer);
   };
   /** What a function of the program's is handed for its parameter `i`, wherever it is run; undefined where that cannot be told. */
   const handedTo = (fn: TS.Node, i: number): { e: TS.Expression; by: TS.CallExpression }[] | undefined => {
@@ -2676,7 +2689,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     return undefined;
   };
   /** Whether the records an expression gives were all made in the program and are the game's, by whatever names and parameters it has them. */
-  const ownRecord = (e: TS.Expression, seen = new Set<TS.Node>()): boolean => {
+  const ownRecord = (e: TS.Expression, seen = new Set<TS.Node>(), written = false): boolean => {
     let any = false, all = true;
     rowsGiven(e, (name) => {
       any = true;
@@ -2691,9 +2704,10 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       }
       if (!ts.isVariableDeclaration(d)) { all = false; return; }
       const loop = ts.isForOfStatement(d.parent.parent) ? d.parent.parent.expression : undefined;
-      if (loop ? !ownRecord(loop, seen) : !plan.game.has(d) && (!d.initializer || !ownRecord(d.initializer, seen))) all = false;
+      // (One of the game's may be another name all the same, for an instance made outside: `const t = BOSS;`.)
+      if (loop ? !ownRecord(loop, seen) : d.initializer ? !ownRecord(d.initializer, seen, plan.game.has(d)) : !plan.game.has(d)) all = false;
     });
-    return any ? all : !hoistable(e);
+    return any ? all : written || !hoistable(e);
   };
   /**
    * Whether the program comes to a call every time, and once: a line of its own, or of a loop over what the script knows, that nothing leaves
@@ -2832,7 +2846,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       // (A name of a function outside: by what it was made from there.)
       if (!inside(of) && !isTop(of)) { const x = from && !madeThere(from) ? notFollowed(from, seen) : undefined; if (x) return x; continue; }
       if (over || (from && d === of && holds(from, (n) => { const to = ts.isIdentifier(n) ? nameOf(n) : undefined; return !!to && inside(to) && ts.isVariableDeclaration(to) && !within(to, from); }, () => false))) { const x = notFollowed(from!, seen); if (x) return x; continue; }
-      return (d !== of && from && !madeThere(from) && notFollowed(from, seen)) || name;
+      return (from && (d !== of ? !madeThere(from) : inside(of) && instanceOutside(from)) && notFollowed(from, seen)) || name;
     }
     return undefined;
   };
