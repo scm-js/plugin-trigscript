@@ -841,6 +841,17 @@ export type NumExpr =
 	at: At;
 	label: string;
 }
+/**
+ * `memory.u32[address]` (`u16`, `u8`): the dword, word or byte of the game's memory at an address, which may be worked
+ * out while the map is played. An address that is no multiple of the width is the multiple below it.
+ */
+ | {
+	kind: "memoryRead";
+	address: NumExpr;
+	width: 1 | 2 | 4;
+	at: At;
+	label: string;
+}
 /** What a player did, as it reached every computer (`input.ts`): a key or a click reads 1 on its frame, the mouse its place on the map, a typed line 1 or a value it carried. */
  | {
 	kind: "input";
@@ -1409,6 +1420,16 @@ export type Stmt =
 	at: At;
 	label: string;
 }
+/** `memory.u32[address] = value`: as `memoryRead` reads it. The value's low bits, as many as the width holds: nothing is stopped at a top or at 0. The address is worked out first. */
+ | {
+	kind: "memoryWrite";
+	address: NumExpr;
+	value: NumExpr;
+	width: 1 | 2 | 4;
+	own?: boolean;
+	at: At;
+	label: string;
+}
 /**
  * Cells of the game's tables copied into others as the game has them now, one after another (`defineWeapon`): one routine for all of
  * them, a cell each a few hundred bytes less than a read and a write. `low`: only so many of its lower bytes are, the rest set to 0.
@@ -1689,7 +1710,8 @@ export type Stmt =
  | {
 	kind: "remark";
 	text: string;
-	short?: string;
+	short?: string; /** Said as a warning: the line is marked as one. */
+	warning?: true;
 	at: At;
 }
 /**
@@ -2149,6 +2171,11 @@ export declare class Simulation {
 	/** The game's pass countdown: a pass on the frame it is found at 0. */
 	private countdown;
 	constructor(triggers: TriggerRecord[], options?: SimulationOptions);
+	/** What holds the game's memory besides the deaths, when programs run beside the triggers: a Deaths of a player past the groups, which is `memory()`, is asked there. */
+	memory?: {
+		read(player: number, unit: number): number;
+		write(player: number, unit: number, modifier: number, amount: number): void;
+	};
 	/** A player's deaths of a unit; a group's are its players' together. Of a class (Any Unit, Men, Buildings, Factories), the units lost in fights. */
 	death(player: number, unit: number): number;
 	/** Set for a player, or for each player of a group. */
@@ -2483,6 +2510,8 @@ export interface LineHint {
 	/** The short form the editor shows at the end of the line ("unrolled ×6"). */
 	label: string;
 	note: string;
+	/** Something that may go wrong in the game: the line is marked as a warning too, which stops no build. */
+	warning?: true;
 }
 export interface ProgramInfo {
 	/** `const award = game(…)`: the name, when the program has one. */

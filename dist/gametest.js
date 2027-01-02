@@ -1313,6 +1313,7 @@ var UNMODELLED = {
   [ConditionType.LeastResources]: "who has the least resources"
 };
 var unmodelled = (type, then) => UNMODELLED[type] ? `The simulator does not know ${UNMODELLED[type]}: ${then}.` : void 0;
+var LAST_GROUP = 26;
 var FOREVER = 4294967295;
 var Simulation = class {
   triggers;
@@ -1348,9 +1349,12 @@ var Simulation = class {
     this.game = new World(options, this.player);
     this.game.onDeath = (u) => this.deaths.set(u.type * 4096 + u.owner, (this.deaths.get(u.type * 4096 + u.owner) ?? 0) + 1 >>> 0);
   }
+  /** What holds the game's memory besides the deaths, when programs run beside the triggers: a Deaths of a player past the groups, which is `memory()`, is asked there. */
+  memory;
   /** A player's deaths of a unit; a group's are its players' together. Of a class (Any Unit, Men, Buildings, Factories), the units lost in fights. */
   death(player, unit) {
     if (unit >= 229 && unit <= 232) return this.game.losses(this.game.players.of(player, this.current), unit);
+    if (this.memory && player > LAST_GROUP && unit < 228) return this.memory.read(player, unit);
     let n = 0;
     for (const p of this.game.players.of(player, this.current)) n += this.deaths.get(unit * 4096 + p) ?? 0;
     return n >>> 0;
@@ -1362,16 +1366,20 @@ var Simulation = class {
   /** A Set Deaths action: set to, add or subtract, for each player the action names. */
   changeDeath(player, unit, modifier, amount) {
     const n = amount >>> 0;
+    if (this.memory && player > LAST_GROUP && unit < 228) {
+      this.memory.write(player, unit, modifier, n);
+      return;
+    }
     for (const p of this.game.players.of(player, this.current)) {
       const cur = this.deaths.get(unit * 4096 + p) ?? 0;
       this.deaths.set(unit * 4096 + p, (modifier === SetModifier.SetTo ? n : modifier === SetModifier.Add ? cur + n : Math.max(0, cur - n)) >>> 0);
     }
   }
-  text(index) {
+  text(index2) {
     const { strings } = this.options;
-    if (!strings || index === 0) return void 0;
-    if (typeof strings === "function") return strings(index) ?? void 0;
-    const s = strings[index - 1];
+    if (!strings || index2 === 0) return void 0;
+    if (typeof strings === "function") return strings(index2) ?? void 0;
+    const s = strings[index2 - 1];
     return s && "text" in s ? s.text : void 0;
   }
   /** One frame of the game: the wait slots counted down, then a pass if one is due. True when a pass ran. */
@@ -1727,6 +1735,7 @@ var isNumExpr = (e) => {
     case "unitField":
     case "unitDistance":
     case "tableRead":
+    case "memoryRead":
     case "input":
     case "taskHandle":
       return true;
@@ -1804,6 +1813,10 @@ function declarations(body) {
         break;
       case "tableWrite":
         init(s.value);
+        break;
+      case "memoryWrite":
+        expr(s.address);
+        expr(s.value);
         break;
       case "if":
         init(s.cond);
@@ -1965,6 +1978,9 @@ function declarations(body) {
         break;
       case "randomInt":
         expr(e.bound);
+        break;
+      case "memoryRead":
+        expr(e.address);
         break;
       case "textLength":
         text(e.of);
@@ -2338,6 +2354,9 @@ function inputsOf(programs) {
       case "randomInt":
         expr(e.bound);
         break;
+      case "memoryRead":
+        expr(e.address);
+        break;
       case "and":
       case "or":
         e.items.forEach(expr);
@@ -2420,6 +2439,10 @@ function inputsOf(programs) {
       case "tableWrite":
         any(s.value);
         break;
+      case "memoryWrite":
+        expr(s.address);
+        expr(s.value);
+        break;
       case "centerLocation":
         expr(s.x);
         expr(s.y);
@@ -2496,6 +2519,162 @@ function inputsOf(programs) {
   return { sources, mouse, at };
 }
 
+// compiler/memory.ts
+var MEMORY_GROUPS = {
+  vision: ["MemoryVision", "How the game keeps fog of war."],
+  game: ["MemoryGame", "The game as a whole."],
+  map: ["MemoryMap", "The map being played."]
+};
+var MEMORY_FIELDS = [
+  {
+    path: ["vision", "countdown"],
+    base: 5361304,
+    width: 4,
+    doc: "Frames until the game works out again what every player sees. It counts down from 100 each frame; at 0 every tile goes back to fog and every unit reveals what it sees again. Between, a tile once revealed stays revealed. Write 1 after drawing and the next frame starts from a wiped board \u2014 `fog` does this for you.",
+    remastered: "Remastered: read and written as in 1.16.1 (its own EUD emulator; its frame step is 1.16.1's line for line). Played: the S4 fog probes."
+  },
+  {
+    path: ["game", "frame"],
+    base: 5763644,
+    width: 4,
+    readonly: true,
+    doc: "Game frames since the game began: 24 a second on Fastest, the same on every player's computer.",
+    remastered: "Remastered: read allowed (its own EUD emulator). The game keeps it; a write would only confuse its own count."
+  },
+  {
+    path: ["map", "width"],
+    base: 5763540,
+    width: 2,
+    readonly: true,
+    doc: "The map's width, in tiles (a tile is 32 pixels).",
+    remastered: "Remastered: read allowed (its own EUD emulator)."
+  },
+  {
+    path: ["map", "height"],
+    base: 5763542,
+    width: 2,
+    readonly: true,
+    doc: "The map's height, in tiles (a tile is 32 pixels).",
+    remastered: "Remastered: read allowed (its own EUD emulator)."
+  }
+];
+var LOCATION_TABLE = 5823584;
+var LOCATION_BYTES = 20;
+var LOCATION_SIDES = ["left", "top", "right", "bottom"];
+function locationField(side) {
+  return { name: side, doc: `The location's ${side} edge, in pixels.`, base: LOCATION_TABLE + 4 * LOCATION_SIDES.indexOf(side), stride: LOCATION_BYTES, width: 4 };
+}
+var LOCAL_FIELDS = [
+  {
+    path: ["player", ""],
+    base: 5318276,
+    width: 4,
+    readonly: true,
+    doc: "The player sitting at this computer: 0 for Player 1, 1 for Player 2, \u2026 Every computer has its own.",
+    remastered: "Remastered: the real local player number (its own EUD emulator). Played: 0 in a game hosted alone."
+  },
+  {
+    path: ["camera", "x"],
+    base: 6456460,
+    width: 4,
+    readonly: true,
+    doc: "Where this computer's screen is on the map: the left edge, in pixels. The screen is 640 pixels wide in Classic graphics and 853 in Remastered's at 16:9.",
+    remastered: "Remastered: the real camera, read live (its own EUD emulator); a write is ignored \u2014 centerView() moves it. Played."
+  },
+  {
+    path: ["camera", "y"],
+    base: 6456488,
+    width: 4,
+    readonly: true,
+    doc: "Where this computer's screen is on the map: the top edge, in pixels.",
+    remastered: "Remastered: the real camera, read live (its own EUD emulator); a write is ignored. Played."
+  },
+  {
+    path: ["mouse", "x"],
+    base: 7134660,
+    width: 4,
+    readonly: true,
+    doc: "Where this computer's mouse is on the screen, from its left edge, in the game's pixels: 0 to 639 in Classic graphics, to 852 in Remastered's at 16:9. On the map it is local.camera.x + local.mouse.x; mouse(p) is that place, sent to every computer.",
+    remastered: "Remastered: its input record, read live; in widescreen wider than 640 (2560 screen pixels read as 853). Played."
+  },
+  {
+    path: ["mouse", "y"],
+    base: 7134664,
+    width: 4,
+    readonly: true,
+    doc: "Where this computer's mouse is on the screen, from its top edge, in the game's pixels: 0 to 479.",
+    remastered: "Remastered: its input record, read live. Played."
+  },
+  {
+    path: ["mouse", "buttons"],
+    base: 7134656,
+    width: 4,
+    readonly: true,
+    doc: `Which of this computer's mouse buttons are down now, as bits: 2 the left, 8 the right. clicked(p, "right") is the same press sent to every computer, frames later; this is where the mouse was when it went down.`,
+    remastered: "Remastered: its input record, read live (its own EUD emulator). Played."
+  },
+  {
+    path: ["card", "buttonSet"],
+    base: 6865228,
+    width: 2,
+    readonly: true,
+    doc: "Which buttons this computer's command card shows: the button set's number. One unit type, or several of one type, shows that type's own set (a Medic's is 34); units of several types show 244; 229 is the Cancel card a targeting cursor brings up.",
+    remastered: "Remastered: read allowed (its own EUD emulator), read live. Played: 34 for one Medic or several, 0 for a Marine, 244 for a Medic and a Marine, 229 while a targeting cursor is up."
+  },
+  {
+    path: ["screen", "width"],
+    base: 7139312,
+    width: 2,
+    readonly: true,
+    doc: "The width of this computer's game screen bitmap, in the game's pixels: in Remastered graphics, how wide the game is drawn, which follows the shape of the display (853 at 16:9, 640 at 4:3). Classic graphics always draws 640 wide and pillarboxes the rest, but this still reads the display's width, so it does not tell the two apart.",
+    remastered: "Remastered: read allowed (its own EUD emulator). Played: the same value in Classic and Remastered graphics on one display."
+  }
+];
+function localName(f) {
+  return f.path[1] ? `local.${f.path[0]}.${f.path[1]}` : `local.${f.path[0]}`;
+}
+function memoryTableField(f) {
+  return { name: f.path.join("."), doc: f.doc, base: f.base, stride: 0, width: f.width, ...f.readonly ? { readonly: true } : {} };
+}
+
+// compiler/memoryCells.ts
+var index;
+function cellsInDword(address) {
+  if (!index) index = everyCell();
+  return index.get(address) ?? [];
+}
+function everyCell() {
+  const out = /* @__PURE__ */ new Map();
+  const add = (cell) => {
+    const at = cell.base + cell.index * cell.stride + (cell.key ?? 0), shift = 8 * (at & 3) + (cell.width === "bit" ? cell.bit ?? 0 : 0);
+    const mask = cell.width === 4 ? 4294967295 : (cell.width === "bit" ? 1 : 2 ** (8 * cell.width) - 1) * 2 ** shift >>> 0;
+    const had = out.get(at - (at & 3));
+    if (had) had.push({ cell, shift, mask });
+    else out.set(at - (at & 3), [{ cell, shift, mask }]);
+  };
+  for (const kind of Object.keys(TABLE_FIELDS)) {
+    for (const f of TABLE_FIELDS[kind]) {
+      if (f.special) continue;
+      const one = { name: `${kind}.${f.name}`, width: f.width, ...f.bit !== void 0 ? { bit: f.bit } : {}, ...f.scale ? { scale: f.scale } : {}, ...kind === "player" ? { player: true } : {} };
+      for (let i = 0; i < TABLE_SIZE[kind]; i++) {
+        if (!f.keyed) {
+          add({ ...one, base: f.base, stride: f.stride, index: i });
+          continue;
+        }
+        const more = f.keyed.broodWar;
+        for (let k = 0; k < TABLE_SIZE[f.keyed.kind]; k++) add({ ...one, index: i, ...more && k >= more.from ? { base: more.base, stride: more.stride, key: k - more.from } : { base: f.base, stride: f.stride, key: k } });
+      }
+    }
+  }
+  for (const side of LOCATION_SIDES) {
+    const f = locationField(side);
+    for (let i = 0; i < 255; i++) add({ name: `location.${side}`, base: f.base, stride: f.stride, index: i, width: 4 });
+  }
+  for (const f of MEMORY_FIELDS) add({ name: `memory.${f.path.join(".")}`, base: f.base, stride: 0, index: 0, width: f.width });
+  for (const f of LOCAL_FIELDS) add({ name: localName(f), base: f.base, stride: 0, index: 0, width: f.width });
+  return out;
+}
+
 // compiler/fogShapes.ts
 var FOG_SHAPES = [
   // 1
@@ -2525,6 +2704,11 @@ var FOG_SHAPES = [
 // compiler/simulateIr.ts
 var FOG_SIZE = 256;
 var FRAMES_PER_SECOND = 24;
+var DEATHS_AT = 5808996;
+var DEATHS_CELLS = 12 * 228;
+var isMemory = (player, unitId) => player > LAST_GROUP && unitId < 228;
+var memoryOf = (player, unitId) => (DEATHS_AT + 4 * (12 * unitId + player)) % 2 ** 32;
+var MASKED = 17235;
 var FRAMES_PER_GAME_SECOND = 16;
 var U323 = 4294967296;
 var noSuch = (what, value, then) => `The ${what} here is ${(value | 0).toLocaleString("en-US")}, and there is no such ${what} (${what === "player" ? "P1 is 0, P12 is 11, CurrentPlayer is 13" : "locations go from 1 to 255"}): ${then}.`;
@@ -2655,11 +2839,11 @@ var ProgramRun = class {
   held;
   /** The variables of the functions it calls. */
   ofFunctions;
-  constructor(sim, index, program, player, common = newCommon(), across = newCommon()) {
+  constructor(sim, index2, program, player, common = newCommon(), across = newCommon()) {
     this.held = new Set(programDeclarations(program).filter((d) => d.held).map((d) => d.id));
     this.ofFunctions = innerDeclarations(program);
     this.sim = sim;
-    this.index = index;
+    this.index = index2;
     this.program = program;
     this.player = player;
     this.common = common;
@@ -2857,10 +3041,10 @@ var ProgramRun = class {
    * Here it is said (`faults`): an index off the end is a mistake in every script that has one, but where the script asks
    * for just that beside it (`asked`, no `what`).
    */
-  *cell(array, index, at, what) {
+  *cell(array, index2, at, what) {
     const a2 = this.arrays.get(array);
     if (!a2) throw new Error(`The array ${array} is not one of the program's (line ${at.line}).`);
-    const i = yield* this.num(index);
+    const i = yield* this.num(index2);
     if (a2.decl.slice) {
       const of = this.arrays.get(a2.decl.slice.of);
       if (!of) throw new Error(`The array ${a2.decl.slice.of} is not one of the program's (line ${at.line}).`);
@@ -3157,6 +3341,8 @@ var ProgramRun = class {
       }
       case "tableRead":
         return this.sim.tableRead(e.cell, e.at, this.player) | 0;
+      case "memoryRead":
+        return this.sim.memoryRead(this.aligned((yield* this.num(e.address)) >>> 0, e.width, e.at), e.width, e.at, this.player) | 0;
       case "input":
         return this.sim.input(e.input) | 0;
       case "randomInt": {
@@ -3558,6 +3744,12 @@ var ProgramRun = class {
     }
     return "next";
   }
+  /** An address as the game takes it: of a dword or a word, the multiple of its width at or below it, which is said. */
+  aligned(address, width, at) {
+    const over = address % width;
+    if (over) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `0x${address.toString(16).toUpperCase()} is no multiple of ${width}, and memory.u${8 * width} reads and writes only at those: this is 0x${(address - over).toString(16).toUpperCase()}, as it is in the game.` });
+    return address - over;
+  }
   *stmt(s, ctx) {
     if (s.label !== "(closures)") this.step();
     this.line = s.at;
@@ -3670,6 +3862,11 @@ var ProgramRun = class {
         }
         const value = s.boolean ? (yield* this.bool(s.value)) ? 1 : 0 : yield* this.amount(s.value);
         this.sim.tableWrite(s.cell, value, s.scaled === true);
+        return "next";
+      }
+      case "memoryWrite": {
+        const address = this.aligned((yield* this.num(s.address)) >>> 0, s.width, s.at);
+        this.sim.memoryWrite(address, yield* this.num(s.value), s.width, s.own === true);
         return "next";
       }
       case "copyCells":
@@ -4174,6 +4371,10 @@ var ProgramSimulation = class {
       properties: options.properties
     });
     this.game = this.world.game;
+    this.world.memory = {
+      read: (player, unit) => this.dwordAt(memoryOf(player, unit)).value,
+      write: (player, unit, modifier, amount) => this.changeMemory(player, unit, modifier, amount)
+    };
     this.shared = options.world !== void 0;
     this.asksForText = asksForText(programs);
     if (options.world) {
@@ -4239,7 +4440,7 @@ var ProgramSimulation = class {
       case ConditionType.Never:
         return false;
       case ConditionType.Deaths: {
-        const v = this.world.death(c2.player, c2.unitId);
+        const v = this.deathsOf(c2, at, player);
         const n = c2.amount >>> 0;
         return c2.comparison === Comparison.AtLeast ? v >= n : c2.comparison === Comparison.AtMost ? v <= n : c2.comparison === Comparison.Exactly ? v === n : false;
       }
@@ -4272,7 +4473,7 @@ var ProgramSimulation = class {
   quantity(c2) {
     switch (c2.type) {
       case ConditionType.Deaths:
-        return this.world.death(c2.player, c2.unitId);
+        return this.deathsOf(c2);
       case ConditionType.ElapsedTime:
         return Math.floor((this.shared ? this.world.frame : this.cycle) / FRAMES_PER_GAME_SECOND);
       default:
@@ -4318,8 +4519,8 @@ var ProgramSimulation = class {
     for (const [player, units] of this.selections) if (units.some((u) => !u.alive)) this.selections.set(player, units.filter((u) => u.alive));
   }
   /** The unit in a slot of the selection at the computer a program reads (\`localRead\`'s), if it is still there. */
-  selectedUnit(index) {
-    const u = this.selections.get(this.sendingFrom ?? this.slotOf(13))?.[index];
+  selectedUnit(index2) {
+    const u = this.selections.get(this.sendingFrom ?? this.slotOf(13))?.[index2];
     return u?.alive ? u : null;
   }
   /** A player's screen moves: its top left corner to this place on the map, in pixels (what \`local.camera\` reads). */
@@ -4447,6 +4648,14 @@ var ProgramSimulation = class {
   }
   /** The conditions a note was made for. */
   asked = /* @__PURE__ */ new Set();
+  /** The lines a note of an address was made for: one is enough of a line that goes through a table. */
+  askedMemory = /* @__PURE__ */ new Set();
+  noteMemory(address, at, player) {
+    const line = `${at.file}:${at.line}`;
+    if (this.askedMemory.has(line)) return;
+    this.askedMemory.add(line);
+    this.note(`The simulator does not know what the game keeps at 0x${address.toString(16).toUpperCase()} before a program writes it: this reads 0. Run the tests in the game to see what is there.`, at, player);
+  }
   note(message, at, player) {
     if (!this.notes.some((n) => n.message === message && n.at.file === at.file && n.at.line === at.line)) this.notes.push({ at, frame: this.frame, player, message });
   }
@@ -4458,7 +4667,9 @@ var ProgramSimulation = class {
   }
   /** A cell of the game's tables, in the script's units: what a program wrote, else the caller's answer, else 0. `at`: the program's read of it. */
   tableRead(c2, at, player = this.player) {
-    if (c2.name === "memory.game.frame") return this.frame;
+    if (c2.name === "memory.game.frame") return this.frame + this.frameShift >>> 0;
+    const own = c2.name.startsWith("local.") ? this.ownRead(c2.name) : void 0;
+    if (own !== void 0) return own;
     if (c2.name === "memory.vision.countdown") return this.countdown;
     const local = c2.name.startsWith("local.") ? this.localRead(c2.name) : void 0;
     if (local !== void 0) return local;
@@ -4542,8 +4753,16 @@ var ProgramSimulation = class {
     return rows;
   }
   /** `scaled`: the value is already what the cell stores. A cell holds what its width allows and no more. */
-  tableWrite(c2, value, scaled, text) {
+  tableWrite(c2, value, scaled, text, own = false) {
     if (c2.name === "memory.vision.countdown") this.countdown = value;
+    if (c2.name === "memory.game.frame") {
+      this.frameShift = value - this.frame;
+      return;
+    }
+    if (c2.name.startsWith("local.")) {
+      this.ownWrite(c2.name, value, own);
+      return;
+    }
     if (c2.name.startsWith("location.")) {
       const n = c2.index + 1, b = this.locations.get(n) ?? { left: 0, top: 0, right: 0, bottom: 0 };
       this.locations.set(n, { ...b, [c2.name.slice("location.".length)]: Math.min(value, cellMax(4)) });
@@ -4563,6 +4782,78 @@ var ProgramSimulation = class {
       }
     }
   }
+  /** The game's memory where a program wrote it and no cell the simulator knows by another name holds all of it: the dwords, by address. */
+  written = /* @__PURE__ */ new Map();
+  /** How far a program moved the game's count of frames, and what it wrote over what this computer has of its own: of the mouse, for the frame, since the game writes it again. */
+  frameShift = 0;
+  ownWritten = /* @__PURE__ */ new Map();
+  /** `own`: written under a test of a Local value or from one, so at the writing program's computer only; else every computer runs the write. */
+  ownWrite(name, value, own) {
+    for (const at of own ? [this.slotOf(13)] : Array.from({ length: 12 }, (_, i) => i)) this.ownWritten.set(`${at}:${name}`, { value, frame: this.frame, selected: this.selections.get(at) });
+  }
+  /** What was written, until the game writes it again: the mouse every frame, the command card when the selection changes. */
+  ownRead(name) {
+    const at = this.sendingFrom ?? this.slotOf(13), w = this.ownWritten.get(`${at}:${name}`);
+    if (!w || name.startsWith("local.mouse.") && w.frame !== this.frame || name.startsWith("local.card.") && w.selected !== this.selections.get(at)) return void 0;
+    return w.value;
+  }
+  /** A dword of the game's memory as far as the simulator knows it, and which of its bits those are: the deaths, the tables as `stats()` has them, the locations, what a program wrote there. */
+  dwordAt(address) {
+    const death = (address - DEATHS_AT) / 4;
+    if (death >= 0 && death < DEATHS_CELLS) return { value: this.world.death(death % 12, Math.floor(death / 12)), known: 4294967295 };
+    const held = this.written.get(address);
+    let value = held?.value ?? 0, known = held?.known ?? 0;
+    for (const { cell, shift, mask } of cellsInDword(address)) {
+      const n = this.storedIn(cell);
+      if (n === void 0) continue;
+      value = (value & ~mask | n * 2 ** shift & mask) >>> 0;
+      known = (known | mask) >>> 0;
+    }
+    return { value: value >>> 0, known };
+  }
+  /** What a cell of the tables holds, as the game stores it (not in the script's units); undefined when nobody said. */
+  storedIn(c2) {
+    if (c2.name.startsWith("local.") || c2.name.startsWith("location.") || c2.name === "memory.game.frame" || c2.name === "memory.vision.countdown") return this.tableRead(c2);
+    const stored = this.tables.get(this.cellKey(c2));
+    if (typeof stored === "number") return stored;
+    const start = stored === null ? void 0 : this.tableOf?.(c2);
+    if (typeof start === "number") return Math.max(0, Math.round(start * (c2.scale ?? 1)));
+    return c2.name.startsWith("damage.") ? this.tableRead(c2) : void 0;
+  }
+  writeDword(address, value, mask, own = false) {
+    const now = this.dwordAt(address).value, next = (now & ~mask | value & mask) >>> 0;
+    const death = (address - DEATHS_AT) / 4;
+    if (death >= 0 && death < DEATHS_CELLS) {
+      this.world.setDeath(death % 12, Math.floor(death / 12), next);
+      return;
+    }
+    const cells = cellsInDword(address);
+    if (cells.some((x) => x.cell.name.startsWith("local.camera.") || x.cell.name.startsWith("local.screen."))) return;
+    this.written.set(address, { value: next, known: ((this.written.get(address)?.known ?? 0) | mask) >>> 0 });
+    for (const x of cells) if (x.mask & mask) this.tableWrite(x.cell, ((next & x.mask) >>> 0) / 2 ** x.shift, true, void 0, own);
+  }
+  /** `memory.u32[address]`: an address that is a multiple of the width. */
+  memoryRead(address, width, at, player = this.player) {
+    const low = address & 3, d = this.dwordAt(address - low >>> 0), mask = width === 4 ? 4294967295 : (2 ** (8 * width) - 1) * 2 ** (8 * low) >>> 0;
+    if (at && (d.known & mask) >>> 0 !== mask) this.noteMemory(address, at, player);
+    return ((d.value & mask) >>> 0) / 2 ** (8 * low);
+  }
+  memoryWrite(address, value, width, own = false) {
+    const low = address & 3, mask = width === 4 ? 4294967295 : (2 ** (8 * width) - 1) * 2 ** (8 * low) >>> 0;
+    this.writeDword(address - low >>> 0, (value >>> 0) * 2 ** (8 * low) % 2 ** 32, mask, own);
+  }
+  /** A Set Deaths of a player past the groups: the dword it names set, added to or subtracted from (which stops at 0), or its bits of a mask. */
+  changeMemory(player, unitId, modifier, amount, mask = 4294967295) {
+    const address = memoryOf(player, unitId), now = (this.dwordAt(address).value & mask) >>> 0, by = amount >>> 0;
+    this.writeDword(address, modifier === SetModifier.SetTo ? by : modifier === SetModifier.Add ? now + by : Math.max(0, now - by), mask);
+  }
+  /** What a Deaths condition asks: a player's deaths, or (`memory()`, a player past the groups) the dword it names. */
+  deathsOf(c2, at, player = this.player) {
+    if (!isMemory(c2.player, c2.unitId)) return this.world.death(c2.player, c2.unitId);
+    const address = memoryOf(c2.player, c2.unitId), mask = c2.mask === MASKED ? c2.location >>> 0 : 4294967295, d = this.dwordAt(address);
+    if (at && (d.known & mask) >>> 0 !== mask) this.noteMemory(address, at, player);
+    return (d.value & mask) >>> 0;
+  }
   /** What a program did to a unit, for the log: the game's nearest action, with the unit in words. */
   unitEvent(run, type, u, at, extra = {}) {
     const what = `unit ${u.slot} (type ${u.type}, P${u.owner + 1})`;
@@ -4581,6 +4872,10 @@ var ProgramSimulation = class {
     if (a2.type === ActionType.CenterView) this.centerCamera(run.player, a2.location);
     switch (a2.type) {
       case ActionType.SetDeaths:
+        if (isMemory(a2.player, a2.unitId)) {
+          this.changeMemory(a2.player, a2.unitId, a2.modifier, a2.target, a2.mask === MASKED ? a2.location >>> 0 : void 0);
+          return [];
+        }
         this.world.changeDeath(a2.player, a2.unitId, a2.modifier, a2.target);
         return [];
       case ActionType.SetSwitch: {
@@ -4810,7 +5105,7 @@ var TestRegistry = class _TestRegistry {
     }
   }
   /** `%s`, `%d`, `%i`, `%j` and `%o` take the row's values in turn, `$name` a field of a row that is an object; a name with neither gets the row's number. */
-  static title(name, row, index) {
+  static title(name, row, index2) {
     let i = 0;
     let used = false;
     let out = name.replace(/%([sdijo%])/g, (_m, c2) => {
@@ -4825,7 +5120,7 @@ var TestRegistry = class _TestRegistry {
       used = true;
       return String(first[k]);
     });
-    return used ? out : `${out} (${index + 1})`;
+    return used ? out : `${out} (${index2 + 1})`;
   }
   /** The functions a script imports. */
   library() {
@@ -5458,124 +5753,6 @@ function tidy(s) {
 }
 function builtText(v) {
   return v instanceof Built ? String(v).split(RESTORE).join(String.fromCharCode(DEFAULT_COLOR)) : void 0;
-}
-
-// compiler/memory.ts
-var MEMORY_GROUPS = {
-  vision: ["MemoryVision", "How the game keeps fog of war."],
-  game: ["MemoryGame", "The game as a whole."],
-  map: ["MemoryMap", "The map being played."]
-};
-var MEMORY_FIELDS = [
-  {
-    path: ["vision", "countdown"],
-    base: 5361304,
-    width: 4,
-    doc: "Frames until the game works out again what every player sees. It counts down from 100 each frame; at 0 every tile goes back to fog and every unit reveals what it sees again. Between, a tile once revealed stays revealed. Write 1 after drawing and the next frame starts from a wiped board \u2014 `fog` does this for you.",
-    remastered: "Remastered: read and written as in 1.16.1 (its own EUD emulator; its frame step is 1.16.1's line for line). Played: the S4 fog probes."
-  },
-  {
-    path: ["game", "frame"],
-    base: 5763644,
-    width: 4,
-    readonly: true,
-    doc: "Game frames since the game began: 24 a second on Fastest, the same on every player's computer.",
-    remastered: "Remastered: read allowed (its own EUD emulator). The game keeps it; a write would only confuse its own count."
-  },
-  {
-    path: ["map", "width"],
-    base: 5763540,
-    width: 2,
-    readonly: true,
-    doc: "The map's width, in tiles (a tile is 32 pixels).",
-    remastered: "Remastered: read allowed (its own EUD emulator)."
-  },
-  {
-    path: ["map", "height"],
-    base: 5763542,
-    width: 2,
-    readonly: true,
-    doc: "The map's height, in tiles (a tile is 32 pixels).",
-    remastered: "Remastered: read allowed (its own EUD emulator)."
-  }
-];
-var LOCATION_TABLE = 5823584;
-var LOCATION_BYTES = 20;
-var LOCATION_SIDES = ["left", "top", "right", "bottom"];
-function locationField(side) {
-  return { name: side, doc: `The location's ${side} edge, in pixels.`, base: LOCATION_TABLE + 4 * LOCATION_SIDES.indexOf(side), stride: LOCATION_BYTES, width: 4 };
-}
-var LOCAL_FIELDS = [
-  {
-    path: ["player", ""],
-    base: 5318276,
-    width: 4,
-    readonly: true,
-    doc: "The player sitting at this computer: 0 for Player 1, 1 for Player 2, \u2026 Every computer has its own.",
-    remastered: "Remastered: the real local player number (its own EUD emulator). Played: 0 in a game hosted alone."
-  },
-  {
-    path: ["camera", "x"],
-    base: 6456460,
-    width: 4,
-    readonly: true,
-    doc: "Where this computer's screen is on the map: the left edge, in pixels. The screen is 640 pixels wide in Classic graphics and 853 in Remastered's at 16:9.",
-    remastered: "Remastered: the real camera, read live (its own EUD emulator); a write is ignored \u2014 centerView() moves it. Played."
-  },
-  {
-    path: ["camera", "y"],
-    base: 6456488,
-    width: 4,
-    readonly: true,
-    doc: "Where this computer's screen is on the map: the top edge, in pixels.",
-    remastered: "Remastered: the real camera, read live (its own EUD emulator); a write is ignored. Played."
-  },
-  {
-    path: ["mouse", "x"],
-    base: 7134660,
-    width: 4,
-    readonly: true,
-    doc: "Where this computer's mouse is on the screen, from its left edge, in the game's pixels: 0 to 639 in Classic graphics, to 852 in Remastered's at 16:9. On the map it is local.camera.x + local.mouse.x; mouse(p) is that place, sent to every computer.",
-    remastered: "Remastered: its input record, read live; in widescreen wider than 640 (2560 screen pixels read as 853). Played."
-  },
-  {
-    path: ["mouse", "y"],
-    base: 7134664,
-    width: 4,
-    readonly: true,
-    doc: "Where this computer's mouse is on the screen, from its top edge, in the game's pixels: 0 to 479.",
-    remastered: "Remastered: its input record, read live. Played."
-  },
-  {
-    path: ["mouse", "buttons"],
-    base: 7134656,
-    width: 4,
-    readonly: true,
-    doc: `Which of this computer's mouse buttons are down now, as bits: 2 the left, 8 the right. clicked(p, "right") is the same press sent to every computer, frames later; this is where the mouse was when it went down.`,
-    remastered: "Remastered: its input record, read live (its own EUD emulator). Played."
-  },
-  {
-    path: ["card", "buttonSet"],
-    base: 6865228,
-    width: 2,
-    readonly: true,
-    doc: "Which buttons this computer's command card shows: the button set's number. One unit type, or several of one type, shows that type's own set (a Medic's is 34); units of several types show 244; 229 is the Cancel card a targeting cursor brings up.",
-    remastered: "Remastered: read allowed (its own EUD emulator), read live. Played: 34 for one Medic or several, 0 for a Marine, 244 for a Medic and a Marine, 229 while a targeting cursor is up."
-  },
-  {
-    path: ["screen", "width"],
-    base: 7139312,
-    width: 2,
-    readonly: true,
-    doc: "The width of this computer's game screen bitmap, in the game's pixels: in Remastered graphics, how wide the game is drawn, which follows the shape of the display (853 at 16:9, 640 at 4:3). Classic graphics always draws 640 wide and pillarboxes the rest, but this still reads the display's width, so it does not tell the two apart.",
-    remastered: "Remastered: read allowed (its own EUD emulator). Played: the same value in Classic and Remastered graphics on one display."
-  }
-];
-function localName(f) {
-  return f.path[1] ? `local.${f.path[0]}.${f.path[1]}` : `local.${f.path[0]}`;
-}
-function memoryTableField(f) {
-  return { name: f.path.join("."), doc: f.doc, base: f.base, stride: 0, width: f.width, ...f.readonly ? { readonly: true } : {} };
 }
 
 // compiler/cover.ts
@@ -6380,13 +6557,13 @@ function seeded(seed) {
     return s / 4294967296;
   };
 }
-function fmVoice(hz, rate, ratio, index, feedback) {
+function fmVoice(hz, rate, ratio, index2, feedback) {
   const n = hz.length, out = new Float32Array(n);
   let pc = 0, pm = 0, last = 0;
   for (let i = 0; i < n; i++) {
     const m = Math.sin(2 * Math.PI * pm + feedback * last);
     last = m;
-    out[i] = Math.sin(2 * Math.PI * pc + index[i] * m);
+    out[i] = Math.sin(2 * Math.PI * pc + index2[i] * m);
     pc += hz[i] / rate;
     pm += hz[i] * ratio / rate;
     pc -= Math.floor(pc);
@@ -6630,16 +6807,16 @@ function encodeAdpcm(samples, rate) {
   const blocks = Math.max(1, Math.ceil(samples.length / per));
   const out = new Uint8Array(blocks * align);
   const at = (i) => i < samples.length ? Math.max(-32768, Math.min(32767, Math.round(samples[i] * 32767))) : 0;
-  let index = 0;
+  let index2 = 0;
   for (let b = 0; b < blocks; b++) {
     const base = b * align, first = b * per;
     let predicted = at(first);
     out[base] = predicted & 255;
     out[base + 1] = predicted >> 8 & 255;
-    out[base + 2] = index;
+    out[base + 2] = index2;
     out[base + 3] = 0;
     for (let k = 1; k < per; k++) {
-      const step = STEPS[index];
+      const step = STEPS[index2];
       let diff = at(first + k) - predicted, code = 0;
       if (diff < 0) {
         code = 8;
@@ -6661,7 +6838,7 @@ function encodeAdpcm(samples, rate) {
         delta += step >> 2;
       }
       predicted = Math.max(-32768, Math.min(32767, predicted + (code & 8 ? -delta : delta)));
-      index = Math.max(0, Math.min(88, index + INDEX_STEP[code]));
+      index2 = Math.max(0, Math.min(88, index2 + INDEX_STEP[code]));
       const byte = base + 4 + (k - 1 >> 1);
       out[byte] |= k - 1 & 1 ? code << 4 : code;
     }
@@ -6672,16 +6849,16 @@ function decodeAdpcm(data, rate, frames) {
   const align = blockAlign(rate), per = samplesPerBlock(align), out = new Float32Array(frames);
   for (let b = 0, n = 0; b * align < data.length && n < frames; b++) {
     const base = b * align;
-    let predicted = (data[base] | data[base + 1] << 8) << 16 >> 16, index = Math.min(88, data[base + 2]);
+    let predicted = (data[base] | data[base + 1] << 8) << 16 >> 16, index2 = Math.min(88, data[base + 2]);
     out[n++] = predicted / 32767;
     for (let k = 1; k < per && n < frames; k++) {
-      const byte = data[base + 4 + (k - 1 >> 1)], code = k - 1 & 1 ? byte >> 4 : byte & 15, step = STEPS[index];
+      const byte = data[base + 4 + (k - 1 >> 1)], code = k - 1 & 1 ? byte >> 4 : byte & 15, step = STEPS[index2];
       let delta = step >> 3;
       if (code & 4) delta += step;
       if (code & 2) delta += step >> 1;
       if (code & 1) delta += step >> 2;
       predicted = Math.max(-32768, Math.min(32767, predicted + (code & 8 ? -delta : delta)));
-      index = Math.max(0, Math.min(88, index + INDEX_STEP[code]));
+      index2 = Math.max(0, Math.min(88, index2 + INDEX_STEP[code]));
       out[n++] = predicted / 32767;
     }
   }
@@ -7418,13 +7595,13 @@ function tone(pitch, seconds, options) {
 }
 function fm(pitch, seconds, options) {
   const { volume, rate } = optionsOf(options, "fm()"), n = length(seconds, "fm()", rate);
-  const ratio = options?.ratio ?? 1, index = options?.index ?? 2, feedback = options?.feedback ?? 0;
+  const ratio = options?.ratio ?? 1, index2 = options?.index ?? 2, feedback = options?.feedback ?? 0;
   if (!(num(ratio, "fm()'s ratio") > 0 && ratio <= 32)) throw new RangeError(`fm()'s ratio is more than 0, at most 32, not ${ratio}.`);
   if (!(num(feedback, "fm()'s feedback") >= 0 && feedback <= 2)) throw new RangeError(`fm()'s feedback is 0 to 2, not ${feedback}.`);
-  if (typeof index !== "number" && !Array.isArray(index)) throw new Error("fm()'s index is a number or [seconds, index] points.");
+  if (typeof index2 !== "number" && !Array.isArray(index2)) throw new Error("fm()'s index is a number or [seconds, index] points.");
   const p = pitchOf(pitch, "fm()");
-  return source("fm", [p, n, rate, ratio, index, feedback, volume], rate, n, 1, () => {
-    const out = fmVoice(curve(p, rate, n, true), rate, ratio, curve(index, rate, n), feedback), ramp = 5e-3 * rate;
+  return source("fm", [p, n, rate, ratio, index2, feedback, volume], rate, n, 1, () => {
+    const out = fmVoice(curve(p, rate, n, true), rate, ratio, curve(index2, rate, n), feedback), ramp = 5e-3 * rate;
     for (let i = 0; i < n; i++) out[i] *= volume * Math.min(1, i / ramp, (n - 1 - i) / ramp);
     return [out];
   });
@@ -7746,7 +7923,9 @@ var isTable = (v) => typeof v === "object" && v !== null && v.__trigscript === "
 var isInput = (v) => typeof v === "object" && v !== null && v.__trigscript === "input";
 var isMouse = (v) => typeof v === "object" && v !== null && v.__trigscript === "mouse";
 var isChat = (v) => typeof v === "object" && v !== null && v.__trigscript === "chat";
-var isGameValue = (v) => isRead(v) || isTable(v) || isUnitPick(v) || isInput(v) || isMouse(v) || isChat(v) || isSelected(v) || isSelectionCount(v);
+var hex = (n) => `0x${n.toString(16).toUpperCase()}`;
+var isMemoryCell = (v) => typeof v === "object" && v !== null && v.__trigscript === "memoryCell";
+var isGameValue = (v) => isRead(v) || isTable(v) || isMemoryCell(v) || isUnitPick(v) || isInput(v) || isMouse(v) || isChat(v) || isSelected(v) || isSelectionCount(v);
 var MARK_OPEN = "\uE000";
 var MARK_CLOSE = "\uE001";
 var hasTextMark = (text) => text.includes(MARK_OPEN);
@@ -8234,14 +8413,14 @@ function createRuntime(names, collector, options = {}) {
       return [side, { __trigscript: "table", cell, field, ident, valueOf: fail, toString: fail }];
     })));
   };
-  const tableValue = (kind, field, index, ident, key) => {
+  const tableValue = (kind, field, index2, ident, key) => {
     const broodWar = field.keyed?.broodWar;
     const row = broodWar && key !== void 0 && key >= broodWar.from ? { base: broodWar.base, stride: broodWar.stride, key: key - broodWar.from } : { base: field.base, stride: field.stride, key };
     const cell = {
       name: `${kind}.${field.name}`,
       base: row.base,
       stride: row.stride,
-      index,
+      index: index2,
       width: field.width,
       ...row.key !== void 0 ? { key: row.key } : {},
       ...field.bit !== void 0 ? { bit: field.bit } : {},
@@ -8257,18 +8436,18 @@ function createRuntime(names, collector, options = {}) {
   rt.stats = (of, brand) => {
     const kind = typeof brand === "string" ? tableOfBrand(brand) : void 0;
     if (!kind) throw new ScriptError("stats() takes a unit type, a weapon, an upgrade, a technology or a player, written where the compiler can see which: stats(units.TerranMarine), stats(P3) \u2014 inside program().");
-    const index = kind === "player" ? onePlayer(of, "stats: player", 12) : integer(of, `stats: ${kind}`);
-    if (index !== PlayerGroup.CurrentPlayer && index >= TABLE_SIZE[kind]) throw new ScriptError(`stats: ${kind} ${index} is past the table (0\u2013${TABLE_SIZE[kind] - 1}).`);
-    const who = `stats(${entryName(kind, index)})`;
+    const index2 = kind === "player" ? onePlayer(of, "stats: player", 12) : integer(of, `stats: ${kind}`);
+    if (index2 !== PlayerGroup.CurrentPlayer && index2 >= TABLE_SIZE[kind]) throw new ScriptError(`stats: ${kind} ${index2} is past the table (0\u2013${TABLE_SIZE[kind] - 1}).`);
+    const who = `stats(${entryName(kind, index2)})`;
     const out = {};
     for (const field of TABLE_FIELDS[kind]) {
-      const at = kind === "unit" && !names.dataSet && (field.name === "groundWeapon" || field.name === "airWeapon") ? TURRET[index] ?? index : index;
+      const at = kind === "unit" && !names.dataSet && (field.name === "groundWeapon" || field.name === "airWeapon") ? TURRET[index2] ?? index2 : index2;
       if (!field.keyed) {
         out[field.name] = tableValue(kind, field, at, `${who}.${field.name}`);
         continue;
       }
       const { kind: keyKind } = field.keyed;
-      out[field.name] = Object.freeze(Array.from({ length: TABLE_SIZE[keyKind] }, (_, k) => tableValue(kind, field, index, `${who}.${field.name}[${entryName(keyKind, k)}]`, k)));
+      out[field.name] = Object.freeze(Array.from({ length: TABLE_SIZE[keyKind] }, (_, k) => tableValue(kind, field, index2, `${who}.${field.name}[${entryName(keyKind, k)}]`, k)));
     }
     return Object.freeze(out);
   };
@@ -8315,6 +8494,29 @@ function createRuntime(names, collector, options = {}) {
       return [f.path[1], { __trigscript: "table", cell, field, ident, valueOf: fail, toString: fail }];
     })
   ))])));
+  Object.assign(rt.memory, Object.fromEntries([1, 2, 4].map((width) => {
+    const ident = `memory.u${8 * width}`;
+    const fail = () => {
+      throw new ScriptError(`${ident} is the game's memory: it is read and written by an address, ${ident}[0x58A364], inside program().`);
+    };
+    const cells = { __trigscript: "memoryCells", width, ident, valueOf: fail, toString: fail };
+    return [`u${8 * width}`, new Proxy(cells, {
+      get: (of, key) => {
+        if (typeof key !== "string" || Object.hasOwn(of, key)) return Reflect.get(of, key);
+        const address = Number(key), at = `${ident}[${Number.isInteger(address) ? hex(address) : key}]`;
+        if (key.trim() === "" || Number.isNaN(address)) return void 0;
+        if (!Number.isInteger(address) || address < 0 || address > 4294967295) throw new ScriptError(`${at}: an address is a whole number from 0 to 0xFFFFFFFF.`);
+        if (address % width) throw new ScriptError(`${at}: ${ident} reads and writes at multiples of ${width}, and the one below this is ${hex(address - address % width)}. ${width === 4 ? "memory.u8 takes any address, memory.u16 every second one" : "memory.u8 takes any address"}.`);
+        const none = () => {
+          throw new ScriptError(`${at} is a value the game holds: it has no value when the script is built. Inside program(), assign to it, assign it to a let, or use it in the program's own arithmetic and comparisons.`);
+        };
+        return { __trigscript: "memoryCell", address, width, ident: at, valueOf: none, toString: none };
+      },
+      set: (_of, key) => {
+        throw new ScriptError(`${ident}[${String(key)}] is written while the game runs: inside program(), program(() => { ${ident}[${String(key)}] = 1; }).`);
+      }
+    })];
+  })));
   const localCell = (f) => {
     const field = memoryTableField(f);
     const ident = localName(f);
@@ -8677,7 +8879,7 @@ var FILLS_MOST = 2 ** 21;
 
 // compiler/backend/texts.ts
 var UNIT_KINDS = /* @__PURE__ */ new Set(["unitNull", "unitVar", "pick", "unitAt", "selected", "unitOrderTarget", "unitMoveTarget"]);
-var GAME_READS = new Set(["cond", "read", "running", "taskHandle", "tableRead", "input", "unitAlive", "unitSame", "unitFlag", "unitField", "unitDistance", "unitPart", "unitLoop", ...UNIT_KINDS].filter((x) => x !== "unitNull" && x !== "unitVar"));
+var GAME_READS = new Set(["cond", "read", "running", "taskHandle", "tableRead", "memoryRead", "input", "unitAlive", "unitSame", "unitFlag", "unitField", "unitDistance", "unitPart", "unitLoop", ...UNIT_KINDS].filter((x) => x !== "unitNull" && x !== "unitVar"));
 
 // compiler/backend/heap.ts
 var HEAP_TOP = "@heap.top";
@@ -8836,6 +9038,68 @@ var FLAGS3 = new Set(UNIT_FLAGS2);
 var COPIES = /* @__PURE__ */ new Set(["filter", "slice", "concat", "toSorted", "toReversed", "toSpliced", "with"]);
 var GIVES = /* @__PURE__ */ new Set(["at", "find", "findLast"]);
 var TELLS = /* @__PURE__ */ new Set([...COPIES, ...GIVES, "get", "sort", "reverse", "fill", "values", "reduce", "reduceRight", "map", "flatMap", "push", "unshift", "set", "add"]);
+
+// compiler/allowlist.ts
+var TABLES = [
+  { name: "unit table", base: 5885096, stride: 336, count: 1700 },
+  { name: "deaths table", base: 5808996, stride: 4, count: 12 * 228 }
+];
+
+// compiler/eudError.ts
+var TABLES2 = [
+  { name: "deaths", base: 5808996, stride: 4, count: 12 * 228, row: (i) => `of unit type ${Math.floor(i / 12)} for P${i % 12 + 1}` },
+  { name: "kills", base: 5798052, stride: 4, count: 12 * 228, row: (i) => `of unit type ${Math.floor(i / 12)} for P${i % 12 + 1}` },
+  { name: "minerals", base: 5763312, stride: 4, count: 12, row: (i) => `of P${i + 1}` },
+  { name: "gas", base: 5763360, stride: 4, count: 12, row: (i) => `of P${i + 1}` },
+  { name: "switches", base: 5823552, stride: 4, count: 8, row: (i) => `${32 * i + 1} to ${32 * i + 32}` },
+  { name: "locations", base: 5823584, stride: 20, count: 255, row: (i) => `location ${i + 1}` },
+  { name: "text lines", base: 6556512, stride: 218, count: 13, row: (i) => `line ${i + 1}` },
+  { name: "keys of the local machine", base: 5859864, stride: 1, count: 256 },
+  { name: "mouse buttons of the local machine", base: 7134656, stride: 4, count: 1 },
+  { name: "mouse position of the local machine", base: 7134660, stride: 8, count: 1 },
+  { name: "current player", base: 6621616, stride: 4, count: 1 }
+];
+var EudTracer = class {
+  group = -1;
+  seen = /* @__PURE__ */ new Map();
+  places;
+  host;
+  constructor(host, lines) {
+    this.host = host;
+    this.places = lines?.places ?? [];
+  }
+  /** Whether the host can trace at all: an EUD tap, and a cost tap to say the line. */
+  static can(host) {
+    return !!host.eud && !!host.cost && "trace" in host.cost;
+  }
+  start() {
+    const { cost, eud } = this.host;
+    if (cost) cost.trace = (_record, group) => {
+      this.group = group;
+    };
+    if (eud) eud.listen = (_record, address, write, mask) => {
+      const key = `${this.group}|${address}|${write ? 1 : 0}`, was = this.seen.get(key);
+      if (was) {
+        was[0] = (was[0] | mask) >>> 0;
+        was[1]++;
+      } else this.seen.set(key, [mask >>> 0, 1]);
+    };
+  }
+  stop() {
+    const { cost, eud } = this.host;
+    if (cost) cost.trace = null;
+    if (eud) eud.listen = null;
+    this.group = -1;
+  }
+  /** What was traced; plain data for the way back to the editor. */
+  rows() {
+    return [...this.seen].map(([key, [mask, times]]) => {
+      const [g, address, write] = key.split("|").map(Number);
+      const at = g >= 0 ? this.places[g] : void 0;
+      return { file: at?.file ?? null, line: at?.line ?? null, address, write: write === 1, mask, times };
+    });
+  }
+};
 
 // compiler/closures.ts
 var FN_BASE = 1 << 20;
@@ -9781,7 +10045,7 @@ var DEATHS5 = 5808996;
 var CURRENT_PLAYER = 6621616;
 var DEATHS_CONDITION = 15;
 var SET_DEATHS = 45;
-var MASKED = 17235;
+var MASKED2 = 17235;
 var RegionMap = class _RegionMap {
   starts;
   ends;
@@ -9846,12 +10110,12 @@ var RemasteredWeigh = class {
     const m = this.m;
     if (record + 32 > m.byteLength) return action2 ? WEIGHTS.otherAction : WEIGHTS.otherCondition;
     if (!action2 && type === DEATHS_CONDITION) {
-      const masked = m.getUint16(record + 18, true) === MASKED;
+      const masked = m.getUint16(record + 18, true) === MASKED2;
       const a2 = this.address(m.getUint32(record + 4, true), m.getUint16(record + 12, true), masked, false);
       return a2 < 0 ? WEIGHTS.otherCondition : WEIGHTS.deathsCondition + this.cacheRead(a2);
     }
     if (action2 && type === SET_DEATHS) {
-      const masked = m.getUint16(record + 30, true) === MASKED;
+      const masked = m.getUint16(record + 30, true) === MASKED2;
       const a2 = this.address(m.getUint32(record + 16, true), m.getUint16(record + 24, true), masked, true);
       if (a2 < 0) return WEIGHTS.otherAction;
       return WEIGHTS.setDeaths + (masked ? WEIGHTS.masked + this.cacheRead(a2) - (this.regions.unit(a2) ? WEIGHTS.unitField : 0) : 0) + this.cacheWrite(a2);
@@ -9883,68 +10147,6 @@ var RemasteredWeigh = class {
     this.write = r;
     this.writeUnit = unit;
     return cost;
-  }
-};
-
-// compiler/allowlist.ts
-var TABLES = [
-  { name: "unit table", base: 5885096, stride: 336, count: 1700 },
-  { name: "deaths table", base: 5808996, stride: 4, count: 12 * 228 }
-];
-
-// compiler/eudError.ts
-var TABLES2 = [
-  { name: "deaths", base: 5808996, stride: 4, count: 12 * 228, row: (i) => `of unit type ${Math.floor(i / 12)} for P${i % 12 + 1}` },
-  { name: "kills", base: 5798052, stride: 4, count: 12 * 228, row: (i) => `of unit type ${Math.floor(i / 12)} for P${i % 12 + 1}` },
-  { name: "minerals", base: 5763312, stride: 4, count: 12, row: (i) => `of P${i + 1}` },
-  { name: "gas", base: 5763360, stride: 4, count: 12, row: (i) => `of P${i + 1}` },
-  { name: "switches", base: 5823552, stride: 4, count: 8, row: (i) => `${32 * i + 1} to ${32 * i + 32}` },
-  { name: "locations", base: 5823584, stride: 20, count: 255, row: (i) => `location ${i + 1}` },
-  { name: "text lines", base: 6556512, stride: 218, count: 13, row: (i) => `line ${i + 1}` },
-  { name: "keys of the local machine", base: 5859864, stride: 1, count: 256 },
-  { name: "mouse buttons of the local machine", base: 7134656, stride: 4, count: 1 },
-  { name: "mouse position of the local machine", base: 7134660, stride: 8, count: 1 },
-  { name: "current player", base: 6621616, stride: 4, count: 1 }
-];
-var EudTracer = class {
-  group = -1;
-  seen = /* @__PURE__ */ new Map();
-  places;
-  host;
-  constructor(host, lines) {
-    this.host = host;
-    this.places = lines?.places ?? [];
-  }
-  /** Whether the host can trace at all: an EUD tap, and a cost tap to say the line. */
-  static can(host) {
-    return !!host.eud && !!host.cost && "trace" in host.cost;
-  }
-  start() {
-    const { cost, eud } = this.host;
-    if (cost) cost.trace = (_record, group) => {
-      this.group = group;
-    };
-    if (eud) eud.listen = (_record, address, write, mask) => {
-      const key = `${this.group}|${address}|${write ? 1 : 0}`, was = this.seen.get(key);
-      if (was) {
-        was[0] = (was[0] | mask) >>> 0;
-        was[1]++;
-      } else this.seen.set(key, [mask >>> 0, 1]);
-    };
-  }
-  stop() {
-    const { cost, eud } = this.host;
-    if (cost) cost.trace = null;
-    if (eud) eud.listen = null;
-    this.group = -1;
-  }
-  /** What was traced; plain data for the way back to the editor. */
-  rows() {
-    return [...this.seen].map(([key, [mask, times]]) => {
-      const [g, address, write] = key.split("|").map(Number);
-      const at = g >= 0 ? this.places[g] : void 0;
-      return { file: at?.file ?? null, line: at?.line ?? null, address, write: write === 1, mask, times };
-    });
   }
 };
 
