@@ -11032,7 +11032,13 @@ export class Structured {
     if (kept.row && e && this.startedAt && !its) {
       const list = named!.from, follows = this.keptRows.get(b), of = this.rowFrom.get(b)?.of ?? follows?.of;
       const moves = this.moved.movedUnder(this.startedAt, e, ts.isElementAccessExpression(list) ? list.expression : undefined);
-      const say = (move: string) => `The task is handed ${name}, a record${of ? ` of ${of.name}` : ""}, and ${move} may move the records while the task runs: it would go on with another. ${once ? `Give the record a name first, which goes with it: const one = ${name}; start(run(one)).` : "Make the records instances of a class, which a task keeps."}`;
+      const said = ts.isCallExpression(e) ? e.getText() : name, part = this.partName(e), place = this.patternPlace(list);
+      // (A name of a name that no place stands behind, one of a loop's or a pattern's, goes with nothing.)
+      const cure = once && place ? `Name it by its place, not by a pattern, and the name goes with it: const ${list.getText()} = ${place};`
+        : once && (ts.isElementAccessExpression(list) || ts.isCallExpression(list)) ? `Give the record a name first, which goes with it: const one = ${said}; start(run(one)).`
+        : part ? `Make ${part} an instance of a class of its own, ${part} = new ${part[0].toUpperCase()}${part.slice(1)}(), which a task keeps.`
+        : !of || of.cls ? "Make what is handed over an instance of a class of its own, which a task keeps." : "Make the records instances of a class, which a task keeps.";
+      const say = (move: string) => `The task is handed ${said}, a record${of ? ` of ${of.name}` : ""}, and ${move} may move the records while the task runs: it would go on with another. ${cure}`;
       // (A name of the task's own that is followed: the other one cannot be told.)
       if (moves.length && follows?.at) { this.c.error(at, say(this.movedBy(moves[0]))); return null; }
       if (moves.length) this.rowsAstray.push({ ...(of ? { of } : {}), moves, node: at, say });
@@ -11040,6 +11046,24 @@ export class Structured {
     if (!b.cls && decl && this.givenWholeLater(decl, at)) { this.c.error(at, `The task is handed ${name}, a record that is given whole again (${name} = …) while the task may still run, and whose fields change: the task would find the new one's. Make it an instance of a class — class Wave { left = 3; } … ${name} = new Wave() — which each task keeps as its own.`); return null; }
     handing.push({ ids: kept.ids, name, what: b.cls ? "instance" : "record", ...(b.cls ? { cls: b.cls } : {}), node: at });
     return b;
+  }
+
+  /** The field a record in a record is handed on from, by its own name or another for it: `pos` of `boss.pos`. */
+  private partName(e: TS.Expression, deep = 0): string | undefined {
+    const { ts } = this, x = this.unwrap(e), f = fieldAt(ts, this.c.checker, x), d = ts.isIdentifier(x) ? this.gameDeclaration(x) : undefined;
+    return f ? f.key : d && ts.isVariableDeclaration(d) && ts.isIdentifier(d.name) && d.initializer && this.isConst(d) && deep < 8 ? this.partName(d.initializer, deep + 1) : undefined;
+  }
+
+  /** The place a name of a pattern is for: `foes[1]` for the b of `const [a, b] = foes;`. */
+  private patternPlace(e: TS.Expression): string | undefined {
+    const { ts } = this, place = (d: TS.Node): string | undefined => {
+      if (ts.isVariableDeclaration(d)) { const from = d.initializer && this.isConst(d) ? this.unwrap(d.initializer) : undefined; return from && (ts.isIdentifier(from) || ts.isPropertyAccessExpression(from) || ts.isElementAccessExpression(from)) ? from.getText() : undefined; }
+      if (!ts.isBindingElement(d) || d.dotDotDotToken || d.initializer) return undefined;
+      const on = place(d.parent.parent), key = d.propertyName ?? d.name;
+      return on === undefined ? undefined : ts.isArrayBindingPattern(d.parent) ? `${on}[${d.parent.elements.indexOf(d)}]` : ts.isIdentifier(key) ? `${on}.${key.text}` : undefined;
+    };
+    const d = ts.isIdentifier(e) ? declarationOf(ts, this.c.checker, e) : undefined;
+    return d && ts.isBindingElement(d) ? place(d) : undefined;
   }
 
   /** What a row that is handed on is named by first, `foes[1]`, through a name or a part of it; `once`: by a name that is made once, and so is for the one record it was. */
@@ -18243,7 +18267,7 @@ export class Structured {
   }
 
   /**
-   * A `once()` or a `rose()` in a task whose start() can run again, or in an event's handler that waits: what it has seen is kept by the
+   * A `once()` or a `rose()` in a task whose start() can run again, or in an async handler of an event: what it has seen is kept by the
    * task's place among those that run, not by the task, which is said at its line.
    */
   private sayTaskEdges(program: Program) {
@@ -18262,8 +18286,10 @@ export class Structured {
       }
       const s = x as Stmt;
       if (s.kind === "start") {
-        if (any(l) || met.has(s)) again.add(s);
-        if (!met.has(s)) { met.add(s); look(s.call, { ...NO, out: any(l) }); }
+        const node = this.nodes.get(s), more = any(l) || met.has(s);
+        const loops = more && !(node && !(ts.isCallExpression(node) && isOnCall(ts, this.c.checker, node)) && this.moved.startsOnce(node, (d) => !this.aroundOf(d)));
+        if (loops) again.add(s);
+        if (!met.has(s)) { met.add(s); look(s.call, { ...NO, out: loops }); }
         return;
       }
       const passes = s.kind === "switch" || s.kind === "unrolled" || (s.kind === "do" && s.cond.kind === "const" && !s.cond.value);
@@ -18275,17 +18301,21 @@ export class Structured {
     };
     look(program.body, NO);
     for (const f of program.functions ?? []) look(f.body, { ...NO, out: true });
-    const places = new Map<string, { edge: Edge; event: boolean; many: boolean }>();
+    const places = new Map<string, { edge: Edge; event: boolean; many: boolean; idle: boolean }>();
     for (const s of again) {
-      const node = this.nodes.get(s), event = !!node && ts.isCallExpression(node) && isOnCall(ts, this.c.checker, node);
+      const node = this.nodes.get(s), event = !!node && ts.isCallExpression(node) && isOnCall(ts, this.c.checker, node), idle = event && node.arguments.some((a) => !!this.neverAwaits(this.unwrap(a)));
+      // (One that never waits has ended before the next begins.)
+      if (idle && s.max === 1) continue;
       for (const edge of edgesIn(s.call.body)) {
         const place = `${edge.at.file}:${edge.at.line}:${edge.at.column}`, had = places.get(place);
-        places.set(place, { edge, event, many: !!had || s.max > 1 });
+        places.set(place, { edge, event, many: !!had || s.max > 1, idle });
       }
     }
-    for (const { edge: { edge, at }, event, many } of places.values()) {
+    for (const { edge: { edge, at }, event, many, idle } of places.values()) {
       const one = edge === "once" ? "For once" : "For one", other = `one that ${event ? "comes" : "is started"} after another has ended finds what that one saw${many ? ", and those that run at the same time have one each" : ""}`;
-      program.body.unshift(event
+      program.body.unshift(idle
+        ? { kind: "remark", short: `${edge}() kept between events`, at, text: `This handler is async and never waits. Each event is a task of its own all the same, and those that come in the same frame have ${edge === "once" ? "a once()" : "a rose()"} each. Take the async away, and it is one for all of them.` }
+        : event
         ? { kind: "remark", short: `${edge}() kept between events`, at, text: `This handler waits, and ${edge}() does not begin anew with each event: ${other}. ${many ? `${KEPT[edge](`${one} in all`, "outside the handler")} Made in the handler, it begins anew with each event.` : KEPT[edge](`${one} in each event`, "in the handler")}` }
         : { kind: "remark", short: `${edge}() kept between tasks`, at, text: `This task can be started again, and ${edge}() does not begin anew with it: ${other}. ${KEPT[edge](`${one} in each task`, "in the task")}${many ? " Made outside the task, it is one for all of them." : ""}` });
     }
