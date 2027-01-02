@@ -312,10 +312,30 @@ export type UnitVerb =
   | { do: "locate"; location: number }
   /** A worker sent to mine a mineral field or harvest a gas building, as a right-click on it sends one. */
   | { do: "gather"; target: UnitExpr }
-  /** A spell cast at a unit, as a player's command gives it: `tech` is one of `CAST_ORDERS`'. */
+  /** A spell cast at a unit, or at a point of the map in pixels: `tech` is one of `CASTS`'. */
   | { do: "cast"; tech: number; target: UnitExpr }
+  | { do: "cast"; tech: number; x: NumExpr; y: NumExpr }
   /** The order Stop, as the Stop button gives it. */
   | { do: "stop" };
+
+/**
+ * A verb with what it is told besides its unit rewritten, in the order JavaScript works it out: its numbers by `number`,
+ * its units by `unit`. What looks through a program looks through a verb with this, so that none of them is passed over.
+ */
+export function mapVerb(v: UnitVerb, number: (e: NumExpr) => NumExpr, unit: (e: UnitExpr) => UnitExpr): UnitVerb {
+  switch (v.do) {
+    case "kill": return typeof v.by === "object" ? { ...v, by: number(v.by) } : v;
+    case "heal": return { ...v, amount: number(v.amount) };
+    case "damage": { const amount = number(v.amount); return typeof v.by === "object" ? { ...v, amount, by: number(v.by) } : { ...v, amount }; }
+    case "gather": return { ...v, target: unit(v.target) };
+    case "cast": { if ("target" in v) return { ...v, target: unit(v.target) }; const x = number(v.x); return { ...v, x, y: number(v.y) }; }
+    default: return v;
+  }
+}
+/** What a verb is told besides its unit, each in order. */
+export function eachOfVerb(v: UnitVerb, number: (e: NumExpr) => void, unit: (e: UnitExpr) => void): void {
+  mapVerb(v, (e) => { number(e); return e; }, (e) => { unit(e); return e; });
+}
 
 /**
  * One cell of the game's tables (`tables.ts`): `base + index × stride + key`, `width` bytes or one
@@ -1075,7 +1095,7 @@ export function declarations(body: Stmt[]): VarDecl[] {
       case "textLoop": text(s.of); out.push(s.decl); s.body.forEach(stmt); break;
       case "unitLoop": askValues(s).forEach(expr); out.push(s.decl); if (s.was) out.push(s.was); s.body.forEach(stmt); break;
       case "unitWrite": unit(s.unit); init(s.value); break;
-      case "unitDo": unit(s.unit); if (s.verb.do === "damage" || s.verb.do === "heal") expr(s.verb.amount); if (s.verb.do === "gather" || s.verb.do === "cast") unit(s.verb.target); break;
+      case "unitDo": unit(s.unit); eachOfVerb(s.verb, expr, unit); break;
       case "select": s.units.forEach(unit); break;
       case "tableWrite": init(s.value); break;
       case "memoryWrite": expr(s.address); expr(s.value); break;

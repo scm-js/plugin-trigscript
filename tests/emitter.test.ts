@@ -19,7 +19,7 @@ import { defaultScriptNames } from "../compiler/names";
 import { emitOwn } from "../compiler/backend/own";
 import { ownErrors } from "../compiler/backend/errors";
 import { virtualKey } from "../compiler/input";
-import { ORDER_NAMES } from "../compiler/orders";
+import { CAST_ANIMATION, CASTS, ORDER_NAMES } from "../compiler/orders";
 import { simulatePrograms } from "../compiler/simulateIr";
 import { Simulation } from "../compiler/simulate";
 import type { SimBounds, SimUnitInit } from "../compiler/world";
@@ -1497,8 +1497,11 @@ describe("a map of our own, units", () => {
       put(at + 0x98, u.morphingInto ?? 228, 2);
       put(at + 0x123, u.opticalFlare ? 1 : 0, 1);
       put(at + 0x126, u.acidSpores ?? 0, 1);
+      put(at + 0xc0, u.mines ?? 0, 1);
       put(at + 0xdc, (u.invincible ? 0x04000000 : 0) | (u.hallucinated ? 0x40000000 : 0) | (u.speedUpgrade ? 0x10000000 : 0) | (u.inTransport ? 0x40 : 0) | (u.burrowed ? 0x10 : 0));
     });
+    // (The map's size in tiles, as the simulator has it where nobody says.)
+    put(0x57f1d4, 128, 2); put(0x57f1d6, 128, 2);
     for (const [type, hp] of Object.entries(MAX_HP)) put(0x662350 + 4 * Number(type), hp * 256);
     for (const [type, g] of Object.entries(GROUPS)) put(0x6637a0 + Number(type), g, 1);
     for (const [type, sides] of Object.entries(DIMENSIONS)) sides.forEach((side, i) => put(0x6617c8 + 8 * Number(type) + 2 * i, side, 2));
@@ -1777,9 +1780,209 @@ describe("a map of our own, units", () => {
       expect(r.got).toEqual(["176 false"].map((text) => shown([...new TextEncoder().encode(text)])));
     });
 
-    it("with any other technology is an error that names it", () => {
-      const r = compileScript(ts, { "main.ts": "program(() => {\n  const m = first({ type: units.TerranMedic })!;\n  m.cast(techs.OpticalFlare, m);\n});\n" }, defaultScriptNames(), { lib: defaultLib() });
-      expect(r.diagnostics.map((d) => d.message)).toEqual(["cast() casts techs.Restoration only: Optical Flare has no cast yet."]);
+    // What is asked of a cast: the order, its state, where it is aimed, and at whom.
+    const SAID = "print(`${c.orderId} ${c.orderState} ${c.orderTargetX} ${c.orderTargetY} ${c.hasTarget} ${c.orderTarget == t}`);";
+    const two = (caster: Partial<SimUnitInit> & { type: number }, target: Partial<SimUnitInit> = {}): SimUnitInit[] => [{ owner: 0, x: 500, y: 400, hp: 60, energy: 200, orderTargetX: 7, orderTargetY: 9, ...caster }, { type: 37, owner: 1, x: 620, y: 444, ...target }];
+    const start = "  const all: Unit[] = []; for (const u of allUnits()) all.push(u);\n  const c = all[0], t = all[1];\n";
+    const text = (...lines: string[]) => lines.map((l) => shown([...new TextEncoder().encode(l)]));
+    const GATE = { 3: { left: 1000, top: 700, right: 1101, bottom: 811 } };
+    const aim = (tech: number) => `${tech} as (typeof techs)["PsionicStorm"]`;
+
+    it("gives every spell its order, at a unit, at a point and at a location, in the simulator as in the map", () => {
+      for (const spell of CASTS) {
+        const units = two({ type: spell.casters?.[0] ?? CAST_ANIMATION[spell.tech % CAST_ANIMATION.length], mines: 3 });
+        expect([spell.tech, /Cast|FireYamatoGun|PlaceMine|MedicHeal/.test(ORDER_NAMES[spell.order])]).toEqual([spell.tech, true]);
+        if (spell.at !== "ground") {
+          const r = both(`${start}  c.cast(${aim(spell.tech)}, t);\n  ${SAID}`, units);
+          expect([spell.tech, r.want]).toEqual([spell.tech, text(`${spell.order} 0 620 444 ${spell.at !== "spot"} ${spell.at !== "spot"}`)]);
+          expect([spell.tech, r.got]).toEqual([spell.tech, r.want]);
+        }
+        if (spell.at === "unit") continue;
+        const point = both(`${start}  c.cast(${aim(spell.tech)}, t.x + 100, 50);\n  ${SAID}`, units);
+        expect([spell.tech, point.want]).toEqual([spell.tech, text(`${spell.order} 0 720 50 false false`)]);
+        expect([spell.tech, point.got]).toEqual([spell.tech, point.want]);
+        const place = both(`${start}  c.cast(${aim(spell.tech)}, 3 as Location);\n  ${SAID}`, units, GATE);
+        expect([spell.tech, place.want]).toEqual([spell.tech, text(`${spell.order} 0 1050 755 false false`)]);
+        expect([spell.tech, place.got]).toEqual([spell.tech, place.want]);
+      }
+    });
+
+    it("is given to the types that cast and to no other", () => {
+      const made = Array.from({ length: 110 }, (_, type): SimUnitInit => ({ type, owner: 0, x: 100 + type, y: 100, hp: 40, mines: 1 }));
+      // (The same for one of each kind: the 29 that cast, the Comsat Station, the Vultures, the Queens, the Medic.)
+      for (const [tech, at, casters] of [[19, "900, 900", CAST_ANIMATION], [4, "900, 900", [...CAST_ANIMATION, 107]], [3, "900, 900", [2, 19]]] as const) {
+        const r = both(`  let n = 0, sum = 0;\n  for (const u of allUnits()) { u.cast(${aim(tech)}, ${at}); if (u.orderTargetX == 900) { n += 1; sum += u.type; } }\n  print(\`\${n} \${sum}\`);`, made);
+        expect([tech, r.want]).toEqual([tech, text(`${casters.length} ${casters.reduce((a, b) => a + b, 0)}`)]);
+        expect([tech, r.got]).toEqual([tech, r.want]);
+      }
+      for (const [tech, casters] of [[1, CAST_ANIMATION], [27, CAST_ANIMATION], [12, [45, 49]], [34, [34]]] as const) {
+        const r = both(`  const t = first({ type: units.TerranCommandCenter })!;\n  let n = 0, sum = 0;\n  for (const u of allUnits()) { u.cast(${aim(tech)}, t); if (u.orderTarget == t) { n += 1; sum += u.type; } }\n  print(\`\${n} \${sum}\`);`, made);
+        expect([tech, r.want]).toEqual([tech, text(`${casters.length} ${casters.reduce((a, b) => a + b, 0)}`)]);
+        expect([tech, r.got]).toEqual([tech, r.want]);
+      }
+    });
+
+    it("leaves alone a caster or a target it cannot do with", () => {
+      const nothing = text("3 0 7 9 false false"), cases: [string, string, SimUnitInit[]][] = [
+        ["a burrowed caster", "c.cast(techs.Plague, t)", two({ type: 46, burrowed: true })],
+        ["a burrowed caster, at a point", "c.cast(techs.Plague, 1, 1)", two({ type: 46, burrowed: true })],
+        ["a loaded caster", "c.cast(techs.PsionicStorm, 1, 1)", two({ type: 67, inTransport: true })],
+        ["a loaded target", "c.cast(techs.PsionicStorm, t)", two({ type: 67 }, { inTransport: true })],
+        ["a loaded target of a sweep", "c.cast(techs.ScannerSweep, t)", two({ type: 107 }, { inTransport: true })],
+        ["a target that is gone", "t.kill(); c.cast(techs.PsionicStorm, t)", two({ type: 67 })],
+        ["a target that is gone, of a sweep", "t.remove(); c.cast(techs.ScannerSweep, t)", two({ type: 107 })],
+        ["Consume at itself", "c.cast(techs.Consume, c)", two({ type: 46 })],
+        ["Feedback at itself", "c.cast(techs.Feedback, c)", two({ type: 63 })],
+        ["the Yamato Gun at itself", "c.cast(techs.YamatoGun, c)", two({ type: 12 })],
+        ["a Vulture without mines", "c.cast(techs.SpiderMines, 200, 200)", two({ type: 2, mines: 0 })],
+      ];
+      for (const [name, what, units] of cases) {
+        const r = both(`${start}  ${what};\n  ${SAID}`, units);
+        expect([name, r.want]).toEqual([name, nothing]);
+        expect([name, r.got]).toEqual([name, nothing]);
+      }
+      // (A burrowed target is the game's to refuse, and so is a spell at the caster itself that harms nobody.)
+      same(`${start}  c.cast(techs.Irradiate, t); ${SAID}\n  c.cast(techs.DefensiveMatrix, c); ${SAID}`, two({ type: 9 }, { burrowed: true }));
+    });
+
+    it("brings a point inside the map, a mine's a tile from its edge", () => {
+      for (const [tech, type, want] of [["EMPShockwave", 9, ["0 0", "4095 4095", "4095 0", "3 4", "4095 4095"]], ["SpiderMines", 2, ["32 32", "4064 4064", "4064 32", "32 32", "4064 4064"]]] as const) {
+        const r = both(`${start}  let far = 100000, below = -5, half = 3.75;\n${["below, -1", "far, 4096", "4095, below", "Math.floor(half), 4", "70000, 65536"].map((p) => `  c.cast(techs.${tech}, ${p}); print(\`\${c.orderTargetX} \${c.orderTargetY}\`);`).join("\n")}`, two({ type, mines: 1 }));
+        expect([tech, r.want]).toEqual([tech, text(...want)]);
+        expect([tech, r.got]).toEqual([tech, r.want]);
+      }
+    });
+
+    it("works the caster, the target or x, and then y out, in that order, with calls, texts and recursion in them", () => {
+      const units = two({ type: 67 });
+      same([
+        "  const seen: number[] = [];",
+        "  const all: Unit[] = []; for (const u of allUnits()) all.push(u);",
+        "  const say = (n: number, v: number) => { seen.push(n); return v; };",
+        "  function one(n: number): Unit { seen.push(n); return all[0]; }",
+        "  function other(n: number): Unit { seen.push(n); return all[1]; }",
+        "  const c = all[0];",
+        "  one(1).cast(techs.PsionicStorm, say(2, 300), say(3, 200));",
+        "  print(`${c.orderTargetX} ${c.orderTargetY}`);",
+        "  one(4).cast(techs.PsionicStorm, other(5));",
+        "  print(`${c.orderTargetX} ${c.orderTargetY}`);",
+        "  let name = \"abc\"; name += seen.length;",
+        "  c.cast(techs.PsionicStorm, name.length * 10, Math.floor(Math.sqrt(2) * 100));",
+        "  print(`${c.orderTargetX} ${c.orderTargetY}`);",
+        "  function down(n: number): number { if (n <= 0) return 0; c.cast(techs.PsionicStorm, 100 + down(n - 1), n); return c.orderTargetX; }",
+        "  print(`${down(4)} ${c.orderTargetY}`);",
+        "  c.cast(techs.PsionicStorm, c.orderTargetX + 1, c.orderTargetY + 1);",
+        "  print(`${c.orderTargetX} ${c.orderTargetY}`);",
+        "  bounds(locations.Gate).left += 51;",
+        "  c.cast(techs.PsionicStorm, locations.Gate);",
+        "  print(`${c.orderTargetX} ${c.orderTargetY} ${seen.join(\" \")}`);",
+      ].join("\n").replaceAll("locations.Gate", "(3 as Location)"), units, GATE);
+    });
+
+    it("leaves a spell that is paid and not yet fired, and the cast it is already at; frees a caster whose spell was cut short", () => {
+      const CAST: [string, { at?: number; order: number; state: number; acting?: boolean; fired?: boolean; to?: [number, number] | "t" }, string][] = [
+        // (What stands in the caster: its order, the state, whether the animation is at it or has fired, where it is aimed; then the order after c.cast(Storm, 600, 500).)
+        ["walking up to it", { order: 142, state: 1 }, "142 0"],
+        ["paid, the animation at it", { order: 142, state: 2, acting: true }, "142 2"],
+        ["paid, and fired", { order: 142, state: 2, fired: true }, "142 2"],
+        ["another spell's, paid", { order: 113, state: 2, acting: true }, "113 2"],
+        ["another spell's, not paid", { order: 186, state: 1, acting: true }, "142 0"],
+        ["cut short by a Stasis Field", { order: 142, state: 2 }, "142 0"],
+        ["Recall, paid", { order: 137, state: 1 }, "137 1"],
+        ["Recall, not paid", { order: 137, state: 0 }, "142 0"],
+        ["shooting", { order: 10, state: 2, acting: true }, "142 0"],
+        ["this cast, on its way there", { order: 142, state: 1, to: [600, 500] }, "142 1"],
+        ["this spell at the other unit", { order: 142, state: 1, to: "t" }, "142 0"],
+        ["dying", { order: 0, state: 0 }, "0 0"],
+      ];
+      const r = compileScript(ts, { "main.ts": "program(async () => {\n  const c = first({ type: units.ProtossHighTemplar });\n  await nextFrame();\n  if (c) c.cast(techs.PsionicStorm, 600, 500);\n});\n" }, defaultScriptNames(), { lib: defaultLib() });
+      expect(r.diagnostics).toEqual([]);
+      const o = emitOwn(r);
+      if (typeof o === "string") throw new Error(o);
+      const at = place(0);
+      for (const [name, has, want] of CAST) {
+        const memory = memoryOf(two({ type: 67 }), {});
+        memory.set(at + 0x4c, (has.order * 0x100 + has.state * 0x10000 + (has.fired ? 0x02000000 : 0)) >>> 0);
+        memory.set(at + 0x20, has.acting ? 8 : 0);
+        if (has.to) { if (has.to === "t") memory.set(at + 0x5c, place(1699)); else memory.set(at + 0x58, has.to[0] + has.to[1] * 65536); }
+        let after = 0, status = -1;
+        runOwn(o.runs[0].graph, memory, o.values, undefined, 3, (frame, _write, read) => { if (frame === 3) { after = read(at + 0x4c); status = read(at + 0xdc); } });
+        // (One dying is not even found.)
+        expect([name, `${(after >>> 8) & 0xff} ${(after >>> 16) & 0xff}`, status]).toEqual([name, want, 0]);
+      }
+      // An order nothing may interrupt is left, but an Arbiter's as it is made, which would keep the cast for good.
+      for (const [order, want, left] of [[29, 29, 0x1000], [130, 142, 0]] as const) {
+        const memory = memoryOf(two({ type: 67 }), {});
+        memory.set(at + 0x4c, order * 0x100); memory.set(at + 0xdc, 0x1000);
+        let after = 0, status = -1;
+        runOwn(o.runs[0].graph, memory, o.values, undefined, 3, (frame, _write, read) => { if (frame === 3) { after = read(at + 0x4c); status = read(at + 0xdc); } });
+        expect([order, (after >>> 8) & 0xff, status]).toEqual([order, want, left]);
+      }
+    });
+
+    it("is left in the simulator too while the last spell is paid and on its way, as a test says it is", () => {
+      const r = compileScript(ts, { "main.ts": "program(() => {\n  const c = first({ type: units.ProtossHighTemplar });\n  if (c) c.cast(techs.PsionicStorm, 600, 500);\n});\n" }, defaultScriptNames(), { lib: defaultLib() });
+      for (const [orderId, orderState, want] of [[142, 1, "142 0"], [142, 2, "142 2"], [113, 2, "113 2"], [137, 0, "142 0"], [137, 1, "137 1"], [10, 2, "142 0"]] as const) {
+        const world = new Simulation([], { units: two({ type: 67, orderId, orderState }), strings: r.strings });
+        simulatePrograms(r.ir, 1, { world, strings: r.strings });
+        const c = world.game.units[0];
+        expect([orderId, orderState, `${c.orderId} ${c.orderState}`]).toEqual([orderId, orderState, want]);
+      }
+    });
+
+    it("sends a caster on its way to a far target its player may not see", () => {
+      const r = compileScript(ts, { "main.ts": "program(() => {\n  const c = first({ type: units.ProtossDarkArchon }), t = first({ type: units.ZergZergling });\n  if (c && t) c.cast(techs.MindControl, t);\n});\n" }, defaultScriptNames(), { lib: defaultLib() });
+      const o = emitOwn(r);
+      if (typeof o === "string") throw new Error(o);
+      const at = place(0);
+      for (const [x, y, walks] of [[620, 444, false], [801, 400, true], [199, 400, true], [500, 701, true], [500, 99, true], [800, 700, false]] as const) {
+        const memory = memoryOf(two({ type: 63 }, { x, y }), {});
+        memory.set(at + 0x10, 0x01f401f4); memory.set(at + 0x18, 0x01f401f4); memory.set(at + 0x20, 0x14);
+        const got: number[] = [];
+        runOwn(o.runs[0].graph, memory, o.values, undefined, 2, (frame, _write, read) => { if (frame === 2) got.push(read(at + 0x10), read(at + 0x18), read(at + 0x20), (read(at + 0x4c) >>> 8) & 0xff); });
+        const to = walks ? x + y * 65536 : 0x01f401f4;
+        expect([x, y, got]).toEqual([x, y, [to, to, walks ? 0x11 : 0x14, 182]]);
+      }
+    });
+
+    it("says what to write where a script is refused", () => {
+      const said = (line: string) => compileScript(ts, { "main.ts": `program(() => {\n  const c = first({ type: units.ProtossHighTemplar }), t = first({ type: units.ZergZergling });\n  let n = 1;\n  if (c && t) ${line};\n});\n` }, defaultScriptNames(), { lib: defaultLib() }).diagnostics.filter((d) => d.source === "compiler").map((d) => d.message);
+      expect(said("c.cast(techs.StimPacks, t)")).toEqual(["Stim Packs are no spell cast at something: write u.stim = 37, and u.damage(10) for the hit points they take."]);
+      for (const [key, name] of [["TankSiegeMode", "Tank Siege Mode"], ["Burrowing", "Burrowing"], ["CloakingField", "Cloaking Field"], ["PersonnelCloaking", "Personnel Cloaking"], ["LurkerAspect", "Lurker Aspect"], ["ArchonWarp", "Archon Warp"], ["DarkArchonMeld", "Dark Archon Meld"]])
+        expect(said(`c.cast(techs.${key}, t)`)).toEqual([`${name} is no spell cast at something: cast() does not do it.`]);
+      for (const spell of CASTS.filter((c) => c.at === "unit")) expect([spell.tech, said(`c.cast(${aim(spell.tech)}, t.x, t.y)`).map((m) => /^.* is cast at a unit, not at a place: u\.cast\(techs\.\w+, target\)\.$/.test(m))]).toEqual([spell.tech, [true]]);
+      expect(said("c.cast(techs.Lockdown, 1 as Location)")).toEqual(["Lockdown is cast at a unit, not at a place: u.cast(techs.Lockdown, target)."]);
+      expect(said("c.cast(techs.SpiderMines, t)")).toEqual(["A mine is laid at a place, not at a unit: u.cast(techs.SpiderMines, x, y), or u.cast(techs.SpiderMines, locations.Here)."]);
+      expect(said("c.cast(techs.EMPShockwave, locations.Anywhere)")).toEqual(["cast() takes a unit, a point or one of locations.*, whose middle is the place (not Anywhere): u.cast(techs.EMPShockwave, target), u.cast(techs.EMPShockwave, x, y) or u.cast(techs.EMPShockwave, locations.Here)."]);
+      expect(said("c.cast(techs.Plague, t.x / 3.5, 4)")).toEqual([expect.stringMatching(/^This is a fixed number, .*Math\.floor\(x\)/)]);
+      // (A technology or a location chosen in the game is told to be known when the script is built.)
+      expect(said("c.cast(n as (typeof techs)[\"Plague\"], t)").length).toBe(1);
+      expect(said("c.cast(techs.Plague, n as Location)").length).toBe(1);
+      // (What one player's computer alone knows never reaches the game.)
+      expect(said("c.cast(techs.Plague, 4, local.camera.x)")).toEqual([expect.stringMatching(/local\.camera\.x/)]);
+    });
+
+    it("and a verb's `by` is a number like its others: in order, in a function that calls itself, and no fraction", () => {
+      same([
+        "  const t = first({ type: units.ZergZergling })!;",
+        "  const seen: number[] = [];",
+        "  function whose(k: number): number { seen.push(k); if (k <= 0) return 0; return 1 - whose(k - 1); }",
+        "  function hit(k: number): number { if (k <= 0) return 0; t.damage(k, { by: (hit(k - 1) % 2) as Player }); seen.push(t.hp); return k; }",
+        "  t.damage(whose(2) + 1, { by: whose(3) as Player });",
+        "  print(`${t.hp} ${hit(3)} ${t.hp} ${seen.join(\" \")}`);",
+      ].join("\n"), two({ type: 0 }, { hp: 35 }));
+      const r = compileScript(ts, { "main.ts": "program(() => {\n  let n = 7;\n  const t = first({ owner: P2 });\n  if (t) t.kill({ by: (n / 2.5) as Player });\n});\n" }, defaultScriptNames(), { lib: defaultLib() });
+      expect(r.diagnostics.map((d) => [d.line, d.message])).toEqual([[4, expect.stringMatching(/^The player given as by is a fixed number, one with a fraction/)]]);
+    });
+
+    it("says how many mines a Vulture has is not known, where no test says", () => {
+      const r = compileScript(ts, { "main.ts": "program(() => {\n  const v = first({ type: units.TerranVulture });\n  if (v) v.cast(techs.SpiderMines, 300, 300);\n});\n" }, defaultScriptNames(), { lib: defaultLib() });
+      expect(r.diagnostics).toEqual([]);
+      for (const [mines, notes] of [[undefined, 1], [3, 0], [0, 0]] as const) {
+        const world = new Simulation([], { units: two({ type: 2, mines }), strings: r.strings });
+        const run = simulatePrograms(r.ir, 1, { world, strings: r.strings });
+        expect([mines, run.notes.map((n) => [n.at.line, /how many mines/.test(n.message)]), world.game.units[0].orderId]).toEqual([mines, notes ? [[3, true]] : [], mines === 0 ? 3 : 132]);
+      }
     });
   });
 

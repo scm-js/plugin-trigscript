@@ -12,7 +12,7 @@
  */
 import type { NameTable } from "./names";
 import type { NumExpr, Program, Stmt, TextExpr, TextMap, UnitExpr, BoolExpr, Call, At } from "./ir";
-import { askValues, bodiesOf, isTextExpr, isUnitExpr, mapText, mapTextOperands, mapTextParts } from "./ir";
+import { eachOfVerb, askValues, bodiesOf, isTextExpr, isUnitExpr, mapText, mapTextOperands, mapTextParts } from "./ir";
 
 export type MouseButton = "left" | "right" | "middle";
 export const MOUSE_BUTTONS: readonly MouseButton[] = ["left", "right", "middle"];
@@ -257,7 +257,7 @@ export function inputsOf(programs: Program[]): { sources: InputSource[]; mouse: 
       case "textLoop": text(s.of); s.body.forEach(stmt); break;
       case "unitLoop": askValues(s).forEach(expr); s.body.forEach(stmt); break;
       case "unitWrite": unit(s.unit); expr(s.value); break;
-      case "unitDo": unit(s.unit); if (s.verb.do === "damage" || s.verb.do === "heal") expr(s.verb.amount); if (s.verb.do === "gather" || s.verb.do === "cast") unit(s.verb.target); break;
+      case "unitDo": unit(s.unit); eachOfVerb(s.verb, expr, unit); break;
       case "select": s.units.forEach(unit); break;
       case "tableWrite": any(s.value); break;
       case "memoryWrite": expr(s.address); expr(s.value); break;

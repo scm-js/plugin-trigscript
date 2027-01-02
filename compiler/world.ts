@@ -38,6 +38,8 @@ export interface SimUnit {
   orderTarget?: SimUnit;
   /** The unit it was last sent toward by an order at a unit, if any: kept when that order ends. The test world moves nothing, so a test gives it. */
   moveTarget?: SimUnit;
+  /** How many Spider Mines a Vulture still carries, where the test says so: the simulator does not know. */
+  mines?: number;
   hallucinated: boolean; cloaked: boolean; burrowed: boolean; invincible: boolean; underAttack: boolean; speedUpgrade: boolean; hasTarget: boolean; inTransport: boolean;
   opticalFlare: boolean;
   /** Still on the map. */

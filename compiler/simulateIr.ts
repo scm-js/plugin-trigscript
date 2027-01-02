@@ -41,7 +41,7 @@ import { startCell } from "./numbers";
 import { fixedAtan2, fixedDiv, fixedMul, fixedSin, fixedSqrt, fixedText, fixedValue } from "./fixedMath";
 import { ActionType, Comparison, ConditionType, SetModifier, SWITCH_COUNT, SwitchAction, SwitchState, type ActionRecord, type ConditionRecord } from "../vendor/triggers";
 import { emptyAction } from "../vendor/triggers";
-import { CAST_ORDERS, GATHER_ORDERS, GATHER_WORKERS, ORDER_OF_VERB, STOP_ORDER } from "./orders";
+import { ANIMATED_CASTS, CAST_ANIMATION, CASTS, GATHER_ORDERS, GATHER_WORKERS, MINE_EDGE, ORDER_OF_VERB, RECALL_ORDER, STOP_ORDER } from "./orders";
 import { ATTACK_BY, BUILD_BYTES, ERROR_CODES, FIELD_AMONG, innerDeclarations, rowsOfColumns, isAmong, HEAP_CELLS, HEAP_SMALLEST, MORPH_ORDERS, NO_UNIT_TYPE, STACK_DEPTH, STACK_OVERFLOW_MESSAGE, NO_TEXT, asksForText, wholeText, TEXT_BYTES, TEXT_FIELD_BYTES, CENTRE_TEXT_BYTES, UNIT_FLAGS, eachStart, heapCells, isNumExpr, isUnitExpr, isTextExpr, programDeclarations, stackDepth, variableNamesOf } from "./ir";
 import type { ActionVariable, TextExpr, ArrayDecl, At, BoolExpr, Call, EventSource, KnownFilter, NumExpr, Program, ReadSource, Stmt, TableCell, TextPart, UnitAsk, UnitExpr, UnitFilter, UnitNumField, UnitVerb, VarDecl } from "./ir";
 import { cellMax, UNIT_DIMENSIONS } from "./tables";
@@ -632,7 +632,8 @@ class ProgramRun {
     const u = yield* this.living(e);
     // The amount is computed whether or not there is a unit, as the game computes it.
     const amount = verb.do === "damage" || verb.do === "heal" ? yield* this.amount(verb.amount) : 0;
-    const target = verb.do === "gather" || verb.do === "cast" ? yield* this.living(verb.target) : null;
+    const target = verb.do === "gather" || (verb.do === "cast" && "target" in verb) ? yield* this.living(verb.target) : null;
+    const point = verb.do === "cast" && "x" in verb ? { x: yield* this.amount(verb.x), y: yield* this.amount(verb.y) } : undefined;
     const who = (verb.do === "damage" || verb.do === "kill") && verb.by !== undefined ? this.sim.slotOf(typeof verb.by === "object" ? yield* this.amount(verb.by) : verb.by) : undefined;
     if (!u?.alive) return;
     // Whose kill it is: a player's own unit is nobody's, as in the game.
@@ -647,14 +648,26 @@ class ProgramRun {
       case "gather": {
         if (!target || !GATHER_WORKERS.includes(u.type) || u.burrowed || u.inTransport) break;
         const order = GATHER_ORDERS.find((g) => g.targets.includes(target.type))?.order;
-        if (order !== undefined) { u.orderId = order; u.orderTarget = target; }
+        if (order !== undefined) { u.orderId = order; u.orderTarget = target; u.hasTarget = true; }
         break;
       }
-      // (The caster takes up the order and keeps it here: the simulator casts nothing.)
+      // (The caster takes up the order and keeps it here: the simulator casts nothing. What it asks is what the map does, compiler/backend/units.ts.)
       case "cast": {
-        const spell = CAST_ORDERS.find((c) => c.tech === verb.tech);
-        if (!target || !spell?.casters.includes(u.type) || u.burrowed || u.inTransport) break;
-        u.orderId = spell.order; u.orderState = 0; u.orderTarget = target;
+        const spell = CASTS.find((c) => c.tech === verb.tech);
+        if (!spell || !(spell.casters ?? CAST_ANIMATION).includes(u.type) || u.burrowed || u.inTransport) break;
+        // (A test says with orderState that the last spell is paid and on its way: the simulator brings no cast that far.)
+        if (u.orderId === RECALL_ORDER ? u.orderState >= 1 : u.orderState === 2 && ANIMATED_CASTS.some(([a, b]) => u.orderId >= a && u.orderId <= b)) break;
+        if (!point && (!target?.alive || target.inTransport || (spell.notSelf && target === u))) break;
+        if (spell.at === "ground") {
+          if (u.mines === undefined) this.sim.note("The simulator does not know how many mines a Vulture has, and takes it to have one: in the game one that has none lays none. Run the tests in the game to see it.", at, u.owner);
+          else if (u.mines < 1) break;
+        }
+        const map = this.sim.mapTiles(), edge = spell.at === "ground" ? MINE_EDGE : 0;
+        const within = (v: number, tiles: number) => Math.max(edge, Math.min(v, 32 * tiles - (edge || 1)));
+        const to = point ? { x: within(point.x, map.width), y: within(point.y, map.height) } : target!;
+        u.orderId = spell.order; u.orderState = 0; u.orderTargetX = to.x; u.orderTargetY = to.y;
+        u.orderTarget = point || spell.at === "spot" ? undefined : target!;
+        u.hasTarget = u.orderTarget !== undefined;
         break;
       }
       case "stop": if (u.burrowed || u.inTransport) break; u.orderId = STOP_ORDER; u.orderState = 0; u.orderTarget = undefined; break;
@@ -1914,7 +1927,7 @@ export class ProgramSimulation {
     this.askedMemory.add(line);
     this.note(`The simulator does not know what the game keeps at 0x${address.toString(16).toUpperCase()} before a program writes it: this reads 0. Run the tests in the game to see what is there.`, at, player);
   }
-  private note(message: string, at: At, player: number): void {
+  note(message: string, at: At, player: number): void {
     if (!this.notes.some((n) => n.message === message && n.at.file === at.file && n.at.line === at.line)) this.notes.push({ at, frame: this.frame, player, message });
   }
 
@@ -1977,7 +1990,7 @@ export class ProgramSimulation {
     for (const u of this.world.game.units) if (u.alive) this.reveal(u);
   }
   /** The map's size in tiles: what `memory.map.width` and `memory.map.height` read, else 128 by 128. */
-  private mapTiles(): { width: number; height: number } {
+  mapTiles(): { width: number; height: number } {
     return {
       width: this.tableOf?.({ name: "memory.map.width", base: 0x57f1d4, stride: 0, index: 0, width: 2 }) || 128,
       height: this.tableOf?.({ name: "memory.map.height", base: 0x57f1d6, stride: 0, index: 0, width: 2 }) || 128,

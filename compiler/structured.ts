@@ -61,7 +61,7 @@ import { ActionFlag, ActionType, ConditionFlag, PlayerGroup } from "../vendor/tr
 import type { ActionRecord } from "../vendor/triggers";
 import type { HoistedThunks, ProgramPlan } from "./hoist";
 import { isMemoryElement, LOOKS_FOR, atPlayer, namesCurrent, asksOnlyWho, asksWhichPlayer, ownFunction, actsInGame, looksInTable, isCurrent, asksCondition, answeredInGame, answersInGame, callIn, givesAction, isConditionType, isPlayerType, isTopShared, sharedNamed, usesShared, keepsUnit, clockCall, declarationOf, fieldAt, functionActs, givesUnit, madeUnit, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, libraryName, ON_EVENTS, scriptArrow } from "./hoist";
-import { CAST_ORDERS, ORDER_NAMES } from "./orders";
+import { CASTS, ORDER_NAMES } from "./orders";
 import { TECH_NAMES } from "../vendor/gameNames";
 import { DEAF_KEYS, KEY_NAMES, keyName, parseChatPattern, type ChatPattern, type InputSource } from "./input";
 import { scriptParams } from "./api";
@@ -74,6 +74,7 @@ import { Moved, type Move } from "./moved";
 import { memoryWarning } from "./memoryWarning";
 import { hasCurrent, hasTextMark, isAction, isBuilder, isChat, isCondition, isDuration, isGameFunction, isGameValue, isInput, isMemoryCell, isMemoryCells, isMouse, isPrint, isRead, isReader, isTable, isTrigger, isUnitPick, isUnitQuery, made, running, TEXTLESS, TEXTLESS_SAID, playerColor, READ_ARITY, ScriptError, textParts, type ConditionValue, type DurationValue, type GameFunctionValue, type InputValue, type ReadValue, type ScriptString, type TableValue, type UnitPickValue, type UnitQueryValue, isSelected, isSelectionCount, SELECTION_ADDRESS } from "./runtime";
 import { cellMax, PERCENT_MOST } from "./tables";
+import { locationField } from "./memory";
 import { weaponWrites } from "./weapons";
 import { markViewWrites, type View } from "./views";
 import { DEFAULT_COLOR, EMPTY_CELL, EMPTY_COLOR, FILLED_CELL, JSX_ELEMENTS, TEXT_COLORS, colorCode } from "./jsx";
@@ -19687,17 +19688,45 @@ export class Structured {
         return;
       }
       case "cast": {
-        const tech = known(0, "the technology to cast and the unit to cast it at: medic.cast(techs.Restoration, marine)");
+        const tech = known(0, "the technology to cast and what to cast it at: medic.cast(techs.Restoration, marine)");
         if (tech === undefined) return;
-        if (!CAST_ORDERS.some((c) => c.tech === tech)) {
-          const name = typeof tech === "number" ? TECH_NAMES[tech] ?? `technology ${tech}` : describe(tech);
-          this.c.error(e.arguments[0], `cast() casts techs.Restoration only: ${name} has no cast yet.`);
+        const spell = CASTS.find((c) => c.tech === tech), name = typeof tech === "number" ? TECH_NAMES[tech] : undefined;
+        if (!spell) {
+          const why = tech === 0 ? "Stim Packs are no spell cast at something: write u.stim = 37, and u.damage(10) for the hit points they take."
+            : name && !/^Unused/.test(name) ? `${name} is no spell cast at something: cast() does not do it.`
+              : `cast() takes one of techs.*, and what to cast it at: templar.cast(techs.PsionicStorm, target). It got ${describe(tech)}.`;
+          this.c.error(e.arguments[0], why);
           return;
         }
-        const a = e.arguments[1];
-        if (!a || e.arguments.length > 2 || !this.isUnitTyped(a)) { this.c.error(e, "cast() takes the technology and the unit to cast it at: medic.cast(techs.Restoration, marine)."); return; }
-        const target = this.unitExpr(a);
-        if (target) emit({ do: "cast", tech: tech as number, target });
+        const id = `techs.${name!.replace(/[^A-Za-z]/g, "")}`, two = e.arguments[1], three = e.arguments[2];
+        const forms = spell.at === "unit" ? `u.cast(${id}, target)` : spell.at === "ground" ? `u.cast(${id}, x, y), or u.cast(${id}, locations.Here)` : `u.cast(${id}, target), u.cast(${id}, x, y) or u.cast(${id}, locations.Here)`;
+        if (!two || e.arguments.length > 3) { this.c.error(e, `cast() takes the technology and what to cast it at: ${forms}.`); return; }
+        if (!three && this.isUnitTyped(two)) {
+          if (spell.at === "ground") { this.c.error(two, `A mine is laid at a place, not at a unit: ${forms}.`); return; }
+          const target = this.unitExpr(two);
+          if (target) emit({ do: "cast", tech: spell.tech, target });
+          return;
+        }
+        if (spell.at === "unit") { this.c.error(two, `${name} is cast at a unit, not at a place: ${forms}.`); return; }
+        if (three) {
+          if (this.isUnitTyped(two)) { this.c.error(three, `cast() takes a unit alone, or a point, its x and its y: ${forms}.`); return; }
+          const x = this.num(two), y = this.num(three);
+          if (x && y) emit({ do: "cast", tech: spell.tech, x, y });
+          return;
+        }
+        const at = known(1, "the location to cast it at");
+        if (at === undefined) return;
+        if (!location(at) || at === 64) { this.c.error(two, `cast() takes a unit, a point or one of locations.*, whose middle is the place (not Anywhere): ${forms}.`); return; }
+        // (Its middle where the location is then: half of what its two sides come to.)
+        const side = (which: "left" | "top" | "right" | "bottom"): NumExpr => {
+          const field = locationField(which);
+          return this.mark<NumExpr>({ kind: "tableRead", cell: { name: `location.${which}`, base: field.base, stride: field.stride, index: at - 1, width: 4 }, at: this.at(two), label: this.label(two) }, two);
+        };
+        const middle = (a: NumExpr, b: NumExpr): NumExpr => {
+          const sum = this.mark<NumExpr>({ kind: "binary", op: "+", left: a, right: b, at: this.at(two), label: this.label(two) }, two);
+          return this.mark<NumExpr>({ kind: "binary", op: ">>", left: sum, right: num(1), at: this.at(two), label: this.label(two) }, two);
+        };
+        emit({ do: "cast", tech: spell.tech, x: middle(side("left"), side("right")), y: middle(side("top"), side("bottom")) });
         return;
       }
       case "stop":

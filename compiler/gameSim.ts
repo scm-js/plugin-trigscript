@@ -272,6 +272,7 @@ class GameUnit implements SimUnit {
   get orderState() { return this.read("orderState", () => this.game.u8[this.at + 0x4e]); }
   get queuedOrders() { return this.read("queuedOrders", () => this.game.u8[this.at + 0x84]); }
   get morphingInto() { return this.read("morphingInto", () => (MORPH_ORDERS.includes(this.game.u8[this.at + 0x4d]) ? this.m.getUint16(this.at + 0x98, true) : NO_UNIT_TYPE)); }
+  get mines() { return this.type === 2 || this.type === 19 ? this.read("mines", () => this.game.u8[this.at + 0xc0]) : undefined; }
   get opticalFlare() { return this.read("opticalFlare", () => this.game.u8[this.at + 0x123] !== 0); }
   get acidSpores() { return this.read("acidSpores", () => this.game.u8[this.at + 0x126]); }
   // Not read from the game yet: the spell timers and whether the unit is under attack.
