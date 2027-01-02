@@ -1,0 +1,29 @@
+TrigScript select clicks: who walks after the script chose a unit
+=================================================================
+
+Not played yet.
+
+The map: trigscript-select-click-play.scx, beside this file ("TrigScript select clicks" in the lobby). In Remastered, play it alone,
+game type Use Map Settings, as Player 1, and leave the computers in. About two minutes.
+
+What it is for: in "TrigScript give units" two Marines took no right click after the script had chosen a Barracks and removed it. That
+is mended, and here it has to hold. The map itself says who walks.
+
+What to do: start the recording, press N. Then do what the yellow line at the top says, and nothing while it says "Wait". A right click
+goes to the ground far to the left. When the Marines walk, the next round comes by itself. When they do not, try again until it comes
+(20 seconds). R begins a round again, B goes one back. Leave the game when it says "Done".
+
+What to send: the recording of the whole screen. The grey line at the bottom is for that, you need not read it.
+
+1. Press M when it says so. Then click a Marine, right-click. It has to say "walks":
+  ->
+2. Press M. Then click a Marine, press K, right-click. "walks":
+  ->
+3. Drag a box round the six Marines (not the Ghost on the right), press K, right-click. "6 of 6 walk":
+  ->
+4. Three Ghosts come and go. Then the six Marines again: box, K, right-click. "6 of 6 walk":
+  ->
+5. Click the Marine, right-click. "walks":
+  ->
+Did the panel at the bottom show what you had selected, each time?
+  ->
