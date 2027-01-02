@@ -1,0 +1,97 @@
+TrigScript card buttons: four stops in one map
+==============================================
+Played 2027-01-01 in Remastered, one player, Fastest; filled in from the recording (60 pictures a second). A button turns
+white for a moment when it is pressed: that, and where the pointer was, tells a key from a click.
+
+The map: fixtures/eud/trigscript-card-buttons.scx ("TrigScript card buttons" in the lobby). Play it alone, game type
+Use Map Settings: you are Player 1, leave the computer as Player 2. Speed Fastest.
+
+How long: about 7 minutes. What to send: a recording of the whole screen with the mouse pointer in it, and your answers
+below. Most of them are about the command card (the nine buttons at the bottom right): the script cannot see it.
+
+Keys: N next stop, B the stop before, R this stop again. The map waits on its first page until you press N.
+Each stop begins after two seconds, and its buttons change about three seconds after that. The unit is selected for you.
+If you have clicked something else, click the unit again before you go on.
+The screen says "works" (green) only where the map's own numbers show it.
+
+0. Do you play with keys of your own (custom hotkeys), or in another language than English? If so, which?
+  -> not said. The game is in English, and its own texts show the usual keys: Stop [S], Move [M], Attack [A].
+
+If "EUD ERROR" (or any message that ends the game) shows: write down its code, all of it:
+  -> none
+Then start the map again and press N about once a second until you are past that stop.
+If it was stop 2, play stop 3 and leave out stop 4: it writes texts as stop 2 does, and would end the same way.
+If a stop says "Not tried", press R once, and write down the line if it says so again:
+  -> no stop said so, and no message ended the game.
+
+STOP 1: buttons in the map's own memory (about a minute)
+The upper Marine should get three buttons instead of its own six: a storm picture on the right of the middle row, and
+under it Move and Attack. The storm is the Stop button.
+1a. Are those three there, and only those? Did they come by themselves, or only after a click on the Marine?
+  -> yes, only those three, by themselves, one frame after the change.
+1b. Let the Marine stand. Click the storm, wait a second, press S. Does "Stop" go up by one each time?
+  -> it stopped five times out of five, four by S and once by a click. The count says 1: it counts only a
+     Marine that stood, and four came while it walked (it stopped each time, about 0.3 seconds after the press).
+1c. Click Move, then the ground. Press M, then click the ground. The same with Attack and A. Does the Marine go?
+  -> M and then a click, A and then a click: it went. Move and Attack were not pressed with the mouse.
+1d. Click the other Marine below it. Has it a Marine's usual buttons? Then click the first again: still the three?
+  -> the other Marine has a Marine's usual six. It did not go back to the first one.
+
+Press N.
+
+STOP 2: the map's own texts and keys (about a minute)
+Two buttons in the bottom row, with texts this map wrote. Let the Marine stand.
+2a. Point at each button. What do the two texts say? (They should be "Comet Strike / A text of this map's own", and
+    "View, seconds: " with a number.) Are the letters C and V yellow?
+  -> as they should be: "Comet Strike / A text of this map's own" and "View, seconds:  0016", C and V yellow.
+2b. Keep the pointer on the second button for five seconds. Does its number go up while you look, or only when you
+    point at it again?
+  -> only when pointed at again: it stayed at 0039 while the count went on to 41.
+2c. Press C, wait three seconds, press V, wait three seconds. Do "Stop by C" and "Stop by V" each say 1 and "works"?
+  -> yes, 2 and 2, both "works". The red line counts one C that came while the Marine walked; it stopped.
+2d. Click one of the two buttons. Does "Stop by the mouse" go up?
+  -> yes, up to 7. Both buttons were clicked.
+
+Press N.
+
+STOP 3: a button made grey, three ways (about a minute)
+One button, bottom left: a storm picture with the game's own text of EMP Shockwave, key E. It only stops the High Templar.
+Rest the pointer on it as soon as it is there. The screen says when it should be GREY and when LIT, every two seconds,
+for 24 seconds. (To see them again, press R.)
+3a. Does the button follow?   way 1 -> yes         way 2 -> yes         way 3 -> no, lit all the time
+    (Way 3 may well not follow. That is an answer too.)
+3b. Does the card blink, close or jump at a change? In which way?
+  -> no. It changes from one picture to the next, and nothing else in the card moves.
+3c. Does the text under the pointer change with the button by itself? What does it say while grey, and while lit?
+  -> grey: "EMP Shockwave: Research at Science Facility"; lit: "Activate EMP Shockwave", 50 with the energy sign.
+     The pointer was not on it at a change here. At stop 4 it was: the text closes at the change, and comes back,
+     the right one, when the pointer leaves the button and returns.
+3d. Then the screen says "Now it is LIT. Press E." Press E once: does it turn grey about a second later?
+  -> yes, 1.3 seconds after the press.
+3e. Now it stays grey. Press E twice, a second apart, and click it. Does "Stop came" stay at 0 times?
+  -> yes, 0 after three presses of E. Whether it was clicked cannot be seen.
+
+Press N.
+
+STOP 4: an ability of the map's own (about a minute)
+A High Templar with six SCVs round it. The button sends Stop; the script sees that, takes 50 energy and destroys the SCVs.
+Let the High Templar stand. SCVs come back three seconds after they were destroyed.
+4a. Point at the button before you use it. What does its text say, and is there a 50 with the energy sign under it?
+  -> "X Nova / Destroys every SCV near", the X yellow, and 50 with the energy sign.
+4b. Press X. Do the SCVs explode at once, or after a wait you notice? Wait for new ones, then click the button.
+  -> five times, each with the pointer on the button. The SCVs explode 0.35 to 0.4 seconds after the press.
+     X by itself was not seen.
+4c. After the second time the button should be grey. Is it? What does its text say now?
+  -> yes, about 0.3 seconds after the press. "Nova / Needs 50 energy".
+4d. Press X while it is grey. Does nothing happen?
+  -> no Nova came while it was grey. Whether X was pressed then cannot be seen.
+4e. Is it lit again when the energy on the screen reaches 50? (About five to ten seconds.)
+  -> yes, all three times it was waited for, at 50.
+
+Then press B three times, a second apart, until you are at stop 1 again.
+5. For its first three seconds, and on the lower Marine: are the buttons a Marine's own, and do the names and texts of the
+   game's own buttons and units look as they did the first time? After that, are the three buttons of stop 1 there again?
+  -> not played: the recording ends at stop 4. Stops 2 to 4 each began with the unit's own buttons for three seconds.
+
+Anything else that looked wrong, anywhere:
+  -> nothing.

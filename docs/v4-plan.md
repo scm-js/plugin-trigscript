@@ -6163,7 +6163,7 @@ already says so.
 | A raycaster in the fog | B6, `fog.columns` | in the lifted game and the simulator (S5, 2026-10-17); Remastered is the probe |
 | Units moved freely every frame (bullet hell, orbits) | location + Move Unit, B6 for the paths | position writes end the game (Magenta 6); moving by action is ordinary, so the probe is how many a frame before it lags (A4's dial) |
 | Panels of text: objectives, leaderboard label, unit names as live UI | made texts in those fields | **Yes**, the strings spike (2026-09-19): re-read every draw, written only on the target's machine |
-| Custom command buttons | button set data in memory | unknown: probe |
+| Custom command buttons | button set data in memory | works, own texts and keys too (played 2027-01-01) |
 | Custom spells | B2's `on.order`, Magenta's damage/heal verb | partly: the verb is verified, the order watch is not |
 | Save codes | strings, a checksum, `chatted()` | needs no new address; a probe for the round trip |
 | Unit stats changed while the game runs | the type tables | Magenta-verified fields only |
@@ -7502,6 +7502,42 @@ notices (Stop is one); a borrowed button whose order the unit may not take does 
   (call one function); a text field of a table row picked by a variable is refused (`ROWS[i].name`); `deaths(p, type)` with a
   type picked in the game can be written and not read ("What to read must be known when the script is built"). The others
   met there are fixed (the next section).
+
+### A map's own card buttons: a probe (2027-01-01, played the same day)
+
+What step 3's custom buttons stand on. `probes/card-buttons.tsx`, base map `probes/lib/card-buttons-base.mts`, sheet with
+the answers `probes/answers/card-buttons.txt`, built to `fixtures/eud/trigscript-card-buttons.scx`. Four stops; its nine
+tests pass in the lifted 1.16.1 game and the simulator.
+
+**Played in Remastered (one player, a recording of all four stops):** everything works, and nothing ended the game.
+
+- *Buttons in the map's own memory:* three records of 20 bytes in a string of the map (`0x19196400`), in the set of a
+  turret nobody can select (18), and one Marine's `+0x94` set to it. The card changed by itself one frame later, the
+  other Marine kept its own. Stop, Move and Attack work by their keys (S, M, A), Stop by the mouse too.
+- *The map's own texts and keys:* written into the spare room of the table Remastered keeps the game's texts in, from
+  `0x19184660 + 0xF000`, with the names of four turrets pointed at them. Both lines show, the letter is yellow, its key
+  works, and so does a click. A text that the script changes (a number that counts) is read only when the pointer comes
+  on to the button: it stood still for two seconds under the pointer.
+- *Grey and lit:* another set for the unit follows, and so does the button's record changed with the card told
+  (`0x68C14C` set to 228). The record alone does not: the card stayed lit both times. Both change from one picture to
+  the next, without a blink. The text under the pointer closes at a change and comes back, the right one, when the
+  pointer leaves the button and returns. A grey button takes no key.
+- *An ability by way of Stop:* five of five. The SCVs explode 0.35 to 0.4 seconds after the press, the button is grey
+  0.3 seconds after it, and lit again at 50 energy. The 50 with the energy sign comes from a technology that costs it.
+- *What a press is:* the probe notices Stop only by a standing unit's order (Player Guard for a frame, then Guard). When
+  Stop was pressed while the unit walked, it stopped, and the probe did not count it (four at stop 1, one at stop 2).
+
+What follows for custom buttons: swap the unit's set to grey a button, one set lit and one grey. Stop alone
+cannot say which of two buttons was clicked, and noticed this way it misses a walking unit's, so abilities need a better
+sign of the press.
+
+**Open:**
+- *Which of several buttons was pressed,* and a press while the unit walks: the next thing to find out for abilities.
+- *Not seen in the play:* stop 1 a second time, after the tables were put back; X by itself (each Nova was made with the
+  pointer on the button); a click on a grey button; the game in another language, where the table of texts may be longer
+  than the English one and the room shorter; keys of the player's own; more than one player.
+- *`setDeaths(…, "set", v)` with a `v` worked out in the game and 0x80000000 or more writes 0;* the probe writes such a
+  number in two steps.
 
 ### Older faults found on the way (2026-12-26)
 
