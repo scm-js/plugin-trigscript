@@ -6,7 +6,7 @@
 //   NO_BASES=1 MAP_NAME="TrigScript select clicks" npx tsx scripts/build-fixture.mts probes/select-click-play.tsx fixtures/eud/trigscript-select-click-play.scx fixtures/eud/combat-play-base.scx
 //   NO_BASES=1 npx tsx scripts/test-game.mts probes/select-click-play.tsx fixtures/eud/combat-play-base.scx
 //
-// That the map tells: built without `reselected` in compiler/backend/units.ts (`...unselected()` alone in `passes`) the same tests have every
+// That the map tells: built before the mend for what the player selects after a select() the same tests have every
 // round wrong, and rounds 2, 3 and 4 where the clicks press no mouse button. With SHADOW=0, the slots as 1.16.1 has them, all are right.
 // probe-players: {"2":{"type":5,"race":1,"force":0}}
 import { program, on, sleep, frames, always, trigger, setAllianceStatus, setResources, centerLocation, centerView, reserveLocation, createUnit, unitsOf, select, memory, ui, units, P1, P2, P3, test, expect, type Sim, type UnitType } from "trigscript";

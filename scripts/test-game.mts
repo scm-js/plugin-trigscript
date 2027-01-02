@@ -73,13 +73,11 @@ try {
   // the triggers ran is counted, A4.)
   const payloadEnd = 0x191943c8 + strings.bytes;
   const handle = testGame(run.engine, run.lifted, [{ from: strings.gameTable, to: payloadEnd }], { cost: installCost(run.lifted), payloadEnd, ...(errorAddress !== null ? { eud } : {}) }) as GameHandle;
-  if (kept) {
-    // (After each frame the screen's part in it: a change of the selection goes to the panel's copy, by the game's own code, which
-    // then clears the flag at 0x59723C.)
-    const step = handle.step, reset = handle.reset;
-    handle.step = () => { step(); handle.call(0x4c3930, {}, []); };
-    handle.reset = () => { kept.clear(); reset(); };
-  }
+  // (After each frame the screen's part in it: a change of the selection goes to the panel's copy, by the game's own code, which
+  // then clears the flag at 0x59723C.)
+  const step = handle.step, reset = handle.reset;
+  handle.step = () => { step(); handle.call(0x4c3930, {}, []); };
+  handle.reset = () => { kept?.clear(); reset(); };
 
   // The tests in the simulator over the map's own world, as the editor runs them; then in the game, the way a host
   // of the game runs them: the compile's JavaScript handed to dist/gametest.js, loaded from its text.
