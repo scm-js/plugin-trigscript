@@ -328,6 +328,8 @@ const FIRST_UNIT = epd(0x6283f8), PREV_UNIT = 0x68 >> 2, NEXT_UNIT = 0x6c >> 2, 
  */
 const LOCAL = epd(0x512684), SELECTION = epd(0x6284b8), PANEL = epd(0x59723c), SHOWN = epd(0x597208), QUEUE = epd(0x654880), QUEUED = epd(0x654aa0), QUEUE_MOST = epd(0x57f0d8);
 const SELECT_COMMAND = 0x09, SELECTION_MOST = 12;
+/** A sprite's flags, three dwords into it, and the one the game sets on a unit the player selects (bit 3 of the byte at 0x0E). */
+const SPRITE_FLAGS = 0x0c >> 2, SELECTED_MARK = 0x80000;
 /** Kill Unit of Player 12's units of type 228, which no unit is: after it the game counts again (`emit.ts`'s `FORGET_COUNTS`). */
 const FORGET_COUNTS: ActionRecord = { location: 0, text: 0, wav: 0, time: 0, player: 11, target: 0, unitId: 228, type: 22, modifier: 0, flags: 0x10, padding: 0, mask: 0 };
 
@@ -1674,11 +1676,23 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
    * the ones after it move up, and the panel is told. The game does this itself for units the player selected (their sprites
    * are marked), and for what the orders go to; of a written selection it keeps the address, which the next unit made in that
    * place then has. What the player has selected since is only looked through for the one that is gone.
+   *
+   * A chosen unit that the player has selected by hand since has the game's mark, and is the game's to take out. One that dies in a
+   * fight is still there for a frame, its order Die, and the game takes it out in the next one, by its place in the selection. Were it
+   * out already, another unit would go in its stead, or the game would break (a place past the end). So it is waited for.
    */
   const unselected = (): Stmt[] => CHOSEN.slice(0, chosen).flatMap((c) => {
-    const e = ranged(V(c.e), 0, UNIT_MOST);
-    return when(cmp(">=", e, k(1)), when({ kind: "not", expr: alive({ e, k: ranged(V(c.k), 0, 255), none: true, killed: true }) }, [
-      ...routine("unselect", [[e, UNIT_MOST]], ([gone]) => {
+    const e = ranged(V(c.e), 0, UNIT_MOST), uid = ranged(V(c.k), 0, 255), marked = fresh("mark");
+    return when(cmp(">=", e, k(1)), when({ kind: "not", expr: alive({ e, k: uid, none: true, killed: true }) }, [
+      ...routine("marked", [[e, UNIT_MOST], [uid, 255]], ([u, kept]) => {
+        const sprite = fresh("spr"), m = fresh("m");
+        return [
+          dec(m, k(0)), dec(sprite, peek(of(u, SPRITE), POINTER, 2), 0x3fffffff),
+          ...when(all([cmp(">=", V(sprite), k(1)), cmp("==", bits(u, UID), ranged(bin("*", kept, k(256)), 0, 0xff00))]), [set(m, peek(bin("-", V(sprite), k(DEATHS / 4 - SPRITE_FLAGS)), SELECTED_MARK))]),
+          { kind: "return", value: V(m), ...at() } as Stmt,
+        ];
+      }, marked),
+      ...when(cmp("==", V(marked), k(0)), [...routine("unselect", [[e, UNIT_MOST]], ([gone]) => {
         const P = fresh("gone"), I = fresh("i"), N = fresh("n"), W = fresh("was");
         const i = ranged(V(I), 0, SELECTION_MOST), n = ranged(V(N), 0, SELECTION_MOST);
         const on = (id: string): Stmt => set(id, bin("+", V(id), k(1)));
@@ -1694,8 +1708,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
             { kind: "while", cond: cmp("<", n, k(SELECTION_MOST)), body: [poke(bin("+", k(SELECTION), n), k(0)), on(N)], ...at() } as Stmt,
           ]),
         ];
-      }),
-      set(c.e, k(0)),
+      }), set(c.e, k(0))]),
     ]));
   });
 

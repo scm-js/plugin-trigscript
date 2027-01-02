@@ -3,7 +3,7 @@
 // after a select() is what local.selected reads and what the orders go to, also once a key was pressed.
 //   NO_BASES=1 npx tsx scripts/test-game.mts probes/game-select.tsx fixtures/eud/combat-play-base.scx
 // In the lifted 1.16.1 game and the simulator. What the panel shows then, only the game drawn can say: probes/select-play.tsx.
-import { program, shared, sleep, frames, select, local, mouse, on, print, units, reserveLocation, centerLocation, createUnit, P1, P3, test, expect, type Key, type Sim, type Unit, type UnitType } from "trigscript";
+import { program, shared, sleep, frames, select, local, mouse, on, print, units, reserveLocation, centerLocation, createUnit, P1, P2, P3, test, expect, type Key, type Sim, type Unit, type UnitType } from "trigscript";
 
 const SPOT = reserveLocation("spot");
 function make(type: UnitType, i = 0): Unit | null {
@@ -34,6 +34,7 @@ on.key("Y", () => { step = 6; }, { from: P1 });
 on.key("U", () => { step = 7; }, { from: P1 });
 on.key("I", () => { step = 8; }, { from: P1 });
 on.key("O", () => { step = 9; }, { from: P1 });
+on.key("A", () => { step = 10; }, { from: P1 });
 // Nothing but a message to every computer, after which the player's own selection is put back.
 on.key("P", () => { step = 99; }, { from: P1 });
 // The mouse is a message too, when it moves, and only one: a key sends a second when it goes up.
@@ -122,13 +123,23 @@ program(async () => {
       for (let i = 1; i < 7; i++) make(units.TerranMedic, i);
       await sleep(frames(4));
       if (a) select(P1, a);
+    } else if (now == 10) {
+      // Time for the player to select what he likes, then Hydralisks beside the Marine, and the others out of their reach.
+      const a = make(units.TerranMarine);
+      make(units.TerranMedic, 7);
+      make(units.TerranGhost, 8);
+      await sleep(frames(4));
+      if (a) select(P1, a);
+      await sleep(frames(40));
+      centerLocation(SPOT, 704, 660, 200, 64);
+      createUnit(P2, units.ZergHydralisk, 4, SPOT);
     }
     await sleep(frames(1));
   }
 }, { owner: P1 });
 
 const said = (sim: Sim, key: Key, count = 100) => { const from = sim.printed(P1).length; sim.press(key).frames(count); return sim.printed(P1).slice(from).join(" | "); };
-interface Game { m: DataView; call(address: number, registers: Record<string, number>, args?: number[]): number }
+interface Game { m: DataView; wrote?(address: number, bytes: number): void; call(address: number, registers: Record<string, number>, args?: number[]): number }
 const gameOf = (sim: Sim) => (sim as unknown as { game?: Game }).game ?? null;
 /** The slots of this computer's selection that are used, in the game. */
 const slots = (sim: Sim) => { const g = gameOf(sim); return g ? Array.from({ length: 12 }, (_, i) => g.m.getUint32(0x6284b8 + 4 * i, true)).filter((p) => p).length : 0; };
@@ -236,3 +247,36 @@ test("a message in the very frame of the click, before the screen is drawn", (si
   expect(orders(sim, six)).toEqual(six.map(addressOf));
   expect(sim.printed(P1).pop()).toBe("34 of 6");
 });
+test("a click with the mouse's button, which is a message when it goes down and one when it goes up", (sim) => {
+  const g = gameOf(sim);
+  if (!g) return;
+  sim.frames(10);
+  sim.press("I").frames(30);
+  const button = (down: boolean) => { g.m.setUint32(0x6cddc0, down ? 2 : 0, true); g.wrote?.(0x6cddc0, 4); };
+  const medic = typed(sim, units.TerranMedic), firebat = typed(sim, units.TerranFirebat);
+  for (const one of [medic, firebat]) {
+    button(true);
+    sim.frames(3);
+    button(false);
+    choose(sim, one);
+    for (let i = 0; i < 8; i++) { sim.frames(1); if (i) expect(orders(sim, one)).toEqual(one.map(addressOf)); }
+  }
+});
+// (A unit the player selected is the game's to take out when it dies: where a missile kills it, a frame after its end, by its place in the
+// selection. It must still be there then, or another goes for it, or the game breaks. Only the game has fights.)
+for (const [says, chosen, left] of [["him alone", "a", ""], ["another and him", "ba", "b"], ["him between two", "bac", "bc"], ["him and two more", "abc", "bc"]] as const) {
+  test(`one that dies in a fight, after the player selected ${says}`, (sim) => {
+    const g = gameOf(sim);
+    if (!g) return;
+    sim.frames(10);
+    sim.press("A").frames(20);
+    const his = { a: typed(sim, units.TerranMarine)[0], b: typed(sim, units.TerranMedic)[0], c: typed(sim, units.TerranGhost)[0] }, places = { a: addressOf(his.a), b: addressOf(his.b), c: addressOf(his.c) };
+    choose(sim, [...chosen].map((n) => his[n as "a" | "b" | "c"]));
+    let i = 0;
+    for (; i < 400 && typed(sim, units.TerranMarine).length; i++) sim.frames(1);
+    if (i === 400) throw new Error("the Marine lives");
+    sim.frames(10);
+    const now = Array.from({ length: 12 }, (_, j) => g.m.getUint32(SELECTION + 4 * j, true)).filter((p) => p);
+    expect(now).toEqual([...left].map((n) => places[n as "a" | "b" | "c"]));
+  });
+}

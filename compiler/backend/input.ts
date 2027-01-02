@@ -781,7 +781,8 @@ export function inputValues(program: Program, plan: OwnInputPlan, passes: boolea
         ]));
       }
       // (In a map with select() also when a slot of the selection was given back: a message that went out the frame before
-      // put the orders back to a selection without it. See `reselected` in units.ts.)
+      // put the orders back to a selection without it. 1.16.1 makes the panel's copy when it draws, so that can be; Remastered makes it
+      // in the click itself, and the slot is right before any message. See `reselected` in units.ts.)
       const put: BoolExpr = cmp("==", V(sent), k(1));
       body.push(...when(selects ? { kind: "or", items: [put, cmp("==", V(SELECT_AGAIN), k(1))] } : put, restore));
       out.push(...when(cmp("==", local(), k(h)), body));
