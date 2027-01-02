@@ -3,7 +3,7 @@
 // after a select() is what local.selected reads and what the orders go to, also once a key was pressed.
 //   NO_BASES=1 npx tsx scripts/test-game.mts probes/game-select.tsx fixtures/eud/combat-play-base.scx
 // In the lifted 1.16.1 game and the simulator. What the panel shows then, only the game drawn can say: probes/select-play.tsx.
-import { program, shared, sleep, frames, select, local, on, print, units, reserveLocation, centerLocation, createUnit, P1, P3, test, expect, type Key, type Sim, type Unit, type UnitType } from "trigscript";
+import { program, shared, sleep, frames, select, local, mouse, on, print, units, reserveLocation, centerLocation, createUnit, P1, P3, test, expect, type Key, type Sim, type Unit, type UnitType } from "trigscript";
 
 const SPOT = reserveLocation("spot");
 function make(type: UnitType, i = 0): Unit | null {
@@ -36,6 +36,8 @@ on.key("I", () => { step = 8; }, { from: P1 });
 on.key("O", () => { step = 9; }, { from: P1 });
 // Nothing but a message to every computer, after which the player's own selection is put back.
 on.key("P", () => { step = 99; }, { from: P1 });
+// The mouse is a message too, when it moves, and only one: a key sends a second when it goes up.
+program(async () => { while (true) { const at = mouse(P1); if (at.x == 1) step = 99; await sleep(frames(1)); } }, { owner: P1 });
 
 program(async () => {
   while (true) {
@@ -210,6 +212,12 @@ test("a group selected after a select() of one unit is all there, and all of it 
   expect(orders(sim, six)).toEqual(six.map(addressOf));
   expect(sim.printed(P1).pop()).toBe("34 of 6");
 });
+test("a group given to sim.selectUnits() after a select() of one unit", (sim) => {
+  sim.frames(10);
+  sim.press("O").frames(20);
+  sim.selectUnits(typed(sim, units.TerranMedic)).frames(4);
+  expect(sim.printed(P1).pop()).toBe("34 of 6");
+});
 test("a click while no message goes out", (sim) => {
   sim.frames(10);
   sim.press("I").frames(30);
@@ -218,11 +226,11 @@ test("a click while no message goes out", (sim) => {
   for (let i = 0; i < 20; i++) { sim.frames(1); if (i) expect(orders(sim, medic)).toEqual(medic.map(addressOf)); }
   expect(sim.printed(P1).pop()).toBe("34 of 1");
 });
-test("a key pressed in the very frame of the click, before the screen is drawn", (sim) => {
+test("a message in the very frame of the click, before the screen is drawn", (sim) => {
   sim.frames(10);
   sim.press("O").frames(20);
   const six = typed(sim, units.TerranMedic);
-  sim.press("P");
+  sim.moveMouse(700, 500);
   choose(sim, six, false);
   sim.frames(10);
   expect(orders(sim, six)).toEqual(six.map(addressOf));

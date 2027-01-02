@@ -113,7 +113,9 @@ const MESSAGES = 0, POINTS = 1;
 const KIND_STATE = 0, KIND_SYNC = 1, KIND_CHAT = 2;
 
 const global = (id: string): VarDecl => ({ id, name: "(input)", kind: "number", shared: true, routed: true, global: true, at: AT0 });
-export const INPUT_GLOBALS: readonly VarDecl[] = [global(MADE), global(RING), global(NAME_LENGTH), global(LINE_LENGTH), global(TYPED)];
+/** 1 once a slot of this computer's selection was given the unit the game has there (`reselected` in `units.ts`), until the send pass has put the orders back to the selection. */
+export const SELECT_AGAIN = "@in.again";
+export const INPUT_GLOBALS: readonly VarDecl[] = [global(MADE), global(RING), global(NAME_LENGTH), global(LINE_LENGTH), global(TYPED), { ...global(SELECT_AGAIN), top: 1 }];
 /** An id of the input's: its arrays, globals and temps are the map's, one of each however many programs and runs read them (as the events' `@ev.`). */
 export const isInputGlobal = (id: string) => id.startsWith("@in.");
 /** The mouse of a player on the map, as the receive pass keeps it: what `underMouse()`'s pick measures from. */
@@ -206,9 +208,9 @@ export function carrierDat(type: number): { address: number; bytes: 1 | 2 | 4; v
 
 /**
  * The program with its input as reads of the map's cells, and — when `passes` — the map's receive pass (before the
- * events pass, in `Program.pass`) and send pass (`Program.after`).
+ * events pass, in `Program.pass`) and send pass (`Program.after`). `selects`: whether the map has a `select()`.
  */
-export function inputValues(program: Program, plan: OwnInputPlan, passes: boolean): Program {
+export function inputValues(program: Program, plan: OwnInputPlan, passes: boolean, selects = false): Program {
   let here: At = program.at;
   let made = 0;
   const fresh = (what: string) => `@in.${what}${made++}`;
@@ -775,9 +777,13 @@ export function inputValues(program: Program, plan: OwnInputPlan, passes: boolea
             return when(cmp("==", V(n), k(c)), [...fixes, set(q, bin("+", V(q), k(dwords * 4)))]);
           }),
           poke(k(QUEUED), V(q)),
+          ...(selects ? [set(SELECT_AGAIN, k(0))] : []),
         ]));
       }
-      body.push(...when(cmp("==", V(sent), k(1)), restore));
+      // (In a map with select() also when a slot of the selection was given back: a message that went out the frame before
+      // put the orders back to a selection without it. See `reselected` in units.ts.)
+      const put: BoolExpr = cmp("==", V(sent), k(1));
+      body.push(...when(selects ? { kind: "or", items: [put, cmp("==", V(SELECT_AGAIN), k(1))] } : put, restore));
       out.push(...when(cmp("==", local(), k(h)), body));
     }
     return out;

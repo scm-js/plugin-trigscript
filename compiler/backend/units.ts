@@ -24,7 +24,7 @@ import { CAST_ORDERS, GATHER_ORDERS, GATHER_WORKERS, STOP_ORDER } from "../order
 import { UNIT_DIMENSIONS } from "../tables";
 import { TURRET } from "../weapons";
 import { STATEMENT_KINDS } from "./emit";
-import { MOUSE_CELLS } from "./input";
+import { MOUSE_CELLS, SELECT_AGAIN } from "./input";
 
 /** The deaths table: what a condition's or an action's player field 0 is, an EPD a dword after it. */
 const DEATHS = 0x58a364;
@@ -322,10 +322,11 @@ export const UNIT_GLOBALS: readonly VarDecl[] = [{ id: UNIT_END, name: "(units)"
 const FIRST_UNIT = epd(0x6283f8), PREV_UNIT = 0x68 >> 2, NEXT_UNIT = 0x6c >> 2, POINTER = 0xfffffffc, IN_TABLE = 0x59cca8 / 4;
 /**
  * `select()` (the Python side's): this computer's player (0x512684); its selection, twelve unit pointers (0x6284B8); the
- * flag Remastered's panel refresh tests (0x59723C); the game's queue of commands to send (0x654880), how much of it is
+ * flag Remastered's panel refresh tests (0x59723C); the panel's own copy of the selection, which that refresh makes
+ * (0x597208); the game's queue of commands to send (0x654880), how much of it is
  * used (0x654AA0) and how much it holds (0x57F0D8).
  */
-const LOCAL = epd(0x512684), SELECTION = epd(0x6284b8), PANEL = epd(0x59723c), QUEUE = epd(0x654880), QUEUED = epd(0x654aa0), QUEUE_MOST = epd(0x57f0d8);
+const LOCAL = epd(0x512684), SELECTION = epd(0x6284b8), PANEL = epd(0x59723c), SHOWN = epd(0x597208), QUEUE = epd(0x654880), QUEUED = epd(0x654aa0), QUEUE_MOST = epd(0x57f0d8);
 const SELECT_COMMAND = 0x09, SELECTION_MOST = 12;
 /** Kill Unit of Player 12's units of type 228, which no unit is: after it the game counts again (`emit.ts`'s `FORGET_COUNTS`). */
 const FORGET_COUNTS: ActionRecord = { location: 0, text: 0, wav: 0, time: 0, player: 11, target: 0, unitId: 228, type: 22, modifier: 0, flags: 0x10, padding: 0, mask: 0 };
@@ -404,7 +405,7 @@ function isStmtList(x: unknown): x is Stmt[] {
 /**
  * `events`: the sources the map's programs' events loop over, and whether this program lays out the map's one events
  * pass (`Program.pass`) — the first program that has any, or the first of all in a map with on.attacked(). `written`: `killCountsWritten`.
- * `chosen`: `selectMost` of the map's programs; `lets`: whether this program lays out what lets go of a selected unit that is gone.
+ * `chosen`: `selectMost` of the map's programs; `lets`: whether this program lays out what keeps the selection right after a `select()`.
  */
 /**
  * `carrier`: the type of the input's carrier units (`input.ts`), which a walk of the table passes over — a hidden
@@ -1592,7 +1593,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
 
   /**
    * `select(player, units)`: on that player's own computer, the selection becomes the units still there — up to twelve,
-   * the rest of its slots emptied, the panel told — and a Select command of their tags (place + 1, uniqueness byte
+   * the rest of its slots emptied (see `reselected`), the panel told — and a Select command of their tags (place + 1, uniqueness byte
    * shifted up 11) is queued to every computer, so the player's orders go to them everywhere; nothing on any other.
    */
   const select = (s: Extract<Stmt, { kind: "select" }>, pre: Stmt[]): void => {
@@ -1636,6 +1637,36 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
       ]),
     ]));
     pre.push(...when(cmp("==", peek(k(LOCAL)), who), body));
+  };
+
+  /**
+   * Each frame, on every computer, before `unselected` and whatever else reads the selection: a slot that reads 0 and has a unit
+   * in the game gets that unit's address. Remastered keeps a 0 written to a slot beside the game and reads it back from then
+   * on, whatever the player selects, until a unit's address is written there: after a `select()` of one unit the other eleven
+   * slots would read 0 for ever, and the input's send pass would put back a selection without them (played 2027-01-02: a
+   * Marine clicked after the chosen Barracks was gone took no order). What the game has in a slot is read in the panel's
+   * copy, which the game makes itself; not while the flag says that a new one is to come. The units of a selection stand
+   * first in it, so the first slot of the copy without one ends the look.
+   */
+  const reselected = (): Stmt[] => {
+    const shown = (i: number) => cmp(">=", peek(k(SHOWN + i)), k(IN_TABLE * 4));
+    const from = (i: number): Stmt[] => [
+      ...when(cmp("==", peek(k(SELECTION + i)), k(0)), routine("reselect", [[k(i), SELECTION_MOST - 1]], ([slot]) => {
+        const p = fresh("sel"), e = ranged(V(p), 0, UNIT_MOST);
+        return [
+          dec(p, peek(bin("+", k(SHOWN), slot), POINTER, 2), 0x3fffffff),
+          ...when(cmp("<=", V(p), k(IN_TABLE + STRIDE * (PLACES - 1))), [
+            set(p, bin("-", V(p), k(DEATHS / 4))),
+            ...when(all([cmp(">=", peek(of(e, SPRITE)), k(1)), cmp(">=", bits(e, ORDER), k(0x100))]), [
+              poke(bin("+", k(SELECTION), slot), bin("+", bin("*", e, k(4)), k(DEATHS))),
+              ...(carrier === undefined ? [] : [set(SELECT_AGAIN, k(1))]),
+            ]),
+          ]),
+        ];
+      })),
+      ...(i + 1 < SELECTION_MOST ? when(shown(i + 1), from(i + 1)) : []),
+    ];
+    return when(all([cmp("==", peek(k(PANEL), 0xff), k(0)), shown(0)]), from(0));
   };
 
   /**
@@ -2027,7 +2058,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
   // The map's events pass, and its lists, in the program that lays it out; the lists in every program that reads them.
   const sources = events?.sources ?? new Set<EventSource>();
   here = AT0;
-  const passes = [...(events?.lets ? unselected() : []), ...(events?.pass && sources.size ? pass(sources) : [])];
+  const passes = [...(events?.lets ? [...reselected(), ...unselected()] : []), ...(events?.pass && sources.size ? pass(sources) : [])];
   const passed = passes.length ? { pass: passes } : {};
   const lists = sources.size ? [MADE, ...(sources.has("attacked") ? [HIT, HIT_WAS] : []), ...(sources.has("died") || sources.has("killed") ? [GONE] : []), ...(sources.has("ordered") ? [TURNED, TURNED_WAS] : []), ...(sources.has("morphed") ? [CHANGED, CHANGED_WAS] : [])] : [];
   const arrays = [...(program.arrays ?? []), ...lists.map((id): ArrayDecl => ({ id, name: "(events)", kind: "number", length: EVENT_CAP, shared: true, at: AT0 }))];
