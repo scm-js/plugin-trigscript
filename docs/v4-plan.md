@@ -4116,6 +4116,9 @@ the ledger is the list it can be written again from at 4.0.
   - *Refused, though right:* changing `st.boss.hp` of `{ boss: foes[1] }` when `foes` is a `const` that nothing else changes (the README promises it). A function declared inside the program that gives `number | undefined`. `filter()` after the list was moved, when nothing moves after it.
   - *The message does not say what to write:* a second name for a list (`const b = a`), `flat()`, `find()` and the like on a list of texts, `delete`, `stats(p)` with a player in a variable, `select(P1, squad)` with a list in a variable, a function that gives a record or `null` through a variable, `print()` in a `trigger()`, `+s`, `u === boss` of a dead unit, and "playWav's wAV".
   *`sim.selectUnits()` in the lifted game* writes the slots and not the marks the game puts on a unit the player clicks, so a unit that dies stays in them, where the simulator lets go of it.
+  *`select()`, small:* when the player selects something after a `select()` and the triggers run before the screen is drawn, `local.selected` and `local.selectionCount` are a frame late. In the lifted 1.16.1 game a click on the unit the player himself
+  had clicked last, after a `select()` of another, sends nothing (the game compares with what it sent last, `0x59724C`), and the orders stay with the unit `select()` chose until he selects something else or a message goes out. Not seen in
+  Remastered, where that place can be neither read nor written. The copies of a game that `test-game.mts` runs for a test of several players have the slots as 1.16.1 has them.
   *`once()` in a handler with `by`* is still each player's, with the hint, in a loop over unit types, in a function that counts for itself (`function award() { total += 1; if (once(total >= 10)) … }`) and of a variable that the
   program's own loop sets under a `once()`. Of what a unit's hit points, shields, type and owner say it is one for all, whatever wrote them: that is meant (a boss's phase comes once), and nothing says it at the line. Everything else
   read of the game is each player's own.
@@ -8417,6 +8420,21 @@ the next unit made in its place, and `local.selected` was that one. The cells `s
 frame on every computer. One that is gone is taken out of the slots that still hold it, the ones after it move up, and the panel is told. What the player has clicked since is left alone. A map with `select()` is 16 to 50 KB larger for it, up to 80
 with twelve units at once; of 3,331 scripts the 3,319 without it are the same byte for byte. `probes/game-select.tsx` has the cases, in the lifted 1.16.1 game and the simulator. Played in Remastered the same day (`probes/select-play.tsx`): the panel goes
 empty a frame after the unit is gone, a group goes on with the others, and a Medic clicked by hand stays.
+
+*What the player selects after a `select()`* (found in the play of the give map, 2027-01-02, as old as `select()`). Status: built, not played in Remastered. After `select(P1, barracks)` and the Barracks' end, a Marine the player clicked was in the
+panel and took no right click: what the orders go to (`0x6284E8`) held it for two frames and was empty again. Remastered's own memory code, run from the dump (scm-sim-reader, `remastered/selection-shadow.py` and `selection-panel.py`), says why.
+The address of a unit written to a slot of the selection (`0x6284B8 + 4i`) goes into the game. Anything else, 0 too, is kept beside the game and read back from then on, whatever the player selects, until a unit's address is written to that slot.
+`select()` writes 0 to the slots after the chosen ones, and the pass above to all that are left empty. So a group dragged after it read as its first unit, and after the chosen unit's end every slot read 0. Each message of the input ends with
+a Select of what the slots say, and that one emptied the orders. What sent a message two frames after each click in that play, with no key pressed, is not known.
+
+The mend is a pass before the other one (`reselected` in `units.ts`), only in maps with `select()`. The panel has a copy of the selection at `0x597208`, which the game makes itself from what it really has, when the flag at `0x59723C` is set. When
+that flag is 0 and a slot reads 0 where the copy has a unit that is there, its address is written to the slot. It is the unit the game has there already, and the write ends the kept 0. Where the click comes so late that the copy is not made yet
+when the triggers run, a message of that very frame still puts the orders back without the new units. So a slot given back has the send pass put the selection back once more in the same frame (`SELECT_AGAIN` in `input.ts`).
+
+*What it costs:* in an idle frame 1 trigger with nothing selected, 5 with one unit and 36 with twelve, and one more where the map reads input (2, 8 and 38 conditions and actions, and one more with input), the same for a `select()` of one and of twelve. The map's
+scenario is 3 to 53 KB larger over the 13 scripts with `select()` in the probes and the ledger, mostly about 30; `select-play.tsx` is 204 KB as a file, from 201. The 1,086 others of the 1,099 scripts there come out as before, byte for byte where they build.
+*Checked:* `scripts/test-game.mts` has the selection's slots as Remastered has them now, over the lifted 1.16.1 game (`keptSelection`; `SHADOW=0` leaves them as 1.16.1 has them), and the panel's copy made after each frame. With it the new tests of
+`probes/game-select.tsx` fail on the compiler before the mend, with the orders empty as in the play, and pass now; the player's clicks go through the game's own code there. `tests/local.test.ts` has what the pass does in a built map.
 
 A check that the compiler never reads a variable ahead of its declaration was built and taken out again. It caught one script of 14,000, which was refused for something else already, and it refused
 loops over units that are right.

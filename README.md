@@ -202,6 +202,10 @@ What works now:
 - `u.give()` moves the game's own counts with the unit: `countUnits()` and `command()` without a
   location, and the supply. What a transport, a Bunker or a Carrier has inside stays with its old
   player.
+- After a `select()`, the units the player selects by hand take his orders, and `local.selected` and
+  `local.selectionCount` know them. In Remastered a group used to read as its first unit, and once
+  the unit that `select()` chose was gone, the next key or click that the map listens to took the
+  orders away from whatever the player had selected. Save a map that uses `select()` again.
 - `switch` over a value that is missing takes `case undefined` or `case null`, in the map as in
   Simulate. The map no longer takes it for the number 0.
 - A list that a `forEach` fills in a loop is filled each time.
