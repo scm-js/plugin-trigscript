@@ -10,6 +10,9 @@
  * Find EUD Error does — N frames with nobody at it (3000), then the tests, every EUD access traced by line — and says
  * which lines touched the address the code names, and what lies there.
  *
+ * This computer's selection (0x6284B8) is read and written by the triggers as Remastered does it, which is not as 1.16.1
+ * does: `keptSelection` below. SHADOW=0 leaves 1.16.1's. (A test of several players runs in copies, which do not have it.)
+ *
  * Needs a scm-sim checkout beside this repository (or SCM_SIM_DIR) with its lifted game generated.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -65,10 +68,18 @@ try {
   const run = await startExactGame(chkPath, { game: "ums" });
   const strings = placeStrings(run.lifted, chk);
   const eud = installEud(run.lifted, strings);
+  const kept = process.env.SHADOW === "0" ? null : keptSelection(run.lifted);
   // (The build's payload lies outside what the game's snapshot covers: the handle keeps it itself. What each frame of
   // the triggers ran is counted, A4.)
   const payloadEnd = 0x191943c8 + strings.bytes;
   const handle = testGame(run.engine, run.lifted, [{ from: strings.gameTable, to: payloadEnd }], { cost: installCost(run.lifted), payloadEnd, ...(errorAddress !== null ? { eud } : {}) }) as GameHandle;
+  if (kept) {
+    // (After each frame the screen's part in it: a change of the selection goes to the panel's copy, by the game's own code, which
+    // then clears the flag at 0x59723C.)
+    const step = handle.step, reset = handle.reset;
+    handle.step = () => { step(); handle.call(0x4c3930, {}, []); };
+    handle.reset = () => { kept.clear(); reset(); };
+  }
 
   // The tests in the simulator over the map's own world, as the editor runs them; then in the game, the way a host
   // of the game runs them: the compile's JavaScript handed to dist/gametest.js, loaded from its text.
@@ -168,6 +179,38 @@ try {
   if (failed) process.exitCode = 1;
 } finally {
   rmSync(dir, { recursive: true, force: true });
+}
+
+/**
+ * The twelve slots of this computer's selection as Remastered's triggers have them (1.23.10's own memory code, run from a
+ * dump: scm-sim-reader's remastered/selection-shadow.py). The address of a unit written to a slot goes into the game and
+ * ends what was kept there. Anything else, 0 too, is kept beside the game and read back from then on, whatever the player
+ * selects; a 0 also empties the slot itself. Over the game's Deaths condition and its Set Deaths; gives what is kept, by address.
+ */
+function keptSelection(lifted: { L: unknown; m: DataView }): Map<number, number> {
+  const L = lifted.L as { reg: Record<string, number>; entryAt(at: number): () => void; setEntry(at: number, run: () => void): void };
+  const { m } = lifted, kept = new Map<number, number>();
+  const SLOTS = 0x6284b8, CURRENT = 0x6509b0, DEATHS = 0x58a364, UNITS = 0x59cca8, UNIT_BYTES = 336;
+  const isUnit = (v: number) => v >= UNITS && v < UNITS + UNIT_BYTES * 1700 && (v - UNITS) % UNIT_BYTES === 0;
+  /** `player` and `unit`: where in the record those fields are. */
+  const wrap = (entry: number, player: number, unit: number, writes: boolean) => {
+    const was = L.entryAt(entry);
+    L.setEntry(entry, () => {
+      const record = L.reg.ecx >>> 0, p = m.getUint32(record + player, true);
+      const at = (DEATHS + 4 * ((p === 13 ? m.getUint32(CURRENT, true) : p) + 12 * m.getUint16(record + unit, true))) >>> 0;
+      if (at < SLOTS || at >= SLOTS + 48) return was();
+      const real = m.getUint32(at, true);
+      m.setUint32(at, kept.get(at) ?? real, true);
+      was();
+      const now = m.getUint32(at, true);
+      if (!writes) m.setUint32(at, real, true);
+      else if (isUnit(now)) kept.delete(at);
+      else { kept.set(at, now); m.setUint32(at, now === 0 ? 0 : real, true); }
+    });
+  };
+  wrap(0x42cb60, 0x04, 0x0c, false);
+  wrap(0x4c6cc0, 0x10, 0x18, true);
+  return kept;
 }
 
 /** The world the editor would hand the simulator for this map: its units, the locations and stats read from the game, P1 a person, P2 a computer. */
