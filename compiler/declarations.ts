@@ -1194,6 +1194,9 @@ function localNamespace(kw: string, typeKw: string): string {
     ` * computer runs for them, as if they had dragged a box round them: a Select command, sent from their computer as`,
     ` * MSQC sends one. The units may be any, Local ones too: select(P1, local.selected) is safe. Up to twelve, written out;`,
     ` * no selection circles are drawn. One that dies or is removed leaves the selection, and the others stay.`,
+    ` *`,
+    ` * Not safe yet while the player has other units selected by hand: when one of those dies, is removed or is given away later,`,
+    ` * the game can take a chosen unit out of the selection for it, or crash.`,
     ` */`,
     `${kw}function select(player: Player, units: Unit | readonly Unit[]): void;`,
   );

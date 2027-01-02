@@ -149,7 +149,7 @@ export function emitOwn(r: Pick<CompileResult, "ir" | "triggers" | "strings"> & 
   // (With on.attacked() by the first program of all, whether it has events or not: the pass is then ahead of whatever a
   // program writes of a unit's hit points in the frame, as the simulator's is, and every hit is heard.)
   const passer = sources.has("attacked") ? 0 : known.findIndex((p) => eventSources(p).size);
-  // (What select() chose and is gone is let go of in a pass of the first program of all, ahead of whatever reads the selection.)
+  // (What keeps the selection right after a select() is a pass of the first program of all, ahead of whatever reads the selection.)
   const chosen = selectMost(known);
   // (The players' input likewise: its passes laid out by the first program that reads them.)
   // (The names a `{…:unit}` capture of a typed line knows: the ones the compile listed for eudplib's build.)
@@ -159,7 +159,7 @@ export function emitOwn(r: Pick<CompileResult, "ir" | "triggers" | "strings"> & 
   const reader = known.findIndex(hasInput);
   const written = sources.has("killed") ? killCountsWritten(known, triggers.map((t) => t.record.actions)) : undefined;
   const programs = known.map((p, k) => loopScoped(growingArrays(heldVariables(withInput(unitValues(p, { sources, pass: k === passer, chosen, lets: chosen > 0 && k === 0, ...(k === passer && sources.has("killed") ? { written } : {}) }, input?.carrier), k)), options.heapCells)));
-  function withInput(p: Program, k: number): Program { return input && (hasInput(p) || k === reader) ? inputValues(p, input, k === reader) : p; }
+  function withInput(p: Program, k: number): Program { return input && (hasInput(p) || k === reader) ? inputValues(p, input, k === reader, chosen > 0) : p; }
   // (The weapons' program before the rest, wherever it is in the list.)
   for (const [k, before] of [...programs.entries()].sort(([, a], [, b]) => Number(!!b.first) - Number(!!a.first))) {
     const all = ownerSlots(before, players), slots = options.oneRunEach && typeof all !== "string" ? all.slice(0, 1) : all;
