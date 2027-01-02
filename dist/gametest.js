@@ -4069,7 +4069,7 @@ var ProgramRun = class {
         const used = [];
         const text = yield* this.parts(s.parts, used);
         this.used(...used);
-        this.sim.print(this, s.position === "center" ? this.shown({ s: text, room: 1 }, s.at, "the line at the centre of the screen", CENTRE_TEXT_BYTES) : text, s.to, s.at);
+        if (text || s.position === "center") this.sim.print(this, s.position === "center" ? this.shown({ s: text, room: 1 }, s.at, "the line at the centre of the screen", CENTRE_TEXT_BYTES) : text, s.to, s.at);
         return "next";
       }
       case "buildText": {
@@ -7913,6 +7913,7 @@ function context(now, previous, width, height, x, y) {
 var DEATHS_TABLE_ADDRESS = 5808996;
 var isRead = (v) => typeof v === "object" && v !== null && v.__trigscript === "read";
 var made2 = { n: 0 };
+var hasCurrent = (of) => typeof of !== "string" && Object.hasOwn(of, PlayerGroup.CurrentPlayer) && !(Array.isArray(of) && Object.keys(of).slice(0, PlayerGroup.CurrentPlayer + 1).every((k, i) => k === String(i)));
 var running = { asked: 0 };
 var isPrint = (v) => typeof v === "object" && v !== null && v.__trigscript === "print";
 var isUnitQuery = (v) => typeof v === "object" && v !== null && v.__trigscript === "units";
@@ -7952,6 +7953,8 @@ var Collector = class {
   functions = /* @__PURE__ */ new Map();
   /** What each shared() variable at the top of a file starts as, by where its declaration stands. */
   shared = /* @__PURE__ */ new Map();
+  /** What is said where a program follows: CurrentPlayer was asked about as one more player, which is only right where nothing but triggers comes of it. */
+  oneMore;
   strings = [];
   /** The clips the script plays, as the files the map's archive gets, by their names there (`sound.ts`). */
   sounds = /* @__PURE__ */ new Map();
@@ -8550,20 +8553,50 @@ function createRuntime(names, collector, options = {}) {
     collector.classes.set(`${d.at[0]}:${d.pos}`, { hoisted: d.hoisted });
   };
   const player = (x) => typeof x === "number" && x < 8;
-  const him = (x, all, strict) => {
+  const him = (x, all, strict, also = "") => {
     const has = all.includes(PlayerGroup.CurrentPlayer);
     if (x === PlayerGroup.CurrentPlayer ? has || !all.some(player) : !has || !player(x) || all.includes(x)) return x;
     running.asked++;
     if (running.isSelf) return x === PlayerGroup.CurrentPlayer ? all.find((p) => player(p) && running.isSelf(p)) ?? x : running.isSelf(x) ? PlayerGroup.CurrentPlayer : x;
-    if (strict && x === PlayerGroup.CurrentPlayer) throw new ScriptError("Which player it runs for is known only in the game, so CurrentPlayer cannot be asked about here, where things are worked out when the script is built: ask it inside a program(), or name the player himself, P1, in place of CurrentPlayer. For a trigger() of several players, make one for each: for (const p of [P1, P2]) trigger(p, \u2026).");
+    if (strict && x === PlayerGroup.CurrentPlayer) throw unknownPlayer(also);
     return x;
   };
-  rt.__player = (how, strict, x, of) => {
+  const unknownPlayer = (also = "") => new ScriptError("Which player it runs for is known only in the game, so CurrentPlayer cannot be asked about here, where things are worked out when the script is built: ask it inside a program(), or name the player himself, P1, in place of CurrentPlayer. For a trigger() of several players, make one for each: for (const p of [P1, P2]) trigger(p, \u2026)." + also);
+  const filled = /* @__PURE__ */ new WeakMap();
+  const nothing = (v) => v === void 0 || v === null || v === false || v === 0 || v === "";
+  const oneMore = (given, of, there, writes) => {
+    if (!given || running.isSelf || !Array.isArray(of)) return false;
+    const [by, none, stays] = given.split("|"), cells = filled.get(of);
+    const kept2 = (writes || none !== "") && Object.keys(of).every((k) => cells?.get(k) === by || nothing(of[Number(k)]));
+    if (!kept2 && !(none === "said" && !there)) return false;
+    running.asked++;
+    if (stays) return true;
+    const why = unknownPlayer(" Beside a program() he is one more player only to a helper that does nothing with the answer but make triggers, and a list with a name of its own that nothing else uses.");
+    if (collector.entries.some((e) => e.kind === "program")) throw why;
+    collector.oneMore ??= why;
+    return true;
+  };
+  rt.__player = (how, strict, x, of, given) => {
     if (how === "asked") return running.asked;
     if (how === "==" && ((x ?? null) === null || (of ?? null) === null)) return (x ?? null) === (of ?? null);
     if (how === "is" || how === "==") return x === PlayerGroup.CurrentPlayer ? him(x, [of], strict) === of : him(of, [x], strict) === x;
     if (how === "case") return him(x, of, strict);
-    if (how === "[]") return of === null || of === void 0 ? of[x] : of[him(x, Object.keys(of).map(Number), strict)];
+    if (how.startsWith("[") || how === "at" || how === "charAt") {
+      const keys = of === null || of === void 0 ? [] : Object.keys(of).map(Number), there = keys.includes(PlayerGroup.CurrentPlayer), writes = how === "[]=";
+      const own = there && (hasCurrent(of) || !running.isSelf && !!given && !!filled.get(of)?.has(String(PlayerGroup.CurrentPlayer))), his = x === PlayerGroup.CurrentPlayer;
+      const place = writes && (own || !there) || his && !own && keys.some(player) && oneMore(given, of, there, writes) ? x : him(
+        x,
+        own ? keys : keys.filter((k) => k !== PlayerGroup.CurrentPlayer),
+        strict || there,
+        there ? ` The fourteenth cell of a long list is not taken for his. For something of his own beside the players', keep a table: const names: Partial<Record<Player, string>> = { [P1]: "red", [CurrentPlayer]: "you" }.` : ""
+      );
+      if (writes && given && typeof of === "object" && of) {
+        if (!filled.has(of)) filled.set(of, /* @__PURE__ */ new Map());
+        filled.get(of).set(String(place), given.split("|")[0]);
+      }
+      if (writes) return place;
+      return how === "[]" ? of[place] : of[how](place);
+    }
     const list = of;
     return list[how](him(x, list instanceof Map ? [...list.keys()] : [...list], strict));
   };
@@ -8593,6 +8626,7 @@ function createRuntime(names, collector, options = {}) {
   });
   rt.__listen = (body, at) => {
     if (!isProgramDescriptor(body)) throw new ScriptError("on.\u2026() at the top of a script is written directly, as a statement of its own.");
+    if (collector.oneMore) throw collector.oneMore;
     collector.entries.push({ kind: "program", descriptor: body, options: { owners: [0], perPlayer: false }, at: isAt(at) ? at : null });
   };
   rt.name = (player2) => textMark("n", onePlayer(player2, "name: player", 12));
@@ -8650,6 +8684,7 @@ function createRuntime(names, collector, options = {}) {
         }
       }
     }
+    if (collector.oneMore) throw collector.oneMore;
     collector.entries.push({ kind: "program", descriptor: body, options: out, at: isAt(at) ? at : null });
   };
   rt.random = () => {
@@ -8858,6 +8893,7 @@ var SHOWS = /* @__PURE__ */ new Set([...[...ACTION_IDENTS].filter(([id, d]) => i
 
 // compiler/check.ts
 var MAKES = /* @__PURE__ */ new Set([ActionType.CreateUnit, ActionType.CreateUnitWithProperties]);
+var CHANGES_UNITS = /* @__PURE__ */ new Set([...MAKES, ActionType.KillUnit, ActionType.KillUnitAt, ActionType.RemoveUnit, ActionType.RemoveUnitAt, ActionType.MoveUnit, ActionType.MoveLocation, ActionType.GiveUnits]);
 
 // compiler/local.ts
 var SHOWN = /* @__PURE__ */ new Set([ActionType.PlayWav, ActionType.DisplayText, ActionType.CenterView, ActionType.MinimapPing, ActionType.SetMissionObjectives]);
@@ -8938,6 +8974,14 @@ var SHIELDED = epd2(6703024);
 var GROUPS = epd2(6698912);
 var DIMENSIONS = epd2(UNIT_DIMENSIONS);
 var TOTALS = [[8, epd2(5774964), epd2(5775012)], [16, epd2(5775300), epd2(5775348)], [32, epd2(5775588), epd2(5775636)]];
+var COUNTED = epd2(5776164);
+var FINISHED = epd2(5787108);
+var CLASS_COUNTS = { men: epd2(5774820), buildings: epd2(5775156), factories: epd2(5775492) };
+var SUPPLY_USED = epd2(5775732);
+var SUPPLY_PROVIDED = epd2(5775684);
+var TYPE_FLAGS = epd2(6701184);
+var TYPE_USES = epd2(6700264);
+var TYPE_PROVIDES = epd2(6702792);
 var word = (byte, bytes2) => {
   const dword = byte >> 2, shift = 8 * (byte & 3);
   return { dword, mask: bytes2 === 4 ? 4294967295 : (2 ** (8 * bytes2) - 1) * 2 ** shift >>> 0, shift };
@@ -8949,6 +8993,8 @@ var OWNER = word(76, 1);
 var ORDER = word(77, 1);
 var TYPE = word(100, 2);
 var UNIT_MOST = UNIT_TABLE2 + STRIDE * PLACES;
+var QUEUED_TYPES = 152 >> 2;
+var QUEUE_AT = word(164, 1);
 var ORDER_STATE = word(78, 1);
 var X = word(40, 2);
 var Y = word(42, 2);
