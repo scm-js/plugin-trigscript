@@ -879,6 +879,7 @@ export class Structured {
     this.sharedInCopies();
     this.rowsHeldTwice();
     this.checkStrays();
+    this.sayStarted();
     this.recordsGiven();
     this.fillMoves(program);
     this.fillDispatchers(program);
@@ -5138,25 +5139,29 @@ export class Structured {
     return { kind: "record", fields: build(this.rowShape(of), ""), ...(of.cls ? { cls: of.cls } : {}) };
   }
 
-  /** `const c = mk(P).get();`, `const l = [a, b].sort(…);`: a list of the program's started from one the script knows, whose records, or the list itself, have another name. */
+  /**
+   * `const c = mk(P).get();`, `const l = [a, b].sort(…);`: a list of the program's started from one the script knows, whose records, or the list
+   * itself, have another name. Kept for the end (`sayStarted`): what the other checks say of the same place says it better.
+   */
+  private readonly started: { at: TS.Expression; message: string }[] = [];
   private startedFromAnother(d: TS.VariableDeclaration): void {
     const { ts } = this, { checker } = this.c, init = this.unwrap(d.initializer!);
     const known = this.evaluate(init);
     if (!known || ts.isIdentifier(init) || ts.isPropertyAccessExpression(init) || ts.isElementAccessExpression(init) || (ts.isArrayLiteralExpression(init) && !init.elements.some((x) => ts.isSpreadElement(x)))) return;
-    const objects = (v: unknown, into: Set<object>, depth = 0): Set<object> => {
+    const objects = (v: unknown, into: Set<unknown>, depth = 0): Set<unknown> => {
       if (typeof v !== "object" || v === null || into.has(v) || depth > 4 || into.size > 20000) return into;
       into.add(v);
       for (const x of Object.values(v)) objects(x, into, depth + 1);
       return into;
     };
-    const mine = objects(known.value, new Set()), seen = new Set<TS.Node>(), names: TS.Identifier[] = [];
+    const mine = objects(known.value, new Set()), seen = new Set<TS.Node>(), names: { name: TS.Identifier; has: Set<unknown> }[] = [];
     const look = (n: TS.Node): void => {
       if (ts.isIdentifier(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n)) {
         const of = declarationOf(ts, checker, n);
         if (of && of !== d && ts.isVariableDeclaration(of) && !seen.has(of) && !of.getSourceFile().isDeclarationFile) {
           seen.add(of);
-          const v = this.evaluate(n);
-          if (v && [...objects(v.value, new Set())].some((o) => mine.has(o))) names.push(n);
+          const v = this.evaluate(n), has = v && objects(v.value, new Set());
+          if (has && [...has].some((o) => mine.has(o))) names.push({ name: n, has });
           else if (of.initializer && this.body.plan.consts.has(of)) look(of.initializer);
         }
         return;
@@ -5164,18 +5169,66 @@ export class Structured {
       ts.forEachChild(n, look);
     };
     look(init);
-    // (The list itself, and not only its records: one made longer or shorter is asked for its length, too.)
-    const itself = (x: TS.Identifier): boolean => this.evaluate(x)?.value === known.value, resized = (at: TS.Expression): boolean => { const up = at.parent; return ts.isPropertyAccessExpression(at) ? at.name.text === "length" : ts.isPropertyAccessExpression(up) && /^(push|pop|shift|unshift|splice)$/.test(up.name.text); };
-    const read = names.find((x) => this.body.plan.apart?.(x, d)), other = read ?? names.find((x) => itself(x) && this.body.plan.apart?.(x, d, true));
-    if (!other) return;
-    const type = checker.getTypeAtLocation(d.name), row = checker.getIndexTypeOfType(type, ts.IndexKind.Number);
-    const change = this.moved.after(d, this.body.plan.root).map((n) => this.moved.changesOf(n, [type, ...(row && row.flags & ts.TypeFlags.Object ? [row] : [])], (at) => (!!read || resized(at)) && (at.getSourceFile() !== d.getSourceFile() || at.pos < d.pos || at.end > d.end))).find((x) => x);
-    if (!change) return;
-    let list: TS.Node | undefined = other;
-    while (list && list !== init && !ts.isArrayLiteralExpression(list)) list = list.parent;
-    const by = ts.isPropertyAccessExpression(change.parent) && ts.isCallExpression(change.parent.parent) ? change.parent.parent : change;
-    const advice = itself(other) ? `Use ${other.text} itself${row && !this.plainValue(row) ? "" : `, or write a copy: [...${other.text}]`}.` : list && ts.isArrayLiteralExpression(list) ? `Make the list first, const all = [{ … }, { … }], take ${other.text} from it (const ${other.text} = all[${Math.max(0, list.elements.findIndex((x) => x === other))}]), and sort or filter that.` : `Change the records of ${other.text} itself, or put copies in the list: .map((x) => ({ ...x })).`;
-    this.c.error(d.initializer!, `${d.name.getText()} has ${other.text}, or a record of it, itself in TypeScript, and here a copy: ${by.getText().split("\n")[0].slice(0, 60)} (line ${this.at(change).line}) changes one, and the other keeps what it had. ${advice}`);
+    const type = checker.getTypeAtLocation(d.name), after = this.moved.after(d, this.body.plan.root);
+    for (const { name, has } of names) {
+      const itself = this.evaluate(name)?.value === known.value, read = this.body.plan.apart?.(name, d);
+      if (!read && !(itself && this.body.plan.apart?.(name, d, true))) continue;
+      // What the two share, from the list on: the fields to it ("" for a row), and its type. What is in such a one is shared with it.
+      const shared = new Map<string, { path: readonly string[]; type: TS.Type }>(), been = new Set<unknown>();
+      const walk = (v: unknown, t: TS.Type, path: readonly string[]): void => {
+        if (typeof v !== "object" || v === null || been.has(v)) return;
+        const held = checker.getNonNullableType(t);
+        if (has.has(v)) { shared.set(`${path.join(".")} ${checker.typeToString(held)}`, { path, type: held }); return; }
+        been.add(v);
+        for (const [k, x] of Object.entries(v)) { const of = Array.isArray(v) ? checker.getIndexTypeOfType(held, ts.IndexKind.Number) : this.typeOfField(held, k); walk(x, of ?? type, [...path, Array.isArray(v) ? "" : k]); }
+      };
+      walk(known.value, type, []);
+      // (The list itself, and not only its records: one made longer or shorter is asked for its length, too.)
+      const resized = (at: TS.Expression): boolean => { const up = at.parent; return ts.isPropertyAccessExpression(at) ? at.name.text === "length" : ts.isPropertyAccessExpression(up) && /^(push|pop|shift|unshift|splice)$/.test(up.name.text); };
+      const ways = [...shared.values()], deep = ways.every((w) => w.path.length > 1), keys = new Set(deep ? ways.flatMap((w) => [...this.namesIn({ at: name, key: w.path.filter((x) => x).at(-1) ?? "", type: w.type })]) : []);
+      const change = after.map((n) => this.moved.changesOf(n, ways.map((w) => w.type), (at) => (!!read || resized(at)) && (!deep || this.mayBeIn(at, keys)) && (at.getSourceFile() !== d.getSourceFile() || at.pos < d.pos || at.end > d.end))).find((x) => x);
+      if (!change) continue;
+      let list: TS.Node | undefined = name;
+      while (list && list !== init && !ts.isArrayLiteralExpression(list)) list = list.parent;
+      const by = ts.isPropertyAccessExpression(change.parent) && ts.isCallExpression(change.parent.parent) ? change.parent.parent : change, row = checker.getIndexTypeOfType(type, ts.IndexKind.Number);
+      const k = !deep && list && ts.isArrayLiteralExpression(list) ? list.elements.indexOf(name) : -1, copy = row && this.copyText("x", row, ways.map((w) => w.path.slice(1)));
+      const advice = itself ? `Use ${name.text} itself${row && !this.plainValue(row) ? "" : `, or write a copy: [...${name.text}]`}.`
+        : k >= 0 ? `Make the list first, const all = [{ … }, { … }], take ${name.text} from it (const ${name.text} = all[${k}]), and sort or filter that.`
+        : copy ? `Put copies in the list, with this after it: .map((x) => ${copy.startsWith("{") ? `(${copy})` : copy}).` : `Make the list of new ones, with the same values, and not of what ${name.text} has.`;
+      this.started.push({ at: d.initializer!, message: `${d.name.getText()} ${deep ? `shares ${ways[0].path.filter((x) => x).join(".")} with ${name.text}` : `has ${name.text}, or a record of it, itself`} in TypeScript, and here ${deep ? "has a copy of it" : "a copy"}: ${by.getText().split("\n")[0].slice(0, 60)} (line ${this.at(change).line}) changes one, and the other keeps what it had. ${advice}` });
+      return;
+    }
+  }
+  /** What `startedFromAnother` found, where nothing else was said of the place. */
+  private typeOfField(t: TS.Type, key: string): TS.Type | undefined { const p = this.c.checker.getPropertyOfType(t, key); return p && this.c.checker.getTypeOfSymbol(p); }
+  private sayStarted(): void { for (const { at, message } of this.started) if (![...this.sharedSaid].some((n) => n.getSourceFile() === at.getSourceFile() && n.pos >= at.pos && n.end <= at.end)) this.c.error(at, message); }
+
+  /**
+   * How a copy of `of` is written, of its type: `{ ...of }`, `[...of]`, `new Vec(of.x, of.y)`, and what is in it at the ends of `paths` copied as well
+   * (of all that is in it, where there are none). Undefined where an instance cannot be made from its fields by its constructor.
+   */
+  private copyText(of: string, type: TS.Type, paths?: readonly (readonly string[])[], depth = 0): string | undefined {
+    const { ts } = this, { checker } = this.c, t = checker.getNonNullableType(type), whole = !paths || paths.some((p) => !p.length);
+    if (depth > 3) return undefined;
+    if (t.isUnion()) return t.types.every((x) => this.plainRecordType(x)) ? this.copyText(of, t.types[0], paths, depth) : undefined;
+    const row = checker.isArrayType(t) || checker.isTupleType(t) ? checker.getIndexTypeOfType(t, ts.IndexKind.Number) : undefined, on = (key: string): (readonly string[])[] | undefined => (whole ? undefined : paths!.filter((p) => p[0] === key).map((p) => p.slice(1)));
+    if (row) {
+      if (this.plainValue(row)) return `[...${of}]`;
+      const name = ["x", "y", "z", "w", "v"][depth + 1], each = this.copyText(name, row, on(""), depth + 1);
+      return each && `${of}.map((${name}) => ${each.startsWith("{") ? `(${each})` : each})`;
+    }
+    const decl = t.symbol?.valueDeclaration, cls = decl && ts.isClassDeclaration(decl) ? decl : undefined, make = cls?.members.find((m): m is TS.ConstructorDeclaration => ts.isConstructorDeclaration(m) && !!m.body);
+    const field = (key: string): string | undefined => { const p = checker.getPropertyOfType(t, key), held = p && !this.hidden(p) ? checker.getTypeOfSymbol(p) : undefined; return !held ? undefined : this.plainValue(held) ? `${of}.${key}` : this.copyText(`${of}.${key}`, held, on(key), depth + 1); };
+    if (cls) {
+      const given = make?.parameters.map((p) => {
+        if (!ts.isIdentifier(p.name)) return undefined;
+        const name = p.name, to = ts.isParameterPropertyDeclaration(p, make) ? name.text : make.body!.statements.map((s) => (ts.isExpressionStatement(s) && ts.isBinaryExpression(s.expression) && s.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(s.expression.right) && s.expression.right.text === name.text && ts.isPropertyAccessExpression(s.expression.left) && s.expression.left.expression.kind === ts.SyntaxKind.ThisKeyword ? s.expression.left.name.text : undefined)).find((x) => x);
+        return to && field(to);
+      });
+      return given?.length && given.every((x) => x) ? `new ${cls.name?.text}(${given.join(", ")})` : undefined;
+    }
+    const inner = t.getProperties().filter((p) => !this.plainValue(checker.getTypeOfSymbol(p)) && (whole || paths!.some((x) => x[0] === p.name))).map((p) => { const c = field(p.name); return c && `${p.name}: ${c}`; });
+    return inner.every((x) => x) ? `{ ${[`...${of}`, ...inner].join(", ")} }` : undefined;
   }
 
   /**
@@ -8043,11 +8096,20 @@ export class Structured {
   }
 
   /** `t.cur = { hp: 7 }`, `t.cur = a`: the names for what was there, and the records that are in two places from then on. `given.ts` says where. */
+  /** What to write for a name of the record that was in `field`: a copy made before, which for an instance is a new one. */
+  private copyAdvice(name: string, field: string, use: TS.Node): string {
+    const type = this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(use));
+    if (!type.symbol?.valueDeclaration || !this.ts.isClassDeclaration(type.symbol.valueDeclaration)) return `Take a copy of it first, { ...${field} }, and use the copy here.`;
+    const copy = field.endsWith(")") ? undefined : this.copyText(field, type), plain = type.getProperties().find((p) => p.valueDeclaration && !this.ts.isMethodDeclaration(p.valueDeclaration) && !this.hidden(p) && this.plainValue(this.c.checker.getTypeOfSymbol(p)))?.name;
+    return copy ? `Take a new one with the same values first, ${copy}, and use that here.` : `Take what you need of it before that line, each by a name of its own${plain ? ` (const ${plain} = ${name}.${plain};)` : ""}, and use those here.`;
+  }
+  private hidden(p: TS.Symbol): boolean { const { ts } = this; return !!p.declarations?.some((d) => (ts.isPropertyDeclaration(d) && ts.isPrivateIdentifier(d.name)) || (ts.canHaveModifiers(d) && ts.getModifiers(d)?.some((m) => m.kind === ts.SyntaxKind.PrivateKeyword || m.kind === ts.SyntaxKind.ProtectedKeyword))); }
+
   private recordsGiven(): void {
     const { plan } = this.c.body, short = (n: TS.Node): string => n.getText().split("\n")[0].slice(0, 60);
     const { renewed, apart } = new RecordsGiven(this.ts, this.c.checker, this.c.files ?? [this.c.body.sf], this.moved, plan.root, (type) => !!this.refClasses(type), (d) => plan.consts.has(d) || (!this.functionAround(d) && !isTopShared(this.ts, this.c.checker, d)));
     for (const { name, field, given, use } of renewed) {
-      this.c.error(use, `${name} is the record ${field.endsWith(")") ? `${field} gave, and there is another in its place by now` : `that was in ${field}, and ${field} has been given another by now`} (line ${this.at(given).line}: ${short(given)}): here ${name} would be that one. Take a copy of it first, { ...${field} }, and use the copy here.`);
+      this.c.error(use, `${name} is the record ${field.endsWith(")") ? `${field} gave, and there is another in its place by now` : `that was in ${field}, and ${field} has been given another by now`} (line ${this.at(given).line}: ${short(given)}): here ${name} would be that one. ${this.copyAdvice(name, field, use)}`);
     }
     for (const { at, write, read } of apart) {
       const to = short(at.left), from = short(at.right);
@@ -8081,6 +8143,7 @@ export class Structured {
     for (const { at, row, write, read, inside } of held.twice()) {
       const place = ts.isBinaryExpression(write) ? write.left : ts.isPrefixUnaryExpression(write) || ts.isPostfixUnaryExpression(write) ? write.operand : write, change = `${short(place)} (line ${this.at(write).line}) changes one`;
       const made = ts.isCallExpression(at) && row && ts.isPropertyAccessExpression(at.expression) && row !== at && at.expression.expression.pos <= row.pos && row.end <= at.expression.expression.end ? at.expression.name.text : undefined;
+      this.sharedSaid.add(at);
       if (made) this.c.error(at, `${made}() holds the rows of ${short(row!)} themselves in TypeScript, and here copies of them: ${change}, and the other keeps what it had. Go over ${short(row!)} itself, ${made === "filter" ? "with an if for what filter() asks" : "or change its rows before this"}, or keep the places: ${short(row!)}.map((_, i) => i)${made === "filter" ? ".filter((i) => …)" : ""}.`);
       else this.c.error(at, `${short(row ?? at)} ${inside ? "holds rows that are in two places in TypeScript" : "is one list in both places in TypeScript"}, and here each place has a copy: ${change}, and the other is asked for after that (line ${this.at(read).line}). If a copy is what you mean, write it: ${copyOf(row ?? at)}. If not, keep one list, and its place in it as a number wherever else it is needed.`);
     }

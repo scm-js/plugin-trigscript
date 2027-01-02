@@ -43,6 +43,8 @@ interface Follow {
   /** A function is gone into at `call`, a `new` too where this is asked for, and left again. */
   enter?(fn: Fn, call: TS.Node, s: ReadonlyMap<TS.Node, Move>): ReadonlyMap<TS.Node, Move>;
   leave?(): void;
+  /** A turn of a loop, or of what a list's method is given, begins: the first (0), and the next, which stands for all that come after another (1). */
+  turn?(of: TS.Node, i: number): void;
   /** What is said once all is done. */
   end?(s: ReadonlyMap<TS.Node, Move>): void;
 }
@@ -293,11 +295,11 @@ export class Moved {
     const join = (a: State, b: State): State => (!a ? b : !b || b === a || !b.size ? a : !a.size ? b : new Map([...a, ...b]));
     const all = (nodes: readonly TS.Node[], s: State): State => { for (const n of nodes) s = visit(n, s); return s; };
     /** What may run any number of times: `turn` twice shows all a turn can bring the next. */
-    const loop = (s: State, turn: (s: State) => State, label?: string, once = false): State => {
+    const loop = (of: TS.Node, s: State, turn: (s: State) => State, label?: string, once = false): State => {
       const way: Way = { loop: true, breaks: undefined, continues: undefined, ...(label ? { label } : {}) };
       ways.push(way);
       let now = s;
-      for (let i = 0; i < 2; i++) { way.continues = undefined; now = join(once && i === 0 ? undefined : s, join(turn(now), way.continues)); }
+      for (let i = 0; i < 2; i++) { way.continues = undefined; at.turn?.(of, i); now = join(once && i === 0 ? undefined : s, join(turn(now), way.continues)); }
       ways.pop();
       return join(now, way.breaks);
     };
@@ -397,7 +399,7 @@ export class Moved {
         }
         // (A sort's function is asked while the rows move.)
         if (sorts && s && given.length) s = moved(s, at.after(n, s, via));
-        for (const fn of given) { if (lib) beside(fn, s, n); else s = loop(s, (x) => run(fn, x, n)); }
+        for (const fn of given) { if (lib) beside(fn, s, n); else s = loop(n, s, (x) => run(fn, x, n)); }
         for (const x of tasks) beside(this.runs(x), s, x);
         const fn = this.runs(n);
         if (fn) s = run(fn, s, n);
@@ -410,10 +412,10 @@ export class Moved {
       return makes && ts.isConstructorDeclaration(makes) ? run(makes, s, n) : s;
     };
     const loops = (n: TS.IterationStatement, s: State, label?: string): State => {
-      if (ts.isForStatement(n)) { s = visit(n.initializer, s); return loop(s, (x) => visit(n.incrementor, body(n, visit(n.condition, x))), label); }
-      if (ts.isForOfStatement(n) || ts.isForInStatement(n)) { s = visit(n.expression, s); const own = ts.isVariableDeclarationList(n.initializer) ? n.initializer.declarations.find((d) => at.anew(d)) : undefined; return loop(s, (x) => body(n, x && own ? at.made?.(own, x) ?? at.begun ?? NONE : x), label); }
-      if (ts.isWhileStatement(n)) return loop(s, (x) => body(n, visit(n.expression, x)), label);
-      return loop(s, (x) => visit((n as TS.DoStatement).expression, body(n, x)), label, true);
+      if (ts.isForStatement(n)) { s = visit(n.initializer, s); return loop(n, s, (x) => visit(n.incrementor, body(n, visit(n.condition, x))), label); }
+      if (ts.isForOfStatement(n) || ts.isForInStatement(n)) { s = visit(n.expression, s); const own = ts.isVariableDeclarationList(n.initializer) ? n.initializer.declarations.find((d) => at.anew(d)) : undefined; return loop(n, s, (x) => body(n, x && own ? at.made?.(own, x) ?? at.begun ?? NONE : x), label); }
+      if (ts.isWhileStatement(n)) return loop(n, s, (x) => body(n, visit(n.expression, x)), label);
+      return loop(n, s, (x) => visit((n as TS.DoStatement).expression, body(n, x)), label, true);
     };
     /** A loop's body with its `continue`s, which go on to what follows it. */
     const body = (n: TS.IterationStatement, s: State): State => { const end = visit(n.statement, s), way = ways[ways.length - 1]; const on = join(end, way.continues); way.continues = undefined; return on; };

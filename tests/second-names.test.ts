@@ -221,6 +221,63 @@ describe("a record given to a field by its name,", () => {
   it("right for two instances, each with its own", () => prints("class U { pos = { x: 0 }; set(p: { x: number }) { this.pos = p; } } program(() => { const p = { x: 1 }, q = { x: 2 }; const u = new U(), w = new U(); u.set(p); w.set(q); p.x = 5; print(`${w.pos.x} ${p.x}`); });", ["2 5"]));
 });
 
+describe("a row given to a field in a loop", () => {
+  const FOES = "interface F { id: number; hp: number; pos: { x: number }; last: { x: number } } program(() => { const fs: F[] = [{ id: 1, hp: 5, pos: { x: 1 }, last: { x: 0 } }, { id: 2, hp: 3, pos: { x: 5 }, last: { x: 0 } }, { id: 3, hp: 9, pos: { x: 7 }, last: { x: 0 } }]; const g = { w: { id: 0, hp: 99 }, n: 0 }; ";
+  it.each([["for…of", "for (const f of fs) { f.hp--; if (f.hp < g.w.hp) g.w = f; }"], ["forEach()", "fs.forEach((f) => { f.hp--; if (f.hp < g.w.hp) g.w = f; });"], ["by its place", "for (let i = 0; i < fs.length; i++) { fs[i].hp--; if (fs[i].hp < g.w.hp) g.w = fs[i]; }"],
+    ["by a name for that", "for (let i = 0; i < fs.length; i++) { const f = fs[i]; f.hp--; if (f.hp < g.w.hp) g.w = f; }"], ["changed by a helper", "const hit = (x: { hp: number }) => { x.hp--; }; for (const f of fs) { hit(f); if (f.hp < g.w.hp) g.w = f; }"],
+    ["in a function", "const one = (i: number) => { fs[i].hp--; if (fs[i].hp < g.w.hp) g.w = fs[i]; }; for (let i = 0; i < 3; i++) one(i);"]])("is another than the row of the next turn: %s", (_, loop) => prints(`${FOES}${loop} print(\`\${g.w.id} \${g.w.hp}\`); });`, ["2 2"]));
+  it("and so is what is in it", () => prints(`${FOES}for (const f of fs) { f.pos.x++; f.last = f.pos; print(\`\${f.last.x}\`); } });`, ["2", "6", "8"]));
+  const risk = (body: string) => expect(messages(`${FOES}${body} });`)[0]).toMatch(/^(g\.w|f\.last|f\.pos) would be a second name for the same record as /);
+  it.each([
+    ["a second walk", "for (let t = 0; t < 2; t++) for (const f of fs) { f.hp--; if (f.hp < g.w.hp) g.w = f; } print(`${g.w.hp}`);"],
+    ["the next time round", "for (let t = 0; t < 2; t++) for (const f of fs) { f.pos.x++; print(`${f.last.x}`); f.last = f.pos; }"],
+    ["the row before", "for (let i = 1; i < 3; i++) { fs[i - 1].hp--; print(`${g.w.hp}`); g.w = fs[i]; }"],
+    ["a turn done again", "for (let i = 0; i < 3; i++) { fs[i].hp--; print(`${g.w.hp}`); g.w = fs[i]; if (g.n === 0) { g.n = 1; i--; } }"],
+    ["a list that is moved", "for (const f of fs) { f.hp--; print(`${g.w.hp}`); g.w = f; if (g.n < 2) { g.n++; fs.unshift({ id: 9, hp: 9, pos: { x: 0 }, last: { x: 0 } }); } }"],
+    ["changed after the loop", "for (const f of fs) if (f.hp < g.w.hp) g.w = f; fs[1].hp = 50; print(`${g.w.hp}`);"],
+    ["one given to every row", "const S = { x: 1 }; for (const f of fs) f.pos = S; fs[0].pos.x = 3; print(`${fs[1].pos.x}`);"],
+  ])("refused: %s", (_, body) => risk(body));
+  it("nor in a list that has one twice", () => expect(messages("program(() => { const a = { hp: 5 }; const fs = [{ hp: 7 }]; fs.push(a); fs.push(a); const g = { w: { hp: 99 } }; for (const f of fs) { f.hp--; print(`${g.w.hp}`); g.w = f; } });").join("\n")).toMatch(/second name for the same record as f/));
+});
+
+describe("a row given to a field, and taken out of its list,", () => {
+  const Q = "program(() => { const q = [{ n: 1, left: 2 }, { n: 2, left: 5 }, { n: 3, left: 1 }], g = { job: { n: 0, left: 0 } }; ", END = " });";
+  it.each([["shift()", "g.job = q[0]; q.shift();", "1 1 5"], ["splice()", "g.job = q[1]; q.splice(1, 1);", "2 4 2"], ["pop()", "g.job = q[q.length - 1]; q.pop();", "3 0 2"], ["by its place", "const i = q.findIndex((x) => x.n === 2); g.job = q[i]; q.splice(i, 1);", "2 4 2"],
+    ["in a function", "const take = (i: number) => { g.job = q[i]; q.splice(i, 1); }; take(1);", "2 4 2"]])("is the field's alone: %s", (_, take, want) => prints(`${Q}${take} g.job.left--; print(\`\${g.job.n} \${g.job.left} \${q[0].left}\`);${END}`, [want]));
+  it("one after another", () => prints(`${Q}for (let i = 0; i < 4; i++) { if (g.job.left === 0 && q.length) { g.job = q[0]; q.shift(); } if (g.job.left > 0) { g.job.left--; print(\`\${g.job.n} \${g.job.left}\`); } }${END}`, ["1 1", "1 0", "2 4", "2 3"]));
+  const drifts = (body: string) => expect(messages(`${Q}${body}${END}`)[0]).toMatch(/^g\.job would be a second name for the same record as /);
+  it.each([
+    ["another is taken out, and the row goes to its place", "g.job = q[1]; q.shift(); g.job.left--; print(`${q[0].left}`);"],
+    ["one is put before it", "g.job = q[0]; q.unshift({ n: 9, left: 9 }); g.job.left--; print(`${q[1].left}`);"],
+    ["it is taken out only sometimes", "const c = q[1].left > 3; g.job = q[0]; if (c) q.shift(); g.job.left--; print(`${q[0].left}`);"],
+    ["it goes back in", "g.job = q[0]; q.push(q.shift()!); g.job.left--; let k = 2; k += g.job.n - 1; print(`${q[k].left}`);"],
+    ["it has a name still", "g.job = q[0]; const r = q.shift()!; r.left--; print(`${g.job.left}`);"],
+    ["it had another name before", "const f = q[0], h = q[0]; g.job = f; q.shift(); h.left--; print(`${g.job.left}`);"],
+    ["the row was changed first", "g.job = q[0]; q[0].left = 7; q.shift(); print(`${g.job.left}`);"],
+    ["it is given by the name it was taken out with", "const r = q.shift()!; g.job = r; g.job.left--; print(`${r.left}`);"],
+  ])("refused where %s", (_, body) => drifts(body));
+  it("refused where a task may move the rows in between", () => expect(messages("program(async () => { const q = [{ n: 1, left: 2 }, { n: 2, left: 5 }], g = { job: { n: 0, left: 0 } }; start(async () => { await nextFrame(); q.unshift({ n: 9, left: 9 }); }); g.job = q[0]; await nextFrame(); await nextFrame(); await nextFrame(); q.shift(); g.job.left--; print(`${g.job.left} ${q[0].left}`); });")[0]).toMatch(/^g\.job would be a second name/));
+});
+
+describe("a name for the instance that was in a field", () => {
+  const VEC = "class Vec { constructor(public x: number, public y: number) {} add(v: Vec) { return new Vec(this.x + v.x, this.y + v.y); } } ", ball = (old: string) => `${VEC}class Ball { pos = new Vec(0, 0); vel = new Vec(2, 3); tick() { const old = ${old}; this.pos = this.pos.add(this.vel); if (this.pos.x > 5) this.pos = old; } } program(() => { const b = new Ball(); let k = 0; while (k < 4) { b.tick(); k++; } print(\`\${b.pos.x},\${b.pos.y}\`); });`;
+  it("is refused with the new one to make", () => expect(messages(ball("this.pos"))[0]).toMatch(/^old is the record that was in this\.pos, .* Take a new one with the same values first, new Vec\(this\.pos\.x, this\.pos\.y\), and use that here\.$/));
+  it("as that says", () => prints(ball("new Vec(this.pos.x, this.pos.y)"), ["4,6"]));
+  const own = (before: string, x: string) => `class Vec { constructor(private x: number, public y: number) {} up() { return new Vec(this.x, this.y + 1); } } program(() => { const m = { pos: new Vec(1, 2) }; const was = m.pos; ${before}m.pos = m.pos.up(); print(\`\${${x}} \${m.pos.y}\`); });`;
+  it("with a field of its own, by what is asked of it", () => expect(messages(own("", "was.y"))[0]).toMatch(/Take what you need of it before that line, each by a name of its own \(const y = was\.y;\), and use those here\.$/));
+  it("as that says, too", () => prints(own("const y = was.y; ", "y"), ["2 3"]));
+});
+
+describe("a second name for what a function is handed", () => {
+  const HURT = "interface F { id: number; hp: number } const hurt = (c: { hp: number }, n: number) => { c.hp -= n; }; ";
+  it("is that one, in a function called many times", () => prints(`${HURT}const swing = (f: F) => { const t = f; hurt(t, 2); if (t.hp <= 0) print(\`dead \${t.id}\`); }; program(() => { const q: F[] = [{ id: 1, hp: 5 }, { id: 2, hp: 3 }]; for (let k = 0; k < 2; k++) for (const f of q) swing(f); print(\`\${q[0].hp} \${q[1].hp}\`); });`, ["dead 2", "1 -1"]));
+  it("found in a list of the program's", () => prints(`${HURT}program(() => { const q: F[] = [{ id: 1, hp: 5 }, { id: 2, hp: 3 }]; const hit = (id: number) => { const found = q.find((x) => x.id === id); if (!found) return; const t = found; hurt(t, 1); print(\`\${t.hp}\`); }; hit(2); hit(1); hit(2); });`, ["2", "4", "1"]));
+  it("refused where it was made outside", () => expect(messages(`${HURT}const BOSS: F = { id: 1, hp: 9 }; const swing = (f: F) => { const t = f; hurt(t, 2); }; program(() => { const me: F = { id: 2, hp: 9 }; let k = 0; while (k < 2) { swing(BOSS); swing(me); k++; } print(\`\${BOSS.hp} \${me.hp}\`); });`).join("\n")).toMatch(/made when the script was built/));
+  const put = (who: string) => `${HURT}program(() => { const a: F = { id: 1, hp: 4 }; const rows = [{ who: ${who} }, { who: { id: 2, hp: 7 } }]; const hit = (r: { who: F }) => { const t = r.who; hurt(t, 1); print(\`\${t.hp}\`); }; hit(rows[0]); hit(rows[1]); print(\`\${a.hp}\`); });`;
+  it("refused where it is put in another as it is, with what to write", () => expect(messages(put("a"))[0]).toMatch(/^t is a second name for r\.who, and a is put in another record or list as it is, .* Put a copy in there: \{ \.\.\.a \}\.$/));
+  it("as that says", () => prints(put("{ ...a }"), ["3", "6", "4"]));
+});
+
 describe("a row that left its list, by a field's name in brackets", () => {
   it("is what it left with", () => prints([
     "interface F { hp: number; n: string }",

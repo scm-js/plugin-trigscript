@@ -109,6 +109,10 @@ export class Reads {
     const long = (): void => each(x, [...path, "length"], false);
     if (ts.isForOfStatement(p) && p.expression === x && ts.isVariableDeclarationList(p.initializer)) { long(); named(p.initializer.declarations[0].name, ...cell()); return; }
     if (ts.isVariableDeclaration(p) && p.initializer === x) { named(p.name, skip, path); return; }
+    // (`if (c.hp > b.hp) b = c;`)
+    if (ts.isBinaryExpression(p) && p.left === x && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(x) && ts.isExpressionStatement(p.parent)) return;
+    const to = ts.isBinaryExpression(p) && p.right === x && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(p.left) && ts.isExpressionStatement(p.parent) ? declarationOf(ts, checker, p.left) : undefined;
+    if (to && ts.isVariableDeclaration(to)) { this.follow(to, skip, path, each, seen); return; }
     if (ts.isPropertyAccessExpression(p) && ts.isCallExpression(p.parent) && p.parent.expression === p) {
       const [to] = p.parent.arguments, fn = to && isCallbackArgument(ts, to) ? to : undefined, method = p.name.text;
       if (!checker.isArrayLikeType(type) || method === "reduce") { all(); return; }

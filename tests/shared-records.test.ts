@@ -791,6 +791,18 @@ describe("records with names, sorted, filtered or copied into a list,", () => {
   it("right where nothing is changed", () => prints("const mk = (hp: number) => ({ hp }); program(() => { const a = mk(9), b = mk(3); const l = [a, b].sort((x, y) => x.hp - y.hp); print(`${l[0].hp} ${a.hp}`); });", ["3 9"]));
 });
 
+describe("a list made from one outside the program, whose rows share something with it,", () => {
+  const UPG = "const UPG = [{ name: \"a\", at: { x: 1 } }, { name: \"b\", at: { x: 2 } }]; ";
+  it("right where a field of its own is changed", () => prints(`${UPG}program(() => { const s = UPG.map((u) => ({ cfg: u, level: 0 })); s[0].level++; s[1].level += 2; print(\`\${s[0].cfg.name} \${s[0].level} \${s[1].level} \${UPG[1].name}\`); });`, ["a 1 2 b"]));
+  it("right where such a field is changed in a function, and the other list read", () => prints(`${UPG}const nameOf = (i: number) => UPG[i].name; program(() => { const s = UPG.map((u) => ({ at: u.at, left: 2 })); let k = 0; while (k < 2) { s[k].left--; print(\`\${nameOf(k)} \${s[k].left} \${UPG[k].at.x}\`); k++; } });`, ["a 1 1", "b 1 2"]));
+  it("right where another record of that type is changed", () => prints(`${UPG}program(() => { const hero = { pos: { x: 3 } }; const s = UPG.map((u) => ({ at: u.at, level: 0 })); hero.pos.x++; s[0].level++; print(\`\${s[0].at.x} \${UPG[0].at.x} \${hero.pos.x}\`); });`, ["1 1 4"]));
+  it("right where the field is given another", () => prints("const SPAWN = [{ x: 1 }, { x: 5 }]; program(() => { const h = SPAWN.map((s) => ({ lives: 3, spot: s })); h[0].lives--; h[0].spot = SPAWN[1]; print(`${h[0].lives} ${h[0].spot.x} ${SPAWN[0].x}`); });", ["2 5 1"]));
+  it("refused where what they share is changed, and said once", () => { const said = messages(`${UPG}program(() => { const s = UPG.map((u) => ({ ...u, level: 0 })); s[0].level++; s[0].at.x = 9; print(\`\${s[0].at.x} \${UPG[0].at.x}\`); });`); expect(said).toHaveLength(1); expect(said[0]).toMatch(/^at is the same one in both records in TypeScript, .* Write a copy: at: \{ \.\.\.u\.at \}\.$/); });
+  const W = "const W = [{ n: 2, at: { x: 1 } }, { n: 1, at: { x: 5 } }]; ", flat = (copy: string) => `${W}program(() => { const s = W.flatMap((w) => Array.from({ length: w.n }, () => ({ at: w.at, done: false })))${copy}; s[0].at.x = 9; print(\`\${s[0].at.x} \${W[0].at.x}\`); });`;
+  it("with what to write for a record in a row", () => expect(messages(flat(""))[0]).toMatch(/^s shares at with W in TypeScript, and here has a copy of it: s\[0\]\.at\.x \(line 1\) changes one, .* \.map\(\(x\) => \(\{ \.\.\.x, at: \{ \.\.\.x\.at \} \}\)\)\.$/));
+  it("as that says", () => prints(flat(".map((x) => ({ ...x, at: { ...x.at } }))"), ["9 1"]));
+});
+
 describe("a list that a function of a function gives back,", () => {
   it("refused where a cell of one is changed", () => expect(messages("const mk = (l: number[]) => ({ get: () => l }); program(() => { const P = [1, 2]; const c = mk(P).get(); c[0] += 5; print(`${P[0]} ${c[0]}`); });")[0]).toMatch(/^c has P, or a record of it, itself in TypeScript, and here a copy: c\[0\] \(line 1\) changes one, .* Use P itself, or write a copy: \[\.\.\.P\]\.$/));
   it("refused where one is made longer, and the other's length asked", () => expect(messages("const mk = (l: number[]) => ({ get: () => l }); program(() => { const P = [1, 2]; const c = mk(P).get(); c.push(5); print(`${P.length} ${c.length}`); });")[0]).toMatch(/^c has P, .* here a copy: c\.push\(5\) \(line 1\)/));
