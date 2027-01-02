@@ -702,11 +702,20 @@ export type UnitVerb =
 	do: "gather";
 	target: UnitExpr;
 }
-/** A spell cast at a unit, as a player's command gives it: `tech` is one of `CAST_ORDERS`'. */
+/** A spell cast at a unit, at a point of the map in pixels, or at the middle of a location, where that is then: `tech` is one of `CASTS`'. */
  | {
 	do: "cast";
 	tech: number;
 	target: UnitExpr;
+} | {
+	do: "cast";
+	tech: number;
+	x: NumExpr;
+	y: NumExpr;
+} | {
+	do: "cast";
+	tech: number;
+	location: number;
 }
 /** The order Stop, as the Stop button gives it. */
  | {
@@ -799,6 +808,7 @@ export type NumExpr =
 	left: NumExpr;
 	right: NumExpr;
 	unsigned?: boolean;
+	selected?: boolean;
 	at: At;
 	label: string;
 }
@@ -1794,6 +1804,11 @@ export interface Program {
 	 * sent to every computer as game commands — run after the programs' turns, once for the map.
 	 */
 	after?: Stmt[];
+	/**
+	 * A map of our own only (`compiler/backend/selection.ts`): what a `select()` needs done before the map's own triggers and `trigger()`'s,
+	 * which run ahead of every program.
+	 */
+	early?: Stmt[];
 	body: Stmt[];
 	at: At;
 }
@@ -1864,6 +1879,10 @@ export interface SimUnit {
 	orderTarget?: SimUnit;
 	/** The unit it was last sent toward by an order at a unit, if any: kept when that order ends. The test world moves nothing, so a test gives it. */
 	moveTarget?: SimUnit;
+	/** Whether anybody said what energy it has: it is made with some in the game, which the simulator does not know and reads as 0. */
+	energyKnown?: boolean;
+	/** How many Spider Mines a Vulture still carries, where the test says so: the simulator does not know. */
+	mines?: number;
 	hallucinated: boolean;
 	cloaked: boolean;
 	burrowed: boolean;

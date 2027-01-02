@@ -1085,9 +1085,63 @@ var GATHER_ORDERS = [
   { order: 85, targets: [176, 177, 178] },
   { order: 81, targets: [110, 149, 157] }
 ];
-var CAST_ORDERS = [
-  { tech: 24, casters: [34], order: 180 }
+var CAST_ANIMATION = [1, 9, 12, 16, 22, 27, 28, 29, 34, 45, 46, 49, 51, 52, 60, 61, 63, 67, 71, 74, 75, 79, 86, 87, 98, 99, 100, 102, 104];
+var CASTS = [
+  { tech: 1, order: 115, energy: 100, at: "unit" },
+  // Lockdown
+  { tech: 2, order: 122, energy: 100, at: "place" },
+  // EMP Shockwave
+  { tech: 3, order: 132, energy: 0, at: "ground", casters: [2, 19] },
+  // Spider Mines: a Vulture's
+  { tech: 4, order: 139, energy: 50, at: "spot", casters: [...CAST_ANIMATION, 107] },
+  // Scanner Sweep: a Comsat Station's too
+  { tech: 6, order: 141, energy: 100, at: "unit", walks: true },
+  // Defensive Matrix
+  { tech: 7, order: 143, energy: 75, at: "unit" },
+  // Irradiate
+  { tech: 8, order: 113, energy: 150, at: "unit", notSelf: true },
+  // Yamato Gun
+  { tech: 12, order: 27, energy: 0, at: "unit", casters: [45, 49] },
+  // Infestation: a Queen's
+  { tech: 13, order: 121, energy: 150, at: "unit" },
+  // Spawn Broodlings
+  { tech: 14, order: 119, energy: 100, at: "place" },
+  // Dark Swarm
+  { tech: 15, order: 144, energy: 150, at: "place" },
+  // Plague
+  { tech: 16, order: 145, energy: 0, at: "unit", notSelf: true },
+  // Consume
+  { tech: 17, order: 146, energy: 75, at: "place" },
+  // Ensnare
+  { tech: 18, order: 120, energy: 75, at: "unit" },
+  // Parasite
+  { tech: 19, order: 142, energy: 75, at: "place" },
+  // Psionic Storm
+  { tech: 20, order: 148, energy: 100, at: "unit", walks: true },
+  // Hallucination
+  { tech: 21, order: 137, energy: 150, at: "place" },
+  // Recall
+  { tech: 22, order: 147, energy: 100, at: "place" },
+  // Stasis Field
+  { tech: 24, order: 180, energy: 50, at: "unit" },
+  // Restoration
+  { tech: 25, order: 181, energy: 125, at: "place" },
+  // Disruption Web
+  { tech: 27, order: 182, energy: 150, at: "unit", walks: true },
+  // Mind Control
+  { tech: 29, order: 184, energy: 50, at: "unit", notSelf: true, walks: true },
+  // Feedback
+  { tech: 30, order: 185, energy: 75, at: "unit" },
+  // Optical Flare
+  { tech: 31, order: 186, energy: 100, at: "place" },
+  // Maelstrom
+  { tech: 34, order: 176, energy: 1, at: "unit", casters: [34] }
+  // Healing: a Medic's
 ];
+var TECH_ENERGY = 6644608;
+var MINE_EDGE = 32;
+var ANIMATED_CASTS = [[113, 113], [115, 115], [119, 122], [142, 147], [180, 181], [185, 186]];
+var RECALL_ORDER = 137;
 var STOP_ORDER = 1;
 
 // compiler/api.ts
@@ -1356,6 +1410,7 @@ var World = class {
       hasTarget: false,
       inTransport: false,
       opticalFlare: false,
+      ...init.energy !== void 0 ? { energyKnown: true } : {},
       ...init,
       hp,
       maxHp: init.maxHp ?? hp,
@@ -1385,7 +1440,8 @@ var World = class {
     const s = this.stats(type) ?? {};
     const maxHp = Math.max(1, s.hp ?? 1);
     const maxShields = this.shieldsOf(type);
-    const { hpPercent, shieldPercent } = properties ?? {};
+    const { hpPercent, shieldPercent, energyPercent } = properties ?? {};
+    const energy = energyPercent === void 0 ? s.energy : Math.floor(200 * Math.min(100, Math.max(0, energyPercent)) / 100);
     const unit = this.make({
       type,
       owner,
@@ -1394,7 +1450,7 @@ var World = class {
       maxHp,
       maxShields,
       shields: shieldPercent === void 0 ? maxShields : Math.floor(maxShields * Math.min(100, Math.max(0, shieldPercent)) / 100),
-      energy: properties?.energyPercent === void 0 ? s.energy ?? 0 : Math.floor(200 * Math.min(100, Math.max(0, properties.energyPercent)) / 100),
+      ...energy !== void 0 ? { energy } : {},
       resources: properties?.resources ?? 0,
       cloaked: properties?.cloaked ?? false,
       burrowed: properties?.burrowed ?? false,
@@ -1715,7 +1771,10 @@ var World = class {
         for (const u of this.taken(owners, a2)) u.shields = Math.floor(u.maxShields * Math.min(100, a2.target) / 100);
         return true;
       case ActionType.ModifyEnergy:
-        for (const u of this.taken(owners, a2)) u.energy = Math.floor(200 * Math.min(100, a2.target) / 100);
+        for (const u of this.taken(owners, a2)) {
+          u.energy = Math.floor(200 * Math.min(100, a2.target) / 100);
+          u.energyKnown = true;
+        }
         return true;
       case ActionType.ModifyResourceAmount:
         for (const u of this.taken(owners, a2)) u.resources = Math.min(65535, a2.target >>> 0);
@@ -2016,6 +2075,37 @@ var ATTACK_BY = 33554432;
 var MORPH_ORDERS = [42, 43, 45];
 var NO_UNIT_TYPE = 228;
 var UNIT_FLAGS2 = ["hallucinated", "cloaked", "burrowed", "invincible", "underAttack", "speedUpgrade", "hasTarget", "inTransport", "opticalFlare"];
+function mapVerb(v, number, unit) {
+  switch (v.do) {
+    case "kill":
+      return typeof v.by === "object" ? { ...v, by: number(v.by) } : v;
+    case "heal":
+      return { ...v, amount: number(v.amount) };
+    case "damage": {
+      const amount = number(v.amount);
+      return typeof v.by === "object" ? { ...v, amount, by: number(v.by) } : { ...v, amount };
+    }
+    case "gather":
+      return { ...v, target: unit(v.target) };
+    case "cast": {
+      if ("location" in v) return v;
+      if ("target" in v) return { ...v, target: unit(v.target) };
+      const x = number(v.x);
+      return { ...v, x, y: number(v.y) };
+    }
+    default:
+      return v;
+  }
+}
+function eachOfVerb(v, number, unit) {
+  mapVerb(v, (e) => {
+    number(e);
+    return e;
+  }, (e) => {
+    unit(e);
+    return e;
+  });
+}
 var TEXT_BYTES = 1023;
 var TEXT_FIELD_BYTES = 255;
 var CENTRE_TEXT_BYTES = 217;
@@ -2247,8 +2337,7 @@ function declarations(body2) {
         break;
       case "unitDo":
         unit(s.unit);
-        if (s.verb.do === "damage" || s.verb.do === "heal") expr(s.verb.amount);
-        if (s.verb.do === "gather" || s.verb.do === "cast") unit(s.verb.target);
+        eachOfVerb(s.verb, expr, unit);
         break;
       case "select":
         s.units.forEach(unit);
@@ -2859,8 +2948,7 @@ function inputsOf(programs) {
         break;
       case "unitDo":
         unit(s.unit);
-        if (s.verb.do === "damage" || s.verb.do === "heal") expr(s.verb.amount);
-        if (s.verb.do === "gather" || s.verb.do === "cast") unit(s.verb.target);
+        eachOfVerb(s.verb, expr, unit);
         break;
       case "select":
         s.units.forEach(unit);
@@ -3618,7 +3706,8 @@ var ProgramRun = class {
   *unitDo(e, verb, at) {
     const u = yield* this.living(e);
     const amount = verb.do === "damage" || verb.do === "heal" ? yield* this.amount(verb.amount) : 0;
-    const target = verb.do === "gather" || verb.do === "cast" ? yield* this.living(verb.target) : null;
+    const target = verb.do === "gather" || verb.do === "cast" && "target" in verb ? yield* this.living(verb.target) : null;
+    let point = verb.do === "cast" && "x" in verb ? { x: yield* this.amount(verb.x), y: yield* this.amount(verb.y) } : void 0;
     const who = (verb.do === "damage" || verb.do === "kill") && verb.by !== void 0 ? this.sim.slotOf(typeof verb.by === "object" ? yield* this.amount(verb.by) : verb.by) : void 0;
     if (!u?.alive) return;
     const by = who !== void 0 && who < 8 && who !== u.owner ? who : void 0;
@@ -3649,23 +3738,42 @@ var ProgramRun = class {
         if (order !== void 0) {
           u.orderId = order;
           u.orderTarget = target;
+          u.hasTarget = true;
         }
         break;
       }
-      // (The caster takes up the order and keeps it here: the simulator casts nothing.)
+      // (The caster takes up the order and keeps it here: the simulator casts nothing. What it asks is what the map does, compiler/backend/units.ts.)
       case "cast": {
-        const spell = CAST_ORDERS.find((c2) => c2.tech === verb.tech);
-        if (!target || !spell?.casters.includes(u.type) || u.burrowed || u.inTransport) break;
+        const spell = CASTS.find((c2) => c2.tech === verb.tech), aimed = "target" in verb;
+        if ("location" in verb) point = this.sim.middle(verb.location);
+        if (!spell || !(spell.casters ?? CAST_ANIMATION).includes(u.type) || u.burrowed || u.inTransport) break;
+        if (u.orderId === RECALL_ORDER ? u.orderState >= 1 : u.orderState === 2 && ANIMATED_CASTS.some(([a2, b]) => u.orderId >= a2 && u.orderId <= b)) break;
+        if (aimed && (!target?.alive || target.inTransport || spell.notSelf && target === u)) break;
+        if (spell.at === "ground") {
+          if (u.mines === void 0) this.sim.note("The simulator does not know how many mines a Vulture has, and takes it to have one: in the game one that has none lays none. Run the tests in the game to see it.", at, u.owner);
+          else if (u.mines < 1) break;
+        }
+        const map = this.sim.mapTiles(), edge = spell.at === "ground" ? MINE_EDGE : 0;
+        const within = (v, tiles) => Math.max(edge, Math.min(v, 32 * tiles - (edge || 1)));
+        const to = point ? { x: within(point.x, map.width), y: within(point.y, map.height) } : target, unit = aimed && spell.at !== "spot" ? target : void 0;
+        if (u.orderId === spell.order && u.orderState !== 2 && u.orderTarget === unit && (unit || u.orderTargetX === to.x && u.orderTargetY === to.y)) break;
+        const cost = this.sim.castCost(spell, at, u.owner);
+        if (u.energyKnown || u.energy > 0) {
+          if (u.energy < cost) break;
+        } else if (cost > 0) this.sim.note(`The simulator does not know how much energy this unit has, and takes it to have enough: in the game it casts nothing with less than ${cost}. Run the tests in the game to see it.`, at, u.owner);
         u.orderId = spell.order;
         u.orderState = 0;
-        u.orderTarget = target;
+        u.orderTargetX = to.x;
+        u.orderTargetY = to.y;
+        u.orderTarget = unit;
+        u.hasTarget = unit !== void 0;
         break;
       }
       case "stop":
         if (u.burrowed || u.inTransport) break;
         u.orderId = STOP_ORDER;
         u.orderState = 0;
-        u.orderTarget = void 0;
+        this.sim.stopped.add(u);
         break;
       case "damage":
       case "heal": {
@@ -4265,6 +4373,7 @@ var ProgramRun = class {
         const value = yield* this.amount(s.value);
         if (!u?.alive) return "next";
         if (field === "hp" && value === 0) u.hadHp = u.hp;
+        if (field === "energy") u.energyKnown = true;
         u[field] = Math.min(value, UNIT_FIELD_MAX[field] ?? 4294967295);
         if (u.part && (field === "hp" || field === "shields")) u.part = { ...u.part, ...field === "hp" ? { under: 0 } : { over: 0 } };
         if (field === "shields" && !u.maxShields) u.shields = 0;
@@ -5145,6 +5254,27 @@ var ProgramSimulation = class {
     for (const v of this.vision.values()) for (let i = 0; i < v.length; i++) if (v[i] === 2) v[i] = 1;
     for (const u of this.world.game.units) if (u.alive) this.reveal(u);
   }
+  /** The units told to stop: the order is theirs at once, and what the one before was aimed at is let go of as the game comes to it, the next frame here. */
+  stopped = /* @__PURE__ */ new Set();
+  stoppedStep() {
+    for (const u of this.stopped) if (u.orderId === STOP_ORDER) {
+      u.orderTarget = void 0;
+      u.hasTarget = false;
+    }
+    this.stopped.clear();
+  }
+  /** The middle of a location where it is now, as `cast()` takes it: half of what its two sides come to, in 32 bits. */
+  middle(location) {
+    const b = this.locations.get(location) ?? { left: 0, top: 0, right: 0, bottom: 0 };
+    return { x: b.left + b.right >> 1, y: b.top + b.bottom >> 1 };
+  }
+  /** The energy a spell takes: what a program wrote to `stats(tech).energy`, else what the map begins with, else the game's own. */
+  castCost(spell, at, player3) {
+    const cell = { name: "tech.energy", base: TECH_ENERGY, stride: 2, index: spell.tech, width: 2 }, known = this.storedIn(cell);
+    if (known !== void 0) return known;
+    if (this.tables.get(this.cellKey(cell)) === null || this.tableOf?.(cell) === null) this.note(`The simulator does not know how much energy this takes on the map, and goes by StarCraft's own ${spell.energy}.`, at, player3);
+    return spell.energy;
+  }
   /** The map's size in tiles: what `memory.map.width` and `memory.map.height` read, else 128 by 128. */
   mapTiles() {
     return {
@@ -5418,6 +5548,7 @@ var ProgramSimulation = class {
   /** One frame: every program in order, from where it left off. */
   step() {
     this.letGo();
+    this.stoppedStep();
     this.eventsPass();
     this.visionStep();
     this.current = this.queued;
@@ -7919,12 +8050,33 @@ ${kw}interface Unit {
    */
   gather(target: Unit): void;
   /**
-   * Cast a spell at a unit: \`medic.cast(techs.Restoration, marine)\`, the order a player's command gives. Restoration is
-   * the one spell so far, cast by a Medic; any other technology is an error when the script is built. The order is
-   * written into the caster, with no command sent: nothing checks the research or the energy (the game drops a cast it
-   * has no energy for, and walks the caster into range), and a caster loaded in a transport or a Bunker is left as it is.
+   * Cast a spell at a unit, as a player's command does: \`medic.cast(techs.Restoration, marine)\`. Nothing need be
+   * researched. The energy is the game's price (\`stats(tech).energy\`), and the caster walks into range by itself;
+   * without the energy nothing happens, and the unit goes on with what it was doing. At a target the spell does not take
+   * the game drops the cast unpaid, and the unit has lost the order it had: ask first what it is. Lockdown, Defensive
+   * Matrix, Irradiate, Yamato Gun, Spawn Broodlings, Consume, Parasite, Hallucination, Restoration, Mind Control,
+   * Feedback, Optical Flare, Infestation and Healing take a unit only. EMP Shockwave, Dark Swarm, Plague, Ensnare, Psionic
+   * Storm, Recall, Stasis Field, Disruption Web and Maelstrom follow the unit they are cast at; Scanner Sweep looks where
+   * it stands. Any unit that casts a spell of its own in the game casts all of these, its heroes too, and so does a Dark
+   * Templar; but Infestation is a Queen's and Healing a Medic's, and a Comsat Station casts Scanner Sweep alone. Nothing
+   * happens with any other unit, with a caster that is burrowed or loaded in a transport, or at a target that is loaded or
+   * gone. A caster whose last spell is paid and not yet fired is left to fire it, so a loop may cast every frame and each
+   * spell is paid once. The next one follows as soon as the caster has the energy: \`u.cooldown\` holds it back, but not
+   * Defensive Matrix, Hallucination, Mind Control, Feedback, Recall, Scanner Sweep, Infestation, Healing and Spider Mines,
+   * which do not ask it. Cast those on a condition of your own: \`if (t.matrix === 0) vessel.cast(techs.DefensiveMatrix,
+   * t)\`. In Simulate the order is given and nothing is cast.
    */
   cast(tech: Tech, target: Unit): void;
+  /**
+   * Cast a spell at a place, in pixels (32 to a tile) as centerLocation() has them: \`templar.cast(techs.PsionicStorm, u.x, u.y)\`.
+   * EMP Shockwave, Dark Swarm, Plague, Ensnare, Psionic Storm, Recall, Stasis Field, Disruption Web, Maelstrom and Scanner
+   * Sweep; and Spider Mines, which a Vulture lays and a place alone takes. A point outside the map is brought to its edge. A
+   * storm hurts your own units too. A mine needs free ground: where a unit, a building or another mine is, the Vulture waits
+   * beside it until \`u.stop()\`.
+   */
+  cast(tech: Tech, x: number, y: number): void;
+  /** Cast a spell at the middle of a location (not Anywhere), where the location is then: \`vulture.cast(techs.SpiderMines, locations.Gate)\`. */
+  cast(tech: Tech, at: Location): void;
   /**
    * Stop: the order the Stop button gives. The unit gives up its order where it stands and takes up the next one it has
    * queued, or stands idle. A unit that is burrowed or loaded in a transport is left as it is.
@@ -8856,8 +9008,20 @@ ${indent} */`;
     ` * MSQC sends one. The units may be any, Local ones too: select(P1, local.selected) is safe. Up to twelve, written out;`,
     ` * no selection circles are drawn. One that dies or is removed leaves the selection, and the others stay.`,
     ` *`,
-    ` * Not safe yet while the player has other units selected by hand: when one of those dies, is removed or is given away later,`,
-    ` * the game can take a chosen unit out of the selection for it, or crash.`,
+    ` * The player's next click selects as ever. What they had selected by hand keeps its circles until then, and a click with`,
+    ` * Shift adds to that (and to those of these units that are more than they had). The panel waits while they hold the left`,
+    ` * mouse button down, and while one of their own units is dying, going into a transport or changing its type, as a tank`,
+    ` * does that sieges. The orders do not wait. A click in the very frame one of their own units dies, on all that are left`,
+    ` * of them, can be lost.`,
+    ` *`,
+    ` * A right click does nothing until the player has selected a unit of their own by hand, and again once all they last`,
+    ` * selected are dead, or when that was another player's unit: the game does not send it then, whatever this selects. The`,
+    ` * buttons and their keys work (Move, then a click on the ground), and so does a right click once they have clicked a unit.`,
+    ` *`,
+    ` * Not safe in one frame, the one after a select(): when a unit the player had selected by hand is lost in just that frame`,
+    ` * to Irradiate, to burning down or to Mind Control, merges into an Archon, or begins to morph (a Larva, a Hydralisk, a`,
+    ` * Mutalisk), the game can take another unit out of the selection for it, or crash. The same goes for a click that begins`,
+    ` * and ends within that frame, with Shift or on the very units that were chosen.`,
     ` */`,
     `${kw}function select(player: Player, units: Unit | readonly Unit[]): void;`
   );
@@ -9700,33 +9864,56 @@ var HEAP_TOP = "@heap.top";
 var HEAP_SAID = "@heap.said";
 var HEAP_GLOBALS = [HEAP_TOP, HEAP_SAID].map((id) => ({ id, name: "(heap)", kind: "number", shared: true, routed: true, global: true, at: { file: "", line: 0, column: 0 } }));
 
-// compiler/backend/input.ts
-var SYNC_MOST = 2 ** 20 - 2;
-var DEATHS = 5808996;
-var epd = (address) => (address - DEATHS) / 4;
-var UNIT_TABLE = 5885096;
-var UNIT_TABLE_EPD2 = epd(UNIT_TABLE);
-var LOCAL = epd(5318276);
-var CURRENT = epd(6621616);
+// compiler/backend/selection.ts
+var epd = (address) => (address - 5808996) / 4;
+var UNIT_TABLE = epd(5885096);
+var UNIT_DWORDS = 336 / 4;
+var UNIT_MOST = UNIT_TABLE + UNIT_DWORDS * 1700;
+var UNITS_OVER_4 = 5885096 / 4;
 var SELECTION = epd(6456504);
+var SHOWN2 = epd(5861896);
+var PANEL = epd(5861948);
 var QUEUE = epd(6637696);
 var QUEUED = epd(6638240);
 var QUEUE_MOST = epd(5763288);
-var FIRST_UNIT = epd(6456312);
-var MRGN = epd(5823584);
-var TYPING = epd(6865220);
+var SPRITE = 12 >> 2;
+var POSITION = 40 >> 2;
+var ORDER = 76 >> 2;
+var GOAL = 88 >> 2;
+var TARGET = 92 >> 2;
+var UID = 164 >> 2;
+var STATUS = 220 >> 2;
+var TIMER = 272 >> 2;
 var BUTTONS = epd(7134656);
-var MOUSE_X = epd(7134660);
-var MOUSE_Y = epd(7134664);
-var SCREEN_X = epd(6456460);
-var SCREEN_Y = epd(6456488);
-var TEXT_RING = epd(6556504);
-var TEXT_LINES = epd(6556512);
-var PLAYERS = epd(5762784);
+var STOPS = [[276 >> 2, 4278190080, 2181038080], [280 >> 2, 65280, 33280], [292 >> 2, 255, 21]];
+
+// compiler/backend/input.ts
+var SYNC_MOST = 2 ** 20 - 2;
+var DEATHS = 5808996;
+var epd2 = (address) => (address - DEATHS) / 4;
+var UNIT_TABLE2 = 5885096;
+var UNIT_TABLE_EPD2 = epd2(UNIT_TABLE2);
+var LOCAL = epd2(5318276);
+var CURRENT = epd2(6621616);
+var SELECTION2 = epd2(6456504);
+var QUEUE2 = epd2(6637696);
+var QUEUED2 = epd2(6638240);
+var QUEUE_MOST2 = epd2(5763288);
+var FIRST_UNIT = epd2(6456312);
+var MRGN = epd2(5823584);
+var TYPING = epd2(6865220);
+var BUTTONS2 = epd2(7134656);
+var MOUSE_X = epd2(7134660);
+var MOUSE_Y = epd2(7134664);
+var SCREEN_X = epd2(6456460);
+var SCREEN_Y = epd2(6456488);
+var TEXT_RING = epd2(6556504);
+var TEXT_LINES = epd2(6556512);
+var PLAYERS = epd2(5762784);
 var NEXT_UNIT = 108 >> 2;
 var ORDER_TARGET = 88 >> 2;
 var OWNER_DWORD = 76 >> 2;
-var STATUS = 220 >> 2;
+var STATUS2 = 220 >> 2;
 var UID_DWORD = 164 >> 2;
 var AT0 = { file: "", line: 0, column: 0 };
 var RING = "@in.ring";
@@ -9735,43 +9922,42 @@ var LINE_LENGTH = "@in.llen";
 var TYPED = "@in.typed";
 var MADE = "@in.made";
 var global = (id) => ({ id, name: "(input)", kind: "number", shared: true, routed: true, global: true, at: AT0 });
-var SELECT_AGAIN = "@in.again";
-var INPUT_GLOBALS = [global(MADE), global(RING), global(NAME_LENGTH), global(LINE_LENGTH), global(TYPED), { ...global(SELECT_AGAIN), top: 1 }];
+var INPUT_GLOBALS = [global(MADE), global(RING), global(NAME_LENGTH), global(LINE_LENGTH), global(TYPED)];
 
 // compiler/backend/units.ts
 var DEATHS2 = 5808996;
-var epd2 = (address) => (address - DEATHS2) / 4;
-var UNIT_TABLE2 = epd2(5885096);
+var epd3 = (address) => (address - DEATHS2) / 4;
+var UNIT_TABLE3 = epd3(5885096);
 var STRIDE = 336 / 4;
 var PLACES = 1700;
-var FIRST_FREE_UNIT = epd2(6456376);
-var CURRENT2 = epd2(6621616);
-var MRGN2 = epd2(5823584);
-var MAX_HP = epd2(6693712);
-var MAX_SHIELDS = epd2(6688256);
-var SHIELDED = epd2(6703024);
-var GROUPS = epd2(6698912);
-var DIMENSIONS = epd2(UNIT_DIMENSIONS);
-var TOTALS = [[8, epd2(5774964), epd2(5775012)], [16, epd2(5775300), epd2(5775348)], [32, epd2(5775588), epd2(5775636)]];
-var COUNTED = epd2(5776164);
-var FINISHED = epd2(5787108);
-var CLASS_COUNTS = { men: epd2(5774820), buildings: epd2(5775156), factories: epd2(5775492) };
-var SUPPLY_USED = epd2(5775732);
-var SUPPLY_PROVIDED = epd2(5775684);
-var TYPE_FLAGS = epd2(6701184);
-var TYPE_USES = epd2(6700264);
-var TYPE_PROVIDES = epd2(6702792);
+var FIRST_FREE_UNIT = epd3(6456376);
+var CURRENT2 = epd3(6621616);
+var MRGN2 = epd3(5823584);
+var MAX_HP = epd3(6693712);
+var MAX_SHIELDS = epd3(6688256);
+var SHIELDED = epd3(6703024);
+var GROUPS = epd3(6698912);
+var DIMENSIONS = epd3(UNIT_DIMENSIONS);
+var TOTALS = [[8, epd3(5774964), epd3(5775012)], [16, epd3(5775300), epd3(5775348)], [32, epd3(5775588), epd3(5775636)]];
+var COUNTED = epd3(5776164);
+var FINISHED = epd3(5787108);
+var CLASS_COUNTS = { men: epd3(5774820), buildings: epd3(5775156), factories: epd3(5775492) };
+var SUPPLY_USED = epd3(5775732);
+var SUPPLY_PROVIDED = epd3(5775684);
+var TYPE_FLAGS = epd3(6701184);
+var TYPE_USES = epd3(6700264);
+var TYPE_PROVIDES = epd3(6702792);
 var word = (byte, bytes2) => {
   const dword = byte >> 2, shift = 8 * (byte & 3);
   return { dword, mask: bytes2 === 4 ? 4294967295 : (2 ** (8 * bytes2) - 1) * 2 ** shift >>> 0, shift };
 };
-var SPRITE = 12 >> 2;
-var POSITION = 40 >> 2;
-var UID = word(165, 1);
+var SPRITE2 = 12 >> 2;
+var POSITION2 = 40 >> 2;
+var UID2 = word(165, 1);
 var OWNER = word(76, 1);
-var ORDER = word(77, 1);
+var ORDER2 = word(77, 1);
 var TYPE = word(100, 2);
-var UNIT_MOST = UNIT_TABLE2 + STRIDE * PLACES;
+var UNIT_MOST2 = UNIT_TABLE3 + STRIDE * PLACES;
 var QUEUED_TYPES = 152 >> 2;
 var QUEUE_AT = word(164, 1);
 var ORDER_STATE = word(78, 1);
@@ -9783,7 +9969,7 @@ var FIELDS = {
   x: X,
   y: Y,
   kills: word(143, 1),
-  orderId: ORDER,
+  orderId: ORDER2,
   cooldown: word(85, 1),
   resources: word(208, 2),
   stim: word(277, 1),
@@ -9807,7 +9993,7 @@ var FIELDS = {
 var HP = 8 >> 2;
 var SHIELDS = 96 >> 2;
 var ENERGY = word(162, 2);
-var STATUS2 = 220 >> 2;
+var STATUS3 = 220 >> 2;
 var USER_ACTION = word(147, 1);
 var ATTACKED = word(135, 1);
 var FLARED = word(291, 1);
@@ -9816,7 +10002,13 @@ var ORDER_TARGET2 = 92 >> 2;
 var MOVE_TARGET = 20 >> 2;
 var MATRIX_HP = word(274, 2);
 var MATRIX_POINTS = 250 * 256;
-var UNIT_END = "@unit.end";
+var ORDER_PLACE = 88 >> 2;
+var WALKS_TO = [16 >> 2, 24 >> 2];
+var MOVING = 32 >> 2;
+var MINES = word(192, 1);
+var HELD_BY = [FIELDS.lockdown, FIELDS.stasis, FIELDS.maelstrom];
+var CAST_COSTS = epd3(TECH_ENERGY);
+var MAP_TILES = epd3(5763540);
 var MADE_N = "@ev.madeN";
 var GONE_N = "@ev.goneN";
 var TURNED_N = "@ev.turnedN";
@@ -9835,21 +10027,12 @@ var LAST_ATTACKER = word(144, 1);
 var GUNS = Object.values(TURRET);
 var HULLS = Object.keys(TURRET).map(Number);
 var SUBUNIT = 112 >> 2;
-var KILL_COUNTS = epd2(5798052);
-var CHOSEN = Array.from({ length: 12 }, (_, i) => ({ e: `@unit.sel.e${i}`, k: `@unit.sel.k${i}` }));
-var UNIT_GLOBALS = [{ id: UNIT_END, name: "(units)", kind: "number", shared: true, routed: true, global: true, at: { file: "", line: 0, column: 0 } }, ...CHOSEN.flatMap(({ e, k }) => [[e, UNIT_MOST], [k, 255]]).map(([id, top2]) => ({ id, name: "(selected)", kind: "number", shared: true, routed: true, global: true, top: top2, at: { file: "", line: 0, column: 0 } }))];
-var FIRST_UNIT2 = epd2(6456312);
+var KILL_COUNTS = epd3(5798052);
+var FIRST_UNIT2 = epd3(6456312);
 var PREV_UNIT = 104 >> 2;
 var NEXT_UNIT2 = 108 >> 2;
 var IN_TABLE = 5885096 / 4;
-var LOCAL2 = epd2(5318276);
-var SELECTION2 = epd2(6456504);
-var PANEL = epd2(5861948);
-var SHOWN2 = epd2(5861896);
-var QUEUE2 = epd2(6637696);
-var QUEUED2 = epd2(6638240);
-var QUEUE_MOST2 = epd2(5763288);
-var SPRITE_FLAGS = 12 >> 2;
+var LOCAL2 = epd3(5318276);
 var KILLS2 = /* @__PURE__ */ new Set([ActionType.KillUnit, ActionType.KillUnitAt, ActionType.RemoveUnit, ActionType.RemoveUnitAt]);
 var TOLD = /* @__PURE__ */ new Set([ActionType.ModifyHitPoints, ActionType.ModifyShields, ...KILLS2]);
 var CALLS = /* @__PURE__ */ new Set(["call", "textCall", "pop"]);
@@ -9976,7 +10159,7 @@ function eudErrorOf(address) {
   return `0x${(~address >>> 0).toString(16).toUpperCase().padStart(8, "0")}`;
 }
 var hex = (n) => `0x${n.toString(16)}`;
-var UNIT_TABLE3 = { base: 5885096, stride: 336, count: 1700 };
+var UNIT_TABLE4 = { base: 5885096, stride: 336, count: 1700 };
 var UNIT_FIELDS = [
   [0, 4, "previous unit"],
   [4, 4, "next unit"],
@@ -10119,10 +10302,10 @@ var TABLES2 = [
   { name: "current player", base: 6621616, stride: 4, count: 1 }
 ];
 function placeOfAddress(address, list) {
-  const u = address - UNIT_TABLE3.base;
-  if (u >= 0 && u < UNIT_TABLE3.stride * UNIT_TABLE3.count) {
-    const at = u % UNIT_TABLE3.stride;
-    return `the unit table: slot ${Math.floor(u / UNIT_TABLE3.stride)} of ${UNIT_TABLE3.count.toLocaleString("en")}, ${unitFieldAt(at)} (+${hex(at)})`;
+  const u = address - UNIT_TABLE4.base;
+  if (u >= 0 && u < UNIT_TABLE4.stride * UNIT_TABLE4.count) {
+    const at = u % UNIT_TABLE4.stride;
+    return `the unit table: slot ${Math.floor(u / UNIT_TABLE4.stride)} of ${UNIT_TABLE4.count.toLocaleString("en")}, ${unitFieldAt(at)} (+${hex(at)})`;
   }
   for (const t of TABLES2) {
     const off = address - t.base;
@@ -10156,16 +10339,16 @@ function covers3(e, byte) {
 }
 function findEudError(address, rows, list) {
   const dword = address & ~3;
-  const u = address - UNIT_TABLE3.base;
-  const field = u >= 0 && u < UNIT_TABLE3.stride * UNIT_TABLE3.count ? u % UNIT_TABLE3.stride & ~3 : null;
+  const u = address - UNIT_TABLE4.base;
+  const field = u >= 0 && u < UNIT_TABLE4.stride * UNIT_TABLE4.count ? u % UNIT_TABLE4.stride & ~3 : null;
   const byLine = /* @__PURE__ */ new Map();
   const unlined = { exact: 0, field: 0 };
   for (const r of rows) {
     let match = null;
     if (r.address === dword) match = "exact";
     else if (field !== null) {
-      const o = r.address - UNIT_TABLE3.base;
-      if (o >= 0 && o < UNIT_TABLE3.stride * UNIT_TABLE3.count && o % UNIT_TABLE3.stride === field) match = "field";
+      const o = r.address - UNIT_TABLE4.base;
+      if (o >= 0 && o < UNIT_TABLE4.stride * UNIT_TABLE4.count && o % UNIT_TABLE4.stride === field) match = "field";
     }
     if (!match) continue;
     if (r.file === null || r.line === null) {

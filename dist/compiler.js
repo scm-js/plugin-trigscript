@@ -1531,10 +1531,67 @@ var GATHER_ORDERS = [
   { order: 85, targets: [176, 177, 178] },
   { order: 81, targets: [110, 149, 157] }
 ];
-var CAST_ORDERS = [
-  { tech: 24, casters: [34], order: 180 }
+var CAST_ANIMATION = [1, 9, 12, 16, 22, 27, 28, 29, 34, 45, 46, 49, 51, 52, 60, 61, 63, 67, 71, 74, 75, 79, 86, 87, 98, 99, 100, 102, 104];
+var CASTS = [
+  { tech: 1, order: 115, energy: 100, at: "unit" },
+  // Lockdown
+  { tech: 2, order: 122, energy: 100, at: "place" },
+  // EMP Shockwave
+  { tech: 3, order: 132, energy: 0, at: "ground", casters: [2, 19] },
+  // Spider Mines: a Vulture's
+  { tech: 4, order: 139, energy: 50, at: "spot", casters: [...CAST_ANIMATION, 107] },
+  // Scanner Sweep: a Comsat Station's too
+  { tech: 6, order: 141, energy: 100, at: "unit", walks: true },
+  // Defensive Matrix
+  { tech: 7, order: 143, energy: 75, at: "unit" },
+  // Irradiate
+  { tech: 8, order: 113, energy: 150, at: "unit", notSelf: true },
+  // Yamato Gun
+  { tech: 12, order: 27, energy: 0, at: "unit", casters: [45, 49] },
+  // Infestation: a Queen's
+  { tech: 13, order: 121, energy: 150, at: "unit" },
+  // Spawn Broodlings
+  { tech: 14, order: 119, energy: 100, at: "place" },
+  // Dark Swarm
+  { tech: 15, order: 144, energy: 150, at: "place" },
+  // Plague
+  { tech: 16, order: 145, energy: 0, at: "unit", notSelf: true },
+  // Consume
+  { tech: 17, order: 146, energy: 75, at: "place" },
+  // Ensnare
+  { tech: 18, order: 120, energy: 75, at: "unit" },
+  // Parasite
+  { tech: 19, order: 142, energy: 75, at: "place" },
+  // Psionic Storm
+  { tech: 20, order: 148, energy: 100, at: "unit", walks: true },
+  // Hallucination
+  { tech: 21, order: 137, energy: 150, at: "place" },
+  // Recall
+  { tech: 22, order: 147, energy: 100, at: "place" },
+  // Stasis Field
+  { tech: 24, order: 180, energy: 50, at: "unit" },
+  // Restoration
+  { tech: 25, order: 181, energy: 125, at: "place" },
+  // Disruption Web
+  { tech: 27, order: 182, energy: 150, at: "unit", walks: true },
+  // Mind Control
+  { tech: 29, order: 184, energy: 50, at: "unit", notSelf: true, walks: true },
+  // Feedback
+  { tech: 30, order: 185, energy: 75, at: "unit" },
+  // Optical Flare
+  { tech: 31, order: 186, energy: 100, at: "place" },
+  // Maelstrom
+  { tech: 34, order: 176, energy: 1, at: "unit", casters: [34] }
+  // Healing: a Medic's
 ];
+var TECH_ENERGY = 6644608;
+var MINE_EDGE = 32;
+var ANIMATED_CASTS = [[113, 113], [115, 115], [119, 122], [142, 147], [180, 181], [185, 186]];
+var RECALL_ORDER = 137;
+var HELD_ORDERS = [130, 179];
 var STOP_ORDER = 1;
+var castForms = (at, tech, u3 = "u") => at === "unit" ? `${u3}.cast(${tech}, target)` : at === "ground" ? `${u3}.cast(${tech}, x, y), or ${u3}.cast(${tech}, locations.Here)` : `${u3}.cast(${tech}, target), ${u3}.cast(${tech}, x, y) or ${u3}.cast(${tech}, locations.Here)`;
+var noSpell = (tech, name) => tech === 0 ? "Stim Packs are no spell cast at something: write u.stim = 37, and u.damage(10) for the hit points they take." : `${name} is no spell cast at something: cast() does not do it.`;
 
 // compiler/api.ts
 function keyOf(table2, value) {
@@ -1813,6 +1870,7 @@ var World = class {
       hasTarget: false,
       inTransport: false,
       opticalFlare: false,
+      ...init.energy !== void 0 ? { energyKnown: true } : {},
       ...init,
       hp,
       maxHp: init.maxHp ?? hp,
@@ -1842,7 +1900,8 @@ var World = class {
     const s = this.stats(type) ?? {};
     const maxHp = Math.max(1, s.hp ?? 1);
     const maxShields = this.shieldsOf(type);
-    const { hpPercent, shieldPercent } = properties ?? {};
+    const { hpPercent, shieldPercent, energyPercent } = properties ?? {};
+    const energy = energyPercent === void 0 ? s.energy : Math.floor(200 * Math.min(100, Math.max(0, energyPercent)) / 100);
     const unit = this.make({
       type,
       owner,
@@ -1851,7 +1910,7 @@ var World = class {
       maxHp,
       maxShields,
       shields: shieldPercent === void 0 ? maxShields : Math.floor(maxShields * Math.min(100, Math.max(0, shieldPercent)) / 100),
-      energy: properties?.energyPercent === void 0 ? s.energy ?? 0 : Math.floor(200 * Math.min(100, Math.max(0, properties.energyPercent)) / 100),
+      ...energy !== void 0 ? { energy } : {},
       resources: properties?.resources ?? 0,
       cloaked: properties?.cloaked ?? false,
       burrowed: properties?.burrowed ?? false,
@@ -2172,7 +2231,10 @@ var World = class {
         for (const u3 of this.taken(owners, a2)) u3.shields = Math.floor(u3.maxShields * Math.min(100, a2.target) / 100);
         return true;
       case ActionType.ModifyEnergy:
-        for (const u3 of this.taken(owners, a2)) u3.energy = Math.floor(200 * Math.min(100, a2.target) / 100);
+        for (const u3 of this.taken(owners, a2)) {
+          u3.energy = Math.floor(200 * Math.min(100, a2.target) / 100);
+          u3.energyKnown = true;
+        }
         return true;
       case ActionType.ModifyResourceAmount:
         for (const u3 of this.taken(owners, a2)) u3.resources = Math.min(65535, a2.target >>> 0);
@@ -2309,7 +2371,7 @@ var Simulation = class {
   /** One pass of the list, as the game makes it. */
   pass() {
     this.countdown = 30;
-    let runs = 0;
+    let runs2 = 0;
     const limit = this.options.maxRunsPerCycle ?? 1e5;
     for (const player of this.game.players.slots) {
       this.current = player;
@@ -2320,7 +2382,7 @@ var Simulation = class {
         let copy2 = this.copies.get(key2);
         if (!copy2?.executing) {
           if (!t.conditions.every((c2) => this.condition(c2, i))) continue;
-          if (++runs > limit) throw new Error(`More than ${limit} trigger runs in one cycle.`);
+          if (++runs2 > limit) throw new Error(`More than ${limit} trigger runs in one cycle.`);
           copy2 = { executing: true, at: 0, preserved: copy2?.preserved || (t.flags & TriggerFlag.Preserve) !== 0, started: /* @__PURE__ */ new Set() };
           this.copies.set(key2, copy2);
         }
@@ -2481,6 +2543,37 @@ var UNIT_NUM_FIELDS = ["hp", "maxHp", "shields", "maxShields", "energy", "owner"
 var MORPH_ORDERS = [42, 43, 45];
 var NO_UNIT_TYPE = 228;
 var UNIT_FLAGS2 = ["hallucinated", "cloaked", "burrowed", "invincible", "underAttack", "speedUpgrade", "hasTarget", "inTransport", "opticalFlare"];
+function mapVerb(v, number, unit) {
+  switch (v.do) {
+    case "kill":
+      return typeof v.by === "object" ? { ...v, by: number(v.by) } : v;
+    case "heal":
+      return { ...v, amount: number(v.amount) };
+    case "damage": {
+      const amount = number(v.amount);
+      return typeof v.by === "object" ? { ...v, amount, by: number(v.by) } : { ...v, amount };
+    }
+    case "gather":
+      return { ...v, target: unit(v.target) };
+    case "cast": {
+      if ("location" in v) return v;
+      if ("target" in v) return { ...v, target: unit(v.target) };
+      const x = number(v.x);
+      return { ...v, x, y: number(v.y) };
+    }
+    default:
+      return v;
+  }
+}
+function eachOfVerb(v, number, unit) {
+  mapVerb(v, (e) => {
+    number(e);
+    return e;
+  }, (e) => {
+    unit(e);
+    return e;
+  });
+}
 var I32_MAX = 2147483647;
 var I32_MIN = -2147483648;
 var U32_MAX = 4294967295;
@@ -2817,8 +2910,7 @@ function declarations(body2) {
         break;
       case "unitDo":
         unit(s.unit);
-        if (s.verb.do === "damage" || s.verb.do === "heal") expr(s.verb.amount);
-        if (s.verb.do === "gather" || s.verb.do === "cast") unit(s.verb.target);
+        eachOfVerb(s.verb, expr, unit);
         break;
       case "select":
         s.units.forEach(unit);
@@ -3896,8 +3988,10 @@ function typeNumbers(program, hints = []) {
         break;
       case "unitDo":
         unit(s.unit);
-        if (s.verb.do === "damage" || s.verb.do === "heal") s.verb.amount = floor(s.verb.amount, s.at);
-        if (s.verb.do === "gather" || s.verb.do === "cast") unit(s.verb.target);
+        s.verb = mapVerb(s.verb, (e) => (s.verb.do === "damage" || s.verb.do === "kill") && e === s.verb.by ? whole3(e, s.at, "The player given as by") : floor(e, s.at), (e) => {
+          unit(e);
+          return e;
+        });
         break;
       case "tableWrite":
         s.value = isTextExpr(s.value) ? text(s.value) : s.boolean ? bool(s.value) : floor(s.value, s.at);
@@ -4324,8 +4418,7 @@ function inputsOf(programs) {
         break;
       case "unitDo":
         unit(s.unit);
-        if (s.verb.do === "damage" || s.verb.do === "heal") expr(s.verb.amount);
-        if (s.verb.do === "gather" || s.verb.do === "cast") unit(s.verb.target);
+        eachOfVerb(s.verb, expr, unit);
         break;
       case "select":
         s.units.forEach(unit);
@@ -5156,7 +5249,8 @@ var ProgramRun = class {
   *unitDo(e, verb, at) {
     const u3 = yield* this.living(e);
     const amount = verb.do === "damage" || verb.do === "heal" ? yield* this.amount(verb.amount) : 0;
-    const target = verb.do === "gather" || verb.do === "cast" ? yield* this.living(verb.target) : null;
+    const target = verb.do === "gather" || verb.do === "cast" && "target" in verb ? yield* this.living(verb.target) : null;
+    let point = verb.do === "cast" && "x" in verb ? { x: yield* this.amount(verb.x), y: yield* this.amount(verb.y) } : void 0;
     const who = (verb.do === "damage" || verb.do === "kill") && verb.by !== void 0 ? this.sim.slotOf(typeof verb.by === "object" ? yield* this.amount(verb.by) : verb.by) : void 0;
     if (!u3?.alive) return;
     const by2 = who !== void 0 && who < 8 && who !== u3.owner ? who : void 0;
@@ -5187,23 +5281,42 @@ var ProgramRun = class {
         if (order !== void 0) {
           u3.orderId = order;
           u3.orderTarget = target;
+          u3.hasTarget = true;
         }
         break;
       }
-      // (The caster takes up the order and keeps it here: the simulator casts nothing.)
+      // (The caster takes up the order and keeps it here: the simulator casts nothing. What it asks is what the map does, compiler/backend/units.ts.)
       case "cast": {
-        const spell = CAST_ORDERS.find((c2) => c2.tech === verb.tech);
-        if (!target || !spell?.casters.includes(u3.type) || u3.burrowed || u3.inTransport) break;
+        const spell = CASTS.find((c2) => c2.tech === verb.tech), aimed = "target" in verb;
+        if ("location" in verb) point = this.sim.middle(verb.location);
+        if (!spell || !(spell.casters ?? CAST_ANIMATION).includes(u3.type) || u3.burrowed || u3.inTransport) break;
+        if (u3.orderId === RECALL_ORDER ? u3.orderState >= 1 : u3.orderState === 2 && ANIMATED_CASTS.some(([a2, b]) => u3.orderId >= a2 && u3.orderId <= b)) break;
+        if (aimed && (!target?.alive || target.inTransport || spell.notSelf && target === u3)) break;
+        if (spell.at === "ground") {
+          if (u3.mines === void 0) this.sim.note("The simulator does not know how many mines a Vulture has, and takes it to have one: in the game one that has none lays none. Run the tests in the game to see it.", at, u3.owner);
+          else if (u3.mines < 1) break;
+        }
+        const map = this.sim.mapTiles(), edge = spell.at === "ground" ? MINE_EDGE : 0;
+        const within = (v, tiles) => Math.max(edge, Math.min(v, 32 * tiles - (edge || 1)));
+        const to = point ? { x: within(point.x, map.width), y: within(point.y, map.height) } : target, unit = aimed && spell.at !== "spot" ? target : void 0;
+        if (u3.orderId === spell.order && u3.orderState !== 2 && u3.orderTarget === unit && (unit || u3.orderTargetX === to.x && u3.orderTargetY === to.y)) break;
+        const cost = this.sim.castCost(spell, at, u3.owner);
+        if (u3.energyKnown || u3.energy > 0) {
+          if (u3.energy < cost) break;
+        } else if (cost > 0) this.sim.note(`The simulator does not know how much energy this unit has, and takes it to have enough: in the game it casts nothing with less than ${cost}. Run the tests in the game to see it.`, at, u3.owner);
         u3.orderId = spell.order;
         u3.orderState = 0;
-        u3.orderTarget = target;
+        u3.orderTargetX = to.x;
+        u3.orderTargetY = to.y;
+        u3.orderTarget = unit;
+        u3.hasTarget = unit !== void 0;
         break;
       }
       case "stop":
         if (u3.burrowed || u3.inTransport) break;
         u3.orderId = STOP_ORDER;
         u3.orderState = 0;
-        u3.orderTarget = void 0;
+        this.sim.stopped.add(u3);
         break;
       case "damage":
       case "heal": {
@@ -5803,6 +5916,7 @@ var ProgramRun = class {
         const value = yield* this.amount(s.value);
         if (!u3?.alive) return "next";
         if (field === "hp" && value === 0) u3.hadHp = u3.hp;
+        if (field === "energy") u3.energyKnown = true;
         u3[field] = Math.min(value, UNIT_FIELD_MAX[field] ?? 4294967295);
         if (u3.part && (field === "hp" || field === "shields")) u3.part = { ...u3.part, ...field === "hp" ? { under: 0 } : { over: 0 } };
         if (field === "shields" && !u3.maxShields) u3.shields = 0;
@@ -6683,6 +6797,27 @@ var ProgramSimulation = class {
     for (const v of this.vision.values()) for (let i = 0; i < v.length; i++) if (v[i] === 2) v[i] = 1;
     for (const u3 of this.world.game.units) if (u3.alive) this.reveal(u3);
   }
+  /** The units told to stop: the order is theirs at once, and what the one before was aimed at is let go of as the game comes to it, the next frame here. */
+  stopped = /* @__PURE__ */ new Set();
+  stoppedStep() {
+    for (const u3 of this.stopped) if (u3.orderId === STOP_ORDER) {
+      u3.orderTarget = void 0;
+      u3.hasTarget = false;
+    }
+    this.stopped.clear();
+  }
+  /** The middle of a location where it is now, as `cast()` takes it: half of what its two sides come to, in 32 bits. */
+  middle(location) {
+    const b = this.locations.get(location) ?? { left: 0, top: 0, right: 0, bottom: 0 };
+    return { x: b.left + b.right >> 1, y: b.top + b.bottom >> 1 };
+  }
+  /** The energy a spell takes: what a program wrote to `stats(tech).energy`, else what the map begins with, else the game's own. */
+  castCost(spell, at, player) {
+    const cell = { name: "tech.energy", base: TECH_ENERGY, stride: 2, index: spell.tech, width: 2 }, known = this.storedIn(cell);
+    if (known !== void 0) return known;
+    if (this.tables.get(this.cellKey(cell)) === null || this.tableOf?.(cell) === null) this.note(`The simulator does not know how much energy this takes on the map, and goes by StarCraft's own ${spell.energy}.`, at, player);
+    return spell.energy;
+  }
   /** The map's size in tiles: what `memory.map.width` and `memory.map.height` read, else 128 by 128. */
   mapTiles() {
     return {
@@ -6956,6 +7091,7 @@ var ProgramSimulation = class {
   /** One frame: every program in order, from where it left off. */
   step() {
     this.letGo();
+    this.stoppedStep();
     this.eventsPass();
     this.visionStep();
     this.current = this.queued;
@@ -7433,8 +7569,8 @@ var TestSim = class {
   program(name = 0, player) {
     const run = this.programs.runOf(name, player);
     if (!run) {
-      const runs = this.programs.runs.filter((r) => !r.program.first), known = [...new Set(runs.map((r) => r.program.name).filter(Boolean))];
-      throw new Error(typeof name === "number" ? `There is no program ${name}: the script has ${new Set(runs.map((r) => r.index)).size}.` : `There is no program named "${name}"${player !== void 0 ? ` that runs for P${player + 1}` : ""}. ${known.length ? `Named: ${known.join(", ")}.` : 'A program is named by its option: program(() => { \u2026 }, { name: "waves" }).'}`);
+      const runs2 = this.programs.runs.filter((r) => !r.program.first), known = [...new Set(runs2.map((r) => r.program.name).filter(Boolean))];
+      throw new Error(typeof name === "number" ? `There is no program ${name}: the script has ${new Set(runs2.map((r) => r.index)).size}.` : `There is no program named "${name}"${player !== void 0 ? ` that runs for P${player + 1}` : ""}. ${known.length ? `Named: ${known.join(", ")}.` : 'A program is named by its option: program(() => { \u2026 }, { name: "waves" }).'}`);
     }
     return readByName(name, (key2) => run.lookup(key2), (theirs) => run.names(theirs));
   }
@@ -8481,7 +8617,7 @@ var prepared = /* @__PURE__ */ new WeakMap();
 function prepareShapes(shapes) {
   const hit = prepared.get(shapes);
   if (hit) return hit;
-  const cells = [], runs = [];
+  const cells = [], runs2 = [];
   shapes.forEach((rows, i) => {
     const cy = rows.findIndex((r2) => r2.includes("@"));
     if (cy < 0) throw new Error(`Shape ${i + 1} has no centre: mark it with @.`);
@@ -8499,7 +8635,7 @@ function prepareShapes(shapes) {
       if (from >= 0) r.push(y - cy, from - cx, to - cx);
     });
     cells.push(Int16Array.from(c2));
-    runs.push(Int16Array.from(r));
+    runs2.push(Int16Array.from(r));
   });
   const has = (i, dx, dy) => {
     const c2 = cells[i];
@@ -8524,7 +8660,7 @@ function prepareShapes(shapes) {
       if (places.length) inside2[i].push([j, Int16Array.from(places)]);
     }
   }
-  const out = Object.freeze({ count: shapes.length, cells, runs, nested, inside: inside2 });
+  const out = Object.freeze({ count: shapes.length, cells, runs: runs2, nested, inside: inside2 });
   prepared.set(shapes, out);
   return out;
 }
@@ -9328,14 +9464,14 @@ function biquad(x, [b0, b1, b2, a1, a2]) {
 }
 function loudness(chans, rate) {
   if (chans.length === 1) chans = [chans[0], chans[0]];
-  let K = Math.tan(Math.PI * 1681.974450955533 / rate);
+  let K2 = Math.tan(Math.PI * 1681.974450955533 / rate);
   const Vh = 10 ** (3.999843853973347 / 20), Vb = Vh ** 0.4996667741545416, Q1 = 0.7071752369554196;
-  let a0 = 1 + K / Q1 + K * K;
-  const shelf = [(Vh + Vb * K / Q1 + K * K) / a0, 2 * (K * K - Vh) / a0, (Vh - Vb * K / Q1 + K * K) / a0, 2 * (K * K - 1) / a0, (1 - K / Q1 + K * K) / a0];
-  K = Math.tan(Math.PI * 38.13547087602444 / rate);
+  let a0 = 1 + K2 / Q1 + K2 * K2;
+  const shelf = [(Vh + Vb * K2 / Q1 + K2 * K2) / a0, 2 * (K2 * K2 - Vh) / a0, (Vh - Vb * K2 / Q1 + K2 * K2) / a0, 2 * (K2 * K2 - 1) / a0, (1 - K2 / Q1 + K2 * K2) / a0];
+  K2 = Math.tan(Math.PI * 38.13547087602444 / rate);
   const Q2 = 0.5003270373238773;
-  a0 = 1 + K / Q2 + K * K;
-  const high = [1, -2, 1, 2 * (K * K - 1) / a0, (1 - K / Q2 + K * K) / a0];
+  a0 = 1 + K2 / Q2 + K2 * K2;
+  const high = [1, -2, 1, 2 * (K2 * K2 - 1) / a0, (1 - K2 / Q2 + K2 * K2) / a0];
   const weighted = chans.map((c2) => biquad(biquad(c2, shelf), high));
   const n = chans[0].length, block = Math.round(0.4 * rate), step = Math.round(0.1 * rate);
   if (n < block) return -Infinity;
@@ -10863,13 +10999,13 @@ function createRuntime(names2, collector, options = {}) {
   };
   rt.condition = raw("condition");
   rt.action = raw("action");
-  const epd4 = (address, what) => {
+  const epd5 = (address, what) => {
     const n = integer(address, what);
     if (n % 4 !== 0) throw new ScriptError(`${what}: expected a 4-byte-aligned memory address.`);
     return (n - DEATHS_TABLE_ADDRESS) / 4 >>> 0;
   };
   const deathsAt = (address, what) => {
-    const e = epd4(address, what);
+    const e = epd5(address, what);
     return e >= 12 && e <= 26 ? { player: e % 12, unitId: Math.floor(e / 12) } : { player: e, unitId: 0 };
   };
   rt.memory = (address, comparison, value) => condition({ ...emptyCondition(), type: ConditionType.Deaths, ...deathsAt(address, "memory: address"), comparison: argValue("comparison", comparison, "memory: comparison"), amount: integer(value, "memory: value") });
@@ -11676,12 +11812,33 @@ ${kw}interface Unit {
    */
   gather(target: Unit): void;
   /**
-   * Cast a spell at a unit: \`medic.cast(techs.Restoration, marine)\`, the order a player's command gives. Restoration is
-   * the one spell so far, cast by a Medic; any other technology is an error when the script is built. The order is
-   * written into the caster, with no command sent: nothing checks the research or the energy (the game drops a cast it
-   * has no energy for, and walks the caster into range), and a caster loaded in a transport or a Bunker is left as it is.
+   * Cast a spell at a unit, as a player's command does: \`medic.cast(techs.Restoration, marine)\`. Nothing need be
+   * researched. The energy is the game's price (\`stats(tech).energy\`), and the caster walks into range by itself;
+   * without the energy nothing happens, and the unit goes on with what it was doing. At a target the spell does not take
+   * the game drops the cast unpaid, and the unit has lost the order it had: ask first what it is. Lockdown, Defensive
+   * Matrix, Irradiate, Yamato Gun, Spawn Broodlings, Consume, Parasite, Hallucination, Restoration, Mind Control,
+   * Feedback, Optical Flare, Infestation and Healing take a unit only. EMP Shockwave, Dark Swarm, Plague, Ensnare, Psionic
+   * Storm, Recall, Stasis Field, Disruption Web and Maelstrom follow the unit they are cast at; Scanner Sweep looks where
+   * it stands. Any unit that casts a spell of its own in the game casts all of these, its heroes too, and so does a Dark
+   * Templar; but Infestation is a Queen's and Healing a Medic's, and a Comsat Station casts Scanner Sweep alone. Nothing
+   * happens with any other unit, with a caster that is burrowed or loaded in a transport, or at a target that is loaded or
+   * gone. A caster whose last spell is paid and not yet fired is left to fire it, so a loop may cast every frame and each
+   * spell is paid once. The next one follows as soon as the caster has the energy: \`u.cooldown\` holds it back, but not
+   * Defensive Matrix, Hallucination, Mind Control, Feedback, Recall, Scanner Sweep, Infestation, Healing and Spider Mines,
+   * which do not ask it. Cast those on a condition of your own: \`if (t.matrix === 0) vessel.cast(techs.DefensiveMatrix,
+   * t)\`. In Simulate the order is given and nothing is cast.
    */
   cast(tech: Tech, target: Unit): void;
+  /**
+   * Cast a spell at a place, in pixels (32 to a tile) as centerLocation() has them: \`templar.cast(techs.PsionicStorm, u.x, u.y)\`.
+   * EMP Shockwave, Dark Swarm, Plague, Ensnare, Psionic Storm, Recall, Stasis Field, Disruption Web, Maelstrom and Scanner
+   * Sweep; and Spider Mines, which a Vulture lays and a place alone takes. A point outside the map is brought to its edge. A
+   * storm hurts your own units too. A mine needs free ground: where a unit, a building or another mine is, the Vulture waits
+   * beside it until \`u.stop()\`.
+   */
+  cast(tech: Tech, x: number, y: number): void;
+  /** Cast a spell at the middle of a location (not Anywhere), where the location is then: \`vulture.cast(techs.SpiderMines, locations.Gate)\`. */
+  cast(tech: Tech, at: Location): void;
   /**
    * Stop: the order the Stop button gives. The unit gives up its order where it stands and takes up the next one it has
    * queued, or stands idle. A unit that is burrowed or loaded in a transport is left as it is.
@@ -12613,8 +12770,20 @@ ${indent} */`;
     ` * MSQC sends one. The units may be any, Local ones too: select(P1, local.selected) is safe. Up to twelve, written out;`,
     ` * no selection circles are drawn. One that dies or is removed leaves the selection, and the others stay.`,
     ` *`,
-    ` * Not safe yet while the player has other units selected by hand: when one of those dies, is removed or is given away later,`,
-    ` * the game can take a chosen unit out of the selection for it, or crash.`,
+    ` * The player's next click selects as ever. What they had selected by hand keeps its circles until then, and a click with`,
+    ` * Shift adds to that (and to those of these units that are more than they had). The panel waits while they hold the left`,
+    ` * mouse button down, and while one of their own units is dying, going into a transport or changing its type, as a tank`,
+    ` * does that sieges. The orders do not wait. A click in the very frame one of their own units dies, on all that are left`,
+    ` * of them, can be lost.`,
+    ` *`,
+    ` * A right click does nothing until the player has selected a unit of their own by hand, and again once all they last`,
+    ` * selected are dead, or when that was another player's unit: the game does not send it then, whatever this selects. The`,
+    ` * buttons and their keys work (Move, then a click on the ground), and so does a right click once they have clicked a unit.`,
+    ` *`,
+    ` * Not safe in one frame, the one after a select(): when a unit the player had selected by hand is lost in just that frame`,
+    ` * to Irradiate, to burning down or to Mind Control, merges into an Archon, or begins to morph (a Larva, a Hydralisk, a`,
+    ` * Mutalisk), the game can take another unit out of the selection for it, or crash. The same goes for a click that begins`,
+    ` * and ends within that frame, with Shift or on the very units that were chosen.`,
     ` */`,
     `${kw}function select(player: Player, units: Unit | readonly Unit[]): void;`
   );
@@ -16828,13 +16997,13 @@ function changedOutside(ts, checker, plan, fields, known) {
     return look2(fn.body);
   };
   const usedElsewhere = (decls, here) => {
-    const look2 = (n, runs2) => {
+    const look2 = (n, runs3) => {
       if (here.includes(n) || ts.isTypeNode(n)) return false;
-      if (runs2 && ts.isIdentifier(n) && !decls.includes(n.parent)) {
+      if (runs3 && ts.isIdentifier(n) && !decls.includes(n.parent)) {
         const d = declarationOf(ts, checker, n);
         return !!d && decls.includes(d);
       }
-      const inner = runs2 || ts.isFunctionLike(n);
+      const inner = runs3 || ts.isFunctionLike(n);
       return !!ts.forEachChild(n, (c2) => look2(c2, inner) || void 0);
     };
     return [.../* @__PURE__ */ new Set([plan.root.getSourceFile(), ...decls.map((d) => d.getSourceFile())])].some((f) => look2(f, false));
@@ -16860,14 +17029,14 @@ function changedOutside(ts, checker, plan, fields, known) {
     if (message && !found.some((x) => x.node === call)) found.push({ node: call, message });
   };
   const walked = /* @__PURE__ */ new Set();
-  const runs = (call) => {
+  const runs2 = (call) => {
     const fn = ran(call);
     if (!fn || walked.has(fn)) return;
     walked.add(fn);
     const inner = (n) => {
       if (ts.isCallExpression(n)) {
         givenField(n);
-        runs(n);
+        runs2(n);
       }
       if (!ts.isFunctionLike(n)) ts.forEachChild(n, inner);
     };
@@ -16892,7 +17061,7 @@ function changedOutside(ts, checker, plan, fields, known) {
     }
     if (ts.isCallExpression(n)) {
       if ((built || isLine(n)) && (again || maybe)) givenField(n);
-      runs(n);
+      runs2(n);
     }
     if (ts.isBinaryExpression(n) && !built && shorts(n) && !known(n.left)) {
       look(n.left, built, again, maybe);
@@ -17824,9 +17993,9 @@ function namedNumber(ts, checker, x) {
   return t.isUnion() ? void 0 : brandOfType(ts, checker, t);
 }
 function namesAsBooleans(ts, checker, sf, error) {
-  const K = ts.SyntaxKind, said = /* @__PURE__ */ new Set();
-  const EQUALS = /* @__PURE__ */ new Set([K.EqualsEqualsToken, K.EqualsEqualsEqualsToken, K.ExclamationEqualsToken, K.ExclamationEqualsEqualsToken]);
-  const either = (e) => ts.isBinaryExpression(e) && (e.operatorToken.kind === K.BarBarToken || e.operatorToken.kind === K.AmpersandAmpersandToken);
+  const K2 = ts.SyntaxKind, said = /* @__PURE__ */ new Set();
+  const EQUALS = /* @__PURE__ */ new Set([K2.EqualsEqualsToken, K2.EqualsEqualsEqualsToken, K2.ExclamationEqualsToken, K2.ExclamationEqualsEqualsToken]);
+  const either = (e) => ts.isBinaryExpression(e) && (e.operatorToken.kind === K2.BarBarToken || e.operatorToken.kind === K2.AmpersandAmpersandToken);
   const asked = (left) => {
     const e = bare(ts, left);
     if (either(e)) return asked(e.right) ?? asked(e.left);
@@ -17837,7 +18006,7 @@ function namesAsBooleans(ts, checker, sf, error) {
   const say = (e, before) => {
     const x = bare(ts, e);
     if (said.has(x)) return;
-    if (ts.isBinaryExpression(e) && e.operatorToken.kind === K.EqualsToken && (ts.isNumericLiteral(e.right) || ts.isStringLiteral(e.right) || e.right.kind === K.TrueKeyword || e.right.kind === K.FalseKeyword)) {
+    if (ts.isBinaryExpression(e) && e.operatorToken.kind === K2.EqualsToken && (ts.isNumericLiteral(e.right) || ts.isStringLiteral(e.right) || e.right.kind === K2.TrueKeyword || e.right.kind === K2.FalseKeyword)) {
       said.add(x);
       error(e, `= gives ${short(e.left)} the value ${e.right.getText()}; to compare, write ${short(e.left)} === ${e.right.getText()}.`);
       return;
@@ -17867,7 +18036,7 @@ function namesAsBooleans(ts, checker, sf, error) {
     else if (ts.isForStatement(n)) {
       if (n.condition) test2(n.condition);
     } else if (ts.isConditionalExpression(n)) test2(n.condition);
-    else if (ts.isPrefixUnaryExpression(n) && n.operator === K.ExclamationToken) test2(n.operand);
+    else if (ts.isPrefixUnaryExpression(n) && n.operator === K2.ExclamationToken) test2(n.operand);
     else if (either(n)) {
       const left = bare(ts, n.left), kind = namedNumber(ts, checker, left);
       if (kind && !said.has(left)) {
@@ -17878,7 +18047,7 @@ function namesAsBooleans(ts, checker, sf, error) {
           const op = n.operatorToken.getText();
           error(n, `${short(n.left)} ${op} ${short(n.right)} is one of the two and always the same one, not either of them. Compare with each (x === ${short(n.left)} || x === ${short(n.right)}), or write a line for each.`);
         }
-      } else if (n.operatorToken.kind === K.BarBarToken && parts(ts, checker.getTypeAtLocation(left)).every((t) => t.flags & ts.TypeFlags.BooleanLike) && asked(left)) say(n.right, n.left);
+      } else if (n.operatorToken.kind === K2.BarBarToken && parts(ts, checker.getTypeAtLocation(left)).every((t) => t.flags & ts.TypeFlags.BooleanLike) && asked(left)) say(n.right, n.left);
     }
     ts.forEachChild(n, visit);
   };
@@ -17917,13 +18086,13 @@ function unshowable(ts, checker, e, t, depth = 0) {
 }
 var SHOWS = /* @__PURE__ */ new Set([...[...ACTION_IDENTS].filter(([id, d]) => id !== "comment" && d.args.some((a2) => a2.kind === "text")).map(([id]) => id), "print"]);
 function valuesInTexts(ts, checker, sf, names2, inProgram, error) {
-  const hints = [], K = ts.SyntaxKind;
+  const hints = [], K2 = ts.SyntaxKind;
   const isText = (e) => (checker.getTypeAtLocation(e).flags & ts.TypeFlags.StringLike) !== 0;
   const shown = (n) => {
     const p = n.parent;
     if (ts.isCallExpression(p)) return p.arguments[0] !== void 0 && p.arguments.includes(n) && SHOWS.has(libraryCallName(ts, checker, p) ?? "");
     if (ts.isTemplateSpan(p)) return shown(p.parent);
-    return (ts.isParenthesizedExpression(p) || ts.isConditionalExpression(p) && p.condition !== n || ts.isBinaryExpression(p) && p.operatorToken.kind === K.PlusToken) && shown(p);
+    return (ts.isParenthesizedExpression(p) || ts.isConditionalExpression(p) && p.condition !== n || ts.isBinaryExpression(p) && p.operatorToken.kind === K2.PlusToken) && shown(p);
   };
   const look = (e, text) => {
     const x = bare(ts, e), t = checker.getTypeAtLocation(x);
@@ -17940,7 +18109,7 @@ function valuesInTexts(ts, checker, sf, names2, inProgram, error) {
   const isGroup = (x) => isCurrent(ts, checker, x) || (numberOf(ts, checker, x, names2) ?? 0) > 11;
   const visit = (n) => {
     if (ts.isTemplateExpression(n) && !ts.isTaggedTemplateExpression(n.parent)) for (const s of n.templateSpans) look(s.expression, n);
-    else if (ts.isBinaryExpression(n) && n.operatorToken.kind === K.PlusToken && isText(n)) {
+    else if (ts.isBinaryExpression(n) && n.operatorToken.kind === K2.PlusToken && isText(n)) {
       if (!isText(n.left)) look(n.left, n);
       if (!isText(n.right)) look(n.right, n);
     } else if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "String" && n.arguments.length === 1 && declarationOf(ts, checker, n.expression)?.getSourceFile().isDeclarationFile) look(n.arguments[0], n);
@@ -18135,6 +18304,11 @@ function plainFault(d, c2) {
     if (!ts.isExpression(node) || !checker.getPropertyOfType(checker.getNonNullableType(checker.getTypeAtLocation(node)), "__unit")) return void 0;
     return ts.isIdentifier(node) ? `${node.text} may be no unit at all: ask first, if (${node.text}) { \u2026 }.` : `${short(node)} may give no unit at all: keep it and ask first, const u = ${short(node)}; if (u) { \u2026 }.`;
   }
+  if (d.code === 2554 || d.code === 2575) {
+    let call = node;
+    while (!ts.isCallExpression(call) && call.parent && !ts.isStatement(call)) call = call.parent;
+    return ts.isCallExpression(call) && isCast(ts, checker, call) ? castTakes(call, c2) : void 0;
+  }
   if (d.code === 2322 || d.code === 2345 || d.code === 2769 || d.code === 2740 || d.code === 2739) return notTaken(node, c2);
   return void 0;
 }
@@ -18176,11 +18350,60 @@ function unitMethod(ts, checker, call) {
   const callee = call.expression;
   return ts.isPropertyAccessExpression(callee) && checker.getSymbolAtLocation(callee.name)?.declarations?.[0]?.getSourceFile().fileName === DECLARATIONS_FILE ? short(callee) : null;
 }
+var isCast = (ts, checker, call) => unitMethod(ts, checker, call) !== null && call.expression.name.text === "cast";
+function castTech(call, c2) {
+  const e = call.arguments[0], n = e && brandOfType(c2.ts, c2.checker, c2.checker.getTypeAtLocation(e)) === "tech" ? numberOf(c2.ts, c2.checker, e, c2.names) : void 0;
+  if (n === void 0) return { tech: "techs.PsionicStorm" };
+  const spell = CASTS.find((x) => x.tech === n);
+  return { tech: short(e), ...spell ? { at: spell.at } : { none: noSpell(n, TECH_NAMES[n] ?? short(e)) } };
+}
+function castTakes(call, c2) {
+  const { tech, at, none } = castTech(call, c2), u3 = call.expression.expression;
+  return none ?? `cast() takes the technology and what to cast it at: ${castForms(at, tech, c2.ts.isIdentifier(u3) ? u3.text : "u")}.`;
+}
+function castNotTaken(node, call, place, c2) {
+  const { ts, checker, names: names2 } = c2, e = bare(ts, node), got = checker.getTypeAtLocation(e), is = parts(ts, got), all = got.isUnion() ? got.types : [got];
+  const text = node.getText().replace(/\s+/g, " "), it = text.length > 40 ? "this" : text, callee = call.expression.expression, u3 = ts.isIdentifier(callee) ? callee.text : "u";
+  const brand = brandOfType(ts, checker, got), unit = (t) => !!checker.getPropertyOfType(t, "__unit");
+  if (place === 0) {
+    if (ts.isStringLiteralLike(e)) return void 0;
+    if (brand === "order") {
+      const n = numberOf(ts, checker, e, names2), spell = CASTS.find((x) => x.order === n), key2 = spell && allTables(names2).find((t) => t.object === "techs")?.entries.find((x) => x.value === spell.tech)?.keys[0];
+      return `cast() takes a technology, and ${it} is an order: write ${key2 ? memberAccess("techs", key2) : "techs.\u2026"}.`;
+    }
+    const a2 = is.length && is.every(unit) ? "a unit" : brand && Object.hasOwn(KINDS, brand) ? KINDS[brand].a : void 0;
+    return a2 && `cast() takes a technology first, and ${it} is ${a2}: ${u3}.cast(techs.PsionicStorm, target).`;
+  }
+  const { tech, at, none } = castTech(call, c2);
+  if (none) return none;
+  const said = (args) => `${u3}.cast(${tech}, ${args})`, free = u3 === "t" ? "target" : "t";
+  if (is.length && is.every(unit)) {
+    if (is.length === all.length) return `cast() takes ${at === "unit" ? "the unit alone" : at === "ground" ? "a point, its x and its y, or a location" : "a unit alone, or a point, its x and its y"}: ${castForms(at, tech, u3)}.`;
+    return ts.isIdentifier(e) ? `${it} may be no unit at all: ask first, if (${it}) ${said(it)};` : `${short(node)} may give no unit at all: keep it and ask first, const ${free} = ${short(node)}; if (${free}) ${said(free)};`;
+  }
+  if (place !== 1 || call.arguments.length > 2) return void 0;
+  const takes = at === "unit" ? "a unit" : at === "ground" ? "a point or a location" : "a unit, a point or a location";
+  if (ts.isStringLiteralLike(e)) {
+    const keys = allTables(names2).find((t) => t.object === "locations")?.entries.flatMap((x) => x.keys) ?? [], like2 = at === "unit" ? [] : likeIt(keys, e.text);
+    return `cast() takes ${takes}, not a text: ${like2.length ? `write ${oneOf(like2.map((k5) => memberAccess("locations", k5)))}` : at === "unit" ? `write ${said("target")}` : `there is no location ${it}, and one is written locations.Here`}.`;
+  }
+  if (brand === "unit" || brand === "player") return `cast() takes ${takes}, and ${it} is ${KINDS[brand].a}: find a unit first, const ${free} = first({ ${brand === "unit" ? "type" : "owner"}: ${it} }); if (${free}) ${said(free)};`;
+  const has = (key2) => is.length > 0 && is.every((t) => !!checker.getPropertyOfType(t, key2)), name = ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) ? it : "p";
+  if (at !== "unit" && has("x") && has("y")) return `cast() takes the x and the y of a point, each by itself: write ${said(`${name}.x, ${name}.y`)}.`;
+  if (at !== "unit" && is.length && is.every((t) => checker.isArrayLikeType(t) && parts(ts, checker.getIndexTypeOfType(t, ts.IndexKind.Number) ?? t).every((x) => x.flags & ts.TypeFlags.NumberLike))) return `cast() takes the x and the y of a point, each by itself: write ${said(ts.isArrayLiteralExpression(e) && e.elements.length === 2 ? e.elements.map((x) => x.getText()).join(", ") : `${name}[0], ${name}[1]`)}.`;
+  const several = is.length > 0 && is.every((t) => t.symbol?.name === "UnitSet" || checker.isArrayLikeType(t) && parts(ts, checker.getIndexTypeOfType(t, ts.IndexKind.Number) ?? t).some(unit));
+  if (several) return `cast() takes one unit, and ${it} ${it === "this" ? "is" : "gives"} several: for (const ${free} of ${it === "this" ? "\u2026" : it}) ${said(free)};`;
+  return `cast() takes ${takes}: ${castForms(at, tech, u3)}.`;
+}
 function notTaken(node, c2) {
   const { ts, checker, names: names2 } = c2;
   if (!ts.isExpression(node)) return void 0;
   const call = ts.isCallExpression(node.parent) && node.parent.arguments.includes(node) ? node.parent : void 0;
   const lib = call ? libraryCallName(ts, checker, call) ?? unitMethod(ts, checker, call) : null, place = call ? call.arguments.indexOf(node) : -1;
+  if (call && isCast(ts, checker, call)) {
+    const said = castNotTaken(node, call, place, c2);
+    if (said) return said;
+  }
   const wants = [];
   if (call) for (const sig of checker.getTypeAtLocation(call.expression).getCallSignatures()) {
     const p = sig.parameters[Math.min(place, sig.parameters.length - 1)];
@@ -18440,8 +18663,7 @@ function expressions(body2, visit, pick, calls) {
         break;
       case "unitDo":
         unit(s.unit);
-        if (s.verb.do === "damage" || s.verb.do === "heal") expr(s.verb.amount);
-        if (s.verb.do === "gather" || s.verb.do === "cast") unit(s.verb.target);
+        eachOfVerb(s.verb, expr, unit);
         break;
       case "select":
         s.units.forEach(unit);
@@ -18641,7 +18863,7 @@ function unasked(body2, visit) {
   list(body2);
 }
 function scans(program, out) {
-  const SLOTS2 = "every unit on the map (the game's unit table, as far as the units in use reach)";
+  const SLOTS3 = "every unit on the map (the game's unit table, as far as the units in use reach)";
   const each2 = program.perPlayer ? ", once for each player the program runs for" : "";
   const seen = /* @__PURE__ */ new Set();
   const hint = (at, label, note2) => {
@@ -18669,10 +18891,10 @@ function scans(program, out) {
     if (s.kind === "unitLoop" && s.source === "attacked") hint(s.at, "watches every unit", "Every frame, for the rest of the game, each unit on the map has its hit points, its shields, its type and its last attacker looked at: 200 units take about 0.02 ms a frame, and each hit about 0.013 ms more. A frame has about 15 ms on a fast computer before the game stutters. The map is about 120 KB larger. Paid once however many listeners there are, on.order() and on.morphed() among them.");
   });
   for (const body2 of bodiesOf(program)) everywhere(body2, (s) => {
-    if (s.kind === "unitLoop" && !s.source) hint(s.at, "scans units", `Looks at ${SLOTS2} every time the line runs${each2}, and runs the body for the ones that match. Fine once or a few times a second; inside a loop that runs every frame, ask whether it needs to.`);
+    if (s.kind === "unitLoop" && !s.source) hint(s.at, "scans units", `Looks at ${SLOTS3} every time the line runs${each2}, and runs the body for the ones that match. Fine once or a few times a second; inside a loop that runs every frame, ask whether it needs to.`);
   });
   for (const body2 of bodiesOf(program)) expressions(body2, () => {
-  }, (u3) => hint(u3.at, u3.by === "random" ? "scans units \xD72" : "scans units", u3.by === "random" ? `Looks at ${SLOTS2} twice every time the line runs${each2}: once to count the units that match, once to take the one drawn.` : `Looks at ${SLOTS2} every time the line runs${each2}. Keep the unit in a variable when several lines need it.`));
+  }, (u3) => hint(u3.at, u3.by === "random" ? "scans units \xD72" : "scans units", u3.by === "random" ? `Looks at ${SLOTS3} twice every time the line runs${each2}: once to count the units that match, once to take the one drawn.` : `Looks at ${SLOTS3} every time the line runs${each2}. Keep the unit in a variable when several lines need it.`));
 }
 function checkDivisions(body2, out) {
   expressions(body2, (e) => {
@@ -20413,8 +20635,7 @@ function rangeNumbers(program) {
         return;
       case "unitDo":
         unit(s.unit, facts);
-        if (s.verb.do === "damage" || s.verb.do === "heal") num5(s.verb.amount, facts);
-        if (s.verb.do === "gather" || s.verb.do === "cast") unit(s.verb.target, facts);
+        eachOfVerb(s.verb, (e) => num5(e, facts), (e) => unit(e, facts));
         return;
       case "tableWrite":
         if (isTextExpr(s.value)) text(s.value, facts);
@@ -20691,6 +20912,7 @@ var END = "@end";
 var NOW = "@now";
 var PASS_END = "@passed";
 var AFTER_END = "@aftered";
+var EARLY_END = "@earlied";
 var STACK = "@stack";
 var TRIGGER_BYTES = 2408;
 var EVEN_BYTES = 420;
@@ -20703,7 +20925,7 @@ var nextOf = (label) => ({ at: label, field: "next" });
 function checkGraph(g) {
   const labels = new Set(g.triggers.map((t) => t.label));
   const out = [];
-  const known = (l) => l === END || l === PASS_END || l === AFTER_END || labels.has(l);
+  const known = (l) => l === END || l === PASS_END || l === AFTER_END || l === EARLY_END || labels.has(l);
   const dword = (d, where) => {
     if ("at" in d && !labels.has(d.at)) out.push(`${where}: no trigger ${d.at}`);
   };
@@ -20825,7 +21047,7 @@ function outlined(program) {
     if (typeof x === "string") into.set(x, (into.get(x) ?? 0) + by2);
     else if (x && typeof x === "object") for (const v of Object.values(x)) count(v, by2, into);
   };
-  count([program.body, program.functions ?? [], program.arrays, program.pass ?? [], program.after ?? []], 1, mentions6);
+  count([program.body, program.functions ?? [], program.arrays, program.pass ?? [], program.after ?? [], program.early ?? []], 1, mentions6);
   const reached = /* @__PURE__ */ new Map();
   const reach = (id) => {
     let out = reached.get(id);
@@ -21823,10 +22045,10 @@ var Scope = class {
     const shift = read === e ? 0 : up ? -Math.round(Math.log2(by2)) : by2;
     if (up && !read.read.epd) return void 0;
     if (!read.read.epd) return { rec: read.read.record, shift };
-    const epd4 = linear(read.read.epd);
-    if (!epd4 || epd4.terms.length > 1 || !epd4.terms.every((t) => this.ok(t.id))) return void 0;
-    for (const t of epd4.terms) this.read.add(t.id);
-    return { rec: read.read.record, shift, epd: epd4 };
+    const epd5 = linear(read.read.epd);
+    if (!epd5 || epd5.terms.length > 1 || !epd5.terms.every((t) => this.ok(t.id))) return void 0;
+    for (const t of epd5.terms) this.read.add(t.id);
+    return { rec: read.read.record, shift, epd: epd5 };
   }
   cells = 0;
   /** The stores into cells of the program's arrays the emitter makes: the array, the index, the value (cells first). */
@@ -23065,14 +23287,14 @@ var Emitter = class {
    * `target`, each moved down `shift`: a trigger a bit, from the top, each condition's player field a place of the
    * value; entered, as `readGame` enters a table's, at the highest group of eight the masked dword reaches.
    */
-  readAt(target, rec, epd4, at, shift = 0) {
+  readAt(target, rec, epd5, at, shift = 0) {
     emitterCounts.reads++;
     const key2 = `${this.key}.ra${this.n++}`;
     const mask = rec.mask ? rec.location >>> 0 : U324 - 1, whole3 = mask === U324 - 1;
     const out = `${key2}.o`, d = { game: 0 };
     const placed = (c2) => {
-      if (epd4.terms.length) this.condPlayers.set(c2, { id: epd4.terms[0].id, scale: epd4.terms[0].k, add: u(epd4.c) });
-      else c2.dword = { game: u(DEATHS_TABLE + 4 * epd4.c) };
+      if (epd5.terms.length) this.condPlayers.set(c2, { id: epd5.terms[0].id, scale: epd5.terms[0].k, add: u(epd5.c) });
+      else c2.dword = { game: u(DEATHS_TABLE + 4 * epd5.c) };
       return c2;
     };
     this.push({ conds: [], items: [{ act: { dword: { temp: out }, modifier: "set", value: 0 } }], at });
@@ -23542,7 +23764,7 @@ var Emitter = class {
    */
   copyCells(s) {
     const bytes2 = [], zeros = [];
-    const epd4 = (a2) => u(((a2 & ~3) - DEATHS_TABLE) / 4), byte = (a2) => u(255 * 2 ** (8 * (a2 & 3)));
+    const epd5 = (a2) => u(((a2 & ~3) - DEATHS_TABLE) / 4), byte = (a2) => u(255 * 2 ** (8 * (a2 & 3)));
     for (const { from, to, low } of s.cells) {
       const width2 = from.width === "bit" ? 1 : from.width, [a2, b] = [from, to].map((c2) => c2.base + (c2.key ?? 0) + c2.index * c2.stride);
       for (let i = 0; i < width2; i++) {
@@ -23560,7 +23782,7 @@ var Emitter = class {
       conds: [],
       next: lanes[b.from & 3],
       at: s.at,
-      items: [current(epd4(b.from)), { act: { dword: field("dest"), modifier: "set", value: epd4(b.to) } }, { act: { dword: field("mask"), modifier: "set", value: byte(b.to) } }, { act: { dword: nextOf(W), modifier: "set", value: { label: items[i + 1] ?? end } } }]
+      items: [current(epd5(b.from)), { act: { dword: field("dest"), modifier: "set", value: epd5(b.to) } }, { act: { dword: field("mask"), modifier: "set", value: byte(b.to) } }, { act: { dword: nextOf(W), modifier: "set", value: { label: items[i + 1] ?? end } } }]
     }));
     lanes.forEach((label, lane) => {
       if (label === null) return;
@@ -24203,22 +24425,22 @@ var Emitter = class {
    */
   bits(target, op, a2, b, apart, at) {
     emitterCounts.bits++;
-    const EVEN = 1431655765, ODD = 2863311530;
+    const EVEN = 1431655765, ODD2 = 2863311530;
     const from = this.beginFed(at), temp = `${this.key}.bw${this.n++}`;
     const masked = (act, mask) => Object.assign(act, { mask });
     if (a2.terms.length === 0 || b.terms.length === 0) {
       const [x, k5] = b.terms.length === 0 ? [a2, u(b.c)] : [b, u(a2.c)];
       this.setTo({ temp }, this.multiple(x, "bx"), at);
-      const acts2 = op === "&" ? [{ dword: { temp }, modifier: "set", value: 0, mask: u(~k5) }] : op === "|" ? [{ dword: { temp }, modifier: "set", value: k5, mask: k5 }] : [{ dword: { temp }, modifier: "add", value: k5, mask: EVEN }, { dword: { temp }, modifier: "add", value: k5, mask: ODD }];
+      const acts2 = op === "&" ? [{ dword: { temp }, modifier: "set", value: 0, mask: u(~k5) }] : op === "|" ? [{ dword: { temp }, modifier: "set", value: k5, mask: k5 }] : [{ dword: { temp }, modifier: "add", value: k5, mask: EVEN }, { dword: { temp }, modifier: "add", value: k5, mask: ODD2 }];
       this.push({ conds: [], items: acts2.map((act) => ({ act })), at });
     } else {
       const B = this.multiple(b, "bb");
       this.setTo({ temp }, this.multiple(a2, "ba"), at);
-      if (op === "^") this.push({ conds: [], items: [{ act: masked(this.times({ temp }, B, 1, "add"), EVEN) }, { act: masked(this.times({ temp }, B, 1, "add"), ODD) }], at });
+      if (op === "^") this.push({ conds: [], items: [{ act: masked(this.times({ temp }, B, 1, "add"), EVEN) }, { act: masked(this.times({ temp }, B, 1, "add"), ODD2) }], at });
       else {
         const W = this.label("bw"), mask = { at: W, field: { act: 0, part: "mask" } };
         this.setTo(mask, B, at);
-        if (op === "&") this.push({ conds: [], items: [{ act: { dword: mask, modifier: "add", value: MAX2, mask: EVEN } }, { act: { dword: mask, modifier: "add", value: MAX2, mask: ODD } }], at });
+        if (op === "&") this.push({ conds: [], items: [{ act: { dword: mask, modifier: "add", value: MAX2, mask: EVEN } }, { act: { dword: mask, modifier: "add", value: MAX2, mask: ODD2 } }], at });
         this.push({ label: W, conds: [], items: [{ act: { dword: { temp }, modifier: "set", value: op === "&" ? 0 : MAX2, mask: 0 } }], at });
       }
     }
@@ -24388,13 +24610,13 @@ var Emitter = class {
     if (!whole3 && !known) this.branch([{ dword: { temp: vc }, compare: "atLeast", value: SIGN }], done, at);
     this.branch([{ dword: { temp: vc }, compare: "exactly", value: 0 }], done, at);
     if (most >= 1) {
-      const P = Math.ceil(width([0, most]) / 2), K = P + (whole3 ? 16 : 8);
-      const lam = (j) => j <= K ? 2 ** (K - j) : 1;
+      const P = Math.ceil(width([0, most]) / 2), K2 = P + (whole3 ? 16 : 8);
+      const lam = (j) => j <= K2 ? 2 ** (K2 - j) : 1;
       const R = this.label("qr"), C = this.label("qc");
       const psi = { at: R, field: { act: 0, part: "value" } };
       const copies = [{ at: C, field: { cond: 0 } }, { at: C, field: { act: 0, part: "value" } }];
-      const slots = Array.from({ length: K }, () => this.label("qs")), low = Array.from({ length: P }, () => this.label("ql"));
-      const pairs = Array.from({ length: K }, () => [this.label("qn"), this.label("qt")]);
+      const slots = Array.from({ length: K2 }, () => this.label("qs")), low = Array.from({ length: P }, () => this.label("ql"));
+      const pairs = Array.from({ length: K2 }, () => [this.label("qn"), this.label("qt")]);
       const starts = [];
       for (let j = 0; j < P; j += 4) starts.push(j);
       const entries = starts.map(() => this.label("qe"));
@@ -24407,14 +24629,14 @@ var Emitter = class {
         { act: { dword: nextOf(R), modifier: "set", value: { label: slots[j] } } },
         { act: { dword: nextOf(C), modifier: "set", value: { label: pairs[j][0] } } }
       ], next: slots[j], at }));
-      for (let s = 0; s < K; s++) {
+      for (let s = 0; s < K2; s++) {
         if (s < P) this.push({ label: slots[s], conds: [{ dword: { temp: vc }, compare: "atLeast", value: 1, mask: u(2 ** (2 * P - 1 - 2 * s)) }], items: [{ act: { dword: psi, modifier: "add", value: lam(s + 1) } }], next: low[s], keep: true, at });
         else this.push({ label: slots[s], conds: [], items: [], next: C, keep: true, at });
       }
       for (let s = 0; s < P; s++) this.push({ label: low[s], conds: [{ dword: { temp: vc }, compare: "atLeast", value: 1, mask: 2 ** (2 * P - 2 - 2 * s) }], items: [{ act: { dword: psi, modifier: "add", value: lam(s + 2) } }], next: C, at });
       this.push({ label: C, conds: [{ dword: psi, compare: "atLeast", value: 0 }], items: [{ act: { dword: psi, modifier: "subtract", value: 0 } }, { act: { dword: nextOf(C), modifier: "add", value: TRIGGER_BYTES } }], next: pairs[0][0], keep: true, at });
-      for (let s = 0; s < K; s++) {
-        const last = s === K - 1, d = lam(s + 3) - lam(s + 2), next = last ? done : R;
+      for (let s = 0; s < K2; s++) {
+        const last = s === K2 - 1, d = lam(s + 3) - lam(s + 2), next = last ? done : R;
         const adds = (by2) => last || by2 === 0 ? [] : copies.map((c2) => ({ act: { dword: c2, modifier: "add", value: u(by2) } }));
         this.push({ label: pairs[s][0], conds: [], items: [...adds(d), ...last ? [] : [{ act: { dword: nextOf(C), modifier: "add", value: 2 * TRIGGER_BYTES } }]], next, keep: true, at });
         this.push({ label: pairs[s][1], conds: [], items: [...adds(d + lam(s + 1)), { act: { dword: { temp: out }, modifier: "add", value: lam(s + 1) } }, ...last ? [] : [{ act: { dword: nextOf(C), modifier: "add", value: TRIGGER_BYTES } }]], next, keep: true, at });
@@ -24453,8 +24675,8 @@ var Emitter = class {
       for (let b = k5 - 1; b >= 0; b--) draw(b);
       if (limit & limit - 1) this.branch([{ dword: { temp: out }, compare: "atLeast", value: limit }], again, at);
     } else {
-      const N = this.multiple(n, "rnb"), retry = this.label("rnretry"), zero = this.label("rnzero");
-      this.setTo({ temp: nm }, N, at);
+      const N2 = this.multiple(n, "rnb"), retry = this.label("rnretry"), zero = this.label("rnzero");
+      this.setTo({ temp: nm }, N2, at);
       this.push({ conds: [], items: [{ act: { dword: { temp: out }, modifier: "set", value: 0 } }], at });
       this.branch([{ dword: { temp: nm }, compare: "atMost", value: 1 }], zero, at);
       this.push({ conds: [], items: [{ act: { dword: { temp: nm }, modifier: "add", value: MAX2 } }], at });
@@ -24471,7 +24693,7 @@ var Emitter = class {
       };
       tree(0, k5 - 1);
       for (let b = k5 - 1; b >= 0; b--) draw(b, pairs[k5 - 1 - b]);
-      const fits2 = this.against({ temp: out }, "atLeast", N);
+      const fits2 = this.against({ temp: out }, "atLeast", N2);
       const back = this.label("rnback");
       this.push({ label: back, conds: [fits2], items: [{ act: { dword: nextOf(back), modifier: "set", value: { label: retry } } }], next: done, at });
       this.restores.set(retry, [...this.restores.get(retry) ?? [], { branch: back, to: done }]);
@@ -24657,8 +24879,8 @@ var Emitter = class {
     }
     const most = unsigned ? ra && ra[0] >= 0 ? ra[1] : MAX2 : ra ? Math.max(Math.abs(ra[0]), Math.abs(ra[1])) : SIGN;
     const n = dividend === "constant" ? D.toString(2).length : dividend === "ratio" ? 1 : Math.max(1, width([0, most]));
-    const N = n + (dividend === "fixed" || dividend === "ratio" ? 16 : 0);
-    const plus2 = Array.from({ length: N }, () => this.label("vb")), minus2 = negA ? Array.from({ length: N }, () => this.label("vbm")) : [];
+    const N2 = n + (dividend === "fixed" || dividend === "ratio" ? 16 : 0);
+    const plus2 = Array.from({ length: N2 }, () => this.label("vb")), minus2 = negA ? Array.from({ length: N2 }, () => this.label("vbm")) : [];
     if (dividend === "constant") {
       const zeroQ = this.label("vzq");
       for (let g = 7; g >= 0; g--) {
@@ -24666,8 +24888,8 @@ var Emitter = class {
         this.branch([{ dword: divisor[0], compare: "atLeast", value: 2 ** i }], e, at);
         const after2 = this.label("va");
         this.goto(after2);
-        if (i >= N) this.push({ label: e, conds: [], items: [], next: zeroQ, keep: true, at });
-        else this.push({ label: e, conds: [], items: [{ act: { dword: rem, modifier: "set", value: Number(D >> BigInt(N - i)) * 2 } }, { act: { dword: nextOf(R), modifier: "set", value: { label: plus2[i] } } }], next: plus2[i], at });
+        if (i >= N2) this.push({ label: e, conds: [], items: [], next: zeroQ, keep: true, at });
+        else this.push({ label: e, conds: [], items: [{ act: { dword: rem, modifier: "set", value: Number(D >> BigInt(N2 - i)) * 2 } }, { act: { dword: nextOf(R), modifier: "set", value: { label: plus2[i] } } }], next: plus2[i], at });
         this.land(after2);
       }
       this.goto(zero);
@@ -24687,7 +24909,7 @@ var Emitter = class {
     const lastBits = [];
     const bit = (label, set, i) => {
       if (dividend === "constant" || dividend === "ratio" || i >= n) {
-        const one = dividend === "constant" && (D >> BigInt(N - 1 - i) & 1n) === 1n;
+        const one = dividend === "constant" && (D >> BigInt(N2 - 1 - i) & 1n) === 1n;
         return this.push({ label, conds: [], items: one ? [{ act: { dword: rem, modifier: "add", value: 1 } }] : [], next: T, keep: true, at });
       }
       return this.push({
@@ -24699,12 +24921,12 @@ var Emitter = class {
       });
     };
     for (const [list, set] of [[plus2, true], [minus2, false]]) list.forEach((label, i) => {
-      if (i + 1 < N) return void bit(label, set, i);
+      if (i + 1 < N2) return void bit(label, set, i);
       const last = this.label("vlast");
       this.push({ label, conds: [], items: [{ act: { dword: nextOf(T), modifier: "set", value: { label: done } } }], next: last, at });
       lastBits.push([last, set]);
     });
-    for (const [label, set] of lastBits) bit(label, set, N - 1);
+    for (const [label, set] of lastBits) bit(label, set, N2 - 1);
     this.rows.push(...[plus2, minus2].filter((r) => r.length));
     this.push({ label: T, conds: [{ dword: rem, compare: "atLeast", value: 0 }], items: [{ act: { dword: rem, modifier: "subtract", value: 0 } }, ...op === "/" ? [{ act: { dword: q, modifier: "add", value: 1 } }] : []], next: R, at });
     this.doubler(R, cells, plus2[0], at);
@@ -26135,12 +26357,12 @@ var Rewriter = class {
     const flip = { "<": ">", ">": "<", "<=": ">=", ">=": "<=", "==": "==", "!=": "!=" };
     const op = k5 === 0 ? c2.op : flip[c2.op];
     if (!l.terms.length && (l.c | 0) < 0 && c2.unsigned !== true && op !== "==" && op !== "!=") {
-      const epd5 = read.read.epd ? { epd: read.read.epd } : {};
-      const raw = (comparison2, amount) => ({ kind: "cond", record: { ...base, comparison: comparison2, amount: u(amount) }, ...epd5 });
+      const epd6 = read.read.epd ? { epd: read.read.epd } : {};
+      const raw = (comparison2, amount) => ({ kind: "cond", record: { ...base, comparison: comparison2, amount: u(amount) }, ...epd6 });
       const all = (items) => items.length === 0 ? { kind: "const", value: true } : items.length === 1 ? items[0] : { kind: "and", items };
       const between2 = (lo2, hi2) => all([...u(lo2) > 0 ? [raw(0, lo2)] : [], ...u(hi2) < U324 - 1 ? [raw(1, hi2)] : []]);
-      const K = l.c | 0, MIN_S = -2147483648, MAX_S = 2147483647;
-      const [lo, hi] = op === "<" ? [MIN_S, K - 1] : op === "<=" ? [MIN_S, K] : op === ">" ? [K + 1, MAX_S] : [K, MAX_S];
+      const K2 = l.c | 0, MIN_S = -2147483648, MAX_S = 2147483647;
+      const [lo, hi] = op === "<" ? [MIN_S, K2 - 1] : op === "<=" ? [MIN_S, K2] : op === ">" ? [K2 + 1, MAX_S] : [K2, MAX_S];
       if (lo > hi) return { kind: "const", value: false };
       return lo >= 0 || hi < 0 ? between2(lo, hi) : { kind: "or", items: [between2(lo, -1), between2(0, hi)] };
     }
@@ -26150,8 +26372,8 @@ var Rewriter = class {
     if (range[0] + add < 0) return op === "<" && range[1] < 1 ? { kind: "const", value: false } : null;
     if (range[1] + add > U324 - 1) return null;
     const record = { ...read.read.record, comparison, amount: l.terms.length ? 0 : u(l.c + add) };
-    const epd4 = read.read.epd ? { epd: read.read.epd } : {};
-    const cond = l.terms.length ? { kind: "cond", record, amount: { expr: other, add }, ...epd4 } : { kind: "cond", record, ...epd4 };
+    const epd5 = read.read.epd ? { epd: read.read.epd } : {};
+    const cond = l.terms.length ? { kind: "cond", record, amount: { expr: other, add }, ...epd5 } : { kind: "cond", record, ...epd5 };
     return op === "!=" ? { kind: "not", expr: cond } : cond;
   }
   /**
@@ -26538,8 +26760,8 @@ var Rewriter = class {
     let test2;
     if (c2.unsigned === true || op === "==" || op === "!=" || a2.kind === "boolean") test2 = raw(op, k5);
     else {
-      const K = k5 | 0, MIN_S = -2147483648, MAX_S = 2147483647;
-      const [lo, hi] = op === "<" ? [MIN_S, K - 1] : op === "<=" ? [MIN_S, K] : op === ">" ? [K + 1, MAX_S] : [K, MAX_S];
+      const K2 = k5 | 0, MIN_S = -2147483648, MAX_S = 2147483647;
+      const [lo, hi] = op === "<" ? [MIN_S, K2 - 1] : op === "<=" ? [MIN_S, K2] : op === ">" ? [K2 + 1, MAX_S] : [K2, MAX_S];
       test2 = lo > hi ? { kind: "const", value: false } : lo >= 0 || hi < 0 ? between2(lo, hi) : { kind: "or", items: [between2(lo, -1), between2(0, hi)] };
     }
     if (r && r[0] >= 0 && r[1] < a2.length) return test2;
@@ -26833,9 +27055,9 @@ function plainFns(x) {
 }
 var emitterCounts = { products: 0, quotients: 0, bits: 0, shifts: 0, fixed: 0, random: 0, reads: 0 };
 var refusedAt = (at) => at ? `, line ${at.line}${at.file && at.file !== "main.ts" && at.file !== "main.tsx" ? ` of ${at.file}` : ""}` : "";
-function emitBody(body2, decls, key2, functions2 = /* @__PURE__ */ new Map(), arrays = /* @__PURE__ */ new Map(), stackDepth2 = STACK_DEPTH, owner, players = ANY_PLAYERS, errors, pass, after2, room = TRIGGERS_MOST) {
+function emitBody(body2, decls, key2, functions2 = /* @__PURE__ */ new Map(), arrays = /* @__PURE__ */ new Map(), stackDepth2 = STACK_DEPTH, owner, players = ANY_PLAYERS, errors, pass, after2, room = TRIGGERS_MOST, early) {
   try {
-    return emitGraph(body2, decls, key2, functions2, arrays, stackDepth2, owner, players, errors, pass, after2, room);
+    return emitGraph(body2, decls, key2, functions2, arrays, stackDepth2, owner, players, errors, pass, after2, room, early);
   } catch (err) {
     if (err instanceof TooLarge) return tooLarge(body2);
     throw err;
@@ -26863,7 +27085,7 @@ function tooLarge(body2) {
   if (!large || large.copies < 2 || large.size * 2 < sizeOf(body2)) return `a program of more than ${most} triggers: make it shorter, or loop over a variable where a loop over a list is written out${refusedAt(body2[0]?.at)}`;
   return `a program of more than ${most} triggers, most of them this task's: it is laid out ${large.copies} times, once for each run of it that can wait at the same time. Give it a smaller { max: \u2026 }, or fewer waits${refusedAt(large.line)}`;
 }
-function emitGraph(body2, decls, key2, functions2, arrays, stackDepth2, owner, players, errors, pass, after2, room) {
+function emitGraph(body2, decls, key2, functions2, arrays, stackDepth2, owner, players, errors, pass, after2, room, early) {
   const known = new Map(decls);
   for (const f of functions2.values()) {
     for (const p of f.params) known.set(p.id, p);
@@ -26909,12 +27131,15 @@ function emitGraph(body2, decls, key2, functions2, arrays, stackDepth2, owner, p
   const passStmt = passed.length ? { kind: "block", body: passed, at: pass[0].at } : void 0;
   const aftered = after2?.length ? rw.stmt({ kind: "block", body: after2, at: after2[0].at }) : [];
   const afterStmt = aftered.length ? { kind: "block", body: aftered, at: after2[0].at } : void 0;
+  const earlier = early?.length ? rw.stmt({ kind: "block", body: early, at: early[0].at }) : [];
+  const earlyStmt = earlier.length ? { kind: "block", body: earlier, at: early[0].at } : void 0;
   const scope = new Scope(known);
   rules(scope);
   scope.slots = planned.slots;
   scope.once = planned.once;
   if (passStmt && !scope.stmt(passStmt, false)) return scope.why || "the events pass";
   if (afterStmt && !scope.stmt(afterStmt, false)) return scope.why || "the send pass";
+  if (earlyStmt && !scope.stmt(earlyStmt, false)) return scope.why || "the selection's pass";
   for (const d of known.values()) if (d.global) scope.declared.add(d.id);
   if (!scope.stmt(s, false)) return scope.why || "?";
   if (scope.refused.size) {
@@ -26962,6 +27187,12 @@ function emitGraph(body2, decls, key2, functions2, arrays, stackDepth2, owner, p
       e.stmt(afterStmt);
       e.goto(AFTER_END);
     }
+    const earlyAt = `${key2}:early`;
+    if (earlyStmt) {
+      e.push({ label: earlyAt, conds: [], items: [], keep: true });
+      e.stmt(earlyStmt);
+      e.goto(EARLY_END);
+    }
     while (e.pending.length) e.functions();
     e.settleThrown();
     e.emitDigits();
@@ -26982,6 +27213,7 @@ function emitGraph(body2, decls, key2, functions2, arrays, stackDepth2, owner, p
     if (typeof g2 !== "string" && tasks) g2.tasks = tasks;
     if (typeof g2 !== "string" && passStmt) g2.pass = passAt;
     if (typeof g2 !== "string" && afterStmt) g2.after = afterAt;
+    if (typeof g2 !== "string" && earlyStmt) g2.early = earlyAt;
     if (typeof g2 !== "string" && e.regions.size) g2.cells = [...e.regions.values(), ...g2.cells ?? []];
     const cells = typeof g2 === "string" ? 0 : (g2.cells ?? []).reduce((n, r) => n + r.cells, 0);
     if (cells > STACK_CELLS_MOST) return { e, g: `arrays and stacks of ${cells} cells, past the ${STACK_CELLS_MOST} a map of our own lays out (72 bytes a cell)` };
@@ -27717,21 +27949,21 @@ function knownTexts(program, pool, base) {
     for (let j = from; j <= to; j++) m += 255 * 2 ** (8 * j);
     return m;
   };
-  const poke = (epd4, value, mask) => {
+  const poke = (epd5, value, mask) => {
     const whole3 = mask === void 0 || u32(mask) === 4294967295;
     const record = { location: whole3 ? 0 : u32(mask), text: 0, wav: 0, time: 0, player: 0, target: value.kind === "const" ? u32(value.value) : 0, unitId: 0, type: 45, modifier: 7, flags: 0, padding: 0, mask: whole3 ? 0 : 17235 };
-    const variables = [{ field: "player", bits: 32, name: "at", expr: epd4 }, ...value.kind === "const" ? [] : [{ field: "target", bits: 32, name: "n", expr: value }]];
+    const variables = [{ field: "player", bits: 32, name: "at", expr: epd5 }, ...value.kind === "const" ? [] : [{ field: "target", bits: 32, name: "n", expr: value }]];
     return { kind: "action", record, variables, at: here, label: "" };
   };
-  const peek = (epd4, mask, shift = 0) => {
+  const peek = (epd5, mask, shift = 0) => {
     const whole3 = mask === void 0;
-    const r = { kind: "read", read: { source: "condition", record: { location: whole3 ? 0 : u32(mask), player: 0, amount: 0, unitId: 0, comparison: 0, type: 15, resource: 0, flags: 0, mask: whole3 ? 0 : 17235 }, epd: epd4 }, at: here, label: "" };
+    const r = { kind: "read", read: { source: "condition", record: { location: whole3 ? 0 : u32(mask), player: 0, amount: 0, unitId: 0, comparison: 0, type: 15, resource: 0, flags: 0, mask: whole3 ? 0 : 17235 }, epd: epd5 }, at: here, label: "" };
     if (shift > 0) return { kind: "binary", op: ">>>", left: r, right: k2(shift), at: here, label: "" };
     if (shift < 0) return { kind: "binary", op: "*", left: r, right: k2(2 ** -shift), at: here, label: "" };
     return r;
   };
   const AT_CURRENT = k2(CURRENT_PLAYER4);
-  const pointAt = (epd4) => poke(k2(CURRENT3), epd4);
+  const pointAt = (epd5) => poke(k2(CURRENT3), epd5);
   const moveBy = (by2) => ({ kind: "action", record: { location: 0, text: 0, wav: 0, time: 0, player: 0, target: by2.kind === "const" ? u32(by2.value) : 0, unitId: 0, type: 45, modifier: 8, flags: 0, padding: 0, mask: 0 }, variables: [{ field: "player", bits: 32, name: "at", expr: k2(CURRENT3) }, ...by2.kind === "const" ? [] : [{ field: "target", bits: 32, name: "n", expr: by2 }]], at: here, label: "" });
   const byByte = (at, each2) => when(cmp2("==", V3(at), k2(0)), each2(0), [when(cmp2("==", V3(at), k2(1)), each2(1), [when(cmp2("==", V3(at), k2(2)), each2(2), each2(3))])]);
   const readByte = (target, e, o) => [pointAt(V3(e)), byByte(o, (b) => [set(target, peek(AT_CURRENT, 255 * 2 ** (8 * b), 8 * b))]), pointAt(V3(ME))];
@@ -27893,13 +28125,13 @@ function knownTexts(program, pool, base) {
     ];
   });
   const PL = G("pl");
-  const N = { se: G("ne"), so: G("no"), i: G("ni"), b: G("nb") };
+  const N2 = { se: G("ne"), so: G("no"), i: G("ni"), b: G("nb") };
   const name = () => fn("name", () => [
-    set(N.se, bin("+", k2((5762792 - DEATHS2) / 4), bin("*", V3(PL), k2(9)))),
-    set(N.so, k2(3)),
-    set(N.i, k2(0)),
-    set(N.b, k2(1)),
-    loop(all(cmp2("<", V3(N.i), k2(24)), cmp2("!=", V3(N.b), k2(0))), [...next(N), when(cmp2("!=", V3(N.b), k2(0)), [set(B, V3(N.b)), put(), when(starts(N.b), [add(CC, 1)])])])
+    set(N2.se, bin("+", k2((5762792 - DEATHS2) / 4), bin("*", V3(PL), k2(9)))),
+    set(N2.so, k2(3)),
+    set(N2.i, k2(0)),
+    set(N2.b, k2(1)),
+    loop(all(cmp2("<", V3(N2.i), k2(24)), cmp2("!=", V3(N2.b), k2(0))), [...next(N2), when(cmp2("!=", V3(N2.b), k2(0)), [set(B, V3(N2.b)), put(), when(starts(N2.b), [add(CC, 1)])])])
   ]);
   const nameOf = (player) => fn(`name${player}`, () => {
     const L = G(`nl${player}`), C = G(`nc${player}`);
@@ -30224,38 +30456,464 @@ function loopScoped(program) {
   return { ...program, body: mark(program.body), ...program.functions ? { functions: mark(program.functions) } : {} };
 }
 
+// compiler/backend/selection.ts
+var SELECTION_CELLS = "@unit.sel.cells";
+var STATE = 0;
+var WANT = 1;
+var SELECT_DUE = 2;
+var ODD = 3;
+var N = 4;
+var M = 5;
+var K = 6;
+var VIEW = "@unit.sel.view";
+var KEPT2 = "@unit.sel.kept";
+var OWN = "@unit.sel.own";
+var SEEN = "@unit.sel.seen";
+var NEXT = "@unit.sel.next";
+var HELD = "@unit.sel.held";
+var LEFT = "@unit.sel.left";
+var SLOTS = 12;
+var AT0 = { file: "", line: 0, column: 0 };
+var isSelectionGlobal = (id) => id.startsWith("@unit.sel.");
+var epd = (address) => (address - 5808996) / 4;
+var DEATHS3 = 5808996;
+var POINTER = 4294967292;
+var UNIT_TABLE = epd(5885096);
+var UNIT_DWORDS = 336 / 4;
+var UNIT_MOST = UNIT_TABLE + UNIT_DWORDS * 1700;
+var UNITS_OVER_4 = 5885096 / 4;
+var SELECTION = epd(6456504);
+var SHOWN2 = epd(5861896);
+var PANEL = epd(5861948);
+var QUEUE = epd(6637696);
+var QUEUED = epd(6638240);
+var QUEUE_MOST = epd(5763288);
+var SELECT_COMMAND = 9;
+var KEEP_ALIVE = 5;
+var SPRITE = 12 >> 2;
+var POSITION = 40 >> 2;
+var ORDER = 76 >> 2;
+var GOAL = 88 >> 2;
+var TARGET = 92 >> 2;
+var UID = 164 >> 2;
+var STATUS = 220 >> 2;
+var TIMER = 272 >> 2;
+var BUTTONS = epd(7134656);
+var LEFT_BUTTON = 2;
+var INSIDE = 96;
+var DIE = 0;
+var ENTER_TRANSPORT = 92;
+var SIEGE = 98;
+var UNSIEGE = 99;
+var MORPH = 42;
+var BUILDING_MORPH = 45;
+var DRONE_BUILD = 26;
+var STOPS = [[276 >> 2, 4278190080, 2181038080], [280 >> 2, 65280, 33280], [292 >> 2, 255, 21]];
+var MERGES = [105, 183, 29];
+var NEAR = 128;
+function selection(p) {
+  const { k: k5, V: V3, bin, cmp: cmp2, all, any, ranged, dec, set, when, brk, peek, poke, through: through2, store, element, routine, fresh, at } = p;
+  const cell = (which, top) => ranged(element(SELECTION_CELLS, k5(which)), 0, top);
+  const keep = (which, value) => store(SELECTION_CELLS, k5(which), value);
+  const state = cell(STATE, 2), want = cell(WANT, 2), due = cell(SELECT_DUE, 2), odd = cell(ODD, 2), n = cell(N, SLOTS), m = cell(M, SLOTS), left = cell(K, SLOTS);
+  const give = (value) => ({ kind: "return", value, ...at() });
+  const unit = (e) => ranged(e, 0, UNIT_MOST);
+  const item = (list, i) => unit(element(list, i));
+  const told = () => cmp2("==", peek(k5(PANEL), 255), k5(0));
+  const places = (body2, most = k5(SLOTS), from = k5(0)) => {
+    const i = fresh("i"), v = ranged(V3(i), 0, SLOTS);
+    return [dec(i, from, SLOTS), { kind: "for", cond: cmp2("<", v, most), update: [set(i, bin("+", V3(i), k5(1)))], body: body2(v), ...at() }];
+  };
+  const unitAt = (from, i, into) => routine("sel.at", [[bin("+", from, i), void 0]], ([place]) => {
+    const e = fresh("e");
+    return [
+      dec(e, k5(0), 1073741823),
+      ...through2(place, (h) => [set(e, h(POINTER, 2))]),
+      ...when(cmp2(">=", V3(e), k5(UNITS_OVER_4)), [set(e, bin("-", V3(e), k5(DEATHS3 / 4)))], [set(e, k5(0))]),
+      give(V3(e))
+    ];
+  }, into);
+  const addressIn = (list, i, into) => [dec(into, item(list, i)), ...when(cmp2(">=", V3(into), k5(1)), [set(into, bin("+", bin("*", unit(V3(into)), k5(4)), k5(DEATHS3)))])];
+  const source2 = (id) => [dec(id, k5(SHOWN2), 1073741823), ...when(told(), [], [set(id, k5(SELECTION))])];
+  const fill = (list) => places((i) => {
+    const a2 = fresh("a");
+    return [...addressIn(list, i, a2), poke(bin("+", k5(SELECTION), i), V3(a2)), store(HELD, i, V3(a2))];
+  });
+  const put = () => routine("sel.put", [], () => [
+    ...when(cmp2("<", m, n), [...when(cmp2("==", m, k5(0)), [keep(ODD, k5(2))], [keep(ODD, k5(1))]), ...places((i) => [store(OWN, i, item(VIEW, i))], n, m), keep(M, n)]),
+    ...fill(OWN)
+  ]);
+  const seen = () => routine("sel.seen", [], () => [
+    poke(k5(PANEL), k5(0), 255),
+    ...places((i) => {
+      const a2 = fresh("a");
+      return [dec(a2, k5(0)), ...through2(bin("+", k5(SHOWN2), i), (h) => [set(a2, h())]), store(SEEN, i, V3(a2)), ...when(cmp2("==", V3(a2), k5(0)), [brk()])];
+    })
+  ]);
+  const lost = (e, into) => routine("sel.lost", [[e, UNIT_MOST]], ([u3]) => {
+    const r = fresh("r"), at_ = (off, mask) => peek(bin("+", u3, k5(off)), mask);
+    return [
+      dec(r, k5(0), 1),
+      ...when(any([cmp2("==", at_(SPRITE), k5(0)), cmp2(">=", at_(STATUS, INSIDE), k5(1)), all([cmp2("==", at_(ORDER, 65280), k5(0)), cmp2(">=", at_(ORDER, 16711680), k5(65536))])]), [set(r, k5(1))]),
+      give(V3(r))
+    ];
+  }, into);
+  const stopped = (u3) => all([cmp2(">", n, k5(1)), any(STOPS.map(([off, mask, least]) => cmp2(">=", peek(bin("+", u3, k5(off)), mask), k5(least))))]);
+  const takenOut = (src, into) => routine("sel.taken", [[src, 1073741823]], ([from]) => {
+    const J = fresh("j"), j = ranged(V3(J), 0, SLOTS), now = fresh("now"), missing = fresh("missing"), others = fresh("others"), gone2 = fresh("gone");
+    const count2 = (id) => set(id, bin("+", V3(id), k5(1)));
+    const goneIn = (list, most) => places((i) => {
+      const s = fresh("s");
+      return [...lost(item(list, i), s), ...when(cmp2("==", V3(s), k5(1)), [count2(gone2), count2(gone2)])];
+    }, most);
+    return [
+      ...unitAt(from, k5(0), now),
+      ...when(cmp2("==", V3(now), k5(0)), [give(k5(1))]),
+      dec(J, k5(0), SLOTS),
+      dec(missing, k5(0), 1),
+      dec(others, k5(0), SLOTS),
+      dec(gone2, k5(0), 5 * SLOTS),
+      ...places((i) => {
+        const a2 = fresh("a"), e = fresh("e"), s = fresh("s");
+        return [
+          dec(a2, element(HELD, i)),
+          ...when(cmp2("==", V3(a2), k5(0)), [brk()]),
+          dec(e, bin("-", bin(">>>", V3(a2), k5(2)), k5(DEATHS3 / 4)), UNIT_MOST),
+          ...lost(unit(V3(e)), s),
+          ...when(all([cmp2("==", V3(s), k5(1)), cmp2("==", odd, k5(1))]), [count2(gone2)]),
+          ...when(cmp2("==", V3(e), V3(now)), [
+            ...when(all([cmp2("==", V3(s), k5(1)), cmp2("!=", odd, k5(1))]), [count2(gone2)]),
+            count2(J),
+            set(now, k5(0)),
+            ...when(cmp2("<", j, k5(SLOTS)), (() => {
+              const t = fresh("t");
+              return [...unitAt(from, j, t), set(now, V3(t))];
+            })())
+          ], [set(missing, k5(1)), ...when(cmp2("==", V3(s), k5(0)), when(stopped(unit(V3(e))), [], [count2(others)]))])
+        ];
+      }),
+      ...when(cmp2("==", state, k5(2)), goneIn(OWN, m)),
+      ...goneIn(LEFT, left),
+      ...when(all([cmp2("==", V3(now), k5(0)), cmp2("==", V3(missing), k5(1)), cmp2("<=", V3(others), V3(gone2))]), [give(k5(1))]),
+      give(k5(0))
+    ];
+  }, into);
+  const changed = (from, clicks) => routine("sel.changed", [[from, 1073741823], [clicks, 1]], ([src, may]) => {
+    const taken = fresh("taken"), t = fresh("t"), old = fresh("old"), rest = fresh("rest"), L = fresh("len"), l = ranged(V3(L), 0, SLOTS), W = fresh("w"), w = ranged(V3(W), 0, SLOTS);
+    const add = (e) => [store(NEXT, l, e), set(L, bin("+", V3(L), k5(1)))];
+    const olderOnes = (list, most, last = false) => places((i) => {
+      const o = fresh("o"), has = fresh("has");
+      return [
+        dec(o, item(list, last ? ranged(bin("-", bin("-", most, k5(1)), i), 0, SLOTS - 1) : i), UNIT_MOST),
+        ...lost(unit(V3(o)), has),
+        ...places((j) => when(cmp2("==", item(NEXT, j), V3(o)), [set(has, k5(1))]), l),
+        ...when(cmp2("==", V3(has), k5(0)), when(cmp2("<", l, k5(SLOTS)), add(V3(o)), when(cmp2("<", w, k5(SLOTS)), [store(LEFT, w, V3(o)), set(W, bin("+", V3(W), k5(1)))])))
+      ];
+    }, most);
+    return [
+      dec(taken, k5(1), 1),
+      ...when(cmp2(">=", may, k5(1)), [...takenOut(src, t), set(taken, V3(t))]),
+      dec(old, k5(1), 1),
+      ...when(any([cmp2("==", want, k5(2)), cmp2("==", state, k5(2))]), [keep(ODD, k5(1))]),
+      keep(SELECT_DUE, k5(1)),
+      ...when(cmp2("==", V3(taken), k5(0)), [
+        dec(rest, k5(0), 1),
+        ...when(all([cmp2("==", state, k5(2)), cmp2(">=", m, k5(1))]), [set(rest, k5(1))]),
+        ...places((i) => {
+          const s = fresh("s");
+          return [...lost(item(LEFT, i), s), ...when(cmp2("==", V3(s), k5(0)), [set(rest, k5(1))])];
+        }, left),
+        ...when(cmp2("==", V3(rest), k5(0)), [keep(STATE, k5(0)), keep(WANT, k5(0)), keep(ODD, k5(0)), keep(K, k5(0)), { kind: "return", ...at() }]),
+        keep(ODD, k5(1)),
+        ...when(cmp2("==", state, k5(1)), [set(old, k5(0))]),
+        keep(N, k5(0)),
+        ...places((i) => {
+          const e = fresh("e"), u3 = fresh("u");
+          return [...unitAt(src, i, e), store(VIEW, i, V3(e)), ...when(cmp2(">=", V3(e), k5(1)), [dec(u3, k5(0), 255), ...through2(bin("+", V3(e), k5(UID)), (h) => [set(u3, h(65280, 8))]), store(KEPT2, i, V3(u3)), keep(N, bin("+", n, k5(1)))])];
+        })
+      ]),
+      // (Shown once more after a click too: the screen may not have been drawn since.)
+      keep(WANT, k5(1)),
+      dec(L, k5(0), SLOTS),
+      ...places((i) => {
+        const e = fresh("e"), s = fresh("s");
+        return [...unitAt(src, i, e), ...when(cmp2("==", V3(e), k5(0)), [brk()]), ...lost(unit(V3(e)), s), ...when(cmp2("==", V3(s), k5(1)), when(cmp2("==", odd, k5(0)), [keep(ODD, k5(1))]), add(V3(e)))];
+      }),
+      // (Where the slots were right, and none that is gone is still in them, whoever is missing was taken out as he should be; and a click
+      // takes the mark off every unit that was in them.)
+      dec(W, k5(0), SLOTS),
+      ...when(cmp2("==", odd, k5(1)), [
+        ...olderOnes(LEFT, left),
+        ...when(cmp2("==", V3(old), k5(1)), olderOnes(OWN, m, true)),
+        ...when(cmp2(">=", l, k5(1)), [{ kind: "while", cond: cmp2("<", l, m), body: add(element(NEXT, k5(0))), ...at() }])
+      ]),
+      keep(M, V3(L)),
+      keep(K, V3(W)),
+      ...places((i) => [store(OWN, i, k5(0)), ...when(cmp2("<", i, l), [store(OWN, i, element(NEXT, i))])]),
+      ...put(),
+      ...seen(),
+      keep(STATE, k5(1))
+    ];
+  });
+  const same3 = (into) => routine("sel.same", [], () => {
+    const r = fresh("r");
+    const has = (from, list) => places((i) => {
+      const a2 = fresh("a");
+      return [dec(a2, element(list, i)), ...through2(bin("+", k5(from), i), (h) => when(cmp2("!=", h(), V3(a2)), [set(r, k5(0))])), ...when(any([cmp2("==", V3(r), k5(0)), cmp2("==", V3(a2), k5(0))]), [brk()])];
+    });
+    return [
+      dec(r, k5(1), 1),
+      ...when(told(), has(SHOWN2, SEEN), when(cmp2("==", state, k5(1)), [set(r, k5(0))])),
+      ...when(cmp2("==", V3(r), k5(1)), has(SELECTION, HELD)),
+      give(V3(r))
+    ];
+  }, into);
+  const drop = () => routine("sel.drop", [], () => {
+    const J = fresh("j"), j = ranged(V3(J), 0, SLOTS);
+    return [
+      dec(J, k5(0), SLOTS),
+      ...places((i) => {
+        const e = fresh("e"), u3 = fresh("u");
+        return [dec(e, item(VIEW, i), UNIT_MOST), dec(u3, element(KEPT2, i), 255), ...when(
+          p.alive(unit(V3(e)), ranged(V3(u3), 0, 255)),
+          [...when(cmp2("<", j, i), [store(VIEW, j, V3(e)), store(KEPT2, j, V3(u3))]), set(J, bin("+", V3(J), k5(1)))],
+          // (Another unit has its place already: the slots, where they are the chosen units', are made anew from those left.)
+          when(all([cmp2("==", odd, k5(2)), cmp2("!=", peek(bin("+", unit(V3(e)), k5(UID)), 65280, 8), ranged(V3(u3), 0, 255))]), [keep(M, k5(0))])
+        )];
+      }, n),
+      ...when(cmp2("<", j, n), [keep(WANT, k5(1)), ...places((i) => [store(VIEW, i, k5(0))], n, j), keep(N, V3(J))])
+    ];
+  });
+  const before = (clicks) => when(cmp2(">=", state, k5(1)), routine("sel.before", [[k5(clicks ? 1 : 0), 1]], ([may]) => {
+    const src = fresh("src"), is = fresh("same");
+    return [
+      ...same3(is),
+      ...when(cmp2("==", V3(is), k5(0)), [...source2(src), ...changed(V3(src), may)], when(cmp2("==", state, k5(2)), [
+        // (Not drawn yet: shown once more at the end of this frame.)
+        ...when(told(), [], [keep(WANT, k5(1))]),
+        ...put(),
+        ...seen(),
+        keep(STATE, k5(1))
+      ])),
+      ...drop()
+    ];
+  }));
+  const leaves2 = (e, bare2, into) => routine("sel.leaves", [[e, UNIT_MOST], [bare2, 1]], ([u3, empty]) => {
+    const s = fresh("s"), now = fresh("now"), state_ = fresh("state"), near = fresh("near"), to = fresh("to"), order = ranged(V3(now), 0, 255);
+    const within = (point) => [[65535, 0], [4294901760, 16]].flatMap(([mask, shift]) => {
+      const a2 = fresh("a"), b = fresh("b");
+      return [
+        dec(a2, k5(0)),
+        dec(b, k5(0)),
+        ...through2(bin("+", u3, k5(POSITION)), (h) => [set(a2, h(mask, shift))]),
+        ...through2(point, (h) => [set(b, h(mask, shift))]),
+        ...when(cmp2(">", bin("-", bin("+", V3(a2), k5(NEAR)), V3(b)), k5(2 * NEAR)), [set(near, k5(0))])
+      ];
+    });
+    const is = (x) => cmp2("==", order, k5(x));
+    return [
+      ...lost(u3, s),
+      ...when(cmp2("==", V3(s), k5(1)), [give(k5(0))]),
+      dec(now, k5(0), 255),
+      dec(state_, k5(0), 255),
+      ...through2(bin("+", u3, k5(ORDER)), (h) => [set(now, h(65280, 8)), set(state_, h(16711680, 16))]),
+      ...when(any([...[DIE, ...MERGES].map(is), all([cmp2(">=", peek(bin("+", u3, k5(TIMER)), 65535), k5(1)), cmp2("<=", peek(bin("+", u3, k5(TIMER)), 65535), k5(2))])]), [give(k5(1))]),
+      dec(near, k5(1), 1),
+      ...when(is(ENTER_TRANSPORT), [
+        ...unitAt(bin("+", u3, k5(TARGET)), k5(0), to),
+        ...when(cmp2(">=", V3(to), k5(1)), [...within(bin("+", unit(V3(to)), k5(POSITION))), give(V3(near))])
+      ]),
+      ...when(cmp2("==", empty, k5(1)), [
+        ...when(any([is(SIEGE), is(UNSIEGE), all([is(MORPH), cmp2("!=", V3(state_), k5(1))]), all([is(BUILDING_MORPH), cmp2(">=", V3(state_), k5(5))])]), [give(k5(1))]),
+        ...when(is(DRONE_BUILD), [...within(bin("+", u3, k5(GOAL))), give(V3(near))])
+      ]),
+      give(k5(0))
+    ];
+  }, into);
+  const leaving = (into) => routine("sel.leaving", [], () => {
+    const r = fresh("r");
+    const soon = (list, most, bare2) => places((i) => {
+      const empty = fresh("empty"), now = fresh("now"), cond = bare2(i);
+      return [dec(empty, k5(cond ? 0 : 1), 1), ...cond ? when(cond, [set(empty, k5(1))]) : [], ...leaves2(item(list, i), V3(empty), now), ...when(cmp2("==", V3(now), k5(1)), [set(r, k5(1)), brk()])];
+    }, most);
+    return [dec(r, k5(0), 1), ...when(all([cmp2(">=", bin("+", m, left), k5(1)), cmp2(">=", peek(k5(BUTTONS), LEFT_BUTTON), k5(1))]), [give(k5(1))]), ...soon(OWN, m, (i) => any([cmp2(">=", i, n), cmp2("==", odd, k5(1))])), ...soon(LEFT, left, () => null), give(V3(r))];
+  }, into);
+  const show2 = () => routine("sel.show", [], () => {
+    const is = fresh("same"), wait = fresh("wait");
+    return [
+      dec(is, k5(1), 1),
+      ...places((i) => {
+        const a2 = fresh("a");
+        return [...addressIn(VIEW, i, a2), ...when(cmp2("!=", V3(a2), element(SEEN, i)), [set(is, k5(0)), brk()]), ...when(cmp2("==", V3(a2), k5(0)), [brk()])];
+      }),
+      ...when(cmp2("==", V3(is), k5(1)), [keep(WANT, k5(0)), ...put()], [
+        ...leaving(wait),
+        ...when(cmp2("==", V3(wait), k5(1)), [...put(), keep(WANT, k5(1))], [
+          ...fill(VIEW),
+          ...places((i) => {
+            const a2 = fresh("a");
+            return [...addressIn(VIEW, i, a2), store(SEEN, i, V3(a2))];
+          }),
+          poke(k5(PANEL), k5(1), 255),
+          keep(WANT, k5(0)),
+          keep(STATE, k5(2)),
+          ...when(all([cmp2("==", n, k5(0)), cmp2("==", m, k5(0))]), [keep(STATE, k5(0))])
+        ])
+      ])
+    ];
+  });
+  const send = () => routine("sel.send", [], () => {
+    const L = fresh("len"), W = fresh("w"), Q = fresh("q"), high = fresh("high"), C = fresh("c"), src = fresh("src"), r = fresh("r"), again = fresh("again");
+    const pads = (from) => poke(V3(Q), k5(16843009 * KEEP_ALIVE * 2 ** (8 * from) >>> 0), 4294967295 * 2 ** (8 * from) >>> 0);
+    return [
+      dec(L, peek(k5(QUEUED)), 2147483647),
+      ...when(cmp2("<", peek(k5(QUEUE_MOST)), ranged(bin("+", V3(L), k5(32)), 0, 2147483647)), [{ kind: "return", ...at() }]),
+      dec(Q, bin("+", k5(QUEUE), bin(">>>", V3(L), k5(2))), 1073741823),
+      dec(r, bin("&", V3(L), k5(3)), 3),
+      ...[1, 2, 3].flatMap((from) => when(cmp2("==", V3(r), k5(from)), [pads(from)])),
+      ...when(cmp2(">=", V3(r), k5(1)), [set(Q, bin("+", V3(Q), k5(1)))]),
+      dec(W, V3(Q), 1073741823),
+      dec(high, k5(1), 1),
+      dec(C, k5(0), SLOTS),
+      ...source2(src),
+      ...places((i) => {
+        const e = fresh("e"), tag = fresh("tag"), u3 = fresh("u"), place = fresh("place");
+        return [
+          dec(e, k5(0), UNIT_MOST),
+          ...when(cmp2(">=", state, k5(1)), [set(e, item(VIEW, i))], (() => {
+            const t = fresh("t");
+            return [...unitAt(V3(src), i, t), set(e, V3(t))];
+          })()),
+          ...when(cmp2("==", V3(e), k5(0)), [brk()]),
+          dec(u3, k5(0), 65535),
+          ...through2(bin("+", V3(e), k5(UID)), (h) => [set(u3, h(65280))]),
+          dec(place, { kind: "binary", op: "/", left: bin("-", unit(V3(e)), k5(UNIT_TABLE)), right: k5(UNIT_DWORDS), unsigned: true, ...at() }, 1699),
+          dec(tag, bin("+", bin("+", V3(place), k5(1)), bin("*", V3(u3), k5(8))), 65535),
+          ...when(cmp2("==", V3(high), k5(1)), [poke(V3(Q), bin("*", V3(tag), k5(65536)), 4294901760), set(Q, bin("+", V3(Q), k5(1))), set(high, k5(0))], [poke(V3(Q), V3(tag), 65535), set(high, k5(1))]),
+          set(C, bin("+", V3(C), k5(1)))
+        ];
+      }),
+      ...when(cmp2("==", V3(high), k5(1)), [pads(2), set(Q, bin("+", V3(Q), k5(1)))]),
+      poke(V3(W), bin("+", bin("*", ranged(V3(C), 0, SLOTS), k5(256)), k5(SELECT_COMMAND)), 65535),
+      poke(k5(QUEUED), bin("*", bin("-", V3(Q), k5(QUEUE)), k5(4))),
+      // (What a click before the screen was drawn has selected is not all to be read yet in a slot this map wrote 0 to: once more then.)
+      dec(again, k5(0), 2),
+      ...when(all([cmp2("==", due, k5(1)), cmp2("==", state, k5(0))]), when(told(), [], [set(again, k5(2))])),
+      keep(SELECT_DUE, V3(again))
+    ];
+  });
+  const after2 = () => [
+    ...when(cmp2(">=", state, k5(1)), routine("sel.after", [], () => {
+      const src = fresh("src"), is = fresh("same"), dead = fresh("dead");
+      return [
+        // (A trigger of this frame's may have taken one of the player's units out, or a chosen one.)
+        ...when(cmp2("==", state, k5(1)), [...same3(is), ...when(cmp2("==", V3(is), k5(0)), [...source2(src), ...changed(V3(src), k5(0))])]),
+        // (One without a mark is not taken out by the game.)
+        ...when(all([cmp2(">=", odd, k5(1)), cmp2("==", state, k5(1))]), [
+          dec(dead, k5(0), 1),
+          ...places((i) => {
+            const l = fresh("l");
+            return [...lost(item(OWN, i), l), ...when(cmp2("==", V3(l), k5(1)), [set(dead, k5(1))])];
+          }, m),
+          ...when(cmp2("==", V3(dead), k5(1)), [...when(cmp2("==", want, k5(2)), put()), ...changed(k5(SELECTION), k5(0))])
+        ]),
+        ...when(cmp2(">=", state, k5(1)), drop()),
+        ...when(all([cmp2(">=", want, k5(1)), cmp2("==", state, k5(1))]), show2())
+      ];
+    })),
+    ...when(any([cmp2("==", due, k5(1)), all([cmp2("==", due, k5(2)), told()])]), send())
+  ];
+  const choose = (units) => {
+    const any_ = fresh("any");
+    const begin = () => routine("sel.begin", [], () => [
+      ...when(cmp2("!=", state, k5(1)), [
+        ...when(cmp2("==", state, k5(0)), (() => {
+          const src = fresh("src");
+          return [
+            ...source2(src),
+            keep(M, k5(0)),
+            keep(ODD, k5(0)),
+            ...places((i) => {
+              const e = fresh("e");
+              return [...unitAt(V3(src), i, e), store(OWN, i, V3(e)), ...when(cmp2(">=", V3(e), k5(1)), [keep(M, bin("+", m, k5(1)))])];
+            }),
+            // (A slot this map once wrote 0 to reads 0 in Remastered until a unit's address is written there.)
+            ...fill(OWN)
+          ];
+        })()),
+        ...seen(),
+        keep(STATE, k5(1))
+      ]),
+      keep(N, k5(0))
+    ]);
+    const add = (e, kept3) => routine("sel.add", [[e, UNIT_MOST], [kept3, 255]], ([u3, uid]) => [
+      store(VIEW, n, u3),
+      store(KEPT2, n, uid),
+      poke(bin("+", k5(SELECTION), n), bin("+", bin("*", u3, k5(4)), k5(DEATHS3))),
+      store(HELD, n, bin("+", bin("*", u3, k5(4)), k5(DEATHS3))),
+      keep(N, bin("+", n, k5(1)))
+    ]);
+    return [
+      dec(any_, k5(0), 1),
+      ...units.flatMap((u3) => when(u3.there, [...when(cmp2("==", V3(any_), k5(0)), [set(any_, k5(1)), ...begin()]), ...add(u3.e, u3.kept)])),
+      ...when(cmp2("==", V3(any_), k5(1)), [...places((i) => [store(VIEW, i, k5(0))], k5(SLOTS), n), keep(WANT, k5(2)), keep(SELECT_DUE, k5(1))])
+    ];
+  };
+  const selected = (place, pre) => {
+    const e = fresh("sel");
+    pre.push(...routine("sel.selected", [[k5(place), SLOTS - 1]], ([i]) => {
+      const src = fresh("src"), r = fresh("r");
+      return [...when(cmp2(">=", state, k5(1)), [give(item(VIEW, i))]), ...source2(src), ...unitAt(V3(src), i, r), give(V3(r))];
+    }, e));
+    return e;
+  };
+  const count = (pre) => {
+    const c2 = fresh("count");
+    pre.push(...routine("sel.count", [], () => {
+      const src = fresh("src"), C = fresh("c");
+      return [...when(cmp2(">=", state, k5(1)), [give(n)]), dec(C, k5(0), SLOTS), ...source2(src), ...places((i) => {
+        const e = fresh("e");
+        return [...unitAt(V3(src), i, e), ...when(cmp2("==", V3(e), k5(0)), [brk()]), set(C, bin("+", V3(C), k5(1)))];
+      }), give(V3(C))];
+    }, c2));
+    return c2;
+  };
+  const arrays = () => [SELECTION_CELLS, VIEW, KEPT2, OWN, SEEN, NEXT, HELD, LEFT].map((id) => ({ id, name: "(selected)", kind: "number", length: SLOTS, shared: true, at: AT0 }));
+  return { choose, selected, count, before, after: after2, arrays };
+}
+
 // compiler/backend/input.ts
 var CARRIER = 58;
 var RING_SIZE = 6;
 var CARRIER_X = 64;
 var CARRIER_Y = 64;
 var SYNC_MOST = 2 ** 20 - 2;
-var DEATHS3 = 5808996;
-var epd = (address) => (address - DEATHS3) / 4;
-var UNIT_TABLE = 5885096;
+var DEATHS4 = 5808996;
+var epd2 = (address) => (address - DEATHS4) / 4;
+var UNIT_TABLE2 = 5885096;
 var STRIDE = 336;
-var UNIT_TABLE_EPD2 = epd(UNIT_TABLE);
-var LOCAL = epd(5318276);
-var CURRENT = epd(6621616);
-var SELECTION = epd(6456504);
-var QUEUE = epd(6637696);
-var QUEUED = epd(6638240);
-var QUEUE_MOST = epd(5763288);
-var FIRST_UNIT = epd(6456312);
-var MRGN2 = epd(5823584);
+var UNIT_TABLE_EPD2 = epd2(UNIT_TABLE2);
+var LOCAL = epd2(5318276);
+var CURRENT = epd2(6621616);
+var SELECTION2 = epd2(6456504);
+var QUEUE2 = epd2(6637696);
+var QUEUED2 = epd2(6638240);
+var QUEUE_MOST2 = epd2(5763288);
+var FIRST_UNIT = epd2(6456312);
+var MRGN2 = epd2(5823584);
 var SCRATCH_LOCATION = 255;
 var KEYS = 5859864;
-var TYPING = epd(6865220);
-var BUTTONS = epd(7134656);
-var MOUSE_X = epd(7134660);
-var MOUSE_Y = epd(7134664);
-var SCREEN_X = epd(6456460);
-var SCREEN_Y = epd(6456488);
-var TEXT_RING = epd(6556504);
-var TEXT_LINES = epd(6556512);
+var TYPING = epd2(6865220);
+var BUTTONS2 = epd2(7134656);
+var MOUSE_X = epd2(7134660);
+var MOUSE_Y = epd2(7134664);
+var SCREEN_X = epd2(6456460);
+var SCREEN_Y = epd2(6456488);
+var TEXT_RING = epd2(6556504);
+var TEXT_LINES = epd2(6556512);
 var TEXT_LINE = 218;
 var TEXT_LINE_COUNT = 13;
-var PLAYERS = epd(5762784);
+var PLAYERS = epd2(5762784);
 var PLAYER_STRIDE = 36;
 var NAME_OFFSET = 11;
 var NAME_MOST = 24;
@@ -30263,7 +30921,7 @@ var BUTTON_BITS = { left: 2, right: 8, middle: 32 };
 var NEXT_UNIT = 108 >> 2;
 var ORDER_TARGET = 88 >> 2;
 var OWNER_DWORD = 76 >> 2;
-var STATUS = 220 >> 2;
+var STATUS2 = 220 >> 2;
 var UID_DWORD = 164 >> 2;
 var SET_DEATHS = 45;
 var SET_TO = 7;
@@ -30271,12 +30929,12 @@ var MASKED2 = 17235;
 var CREATE_WITH_PROPERTIES = 11;
 var GIVE_UNITS = 48;
 var NEUTRAL = 11;
-var AT0 = { file: "", line: 0, column: 0 };
+var AT02 = { file: "", line: 0, column: 0 };
 var CARRIERS = "@in.carrier";
 var TAGS = "@in.tag";
 var WRITE = "@in.wr";
 var READ = "@in.rd";
-var STATE = "@in.state";
+var STATE2 = "@in.state";
 var PRESSED = "@in.pressed";
 var SENT = "@in.sent";
 var READ_1 = "@in.raw1";
@@ -30304,36 +30962,35 @@ var TYPED_VALUES = "@in.tval";
 var UNIT_HASHES = "@in.uh";
 var UNIT_IDS = "@in.uu";
 var MADE = "@in.made";
-var SLOTS = 8;
+var SLOTS2 = 8;
 var MESSAGES = 0;
 var POINTS = 1;
 var KIND_STATE = 0;
 var KIND_SYNC = 1;
 var KIND_CHAT = 2;
-var global = (id) => ({ id, name: "(input)", kind: "number", shared: true, routed: true, global: true, at: AT0 });
-var SELECT_AGAIN = "@in.again";
-var INPUT_GLOBALS = [global(MADE), global(RING), global(NAME_LENGTH), global(LINE_LENGTH), global(TYPED), { ...global(SELECT_AGAIN), top: 1 }];
+var global = (id) => ({ id, name: "(input)", kind: "number", shared: true, routed: true, global: true, at: AT02 });
+var INPUT_GLOBALS = [global(MADE), global(RING), global(NAME_LENGTH), global(LINE_LENGTH), global(TYPED)];
 var isInputGlobal = (id) => id.startsWith("@in.");
 var MOUSE_CELLS = { x: MX, y: MY };
 function inputArrays(plan) {
-  const a2 = (id, length2) => ({ id, name: "(input)", kind: "number", length: length2, shared: true, at: AT0 });
+  const a2 = (id, length2) => ({ id, name: "(input)", kind: "number", length: length2, shared: true, at: AT02 });
   const chats = plan.chats.length, captures = plan.captures, units = plan.units.hashes.length;
   return [
-    a2(CARRIERS, SLOTS * plan.rings * plan.ring),
-    a2(TAGS, SLOTS * plan.rings * plan.ring),
-    a2(WRITE, SLOTS * plan.rings),
-    a2(READ, SLOTS * plan.rings),
-    a2(STATE, SLOTS),
-    a2(PRESSED, SLOTS),
-    a2(SENT, SLOTS),
-    a2(READ_1, SLOTS),
-    a2(READ_2, SLOTS),
-    a2(EXPECT, SLOTS),
-    a2(SLOT, SLOTS),
-    ...plan.mouse ? [a2(MX, SLOTS), a2(MY, SLOTS), a2(SENT_MX, SLOTS), a2(SENT_MY, SLOTS)] : [],
-    ...plan.syncs ? [a2(SYNC, SLOTS * plan.syncs), a2(PENDING, plan.syncs)] : [],
-    ...chats ? [a2(CHAT, SLOTS), a2(CHAT_FLAG, SLOTS * chats), a2(CHAT_PENDING, SLOTS), a2(CAPTURE_AT, SLOTS), a2(NAME, NAME_MOST + 3), a2(LINE, MAX_CHAT_BYTES + 1)] : [],
-    ...chats && captures ? [a2(CAPTURES, SLOTS * chats * captures), a2(TYPED_VALUES, captures)] : [],
+    a2(CARRIERS, SLOTS2 * plan.rings * plan.ring),
+    a2(TAGS, SLOTS2 * plan.rings * plan.ring),
+    a2(WRITE, SLOTS2 * plan.rings),
+    a2(READ, SLOTS2 * plan.rings),
+    a2(STATE2, SLOTS2),
+    a2(PRESSED, SLOTS2),
+    a2(SENT, SLOTS2),
+    a2(READ_1, SLOTS2),
+    a2(READ_2, SLOTS2),
+    a2(EXPECT, SLOTS2),
+    a2(SLOT, SLOTS2),
+    ...plan.mouse ? [a2(MX, SLOTS2), a2(MY, SLOTS2), a2(SENT_MX, SLOTS2), a2(SENT_MY, SLOTS2)] : [],
+    ...plan.syncs ? [a2(SYNC, SLOTS2 * plan.syncs), a2(PENDING, plan.syncs)] : [],
+    ...chats ? [a2(CHAT, SLOTS2), a2(CHAT_FLAG, SLOTS2 * chats), a2(CHAT_PENDING, SLOTS2), a2(CAPTURE_AT, SLOTS2), a2(NAME, NAME_MOST + 3), a2(LINE, MAX_CHAT_BYTES + 1)] : [],
+    ...chats && captures ? [a2(CAPTURES, SLOTS2 * chats * captures), a2(TYPED_VALUES, captures)] : [],
     ...units ? [{ ...a2(UNIT_HASHES, units), unsigned: true, values: plan.units.hashes }, { ...a2(UNIT_IDS, units), values: plan.units.ids }] : []
   ];
 }
@@ -30453,9 +31110,9 @@ function inputValues(program, plan, passes, selects = false) {
   };
   const pokeAt = (address, bytes2, value) => {
     const shift = 8 * (address & 3), mask = bytes2 === 4 ? 4294967295 : (2 ** (8 * bytes2) - 1) * 2 ** shift >>> 0;
-    return poke(k5(epd(address & ~3)), k5(value * 2 ** shift >>> 0), mask);
+    return poke(k5(epd2(address & ~3)), k5(value * 2 ** shift >>> 0), mask);
   };
-  const byteAt = (address) => ranged(peek(k5(epd(address & ~3)), 255 * 2 ** (8 * (address & 3)) >>> 0, 8 * (address & 3)), 0, 255);
+  const byteAt = (address) => ranged(peek(k5(epd2(address & ~3)), 255 * 2 ** (8 * (address & 3)) >>> 0, 8 * (address & 3)), 0, 255);
   const action2 = (record) => ({ kind: "action", record, ...at() });
   const local = () => ranged(peek(k5(LOCAL)), 0, 255);
   const playerOf = (p) => {
@@ -30471,21 +31128,21 @@ function inputValues(program, plan, passes, selects = false) {
       case "key":
       case "click": {
         const bit = bitOf(s);
-        return ranged(bin(">>>", bin("&", cell(s.source === "key" && s.held ? STATE : PRESSED, p), k5(2 ** bit)), k5(bit)), 0, 1);
+        return ranged(bin(">>>", bin("&", cell(s.source === "key" && s.held ? STATE2 : PRESSED, p), k5(2 ** bit)), k5(bit)), 0, 1);
       }
       case "mouse":
         return ranged(cell(s.axis === "x" ? MX : MY, p), 0, 65535);
       case "sync":
-        return cell(SYNC, p, s.slot * SLOTS);
+        return cell(SYNC, p, s.slot * SLOTS2);
       case "chat": {
         const index2 = plan.chats.findIndex((c2) => c2.pattern === s.pattern);
         if (index2 < 0) throw new Error(`the input plan has no pattern ${JSON.stringify(s.pattern)}`);
-        if (s.capture === null) return ranged(cell(CHAT_FLAG, p, index2 * SLOTS), 0, 1);
+        if (s.capture === null) return ranged(cell(CHAT_FLAG, p, index2 * SLOTS2), 0, 1);
         return cell(CAPTURES, p, captureAt(index2, s.capture));
       }
     }
   };
-  const captureAt = (pattern, capture, player = 0) => (pattern * plan.captures + capture) * SLOTS + player;
+  const captureAt = (pattern, capture, player = 0) => (pattern * plan.captures + capture) * SLOTS2 + player;
   const byteFrom = (base, offset) => {
     const o = fresh("o"), e = fresh("e"), r = fresh("r"), b = fresh("b");
     return { b, get: [
@@ -30515,7 +31172,7 @@ function inputValues(program, plan, passes, selects = false) {
     ]);
   };
   const fix = (x) => {
-    if (Array.isArray(x)) return x.length && x[0] && typeof x[0] === "object" && STATEMENT_KINDS.has(x[0].kind ?? "") ? stmts(x) : x.map(fix);
+    if (Array.isArray(x)) return x.some((y) => y && typeof y === "object" && STATEMENT_KINDS.has(y.kind ?? "")) ? stmts(x) : x.map(fix);
     if (!x || typeof x !== "object") return x;
     const o = x;
     if (o.kind === "input") return read(o.input);
@@ -30533,8 +31190,8 @@ function inputValues(program, plan, passes, selects = false) {
       here = was;
     }
   };
-  const ringBase = (h, ring) => (ring * SLOTS + h) * plan.ring;
-  const cursor = (h, ring) => k5(ring * SLOTS + h);
+  const ringBase = (h, ring) => (ring * SLOTS2 + h) * plan.ring;
+  const cursor = (h, ring) => k5(ring * SLOTS2 + h);
   const xOf = (v) => ranged(bin("+", bin("&", v, k5(2 ** plan.xb - 1)), k5(1)), 1, 2 ** plan.xb);
   const yOf = (v) => ranged(bin("+", bin(">>>", v, k5(plan.xb)), k5(1)), 1, plan.box.h);
   const startUp2 = () => {
@@ -30548,7 +31205,7 @@ function inputValues(program, plan, passes, selects = false) {
       for (let i = 0; i < n; i++) out.push(action2({ location: SCRATCH_LOCATION, text: 0, wav: 0, time: 0, player: h, target: plan.cuwp, unitId: plan.carrier, type: CREATE_WITH_PROPERTIES, modifier: 1, flags: 28, padding: 0, mask: 0 }));
       out.push(action2({ location: SCRATCH_LOCATION, text: 0, wav: 0, time: 0, player: h, target: NEUTRAL, unitId: plan.carrier, type: GIVE_UNITS, modifier: n, flags: 20, padding: 0, mask: 0 }));
       const p = fresh("p");
-      out.push(dec(p, bin("-", peek(k5(FIRST_UNIT + NEUTRAL), 4294967292, 2), k5(DEATHS3 / 4)), 1073741823, "routed"));
+      out.push(dec(p, bin("-", peek(k5(FIRST_UNIT + NEUTRAL), 4294967292, 2), k5(DEATHS4 / 4)), 1073741823, "routed"));
       for (let i = 0; i < n; i++) {
         const slot = ringBase(h, Math.floor(i / plan.ring)) + i % plan.ring;
         const index2 = fresh("ix"), uid = fresh("uid");
@@ -30558,10 +31215,10 @@ function inputValues(program, plan, passes, selects = false) {
           dec(uid, peek(bin("+", V3(p), k5(UID_DWORD)), 65280, 8), 255, "routed"),
           store(TAGS, k5(slot), bin("+", bin("+", V3(index2), k5(1)), bin("*", V3(uid), k5(2048)))),
           poke(bin("+", V3(p), k5(OWNER_DWORD)), k5(h), 255),
-          poke(bin("+", V3(p), k5(STATUS)), k5(10485760), 10485760),
+          poke(bin("+", V3(p), k5(STATUS2)), k5(10485760), 10485760),
           poke(bin("+", V3(p), k5(ORDER_TARGET)), k5(0))
         );
-        if (i + 1 < n) out.push(set(p, bin("-", peek(bin("+", V3(p), k5(NEXT_UNIT)), 4294967292, 2), k5(DEATHS3 / 4))));
+        if (i + 1 < n) out.push(set(p, bin("-", peek(bin("+", V3(p), k5(NEXT_UNIT)), 4294967292, 2), k5(DEATHS4 / 4))));
       }
     }
     out.push(pokeAt(6690072 + plan.carrier * 2, 2, 0));
@@ -30569,7 +31226,7 @@ function inputValues(program, plan, passes, selects = false) {
     if (plan.chats.length) {
       const lp = fresh("lp"), n2 = fresh("nl");
       const byte = byteFrom(PLAYERS, bin("+", k5(NAME_OFFSET), bin("+", bin("*", V3(lp), k5(PLAYER_STRIDE)), V3(n2))));
-      out.push(dec(lp, local(), 255), ...when(cmp2("<", V3(lp), k5(SLOTS)), [
+      out.push(dec(lp, local(), 255), ...when(cmp2("<", V3(lp), k5(SLOTS2)), [
         dec(n2, k5(0), NAME_MOST),
         loop([
           ...when(cmp2(">=", V3(n2), k5(NAME_MOST)), [brk()]),
@@ -30712,15 +31369,15 @@ function inputValues(program, plan, passes, selects = false) {
   };
   const receive = () => {
     const out = [];
-    for (let h = 0; h < SLOTS; h++) {
+    for (let h = 0; h < SLOTS2; h++) {
       if (!plan.humans.includes(h)) continue;
       out.push(store(PRESSED, k5(h), k5(0)));
-      for (let s = 0; s < plan.syncs; s++) out.push(store(SYNC, k5(s * SLOTS + h), k5(0)));
+      for (let s = 0; s < plan.syncs; s++) out.push(store(SYNC, k5(s * SLOTS2 + h), k5(0)));
       if (plan.chats.length) {
         const came = fresh("came");
         out.push(...when(cmp2(">=", element(CHAT, k5(h)), k5(1)), [
           dec(came, element(CHAT, k5(h)), plan.chats.length),
-          ...plan.chats.flatMap((c2, i) => when(cmp2("==", V3(came), k5(i + 1)), [store(CHAT_FLAG, k5(i * SLOTS + h), k5(0)), ...c2.captures.map((_, ci) => store(CAPTURES, k5(captureAt(i, ci, h)), k5(0)))])),
+          ...plan.chats.flatMap((c2, i) => when(cmp2("==", V3(came), k5(i + 1)), [store(CHAT_FLAG, k5(i * SLOTS2 + h), k5(0)), ...c2.captures.map((_, ci) => store(CAPTURES, k5(captureAt(i, ci, h)), k5(0)))])),
           store(CHAT, k5(h), k5(0))
         ]));
       }
@@ -30745,8 +31402,8 @@ function inputValues(program, plan, passes, selects = false) {
           header.push(dec(kind, bin("&", V3(value), k5(3)), 3), dec(payload, bin(">>>", V3(value), k5(2)), 2 ** (plan.bits - 2) - 1));
           const old = fresh("old");
           header.push(...when(cmp2("==", V3(kind), k5(KIND_STATE)), [
-            dec(old, element(STATE, k5(h)), 2 ** (plan.bits - 2) - 1),
-            store(STATE, k5(h), V3(payload)),
+            dec(old, element(STATE2, k5(h)), 2 ** (plan.bits - 2) - 1),
+            store(STATE2, k5(h), V3(payload)),
             store(PRESSED, k5(h), bin("&", V3(payload), bin("^", V3(old), k5(2 ** (plan.bits - 2) - 1)))),
             brk()
           ]));
@@ -30755,11 +31412,11 @@ function inputValues(program, plan, passes, selects = false) {
             header.push(...when(cmp2("==", V3(kind), k5(KIND_CHAT)), [
               store(CHAT_PENDING, k5(h), V3(payload)),
               store(CAPTURE_AT, k5(h), k5(0)),
-              ...plan.chats.flatMap((c3, i) => when(cmp2("==", V3(payload), k5(i + 1)), c3.captures.length ? [store(EXPECT, k5(h), k5(c3.captures.length))] : [store(CHAT, k5(h), k5(i + 1)), store(CHAT_FLAG, k5(i * SLOTS + h), k5(1)), store(CHAT_PENDING, k5(h), k5(0))]))
+              ...plan.chats.flatMap((c3, i) => when(cmp2("==", V3(payload), k5(i + 1)), c3.captures.length ? [store(EXPECT, k5(h), k5(c3.captures.length))] : [store(CHAT, k5(h), k5(i + 1)), store(CHAT_FLAG, k5(i * SLOTS2 + h), k5(1)), store(CHAT_PENDING, k5(h), k5(0))]))
             ]));
           }
           const sync = [];
-          if (plan.syncs) sync.push(store(SYNC, bin("+", bin("*", element(SLOT, k5(h)), k5(SLOTS)), k5(h)), bin("+", V3(value), k5(1))));
+          if (plan.syncs) sync.push(store(SYNC, bin("+", bin("*", element(SLOT, k5(h)), k5(SLOTS2)), k5(h)), bin("+", V3(value), k5(1))));
           sync.push(store(EXPECT, k5(h), bin("-", element(EXPECT, k5(h)), k5(1))));
           let raw = sync;
           if (plan.chats.length) {
@@ -30772,7 +31429,7 @@ function inputValues(program, plan, passes, selects = false) {
               store(EXPECT, k5(h), bin("-", element(EXPECT, k5(h)), k5(1))),
               ...when(cmp2("==", element(EXPECT, k5(h)), k5(0)), [
                 store(CHAT, k5(h), V3(came)),
-                ...plan.chats.flatMap((_, i) => when(cmp2("==", V3(came), k5(i + 1)), [store(CHAT_FLAG, k5(i * SLOTS + h), k5(1))])),
+                ...plan.chats.flatMap((_, i) => when(cmp2("==", V3(came), k5(i + 1)), [store(CHAT_FLAG, k5(i * SLOTS2 + h), k5(1))])),
                 store(CHAT_PENDING, k5(h), k5(0))
               ])
             ], sync);
@@ -30794,12 +31451,12 @@ function inputValues(program, plan, passes, selects = false) {
       const sent = fresh("sent");
       body3.push(dec(sent, k5(0), 1));
       const q = fresh("q");
-      body3.push(dec(q, peek(k5(QUEUED)), 2147483647, "routed"));
+      body3.push(dec(q, peek(k5(QUEUED2)), 2147483647, "routed"));
       const align = () => {
         const r = fresh("r");
         return [
           dec(r, bin("&", V3(q), k5(3)), 3),
-          ...[1, 2, 3].flatMap((rr) => when(cmp2("==", V3(r), k5(rr)), [poke(bin("+", k5(QUEUE), bin(">>>", V3(q), k5(2))), k5(84215045 * 2 ** (8 * rr) >>> 0), 4294967295 * 2 ** (8 * rr) >>> 0), set(q, bin("+", V3(q), k5(4 - rr)))]))
+          ...[1, 2, 3].flatMap((rr) => when(cmp2("==", V3(r), k5(rr)), [poke(bin("+", k5(QUEUE2), bin(">>>", V3(q), k5(2))), k5(84215045 * 2 ** (8 * rr) >>> 0), 4294967295 * 2 ** (8 * rr) >>> 0), set(q, bin("+", V3(q), k5(4 - rr)))]))
         ];
       };
       const packet = (ring, x, y, flag2, need = 1) => {
@@ -30813,15 +31470,15 @@ function inputValues(program, plan, passes, selects = false) {
           ...when(cmp2("<=", V3(ahead), k5(plan.ring - 1 - need)), [
             ...align(),
             // (Room in the queue for every packet of the message and the restoring Select, so that none goes without the rest.)
-            ...when(cmp2(">=", peek(k5(QUEUE_MOST)), ranged(bin("+", V3(q), k5(16 * need + 28)), 0, 2147483647)), [
+            ...when(cmp2(">=", peek(k5(QUEUE_MOST2)), ranged(bin("+", V3(q), k5(16 * need + 28)), 0, 2147483647)), [
               dec(tag, element(TAGS, bin("+", k5(ringBase(h, ring)), V3(wr))), 65535),
-              dec(w, bin("+", k5(QUEUE), bin(">>>", V3(q), k5(2))), 1073741823),
+              dec(w, bin("+", k5(QUEUE2), bin(">>>", V3(q), k5(2))), 1073741823),
               poke(V3(w), bin("+", k5(9 | 1 << 8), bin("*", V3(tag), k5(65536)))),
               poke(bin("+", V3(w), k5(1)), bin("+", bin("+", k5(21), bin("*", x, k5(256))), bin("*", bin("&", y, k5(255)), k5(16777216)))),
               poke(bin("+", V3(w), k5(2)), bin("+", bin(">>>", y, k5(8)), k5(3825205248))),
               poke(bin("+", V3(w), k5(3)), k5(83887616)),
               set(q, bin("+", V3(q), k5(16))),
-              poke(k5(QUEUED), V3(q)),
+              poke(k5(QUEUED2), V3(q)),
               set(wr, bin("+", V3(wr), k5(1))),
               ...when(cmp2(">=", V3(wr), k5(plan.ring)), [set(wr, k5(0))]),
               store(WRITE, cursor(h, ring), V3(wr)),
@@ -30837,7 +31494,7 @@ function inputValues(program, plan, passes, selects = false) {
       if (plan.keys.length) {
         body3.push(...when(cmp2("==", peek(k5(TYPING)), k5(0)), plan.keys.flatMap((key2, i) => when(cmp2(">=", byteAt(KEYS + virtualKey(key2)), k5(1)), [set(now, bin("+", V3(now), k5(2 ** i)))]))));
       }
-      plan.buttons.forEach((b, i) => body3.push(...when(cmp2(">=", peek(k5(BUTTONS), BUTTON_BITS[b]), k5(1)), [set(now, bin("+", V3(now), k5(2 ** (plan.keys.length + i))))])));
+      plan.buttons.forEach((b, i) => body3.push(...when(cmp2(">=", peek(k5(BUTTONS2), BUTTON_BITS[b]), k5(1)), [set(now, bin("+", V3(now), k5(2 ** (plan.keys.length + i))))])));
       const raw = fresh("raw"), kept3 = fresh("kept");
       body3.push(
         dec(raw, V3(now), 2 ** (plan.bits - 2) - 1),
@@ -30906,9 +31563,9 @@ function inputValues(program, plan, passes, selects = false) {
           tags.push(tag);
           restore.push(dec(tag, k5(0), 65535, "routed"));
           restore.push(...when(cmp2("==", V3(n), k5(i)), [
-            dec(ptr, peek(k5(SELECTION + i), 4294967292, 2), 1073741823, "routed"),
-            ...when(cmp2(">=", V3(ptr), k5(UNIT_TABLE / 4)), [
-              set(ptr, bin("-", V3(ptr), k5(DEATHS3 / 4))),
+            dec(ptr, peek(k5(SELECTION2 + i), 4294967292, 2), 1073741823, "routed"),
+            ...when(cmp2(">=", V3(ptr), k5(UNIT_TABLE2 / 4)), [
+              set(ptr, bin("-", V3(ptr), k5(DEATHS4 / 4))),
               dec(index2, div(bin("-", V3(ptr), k5(UNIT_TABLE_EPD2)), STRIDE / 4), 1699, "routed"),
               dec(uid, peek(bin("+", V3(ptr), k5(UID_DWORD)), 65280, 8), 255, "routed"),
               set(tag, bin("+", bin("+", V3(index2), k5(1)), bin("*", V3(uid), k5(2048)))),
@@ -30917,8 +31574,8 @@ function inputValues(program, plan, passes, selects = false) {
           ]));
         }
         restore.push(...align());
-        restore.push(...when(cmp2(">=", peek(k5(QUEUE_MOST)), ranged(bin("+", V3(q), k5(28)), 0, 2147483647)), [
-          dec(w, bin("+", k5(QUEUE), bin(">>>", V3(q), k5(2))), 1073741823),
+        restore.push(...when(cmp2(">=", peek(k5(QUEUE_MOST2)), ranged(bin("+", V3(q), k5(28)), 0, 2147483647)), [
+          dec(w, bin("+", k5(QUEUE2), bin(">>>", V3(q), k5(2))), 1073741823),
           // (The first dword: the command, the count, the first tag; then two tags a dword; KeepAlives after the last.)
           poke(V3(w), bin("+", bin("+", k5(9), bin("*", V3(n), k5(256))), bin("*", V3(tags[0]), k5(65536)))),
           ...[1, 2, 3, 4, 5, 6].map((d) => poke(bin("+", V3(w), k5(d)), d < 6 ? bin("+", V3(tags[2 * d - 1]), bin("*", V3(tags[2 * d]), k5(65536))) : V3(tags[11]))),
@@ -30928,12 +31585,10 @@ function inputValues(program, plan, passes, selects = false) {
             const fixes = pad ? [poke(bin("+", V3(w), k5(dwords - 1)), k5(84215045 * 2 ** (8 * (4 - pad)) >>> 0), 4294967295 * 2 ** (8 * (4 - pad)) >>> 0)] : [];
             return when(cmp2("==", V3(n), k5(c2)), [...fixes, set(q, bin("+", V3(q), k5(dwords * 4)))]);
           }),
-          poke(k5(QUEUED), V3(q)),
-          ...selects ? [set(SELECT_AGAIN, k5(0))] : []
+          poke(k5(QUEUED2), V3(q))
         ]));
       }
-      const put = cmp2("==", V3(sent), k5(1));
-      body3.push(...when(selects ? { kind: "or", items: [put, cmp2("==", V3(SELECT_AGAIN), k5(1))] } : put, restore));
+      body3.push(...when(cmp2("==", V3(sent), k5(1)), selects ? [store(SELECTION_CELLS, k5(SELECT_DUE), k5(1))] : restore));
       out.push(...when(cmp2("==", local(), k5(h)), body3));
     }
     return out;
@@ -30941,38 +31596,38 @@ function inputValues(program, plan, passes, selects = false) {
   here = program.at;
   const body2 = stmts(program.body);
   const functions2 = program.functions?.map((f) => ({ ...f, body: stmts(f.body) }));
-  const passed = passes ? { pass: [...receive(), ...program.pass ?? []], after: send() } : {};
+  const passed = passes ? { pass: [...receive(), ...program.pass ?? []], after: [...send(), ...program.after ?? []] } : {};
   return { ...program, body: body2, ...functions2 ? { functions: functions2 } : {}, ...passed, arrays: [...program.arrays ?? [], ...inputArrays(plan)] };
 }
 
 // compiler/backend/units.ts
-var DEATHS4 = 5808996;
-var epd2 = (address) => (address - DEATHS4) / 4;
-var UNIT_TABLE2 = epd2(5885096);
+var DEATHS5 = 5808996;
+var epd3 = (address) => (address - DEATHS5) / 4;
+var UNIT_TABLE3 = epd3(5885096);
 var STRIDE2 = 336 / 4;
 var PLACES = 1700;
-var FIRST_FREE_UNIT2 = epd2(6456376);
-var CURRENT2 = epd2(6621616);
-var MRGN3 = epd2(5823584);
-var MAX_HP = epd2(6693712);
-var MAX_SHIELDS = epd2(6688256);
-var SHIELDED = epd2(6703024);
-var GROUPS = epd2(6698912);
-var DIMENSIONS = epd2(UNIT_DIMENSIONS);
+var FIRST_FREE_UNIT2 = epd3(6456376);
+var CURRENT2 = epd3(6621616);
+var MRGN3 = epd3(5823584);
+var MAX_HP = epd3(6693712);
+var MAX_SHIELDS = epd3(6688256);
+var SHIELDED = epd3(6703024);
+var GROUPS = epd3(6698912);
+var DIMENSIONS = epd3(UNIT_DIMENSIONS);
 var exactType = (type) => type < 228 || type > 232;
 var GROUP_BITS = { 230: 8, 231: 16, 232: 32 };
-var TOTALS = [[8, epd2(5774964), epd2(5775012)], [16, epd2(5775300), epd2(5775348)], [32, epd2(5775588), epd2(5775636)]];
-var COUNTED2 = epd2(5776164);
-var FINISHED = epd2(5787108);
-var CLASS_COUNTS = { men: epd2(5774820), buildings: epd2(5775156), factories: epd2(5775492) };
+var TOTALS = [[8, epd3(5774964), epd3(5775012)], [16, epd3(5775300), epd3(5775348)], [32, epd3(5775588), epd3(5775636)]];
+var COUNTED2 = epd3(5776164);
+var FINISHED = epd3(5787108);
+var CLASS_COUNTS = { men: epd3(5774820), buildings: epd3(5775156), factories: epd3(5775492) };
 var FINISHED_CLASS = 12;
-var SUPPLY_USED = epd2(5775732);
-var SUPPLY_PROVIDED = epd2(5775684);
+var SUPPLY_USED = epd3(5775732);
+var SUPPLY_PROVIDED = epd3(5775684);
 var TERRAN = 36;
 var PROTOSS = 72;
-var TYPE_FLAGS = epd2(6701184);
-var TYPE_USES = epd2(6700264);
-var TYPE_PROVIDES = epd2(6702792);
+var TYPE_FLAGS = epd3(6701184);
+var TYPE_USES = epd3(6700264);
+var TYPE_PROVIDES = epd3(6702792);
 var EGGS = [36, 59, 97];
 var BUILDING_MORPHS = [132, 133, 137, 144, 146];
 var UNROLL_MOST = 16;
@@ -30991,13 +31646,13 @@ var word = (byte, bytes2) => {
   const dword = byte >> 2, shift = 8 * (byte & 3);
   return { dword, mask: bytes2 === 4 ? 4294967295 : (2 ** (8 * bytes2) - 1) * 2 ** shift >>> 0, shift };
 };
-var SPRITE = 12 >> 2;
-var POSITION = 40 >> 2;
-var UID = word(165, 1);
+var SPRITE2 = 12 >> 2;
+var POSITION2 = 40 >> 2;
+var UID2 = word(165, 1);
 var OWNER = word(76, 1);
-var ORDER = word(77, 1);
+var ORDER2 = word(77, 1);
 var TYPE = word(100, 2);
-var UNIT_MOST = UNIT_TABLE2 + STRIDE2 * PLACES;
+var UNIT_MOST2 = UNIT_TABLE3 + STRIDE2 * PLACES;
 var QUEUED_TYPES = 152 >> 2;
 var QUEUE_AT = word(164, 1);
 var ORDER_STATE = word(78, 1);
@@ -31009,7 +31664,7 @@ var FIELDS = {
   x: X,
   y: Y,
   kills: word(143, 1),
-  orderId: ORDER,
+  orderId: ORDER2,
   cooldown: word(85, 1),
   resources: word(208, 2),
   stim: word(277, 1),
@@ -31033,7 +31688,7 @@ var FIELDS = {
 var HP = 8 >> 2;
 var SHIELDS = 96 >> 2;
 var ENERGY = word(162, 2);
-var STATUS2 = 220 >> 2;
+var STATUS3 = 220 >> 2;
 var USER_ACTION = word(147, 1);
 var ATTACKED = word(135, 1);
 var FLARED = word(291, 1);
@@ -31043,6 +31698,25 @@ var ORDER_TARGET2 = 92 >> 2;
 var MOVE_TARGET = 20 >> 2;
 var MATRIX_HP = word(274, 2);
 var MATRIX_POINTS = 250 * 256;
+var ORDER_PLACE = 88 >> 2;
+var WALKS_TO = [16 >> 2, 24 >> 2];
+var MOVING = 32 >> 2;
+var SETS_OUT = 1;
+var COMES_TO_A_STOP = 4;
+var ACTING = 8;
+var FIRED = 33554432;
+var MINES = word(192, 1);
+var KEPT_ORDER = 4096;
+var HELD_BY = [FIELDS.lockdown, FIELDS.stasis, FIELDS.maelstrom];
+var CAST_COSTS = epd3(TECH_ENERGY);
+var MAP_TILES = epd3(5763540);
+var WALKS_BY_ITSELF = 300;
+var runs = (ns) => [...ns].sort((a2, b) => a2 - b).reduce((out, n) => {
+  const last = out[out.length - 1];
+  if (last && n === last[1] + 1) last[1] = n;
+  else out.push([n, n]);
+  return out;
+}, []);
 var TOPS = { hp: 16777215, shields: 16777215, energy: 255, kills: 255, cooldown: 255, resources: 65535, stim: 255, ensnare: 255, plague: 255, lockdown: 255, maelstrom: 255, irradiate: 255, stasis: 255, buildTime: 65535, rank: 255, matrix: 255 };
 var ORDERS = { move: 0, patrol: 1, attack: 2 };
 var SET_DEATHS2 = 45;
@@ -31078,8 +31752,8 @@ var SPARE = 2;
 var KIND = 1;
 var KIND_BITS = 4278190080;
 var IS_DEATHS = 251658240;
-var AT02 = { file: "", line: 0, column: 0 };
-var EVENT_GLOBALS = [MADE_N, GONE_N, TURNED_N, CHANGED_N, EV_RECORD, EV_BOUNDARY, EV_TOUCHED, EV_OWNERS, HIT_N, EV_KEPT, EV_KEPT_FIRST, EV_SLEW].map((id) => ({ id, name: "(events)", kind: "number", shared: true, routed: true, global: true, at: AT02 }));
+var AT03 = { file: "", line: 0, column: 0 };
+var EVENT_GLOBALS = [MADE_N, GONE_N, TURNED_N, CHANGED_N, EV_RECORD, EV_BOUNDARY, EV_TOUCHED, EV_OWNERS, HIT_N, EV_KEPT, EV_KEPT_FIRST, EV_SLEW].map((id) => ({ id, name: "(events)", kind: "number", shared: true, routed: true, global: true, at: AT03 }));
 var isEventGlobal = (id) => id.startsWith("@ev.");
 var LAST_ATTACKER = word(144, 1);
 var NOBODY = 8;
@@ -31096,7 +31770,7 @@ var KILLS_SEEN = "@ev.kills";
 var KILLS_AT = 5798052;
 var ONE_ON = 52;
 var LOWEST_TABLE = 4194304;
-var epdOf2 = (quarter) => (quarter & 1073741823) - DEATHS4 / 4 >>> 0;
+var epdOf2 = (quarter) => (quarter & 1073741823) - DEATHS5 / 4 >>> 0;
 function baseOf(e, by2 = 1) {
   if (e.kind === "const") return { from: (e.value | 0) * by2, down: false };
   if (e.kind === "cast") return baseOf(e.expr, by2);
@@ -31135,7 +31809,7 @@ function quartered(e) {
   const sum = a2.e.kind === "const" && b.e.kind === "const" ? { kind: "const", value: (e.op === "+" ? a2.e.value + b.e.value : a2.e.value - b.e.value) >>> 0 } : { kind: "binary", op: e.op, left: a2.e, right: b.e, at: e.at, label: e.label };
   return { e: plus2(sum, over), low: low - 4 * over };
 }
-var KILL_COUNTS = epd2(5798052);
+var KILL_COUNTS = epd3(5798052);
 var COUNTED_TYPES = 228;
 function killCountsWritten(...parts2) {
   const out = /* @__PURE__ */ new Set();
@@ -31176,31 +31850,18 @@ function eventSources(x, out = /* @__PURE__ */ new Set()) {
   for (const v of Object.values(o)) if (v && typeof v === "object") eventSources(v, out);
   return out;
 }
-var CHOSEN = Array.from({ length: 12 }, (_, i) => ({ e: `@unit.sel.e${i}`, k: `@unit.sel.k${i}` }));
-function selectMost(x) {
-  if (!x || typeof x !== "object") return 0;
-  const o = x;
-  let most = o.kind === "select" && Array.isArray(o.units) ? Math.min(o.units.length, 12) : 0;
-  for (const v of Object.values(o)) if (v && typeof v === "object") most = Math.max(most, selectMost(v));
-  return most;
+function hasSelect(x) {
+  if (!x || typeof x !== "object") return false;
+  return x.kind === "select" || Object.values(x).some((v) => v && typeof v === "object" && hasSelect(v));
 }
-var UNIT_GLOBALS = [{ id: UNIT_END, name: "(units)", kind: "number", shared: true, routed: true, global: true, at: { file: "", line: 0, column: 0 } }, ...CHOSEN.flatMap(({ e, k: k5 }) => [[e, UNIT_MOST], [k5, 255]]).map(([id, top]) => ({ id, name: "(selected)", kind: "number", shared: true, routed: true, global: true, top, at: { file: "", line: 0, column: 0 } }))];
-var FIRST_UNIT2 = epd2(6456312);
+var UNIT_GLOBALS = [{ id: UNIT_END, name: "(units)", kind: "number", shared: true, routed: true, global: true, at: { file: "", line: 0, column: 0 } }];
+var FIRST_UNIT2 = epd3(6456312);
 var PREV_UNIT = 104 >> 2;
 var NEXT_UNIT2 = 108 >> 2;
-var POINTER = 4294967292;
+var POINTER2 = 4294967292;
 var IN_TABLE = 5885096 / 4;
-var LOCAL2 = epd2(5318276);
-var SELECTION2 = epd2(6456504);
-var PANEL = epd2(5861948);
-var SHOWN2 = epd2(5861896);
-var QUEUE2 = epd2(6637696);
-var QUEUED2 = epd2(6638240);
-var QUEUE_MOST2 = epd2(5763288);
-var SELECT_COMMAND = 9;
+var LOCAL2 = epd3(5318276);
 var SELECTION_MOST = 12;
-var SPRITE_FLAGS = 12 >> 2;
-var SELECTED_MARK = 524288;
 var FORGET_COUNTS2 = { location: 0, text: 0, wav: 0, time: 0, player: 11, target: 0, unitId: 228, type: 22, modifier: 0, flags: 16, padding: 0, mask: 0 };
 var NONE2 = { e: { kind: "const", value: 0 }, k: null, none: true, killed: false };
 var Leave = class extends Error {
@@ -31228,6 +31889,13 @@ function rereading(x) {
   const out = Object.fromEntries(Object.entries(o).map(([key2, v]) => [key2, v && typeof v === "object" ? rereading(v) : v]));
   return o.kind === "action" && o.record && TOLD.has(o.record.type) ? { ...out, reread: true } : out;
 }
+function countingSelected(x) {
+  if (Array.isArray(x)) return x.map(countingSelected);
+  if (!x || typeof x !== "object") return x;
+  const o = x;
+  if (o.kind === "binary" && o.selected) return { kind: "unitsSelected", at: o.at, label: "" };
+  return Object.fromEntries(Object.entries(o).map(([key2, v]) => [key2, v && typeof v === "object" ? countingSelected(v) : v]));
+}
 function mayKill(x) {
   if (Array.isArray(x)) return x.some(mayKill);
   if (!x || typeof x !== "object") return false;
@@ -31244,11 +31912,12 @@ function isStmtList(x) {
 }
 function unitValues(program, events, carrier) {
   if (events?.sources.has("attacked")) program = rereading(program);
-  if (!hasUnits(program) && !events?.pass && !events?.lets) return program;
+  const selects = !!events?.selects;
+  if (selects) program = countingSelected(program);
+  if (!hasUnits(program) && !events?.pass && !events?.lets && !events?.ends) return program;
   let here = program.at;
   let made3 = 0;
   const fresh = (what) => `@u.${what}${made3++}`;
-  const chosen = events?.chosen ?? 0;
   const owner = !program.perPlayer && program.owners.length <= 1 && program.owner >= 0 && program.owner < 8 ? program.owner : void 0;
   const at = () => ({ at: here, label: "" });
   const bin = (op, a2, b) => {
@@ -31313,7 +31982,7 @@ function unitValues(program, events, carrier) {
   };
   const cellMask = (width2, low) => width2 === 4 ? 4294967295 : (2 ** (8 * width2) - 1) * 2 ** (8 * low) >>> 0;
   const fixed = (epd_) => epd_ >= 12 && epd_ <= 26 ? { player: epd_ % 12, unitId: Math.floor(epd_ / 12) } : { player: epd_, unitId: 0 };
-  const PLACE = k4(-(DEATHS4 / 4) >>> 0);
+  const PLACE = k4(-(DEATHS5 / 4) >>> 0);
   const byLow = (r, width2, inner) => width2 === 2 ? when(cmp2(">=", r, k4(2)), inner(2), inner(0)) : when(cmp2(">=", r, k4(2)), when(cmp2("==", r, k4(3)), inner(3), inner(2)), when(cmp2("==", r, k4(1)), inner(1), inner(0)));
   const memoryAt = (address, width2, pre) => {
     const p = quartered(address), low = p ? p.low & 4 - width2 : 0, mask = cellMask(width2, low);
@@ -31363,19 +32032,19 @@ function unitValues(program, events, carrier) {
     if (u3.type !== void 0 && !HULLS.includes(u3.type)) return [];
     const g = fresh("guns");
     return when(cmp2(">=", peek(of(u3.e, SUBUNIT)), k4(IN_TABLE * 4)), [
-      ...routine("guns", [[u3.e, UNIT_MOST]], ([e]) => {
+      ...routine("guns", [[u3.e, UNIT_MOST2]], ([e]) => {
         const p = fresh("gp"), ty = fresh("ty");
         return [
           dec(p, k4(0), 1073741823),
           dec(ty, k4(0), 65535),
-          ...through2(of(e, SUBUNIT), (h) => [set(p, h(POINTER, 2))]),
-          set(p, bin("-", V2(p), k4(DEATHS4 / 4))),
-          ...readInto(ty, ranged(V2(p), 0, UNIT_MOST), TYPE),
+          ...through2(of(e, SUBUNIT), (h) => [set(p, h(POINTER2, 2))]),
+          set(p, bin("-", V2(p), k4(DEATHS5 / 4))),
+          ...readInto(ty, ranged(V2(p), 0, UNIT_MOST2), TYPE),
           ...when(all(GUNS.map((t) => cmp2("!=", ranged(V2(ty), 0, 65535), k4(t)))), [set(p, k4(0))]),
           { kind: "return", value: V2(p), ...at() }
         ];
       }, g),
-      ...when(cmp2(">=", V2(g), k4(1)), then(ranged(V2(g), 0, UNIT_MOST)))
+      ...when(cmp2(">=", V2(g), k4(1)), then(ranged(V2(g), 0, UNIT_MOST2)))
     ]);
   };
   const atMost = (e, top) => {
@@ -31396,27 +32065,27 @@ function unitValues(program, events, carrier) {
     if (u3.k === null) {
       const items = [];
       if (u3.none) items.push(cmp2(">=", u3.e, k4(1)));
-      if (u3.killed) items.push(cmp2(">=", bits(u3.e, ORDER), k4(256)));
+      if (u3.killed) items.push(cmp2(">=", bits(u3.e, ORDER2), k4(256)));
       return all(items);
     }
     return all([
       cmp2(">=", u3.e, k4(1)),
-      cmp2(">=", peek(of(u3.e, SPRITE)), k4(1)),
-      cmp2(">=", bits(u3.e, ORDER), k4(256)),
-      cmp2("==", bits(u3.e, UID), ranged(bin("*", u3.k, k4(256)), 0, 65280))
+      cmp2(">=", peek(of(u3.e, SPRITE2)), k4(1)),
+      cmp2(">=", bits(u3.e, ORDER2), k4(256)),
+      cmp2("==", bits(u3.e, UID2), ranged(bin("*", u3.k, k4(256)), 0, 65280))
     ]);
   };
   const present = (u3) => {
     if (isNone(u3)) return { kind: "const", value: false };
     if (u3.k === null) return u3.none ? cmp2(">=", u3.e, k4(1)) : { kind: "const", value: true };
-    return all([cmp2(">=", u3.e, k4(1)), cmp2(">=", peek(of(u3.e, SPRITE)), k4(1)), cmp2("==", bits(u3.e, UID), ranged(bin("*", u3.k, k4(256)), 0, 65280))]);
+    return all([cmp2(">=", u3.e, k4(1)), cmp2(">=", peek(of(u3.e, SPRITE2)), k4(1)), cmp2("==", bits(u3.e, UID2), ranged(bin("*", u3.k, k4(256)), 0, 65280))]);
   };
   const uidOf = (u3, pre) => {
     if (u3.k) return u3.k;
     if (isNone(u3)) return k4(0);
     const t = fresh("k");
     pre.push(dec(t, k4(0), 255));
-    pre.push(...when(u3.none ? cmp2(">=", u3.e, k4(1)) : true, readInto(t, u3.e, UID)));
+    pre.push(...when(u3.none ? cmp2(">=", u3.e, k4(1)) : true, readInto(t, u3.e, UID2)));
     return ranged(V2(t), 0, 255);
   };
   const held = (u3, pre) => u3.e.kind === "var" || u3.e.kind === "const" ? u3 : { ...u3, e: plain2(u3.e, pre) };
@@ -31487,18 +32156,18 @@ function unitValues(program, events, carrier) {
     if (type !== void 0 && !exactType(type) && GROUP_BITS[type] === void 0) throw new Leave();
     const n = made3++;
     const Q = `@u.q${n}`, LIM = `@u.lo${n}`, SKIP = `@u.skip${n}`;
-    const q = ranged(V2(Q), UNIT_TABLE2 - STRIDE2, UNIT_TABLE2 + STRIDE2 * (PLACES - 1));
+    const q = ranged(V2(Q), UNIT_TABLE3 - STRIDE2, UNIT_TABLE3 + STRIDE2 * (PLACES - 1));
     const who = filter.owner !== void 0 ? playerOf(filter.owner, pre) : void 0;
     const place = filter.place ?? filter.at;
     const box = place ? sides(place, pre) : void 0;
-    const living = (q2) => cmp2(">=", bits(q2, ORDER), k4(256));
+    const living = (q2) => cmp2(">=", bits(q2, ORDER2), k4(256));
     const asks = (q2) => {
-      const out = [cmp2(">=", peek(of(q2, SPRITE)), k4(1))];
+      const out = [cmp2(">=", peek(of(q2, SPRITE2)), k4(1))];
       if (who) out.push(cmp2("==", read(q2, OWNER), who));
       if (type !== void 0 && exactType(type)) out.push(cmp2("==", read(q2, TYPE), k4(type)));
       if (box) {
         const [l, t, r, b] = box;
-        const xy = (u3, mask) => peek(of(u3, POSITION), mask);
+        const xy = (u3, mask) => peek(of(u3, POSITION2), mask);
         out.push(cmp2(">=", xy(q2, 65535), l), cmp2("<=", xy(q2, 65535), r), cmp2(">=", xy(q2, 4294901760), ranged(bin("*", t, k4(65536)), 0, 4294901760)), cmp2("<=", xy(q2, 4294901760), ranged(bin("*", b, k4(65536)), 0, 4294901760)));
       }
       return out;
@@ -31519,32 +32188,32 @@ function unitValues(program, events, carrier) {
       const ask = [...also, ...asks(q2)];
       return ask.length > also.length + 1 ? when(all(ask), when(living(q2), inner)) : when(all([...ask, living(q2)]), inner);
     };
-    const q0 = k4(UNIT_TABLE2);
+    const q0 = k4(UNIT_TABLE3);
     const first = ending(body3(q0, () => [set(SKIP, k4(1))]), SKIP);
     let zero = turn(q0, first.list);
     if (first.jumps) zero = [{ kind: "do", body: zero, cond: { kind: "const", value: false }, ...at(), condLabel: "" }];
-    const top = UNIT_TABLE2 + STRIDE2 * (PLACES - 1);
+    const top = UNIT_TABLE3 + STRIDE2 * (PLACES - 1);
     const below = bin("-", V2(LIM), k4(2 * STRIDE2));
-    const used = any([cmp2(">=", peek(of(below, SPRITE)), k4(1)), cmp2(">=", peek(of(below, POSITION)), k4(1)), cmp2(">=", bits(below, UID), k4(256))]);
-    const lim = ranged(V2(LIM), UNIT_TABLE2 + STRIDE2, top + 2 * STRIDE2);
+    const used = any([cmp2(">=", peek(of(below, SPRITE2)), k4(1)), cmp2(">=", peek(of(below, POSITION2)), k4(1)), cmp2(">=", bits(below, UID2), k4(256))]);
+    const lim = ranged(V2(LIM), UNIT_TABLE3 + STRIDE2, top + 2 * STRIDE2);
     const loopBody = body3(q, () => [brk()]);
     const pairs = !continues(loopBody) && size(loopBody) <= UNROLL_MOST;
     const second = bin("-", q, k4(STRIDE2));
-    const turns2 = pairs ? [...turn(q, loopBody), ...turn(second, body3(second, () => [brk()]), [cmp2(">=", q, k4(UNIT_TABLE2 + 2 * STRIDE2))])] : turn(q, loopBody);
+    const turns2 = pairs ? [...turn(q, loopBody), ...turn(second, body3(second, () => [brk()]), [cmp2(">=", q, k4(UNIT_TABLE3 + 2 * STRIDE2))])] : turn(q, loopBody);
     const LOW = `@u.low${n}`;
-    const low = pairs ? [] : [dec(LOW, bin("-", V2(LIM), k4(STRIDE2))), ...when(cmp2("<", V2(LOW), k4(UNIT_TABLE2 + STRIDE2)), [set(LOW, k4(UNIT_TABLE2 + STRIDE2))])];
+    const low = pairs ? [] : [dec(LOW, bin("-", V2(LIM), k4(STRIDE2))), ...when(cmp2("<", V2(LOW), k4(UNIT_TABLE3 + STRIDE2)), [set(LOW, k4(UNIT_TABLE3 + STRIDE2))])];
     return [
       dec(LIM, V2(UNIT_END)),
       ...when(cmp2("==", V2(LIM), k4(0)), [set(LIM, k4(top + 2 * STRIDE2))]),
-      { kind: "while", cond: all([cmp2(">=", V2(LIM), k4(UNIT_TABLE2 + 3 * STRIDE2)), used]), body: [set(LIM, below)], ...at() },
+      { kind: "while", cond: all([cmp2(">=", V2(LIM), k4(UNIT_TABLE3 + 3 * STRIDE2)), used]), body: [set(LIM, below)], ...at() },
       set(UNIT_END, V2(LIM)),
       ...low,
-      dec(Q, k4(UNIT_TABLE2)),
+      dec(Q, k4(UNIT_TABLE3)),
       dec(SKIP, k4(0), 1),
       ...zero,
       ...when(cmp2("==", V2(SKIP), k4(0)), [
         set(Q, k4(top)),
-        { kind: "for", cond: pairs ? cmp2(">=", q, lim) : cmp2(">=", q, ranged(V2(LOW), UNIT_TABLE2 + STRIDE2, top + STRIDE2)), update: [set(Q, bin("-", V2(Q), k4(pairs ? 2 * STRIDE2 : STRIDE2)))], body: turns2, ...at() }
+        { kind: "for", cond: pairs ? cmp2(">=", q, lim) : cmp2(">=", q, ranged(V2(LOW), UNIT_TABLE3 + STRIDE2, top + STRIDE2)), update: [set(Q, bin("-", V2(Q), k4(pairs ? 2 * STRIDE2 : STRIDE2)))], body: turns2, ...at() }
       ])
     ];
   };
@@ -31566,16 +32235,16 @@ function unitValues(program, events, carrier) {
     const box = place ? sides(place, pre) : void 0;
     const by2 = s.event?.by !== void 0 ? playerOf(s.event.by, pre) : void 0;
     const asks = [];
-    if (source2 !== "died" && source2 !== "killed" && source2 !== "attacked") asks.push(cmp2(">=", peek(of(e, SPRITE)), k4(1)), cmp2(">=", bits(e, ORDER), k4(256)));
+    if (source2 !== "died" && source2 !== "killed" && source2 !== "attacked") asks.push(cmp2(">=", peek(of(e, SPRITE2)), k4(1)), cmp2(">=", bits(e, ORDER2), k4(256)));
     if (source2 === "killed") asks.push(cmp2("<", peek(of(e, HP)), k4(LESS_THAN_A_POINT)), cmp2("<=", read(e, LAST_ATTACKER), k4(7)));
     if (by2 && source2 === "attacked") asks.push(cmp2("==", bin("&", element(HIT_WAS, V2(I)), k4(7 * ATTACK_BY)), ranged(bin("*", by2, k4(ATTACK_BY)), 0, 7 * ATTACK_BY)));
     else if (by2) asks.push(cmp2("==", read(e, LAST_ATTACKER), by2));
-    if (s.event?.order !== void 0) asks.push(cmp2("==", bits(e, ORDER), k4(s.event.order * 256)));
+    if (s.event?.order !== void 0) asks.push(cmp2("==", bits(e, ORDER2), k4(s.event.order * 256)));
     if (who) asks.push(cmp2("==", read(e, OWNER), who));
     if (type !== void 0 && exactType(type)) asks.push(cmp2("==", read(e, TYPE), k4(type)));
     if (box) {
       const [l, t, r, b] = box;
-      const xy = (mask) => peek(of(e, POSITION), mask);
+      const xy = (mask) => peek(of(e, POSITION2), mask);
       asks.push(cmp2(">=", xy(65535), l), cmp2("<=", xy(65535), r), cmp2(">=", xy(4294901760), ranged(bin("*", t, k4(65536)), 0, 4294901760)), cmp2("<=", xy(4294901760), ranged(bin("*", b, k4(65536)), 0, 4294901760)));
     }
     let inner;
@@ -31603,13 +32272,13 @@ function unitValues(program, events, carrier) {
     return [...pre, dec(I, k4(0)), { kind: "for", cond: cmp2("<", V2(I), V2(count)), update: [set(I, bin("+", V2(I), k4(1)))], body: [dec(E, element(list, V2(I))), ...when(all(asks), inner)], ...at() }];
   };
   const pass = (sources2) => {
-    here = AT02;
+    here = AT03;
     if (sources2.has("attacked")) return attackedPass(sources2);
     const died = sources2.has("died") || sources2.has("killed"), ordered = sources2.has("ordered"), morphed = sources2.has("morphed");
     const gate = !ordered && !morphed;
-    const fields = [{ name: "uid", dword: UID.dword, mask: 65280, compare: "exactly", read: 65280 }];
-    if (ordered) fields.push({ name: "order", dword: ORDER.dword, mask: 65280, compare: "exactly", read: 65280 });
-    else if (died || gate) fields.push({ name: "alive", dword: ORDER.dword, mask: 65280, compare: "atLeast", read: 256 });
+    const fields = [{ name: "uid", dword: UID2.dword, mask: 65280, compare: "exactly", read: 65280 }];
+    if (ordered) fields.push({ name: "order", dword: ORDER2.dword, mask: 65280, compare: "exactly", read: 65280 });
+    else if (died || gate) fields.push({ name: "alive", dword: ORDER2.dword, mask: 65280, compare: "atLeast", read: 256 });
     if (morphed) fields.push({ name: "type", dword: TYPE.dword, mask: 65535, compare: "exactly", read: 65535 });
     const old = (name) => `@ev.was.${name}`, now = (name) => `@ev.now.${name}`;
     const e = V2(EV_RECORD);
@@ -31626,12 +32295,12 @@ function unitValues(program, events, carrier) {
       h.push(dec(old(f.name), peek(k4(CURRENT_PLAYER5), f.read)));
     });
     h.push(back());
-    h.push(dec(now("uid"), peek(of(e, UID.dword), 65280)));
-    if (ordered) h.push(dec(now("order"), peek(of(e, ORDER.dword), 65280)));
+    h.push(dec(now("uid"), peek(of(e, UID2.dword), 65280)));
+    if (ordered) h.push(dec(now("order"), peek(of(e, ORDER2.dword), 65280)));
     if (morphed) h.push(dec(now("type"), peek(of(e, TYPE.dword), 65535)));
     const ALIVE = "@ev.alive", OWNERV = "@ev.owner";
     if (gate) h.push(dec(OWNERV, k4(0), 255));
-    h.push(dec(ALIVE, k4(0), 1), ...when(all([cmp2(">=", peek(of(e, SPRITE)), k4(1)), cmp2(">=", ordered ? V2(now("order")) : peek(of(e, ORDER.dword), 65280), k4(256))]), [set(ALIVE, k4(1))]));
+    h.push(dec(ALIVE, k4(0), 1), ...when(all([cmp2(">=", peek(of(e, SPRITE2)), k4(1)), cmp2(">=", ordered ? V2(now("order")) : peek(of(e, ORDER2.dword), 65280), k4(256))]), [set(ALIVE, k4(1))]));
     const listed = (list, n, extra = []) => when(cmp2("<", V2(n), k4(EVENT_CAP2)), [store(list, V2(n), e), ...extra, set(n, bin("+", V2(n), k4(1)))]);
     const marked = gate ? [set(EV_TOUCHED, k4(1)), set(OWNERV, peek(of(e, OWNER.dword), OWNER.mask)), ...Array.from({ length: 12 }, (_, p) => when(cmp2("==", V2(OWNERV), k4(p)), [set(EV_OWNERS, bin("|", V2(EV_OWNERS), k4(2 ** p)))])).flat()] : [];
     const same4 = [];
@@ -31655,7 +32324,7 @@ function unitValues(program, events, carrier) {
   const credited = () => {
     const written2 = [...events?.written ?? []].sort((a2, b) => a2 - b);
     if (written2.length === COUNTED_TYPES) return [];
-    const runs = written2.flatMap((t, i) => written2[i - 1] === t - 1 ? [] : [[t, written2.find((u3, j) => j >= i && written2[j + 1] !== u3 + 1)]]);
+    const runs2 = written2.flatMap((t, i) => written2[i - 1] === t - 1 ? [] : [[t, written2.find((u3, j) => j >= i && written2[j + 1] !== u3 + 1)]]);
     const OWED = 16, left = fresh("owed"), seen = fresh("seen");
     const mark = (e, value) => poke(of(e, LAST_ATTACKER.dword), value, LAST_ATTACKER.mask);
     const over = (body3) => {
@@ -31671,7 +32340,7 @@ function unitValues(program, events, carrier) {
     const owed = (last, then) => when(cmp2(">=", last, k4(OWED)), then);
     const counted2 = (e, then) => {
       const ty = fresh("ty"), type = ranged(V2(ty), 0, COUNTED_TYPES - 1);
-      return [dec(ty, k4(0), 65535), ...readInto(ty, e, TYPE), ...when(all([cmp2("<", ranged(V2(ty), 0, 65535), k4(COUNTED_TYPES)), ...runs.map(([a2, b]) => a2 === b ? cmp2("!=", type, k4(a2)) : any([cmp2("<", type, k4(a2)), cmp2(">", type, k4(b))]))]), then(type))];
+      return [dec(ty, k4(0), 65535), ...readInto(ty, e, TYPE), ...when(all([cmp2("<", ranged(V2(ty), 0, 65535), k4(COUNTED_TYPES)), ...runs2.map(([a2, b]) => a2 === b ? cmp2("!=", type, k4(a2)) : any([cmp2("<", type, k4(a2)), cmp2(">", type, k4(b))]))]), then(type))];
     };
     const count = (type, player, then) => {
       const now = fresh("now"), cell = fresh("cell");
@@ -31702,10 +32371,10 @@ function unitValues(program, events, carrier) {
       ...over((e, last) => when(
         fought(e),
         counted2(e, (type) => when(cmp2("<=", last, k4(7)), asked(type, ranged(last, 0, 7), [], owe(e, last)), owe(e, last))),
-        when(cmp2("==", peek(of(e, STATUS2), FLAG_BITS.inTransport), k4(FLAG_BITS.inTransport)), counted2(e, () => owe(e, last)))
+        when(cmp2("==", peek(of(e, STATUS3), FLAG_BITS.inTransport), k4(FLAG_BITS.inTransport)), counted2(e, () => owe(e, last)))
       )),
       ...when(cmp2(">=", V2(left), k4(1)), [
-        ...over((e, last) => owed(last, when(all([fought(e), cmp2("==", peek(of(e, STATUS2), FLAG_BITS.hallucinated), k4(0))]), counted2(e, (type) => {
+        ...over((e, last) => owed(last, when(all([fought(e), cmp2("==", peek(of(e, STATUS3), FLAG_BITS.hallucinated), k4(0))]), counted2(e, (type) => {
           const owner_ = fresh("ow");
           return [dec(owner_, k4(0), 255), ...readInto(owner_, e, OWNER), ...eachPlayer((p) => when(cmp2("!=", ranged(V2(owner_), 0, 255), p), asked(type, p, [mark(e, bin("+", p, k4(OWED))), brk()])))];
         })))),
@@ -31736,7 +32405,7 @@ function unitValues(program, events, carrier) {
     const markTo = (value) => poke(of(e, LAST_ATTACKER.dword), value, LAST_ATTACKER.mask);
     const shielded = [set(HAS_SH, k4(0)), ...through2(bin("+", k4(SHIELDED), bin(">>>", ranged(V2(TYPE_NOW), 0, 65535), k4(2))), (h2) => [0, 1, 2, 3].flatMap((r) => when(all([cmp2("==", bin("&", V2(TYPE_NOW), k4(3)), k4(r)), cmp2(">=", h2(255 * 2 ** (8 * r) >>> 0), k4(1))]), [set(HAS_SH, k4(1))])))];
     const typeKept = [[keptAt("type"), write_(V2(TYPE_NOW))], [keptAt("shields") + KIND, write_(bin("*", V2(HAS_SH), k4(IS_DEATHS)), KIND_BITS)]];
-    const readNow = [[HP, set(HP_NOW, here_())], [TYPE.dword, set(TYPE_NOW, here_(TYPE.mask))], [SHIELDS, set(SH_NOW, here_())], ...ordered ? [[ORDER.dword, set(ORDER_NOW, here_(ORDER.mask))]] : []];
+    const readNow = [[HP, set(HP_NOW, here_())], [TYPE.dword, set(TYPE_NOW, here_(TYPE.mask))], [SHIELDS, set(SH_NOW, here_())], ...ordered ? [[ORDER2.dword, set(ORDER_NOW, here_(ORDER2.mask))]] : []];
     const orderKept = ordered ? V2(ORDER_NOW) : k4(256);
     const another = when(cmp2("==", V2(ALIVE), k4(1)), [
       ...listed(MADE2, MADE_N),
@@ -31784,11 +32453,11 @@ function unitValues(program, events, carrier) {
       dec(LOST2, k4(0)),
       dec(HAS_SH, k4(0), 1),
       ...ordered ? [dec(ORDER_NOW, k4(0), 65280), dec(ORDER_WAS, k4(0), 65280)] : [],
-      ...walk(e, [[LAST_ATTACKER.dword, set(MARK2, here_(LAST_ATTACKER.mask, LAST_ATTACKER.shift))], [UID.dword, set(UID_NOW, here_(UID.mask))]]),
+      ...walk(e, [[LAST_ATTACKER.dword, set(MARK2, here_(LAST_ATTACKER.mask, LAST_ATTACKER.shift))], [UID2.dword, set(UID_NOW, here_(UID2.mask))]]),
       ...when(any([cmp2("<", V2(HIT_N), k4(EVENT_CAP2)), cmp2(">=", V2(MARK2), k4(8))]), [
         ...walk(F, [[0, set(UID_WAS, here_(65280))]]),
         // (A turret that goes with its tank has no order Die, only no sprite any more: no death, as in the other pass.)
-        ...when(cmp2(">=", bits(e, ORDER), k4(256)), when(cmp2(">=", peek(of(e, SPRITE)), k4(1)), [set(ALIVE, k4(1))]), [set(ALIVE, k4(DYING))]),
+        ...when(cmp2(">=", bits(e, ORDER2), k4(256)), when(cmp2(">=", peek(of(e, SPRITE2)), k4(1)), [set(ALIVE, k4(1))]), [set(ALIVE, k4(DYING))]),
         ...when(cmp2("!=", V2(UID_NOW), V2(UID_WAS)), another, [
           ...walk(e, readNow),
           ...walk(F, [...ordered ? [[keptAt("order"), set(ORDER_WAS, here_(65280))]] : [], [keptAt("type"), set(TYPE_WAS, here_(65535))], [keptAt("mark") + SPARE, set(LAST2, here_(255))]]),
@@ -31806,8 +32475,8 @@ function unitValues(program, events, carrier) {
       ])
     ];
     const watched = {
-      uid: { dword: UID.dword, mask: UID.mask, compare: "exactly" },
-      order: { dword: ORDER.dword, mask: ORDER.mask, compare: ordered ? "exactly" : "atLeast" },
+      uid: { dword: UID2.dword, mask: UID2.mask, compare: "exactly" },
+      order: { dword: ORDER2.dword, mask: ORDER2.mask, compare: ordered ? "exactly" : "atLeast" },
       type: { dword: TYPE.dword, mask: TYPE.mask, compare: "exactly" },
       hp: { dword: HP, mask: WHOLE, compare: "exactly" },
       mark: { dword: LAST_ATTACKER.dword, mask: LAST_ATTACKER.mask, compare: "exactly" },
@@ -31850,7 +32519,7 @@ function unitValues(program, events, carrier) {
       pre.push(...scan(p.filter, pre, (q, stop) => {
         const x = fresh("x"), y = fresh("y"), dx = fresh("dx"), dy = fresh("dy"), d = fresh("d");
         const away = (v, centre, into) => when(cmp2(">=", c2(v), c2(centre)), [set(into, bin("-", V2(v), V2(centre)))], [set(into, bin("-", V2(centre), V2(v)))]);
-        return through2(of(q, POSITION), (h) => when(
+        return through2(of(q, POSITION2), (h) => when(
           all([cmp2(">=", h(65535), c2(X0)), cmp2("<=", h(65535), c2(X1)), cmp2(">=", h(4294901760), ranged(bin("*", V2(Y0), k4(65536)), 0, 4294901760)), cmp2("<=", h(4294901760), ranged(bin("*", V2(Y1), k4(65536)), 0, 4294901760))]),
           [
             // (Each of these is written at each unit measured and read once there: kept in its cell, read where it is
@@ -31881,7 +32550,7 @@ function unitValues(program, events, carrier) {
       pre.push(dec(D, { kind: "randomInt", bound: ranged(V2(C), 0, PLACES), ...at() }, 65535), dec(I, k4(0), 65535));
       pre.push(...when(cmp2(">=", V2(C), k4(1)), scan(p.filter, pre, (q, stop) => [...when(cmp2("==", V2(I), V2(D)), [found(q), ...stop()]), set(I, bin("+", V2(I), k4(1)))])));
     }
-    return { e: ranged(V2(R), 0, UNIT_TABLE2 + STRIDE2 * PLACES), k: null, none: true, killed: false };
+    return { e: ranged(V2(R), 0, UNIT_TABLE3 + STRIDE2 * PLACES), k: null, none: true, killed: false };
   };
   const turns = /* @__PURE__ */ new Map();
   const pair = (id) => ({ e: `${id}@e`, k: `${id}@k` });
@@ -31900,7 +32569,7 @@ function unitValues(program, events, carrier) {
         const turn = turns.get(e.id);
         if (turn) return { e: turn.q, k: null, none: false, killed: turn.killed, type: turn.type };
         const p = pair(e.id);
-        return { e: ranged(V2(p.e), 0, UNIT_TABLE2 + STRIDE2 * PLACES), k: ranged(V2(p.k), 0, 255), none: true, killed: true };
+        return { e: ranged(V2(p.e), 0, UNIT_TABLE3 + STRIDE2 * PLACES), k: ranged(V2(p.k), 0, 255), none: true, killed: true };
       }
       case "pick":
         return pick(e, pre);
@@ -31912,18 +32581,18 @@ function unitValues(program, events, carrier) {
         if (isNone(holder)) return NONE2;
         const p = fresh("aim");
         pre.push(dec(p, k4(0), 1073741823), ...when(alive(holder), [
-          ...through2(of(holder.e, e.kind === "unitOrderTarget" ? ORDER_TARGET2 : MOVE_TARGET), (h) => [set(p, h(POINTER, 2))]),
+          ...through2(of(holder.e, e.kind === "unitOrderTarget" ? ORDER_TARGET2 : MOVE_TARGET), (h) => [set(p, h(POINTER2, 2))]),
           // (A tank or a Goliath on its way somewhere fires as it goes: what it aims at then its guns alone know.)
-          ...e.kind === "unitOrderTarget" ? withGuns(holder, (g) => when(cmp2("==", V2(p), k4(0)), through2(of(g, ORDER_TARGET2), (h) => [set(p, h(POINTER, 2))]))) : [],
-          ...when(cmp2(">=", V2(p), k4(IN_TABLE)), [set(p, bin("-", V2(p), k4(DEATHS4 / 4)))], [set(p, k4(0))])
+          ...e.kind === "unitOrderTarget" ? withGuns(holder, (g) => when(cmp2("==", V2(p), k4(0)), through2(of(g, ORDER_TARGET2), (h) => [set(p, h(POINTER2, 2))]))) : [],
+          ...when(cmp2(">=", V2(p), k4(IN_TABLE)), [set(p, bin("-", V2(p), k4(DEATHS5 / 4)))], [set(p, k4(0))])
         ]));
-        return { e: ranged(V2(p), 0, UNIT_TABLE2 + STRIDE2 * PLACES), k: null, none: true, killed: true };
+        return { e: ranged(V2(p), 0, UNIT_TABLE3 + STRIDE2 * PLACES), k: null, none: true, killed: true };
       }
       case "unitAt": {
         const ptr = plain2(fix(e.ptr, pre), pre);
         fix(e.epd, pre);
         const uid = plain2(fix(e.uid, pre), pre, 255);
-        return { e: ranged(ptr, 0, UNIT_TABLE2 + STRIDE2 * PLACES), k: ranged(uid, 0, 255), none: true, killed: true };
+        return { e: ranged(ptr, 0, UNIT_TABLE3 + STRIDE2 * PLACES), k: ranged(uid, 0, 255), none: true, killed: true };
       }
       case "call": {
         const out = callOf2(e.call, pre);
@@ -31981,7 +32650,7 @@ function unitValues(program, events, carrier) {
       // The first entry of the build queue, which a building training a unit and a worker on its way to build use too: read
       // under a morph's orders alone.
       case "morphingInto":
-        body3.push(set(t, k4(NO_UNIT_TYPE)), ...when(any(MORPH_ORDERS.map((o) => cmp2("==", bits(e, ORDER), k4(o * 2 ** ORDER.shift)))), readInto(t, e, FIELDS.morphingInto)));
+        body3.push(set(t, k4(NO_UNIT_TYPE)), ...when(any(MORPH_ORDERS.map((o) => cmp2("==", bits(e, ORDER2), k4(o * 2 ** ORDER2.shift)))), readInto(t, e, FIELDS.morphingInto)));
         break;
       default: {
         const b = FIELDS[f];
@@ -32007,7 +32676,7 @@ function unitValues(program, events, carrier) {
     if (f === "opticalFlare") return all([alive(u3), cmp2(">=", bits(u3.e, FLARED), k4(1))]);
     const mask = FLAG_BITS[f];
     if (mask === void 0) throw new Leave();
-    return all([alive(u3), cmp2("==", peek(of(u3.e, STATUS2), mask), k4(mask))]);
+    return all([alive(u3), cmp2("==", peek(of(u3.e, STATUS3), mask), k4(mask))]);
   };
   const distance = (a0, b0, pre) => {
     if (isNone(a0) || isNone(b0)) return k4(0);
@@ -32016,7 +32685,7 @@ function unitValues(program, events, carrier) {
     const box = (u3) => {
       const [x2, y2, ty, left, up, right, down] = ["x", "y", "ty", "l", "u", "r", "b"].map((what) => fresh(what));
       body3.push(...[x2, y2, ty, left, up, right, down].map((id) => dec(id, k4(0), 65535)));
-      body3.push(...through2(of(u3.e, POSITION), (h) => [set(x2, h(X.mask, X.shift)), set(y2, h(Y.mask, Y.shift))]), ...readInto(ty, u3.e, TYPE));
+      body3.push(...through2(of(u3.e, POSITION2), (h) => [set(x2, h(X.mask, X.shift)), set(y2, h(Y.mask, Y.shift))]), ...readInto(ty, u3.e, TYPE));
       const at_ = bin("+", k4(DIMENSIONS), bin("*", ranged(V2(ty), 0, 65535), k4(2)));
       body3.push(...through2(at_, (h) => [set(left, h(65535)), set(up, h(4294901760, 16))]), ...through2(bin("+", at_, k4(1)), (h) => [set(right, h(65535)), set(down, h(4294901760, 16))]));
       const w = (id) => ranged(V2(id), 0, 65535);
@@ -32046,7 +32715,7 @@ function unitValues(program, events, carrier) {
     pre.push(dec(t, k4(0), 131072), ...when(all([present(a2), present(b)]), body3));
     return ranged(V2(t), 0, 131072);
   };
-  const die = (e) => [poke(of(e, ORDER.dword), k4(0), ORDER.mask), ...keptAs(e, ["hp", "shields"], k4(0), !!events?.sources.has("killed")), ...events?.sources.has("killed") ? [poke(of(e, LAST_ATTACKER.dword), k4(NOBODY), LAST_ATTACKER.mask)] : []];
+  const die = (e) => [poke(of(e, ORDER2.dword), k4(0), ORDER2.mask), ...keptAs(e, ["hp", "shields"], k4(0), !!events?.sources.has("killed")), ...events?.sources.has("killed") ? [poke(of(e, LAST_ATTACKER.dword), k4(NOBODY), LAST_ATTACKER.mask)] : []];
   const killedBy = (e, by2, type) => {
     if (by2 === void 0) return die(e);
     const pre = [], who = playerOf(by2, pre), ow = fresh("ow"), ty = type ?? fresh("ty"), row = fresh("row");
@@ -32077,8 +32746,8 @@ function unitValues(program, events, carrier) {
         poke(of(e, HP), k4(0)),
         ...keptAs(e, ["hp", "shields"], k4(0)),
         poke(of(e, LAST_ATTACKER.dword), who, LAST_ATTACKER.mask),
-        poke(of(e, ORDER.dword), k4(0), ORDER.mask),
-        ...when(all([cmp2("<=", ranged(V2(ty), 0, 65535), k4(227)), cmp2("<=", ranged(V2(ow), 0, 255), k4(11))]), [dec(row, bin("*", ranged(V2(ty), 0, 227), k4(12)), 2724), ...count(0, V2(ow)), ...count(epd2(5798052), who), ...totals(), back()])
+        poke(of(e, ORDER2.dword), k4(0), ORDER2.mask),
+        ...when(all([cmp2("<=", ranged(V2(ty), 0, 65535), k4(227)), cmp2("<=", ranged(V2(ow), 0, 255), k4(11))]), [dec(row, bin("*", ranged(V2(ty), 0, 227), k4(12)), 2724), ...count(0, V2(ow)), ...count(epd3(5798052), who), ...totals(), back()])
       ], die(e))
     ];
   };
@@ -32121,7 +32790,7 @@ function unitValues(program, events, carrier) {
       dec(inside2, k4(0), 65535),
       dec(ours, k4(0), 1),
       ...readInto(ty, e, TYPE),
-      ...through2(of(e, STATUS2), (h) => [set(done, h(1)), ...when(cmp2(">=", h(1073741824), k4(1)), [set(none, k4(1))])]),
+      ...through2(of(e, STATUS3), (h) => [set(done, h(1)), ...when(cmp2(">=", h(1073741824), k4(1)), [set(none, k4(1))])]),
       ...when(any([cmp2(">=", ranged(V2(ty), 0, 65535), k4(228)), cmp2(">=", from, k4(12)), cmp2(">=", to, k4(12))]), [set(none, k4(1))]),
       ...when(cmp2("==", V2(none), k4(0)), through2(bin("+", k4(TYPE_FLAGS), type), (h) => [...when(cmp2(">=", h(16), k4(1)), [set(none, k4(1))]), ...twins(h, [set(flags, k4(1))])])),
       ...when(cmp2("==", V2(none), k4(0)), [
@@ -32152,7 +32821,7 @@ function unitValues(program, events, carrier) {
     if (!events?.sources.has("attacked")) return [];
     const quarter = fresh("kq"), place = fresh("kp");
     return [
-      dec(quarter, bin(">>>", ranged(bin("-", e, k4(UNIT_TABLE2)), 0, STRIDE2 * PLACES), k4(2)), STRIDE2 / 4 * PLACES),
+      dec(quarter, bin(">>>", ranged(bin("-", e, k4(UNIT_TABLE3)), 0, STRIDE2 * PLACES), k4(2)), STRIDE2 / 4 * PLACES),
       dec(place, bin("+", V2(EV_KEPT_FIRST), bin("*", ranged(V2(quarter), 0, STRIDE2 / 4 * PLACES), k4(5)))),
       ...[name].flat().flatMap((n) => [poke(bin("+", V2(place), k4(keptAt(n))), value, 4294967040), poke(bin("+", V2(place), k4(keptAt(n) + SPARE)), value, 255)]),
       ...nobodys ? [poke(bin("+", V2(place), k4(keptAt("mark") + SPARE)), k4(NOBODY), 255)] : []
@@ -32162,19 +32831,19 @@ function unitValues(program, events, carrier) {
     const u0 = unit(s.unit, pre);
     if (s.field === "invincible" || s.field === "hallucinated" || s.field === "speedUpgrade") {
       const mask = FLAG_BITS[s.field];
-      const on = fixBool(s.value, pre);
+      const [was2, on] = inOrder([() => u0, () => fixBool(s.value, pre)], pre, true);
       const t = fresh("b");
       pre.push(dec(t, k4(0), 1), ...when(on, [set(t, k4(1))]));
-      if (isNone(u0)) return;
-      const u4 = held(u0, pre);
-      const write_ = (e2) => poke(of(e2, STATUS2), bin("*", ranged(V2(t), 0, 1), k4(mask)), mask);
+      if (isNone(was2)) return;
+      const u4 = held(was2, pre);
+      const write_ = (e2) => poke(of(e2, STATUS3), bin("*", ranged(V2(t), 0, 1), k4(mask)), mask);
       pre.push(...when(alive(u4), [write_(u4.e), ...s.field === "hallucinated" ? withGuns(u4, (g) => [write_(g)]) : []]));
       return;
     }
     const f = s.field;
     const top = TOPS[f];
     if (top === void 0) throw new Leave();
-    const [was, value] = inOrder([() => u0, () => fix(s.value, pre)], pre);
+    const [was, value] = inOrder([() => u0, () => fix(s.value, pre)], pre, true);
     const v = plain2(atMost(value, top), pre, top);
     if (isNone(was)) return;
     const u3 = held(was, pre);
@@ -32215,26 +32884,103 @@ function unitValues(program, events, carrier) {
     }
     pre.push(...when(alive(u3), body3));
   };
+  const castAt = (spell, caster, x, y, target) => {
+    const aimed = target && spell.at !== "spot" ? target : void 0, casters = spell.casters ?? CAST_ANIMATION, edge = spell.at === "ground" ? MINE_EDGE : 0;
+    const ordered = [k4(spell.order * 2 ** ORDER2.shift), ORDER2.mask];
+    const costs = [[k4(CAST_COSTS + (spell.tech >> 1)), 1073741823], [k4(spell.tech & 1), 1]];
+    const name = `cast.${spell.casters ? spell.casters.join(".") : "any"}.${aimed ? spell.walks ? "walks" : "unit" : "place"}`;
+    const laid = (e, order, cost, half, to) => {
+      const tx = fresh("tx"), ty = fresh("ty"), yes = fresh("yes"), no = fresh("no"), acts2 = fresh("acts"), held2 = fresh("held"), same4 = fresh("same"), ptr = fresh("ptr"), need = fresh("need"), has = fresh("has");
+      const X_ = ranged(V2(tx), 0, 65535), Y_ = ranged(V2(ty), 0, 65535), up = (n) => ranged(bin("*", n, k4(65536)), 0, 4294901760);
+      const is1 = (id) => cmp2(">=", V2(id), k4(1)), flag3 = (id) => dec(id, k4(0), 1);
+      const from = (n, lo, hi) => lo === hi ? cmp2("==", n, k4(lo)) : all([cmp2(">=", n, k4(lo)), cmp2("<=", n, k4(hi))]);
+      const out = [];
+      if ("t" in to) out.push(dec(tx, k4(0), 65535), dec(ty, k4(0), 65535), ...through2(of(to.t, POSITION2), (h) => [set(tx, h(X.mask, X.shift)), set(ty, h(Y.mask, Y.shift))]), dec(ptr, bin("+", bin("*", to.t, k4(4)), k4(DEATHS5))));
+      else {
+        const w = fresh("w"), h_ = fresh("h");
+        out.push(dec(tx, to.x), dec(ty, to.y), dec(w, k4(0), 511), dec(h_, k4(0), 511), ...through2(k4(MAP_TILES), (h) => [set(w, h(511)), set(h_, h(33488896, 16))]));
+        for (const [at_2, tiles] of [[tx, w], [ty, h_]]) {
+          const most = fresh("most");
+          out.push(dec(most, bin("-", bin("*", V2(tiles), k4(32)), k4(edge || 1))), ...when(cmp2(">", V2(at_2), V2(most)), [set(at_2, V2(most))]), ...edge ? when(cmp2("<", V2(at_2), k4(edge)), [set(at_2, k4(edge))]) : []);
+        }
+      }
+      const TARGET2 = "t" in to ? V2(ptr) : k4(0);
+      out.push(dec(has, k4(0), 255), dec(need, k4(0), 65535), ...through2(cost, (h) => when(cmp2("==", half, k4(0)), [set(need, h(65535))], [set(need, h(4294901760, 16))])));
+      out.push(flag3(yes), flag3(no), flag3(acts2), flag3(held2), dec(same4, k4(0), 2), ...through2(of(e, MOVING), (h) => [
+        ...when(cmp2(">=", h(ACTING), k4(1)), [set(acts2, k4(1))]),
+        moved(ORDER2.dword - MOVING),
+        ...when(cmp2(">=", h(FIRED), k4(1)), [set(acts2, k4(1))]),
+        // (Paid and on its way: in state 2 with the animation at it or done. In that state without either, the animation was cut short by a
+        // Stasis Field, a Maelstrom or a Lockdown: the caster would stand there for good, and this cast frees it.)
+        ...when(any([all([is1(acts2), any(ANIMATED_CASTS.map(([a2, b]) => from(h(ORDER2.mask | ORDER_STATE.mask), 131072 + 256 * a2, 131072 + 256 * b)))]), all([cmp2("==", h(ORDER2.mask), k4(256 * RECALL_ORDER)), cmp2(">=", h(ORDER_STATE.mask), k4(65536))]), cmp2("<", h(ORDER2.mask), k4(256))]), [set(no, k4(1))]),
+        ...when(any(HELD_ORDERS.map((n) => cmp2("==", h(ORDER2.mask), k4(256 * n)))), [set(held2, k4(1))]),
+        ...when(all([cmp2("==", h(ORDER2.mask), order), cmp2("!=", h(ORDER_STATE.mask), k4(131072))]), [set(same4, k4("t" in to ? 2 : 1))]),
+        moved(ORDER_PLACE - ORDER2.dword),
+        ..."t" in to ? [] : when(all([cmp2("==", V2(same4), k4(1)), cmp2("==", h(65535), X_), cmp2("==", h(4294901760), up(Y_))]), [set(same4, k4(2))]),
+        moved(ORDER_TARGET2 - ORDER_PLACE),
+        ...when(all([cmp2("==", V2(same4), k4(2)), cmp2("==", h(), TARGET2)]), [set(no, k4(1))]),
+        moved(TYPE.dword - ORDER_TARGET2),
+        ...when(any(runs(casters).map(([a2, b]) => from(h(TYPE.mask), a2, b))), [set(yes, k4(1))]),
+        moved(ENERGY.dword - TYPE.dword),
+        // (Whole points: the word is in 256ths, and the price is not.)
+        set(has, h(4278190080, 24)),
+        moved(STATUS3 - ENERGY.dword),
+        ...when(any([cmp2(">=", h(TAKES_NO_ORDER), k4(1)), all([cmp2(">=", h(KEPT_ORDER), k4(1)), cmp2("==", V2(held2), k4(0))])]), [set(no, k4(1))])
+      ]));
+      const give = [poke(of(e, ORDER_PLACE), X_, 65535), poke(of(e, ORDER_PLACE), up(Y_), 4294901760), poke(of(e, ORDER_TARGET2), TARGET2), poke(of(e, ORDER2.dword), order, (ORDER2.mask | ORDER_STATE.mask) >>> 0)];
+      give.push(...when(is1(held2), [poke(of(e, STATUS3), k4(0), KEPT_ORDER)]));
+      if (spell.walks && "t" in to) {
+        const cx = fresh("cx"), cy = fresh("cy"), far = (a2, b) => [cmp2(">", a2, bin("+", V2(b), k4(WALKS_BY_ITSELF))), cmp2(">", V2(b), bin("+", a2, k4(WALKS_BY_ITSELF)))];
+        give.push(
+          dec(cx, k4(0), 65535),
+          dec(cy, k4(0), 65535),
+          ...through2(of(e, POSITION2), (h) => [set(cx, h(X.mask, X.shift)), set(cy, h(Y.mask, Y.shift))]),
+          ...when(all([any([...far(X_, cx), ...far(Y_, cy)]), ...HELD_BY.map((b) => cmp2("==", bits(e, b), k4(0)))]), [...WALKS_TO.flatMap((at_2) => [poke(of(e, at_2), X_, 65535), poke(of(e, at_2), up(Y_), 4294901760)]), poke(of(e, MOVING), k4(SETS_OUT), SETS_OUT | COMES_TO_A_STOP)])
+        );
+      }
+      out.push(...when(all([is1(yes), cmp2("==", V2(no), k4(0)), cmp2(">=", V2(has), V2(need)), ...spell.at === "ground" ? [cmp2(">=", bits(e, MINES), k4(1))] : []]), give));
+      return out;
+    };
+    const there = (t) => all([cmp2("==", peek(of(t, STATUS3), TAKES_NO_ORDER & ~16), k4(0)), cmp2(">=", bits(t, ORDER2), k4(256))]);
+    if (aimed) return routine(name, [[caster, UNIT_MOST2], ordered, ...costs, [aimed, UNIT_MOST2]], ([e, order, cost, half, t]) => when(there(t), laid(e, order, cost, half, { t })));
+    const at_ = routine(name, [[caster, UNIT_MOST2], ordered, ...costs, [x, void 0], [y, void 0]], ([e, order, cost, half, x_, y_]) => laid(e, order, cost, half, { x: x_, y: y_ }));
+    return target ? when(there(target), at_) : at_;
+  };
+  const middleOf = (location, side2, pre) => {
+    const out = fresh("mid");
+    pre.push(...routine("middle", [[k4(MRGN3 + 5 * (location - 1) + side2), 1073741823]], ([at_]) => {
+      const a2 = fresh("side"), b = fresh("side");
+      const half = { kind: "binary", op: ">>", left: bin("+", V2(a2), V2(b)), right: k4(1), ...at() };
+      return [
+        dec(a2, k4(0)),
+        dec(b, k4(0)),
+        ...through2(at_, (h) => [set(a2, h()), moved(2), set(b, h())]),
+        { kind: "return", value: { kind: "intrinsic", name: "max", args: [half, k4(0)], ...at() }, ...at() }
+      ];
+    }, out));
+    return V2(out);
+  };
   const verb = (s, pre) => {
     const u0 = unit(s.unit, pre);
     const v = s.verb;
-    const [was, more, whose] = inOrder([() => u0, () => v.do === "damage" || v.do === "heal" ? fix(v.amount, pre) : v.do === "gather" || v.do === "cast" ? unit(v.target, pre) : null, () => (v.do === "damage" || v.do === "kill") && typeof v.by === "object" ? fix(v.by, pre) : null], pre);
-    const amount = v.do === "damage" || v.do === "heal" ? plain2(more, pre) : null;
-    const target = v.do === "gather" || v.do === "cast" ? held(more, pre) : null;
+    const aimed = v.do === "gather" || v.do === "cast" && "target" in v ? v.target : null, point = v.do === "cast" && "x" in v ? v : null;
+    const [was, more, whose] = inOrder([() => u0, () => v.do === "damage" || v.do === "heal" ? fix(v.amount, pre) : aimed ? unit(aimed, pre) : point ? fix(point.x, pre) : null, () => point ? fix(point.y, pre) : (v.do === "damage" || v.do === "kill") && typeof v.by === "object" ? fix(v.by, pre) : null], pre, true);
+    const amount = v.do === "damage" || v.do === "heal" || point ? plain2(more, pre) : null;
+    const target = aimed ? held(more, pre) : null;
     const by2 = whose ? plain2(whose, pre) : v.do === "damage" || v.do === "kill" ? v.by : void 0;
     if (isNone(was)) return;
     const u3 = held(was, pre);
     const e = u3.e;
     const body3 = [];
     const is = (id, types2) => any(types2.map((type) => cmp2("==", ranged(V2(id), 0, 65535), k4(type))));
-    const free = () => cmp2("==", peek(of(e, STATUS2), TAKES_NO_ORDER), k4(0));
+    const free = () => cmp2("==", peek(of(e, STATUS3), TAKES_NO_ORDER), k4(0));
     switch (v.do) {
       case "kill":
         body3.push(...killedBy(e, by2));
         break;
       // (The order and its state share a dword: both written at once, the state back to the start.)
       case "stop": {
-        const stopped = (at_) => poke(of(at_, ORDER.dword), k4(STOP_ORDER * 2 ** ORDER.shift), (ORDER.mask | ORDER_STATE.mask) >>> 0);
+        const stopped = (at_) => poke(of(at_, ORDER2.dword), k4(STOP_ORDER * 2 ** ORDER2.shift), (ORDER2.mask | ORDER_STATE.mask) >>> 0);
         body3.push(...when(free(), [stopped(e), ...withGuns(u3, (g) => [stopped(g)])]));
         break;
       }
@@ -32244,7 +32990,7 @@ function unitValues(program, events, carrier) {
         break;
       case "locate": {
         const x = fresh("x"), y = fresh("y");
-        body3.push(dec(x, k4(0), 65535), dec(y, k4(0), 65535), ...through2(of(e, POSITION), (h) => [set(x, h(X.mask, X.shift)), set(y, h(Y.mask, Y.shift))]), { kind: "centerLocation", location: v.location, x: V2(x), y: V2(y), ...at() });
+        body3.push(dec(x, k4(0), 65535), dec(y, k4(0), 65535), ...through2(of(e, POSITION2), (h) => [set(x, h(X.mask, X.shift)), set(y, h(Y.mask, Y.shift))]), { kind: "centerLocation", location: v.location, x: V2(x), y: V2(y), ...at() });
         break;
       }
       case "order": {
@@ -32256,7 +33002,7 @@ function unitValues(program, events, carrier) {
         });
         const x = fresh("x"), y = fresh("y"), ty = fresh("ty"), ow = fresh("ow");
         body3.push(dec(x, k4(0), 65535), dec(y, k4(0), 65535), dec(ty, k4(0), 65535), dec(ow, k4(0), 255));
-        body3.push(...through2(of(e, POSITION), (h) => [set(x, h(X.mask, X.shift)), set(y, h(Y.mask, Y.shift))]), ...readInto(ty, e, TYPE), ...readInto(ow, e, OWNER));
+        body3.push(...through2(of(e, POSITION2), (h) => [set(x, h(X.mask, X.shift)), set(y, h(Y.mask, Y.shift))]), ...readInto(ty, e, TYPE), ...readInto(ow, e, OWNER));
         const box = [bin("-", V2(x), k4(2)), bin("-", V2(y), k4(2)), bin("+", V2(x), k4(2)), bin("+", V2(y), k4(2)), k4(0)];
         box.forEach((value, i) => body3.push(poke(k4(base + i), value)));
         const record = { location: SCRATCH_LOCATION2, text: 0, wav: 0, time: 0, player: 0, target: v.target, unitId: 0, type: ORDER_ACTION, modifier: ORDERS[v.order], flags: 16, padding: 0, mask: 0 };
@@ -32266,8 +33012,8 @@ function unitValues(program, events, carrier) {
       }
       case "give": {
         const who = playerOf(v.to, body3);
-        const D = DEATHS4 / 4;
-        const ptrOf = (e_) => bin("+", bin("*", e_, k4(4)), k4(DEATHS4));
+        const D = DEATHS5 / 4;
+        const ptrOf = (e_) => bin("+", bin("*", e_, k4(4)), k4(DEATHS5));
         const given = (e2, to) => {
           const was2 = fresh("ow"), pp = fresh("pp"), np = fresh("np"), hp = fresh("hp"), nn = fresh("nn"), ptr = fresh("ptr"), here_ = k4(CURRENT_PLAYER5);
           const P = (id) => ranged(V2(id), 0, 1073741823);
@@ -32279,19 +33025,19 @@ function unitValues(program, events, carrier) {
             dec(np, k4(0), 1073741823),
             dec(nn, k4(0), 1073741823),
             dec(ptr, ptrOf(e2)),
-            ...through2(of(e2, OWNER.dword), (h) => [set(was2, h(15)), poke(here_, to, OWNER.mask), moved(PREV_UNIT - OWNER.dword), set(pp, h(POINTER, 2)), moved(NEXT_UNIT2 - PREV_UNIT), set(np, h(POINTER, 2))]),
+            ...through2(of(e2, OWNER.dword), (h) => [set(was2, h(15)), poke(here_, to, OWNER.mask), moved(PREV_UNIT - OWNER.dword), set(pp, h(POINTER2, 2)), moved(NEXT_UNIT2 - PREV_UNIT), set(np, h(POINTER2, 2))]),
             ...when(isUnit(pp), [poke(at_(pp, NEXT_UNIT2), bin("*", P(np), k4(4)))], [poke(bin("+", k4(FIRST_UNIT2), ranged(V2(was2), 0, 15)), bin("*", P(np), k4(4)))]),
             ...when(isUnit(np), [poke(at_(np, PREV_UNIT), bin("*", P(pp), k4(4)))]),
-            dec(hp, peek(bin("+", k4(FIRST_UNIT2), to), POINTER, 2), 1073741823),
+            dec(hp, peek(bin("+", k4(FIRST_UNIT2), to), POINTER2, 2), 1073741823),
             ...when(isUnit(hp), [
-              ...through2(at_(hp, NEXT_UNIT2), (h) => [set(nn, h(POINTER, 2)), poke(here_, V2(ptr))]),
+              ...through2(at_(hp, NEXT_UNIT2), (h) => [set(nn, h(POINTER2, 2)), poke(here_, V2(ptr))]),
               ...when(isUnit(nn), [poke(at_(nn, PREV_UNIT), V2(ptr))])
             ], [set(hp, k4(0)), poke(bin("+", k4(FIRST_UNIT2), to), V2(ptr))]),
             ...through2(of(e2, PREV_UNIT), () => [poke(here_, bin("*", P(hp), k4(4))), moved(NEXT_UNIT2 - PREV_UNIT), poke(here_, bin("*", P(nn), k4(4)))]),
-            ...when(cmp2("!=", V2(was2), to), routine("recount", [[e2, UNIT_MOST], [V2(was2), 15], [to, 255]], ([e_, from, next]) => recounted(e_, from, next)))
+            ...when(cmp2("!=", V2(was2), to), routine("recount", [[e2, UNIT_MOST2], [V2(was2), 15], [to, 255]], ([e_, from, next]) => recounted(e_, from, next)))
           ];
         };
-        const once = (one) => who.kind === "const" ? routine(`give${who.value}`, [[one, UNIT_MOST]], ([e2]) => given(e2, who)) : routine("give", [[one, UNIT_MOST], [who, 255]], ([e2, to]) => given(e2, to));
+        const once = (one) => who.kind === "const" ? routine(`give${who.value}`, [[one, UNIT_MOST2]], ([e2]) => given(e2, who)) : routine("give", [[one, UNIT_MOST2], [who, 255]], ([e2, to]) => given(e2, to));
         body3.push(
           ...once(e),
           ...withGuns(u3, once),
@@ -32301,28 +33047,38 @@ function unitValues(program, events, carrier) {
       }
       case "gather": {
         if (!target || isNone(target)) break;
-        const worker = fresh("ty"), aimed = fresh("ty"), order = fresh("order");
-        body3.push(dec(worker, k4(0), 65535), dec(aimed, k4(0), 65535), dec(order, k4(0), 255), ...readInto(worker, e, TYPE));
+        const worker = fresh("ty"), aimed2 = fresh("ty"), order = fresh("order");
+        body3.push(dec(worker, k4(0), 65535), dec(aimed2, k4(0), 65535), dec(order, k4(0), 255), ...readInto(worker, e, TYPE));
         body3.push(...when(all([is(worker, GATHER_WORKERS), free(), alive(target)]), [
-          ...readInto(aimed, target.e, TYPE),
-          ...GATHER_ORDERS.flatMap((g) => when(is(aimed, g.targets), [set(order, k4(g.order))]))
+          ...readInto(aimed2, target.e, TYPE),
+          ...GATHER_ORDERS.flatMap((g) => when(is(aimed2, g.targets), [set(order, k4(g.order))]))
         ]));
         body3.push(...when(cmp2(">=", ranged(V2(order), 0, 255), k4(1)), [
-          poke(of(e, ORDER_TARGET2), bin("+", bin("*", target.e, k4(4)), k4(DEATHS4))),
+          poke(of(e, ORDER_TARGET2), bin("+", bin("*", target.e, k4(4)), k4(DEATHS5))),
           poke(of(e, ORDER_STATE.dword), k4(0), ORDER_STATE.mask),
-          poke(of(e, ORDER.dword), bin("*", ranged(V2(order), 0, 255), k4(256)), ORDER.mask)
+          poke(of(e, ORDER2.dword), bin("*", ranged(V2(order), 0, 255), k4(256)), ORDER2.mask)
         ]));
         break;
       }
       case "cast": {
-        const spell = CAST_ORDERS.find((c2) => c2.tech === v.tech);
-        if (!spell || !target || isNone(target)) break;
-        const caster = fresh("ty");
-        body3.push(dec(caster, k4(0), 65535), ...readInto(caster, e, TYPE));
-        body3.push(...when(all([is(caster, spell.casters), free(), alive(target)]), [
-          poke(of(e, ORDER_TARGET2), bin("+", bin("*", target.e, k4(4)), k4(DEATHS4))),
-          poke(of(e, ORDER.dword), k4(spell.order * 2 ** ORDER.shift), (ORDER.mask | ORDER_STATE.mask) >>> 0)
-        ]));
+        const spell = CASTS.find((c2) => c2.tech === v.tech);
+        if (!spell) break;
+        if (point) {
+          body3.push(...castAt(spell, e, amount, by2));
+          break;
+        }
+        if ("location" in v) {
+          const x = middleOf(v.location, 0, body3), y = middleOf(v.location, 1, body3);
+          body3.push(...castAt(spell, e, x, y));
+          break;
+        }
+        if (!target || isNone(target)) break;
+        const there = [];
+        if (spell.at === "spot") {
+          const x = fresh("x"), y = fresh("y");
+          there.push(dec(x, k4(0), 65535), dec(y, k4(0), 65535), ...through2(of(target.e, POSITION2), (h) => [set(x, h(X.mask, X.shift)), set(y, h(Y.mask, Y.shift))]), ...castAt(spell, e, V2(x), V2(y), target.e));
+        } else there.push(...castAt(spell, e, null, null, target.e));
+        body3.push(...when(all([alive(target), ...spell.notSelf ? [cmp2("!=", e, target.e)] : []]), there));
         break;
       }
       case "damage":
@@ -32341,105 +33097,35 @@ function unitValues(program, events, carrier) {
     }
     pre.push(...when(alive(u3), body3));
   };
+  const picked = selection({
+    k: k4,
+    V: V2,
+    bin,
+    cmp: cmp2,
+    all,
+    any,
+    ranged,
+    dec,
+    set,
+    when,
+    brk,
+    peek,
+    poke,
+    through: through2,
+    store: (...a2) => store(...a2),
+    element: (...a2) => element(...a2),
+    routine,
+    fresh,
+    at,
+    alive: (e, kept4) => alive({ e, k: kept4, none: true, killed: true })
+  });
   const select = (s, pre) => {
     if (s.player !== CURRENT_PLAYER5 && (s.player < 0 || s.player > 11)) throw new Leave();
     const who = playerOf(s.player, pre);
-    const us = s.units.slice(0, SELECTION_MOST).map((x) => held(unit(x, pre), pre)).filter((u3) => !isNone(u3));
+    const us = inOrder(s.units.slice(0, SELECTION_MOST).map((x) => () => unit(x, pre)), pre).map((u3) => held(u3, pre)).filter((u3) => !isNone(u3));
     const ks = us.map((u3) => uidOf(u3, pre));
-    const N = fresh("n"), M = fresh("m"), L = fresh("len"), body3 = [dec(N, k4(0), SELECTION_MOST), dec(M, k4(0), SELECTION_MOST)];
-    const n = ranged(V2(N), 0, SELECTION_MOST), m = ranged(V2(M), 0, SELECTION_MOST);
-    const ptrOf = (e) => bin("+", bin("*", e, k4(4)), k4(DEATHS4));
-    for (const u3 of us) body3.push(...when(alive(u3), [poke(bin("+", k4(SELECTION2), n), ptrOf(u3.e)), set(N, bin("+", V2(N), k4(1)))]));
-    const putByte = (at2, value) => {
-      const w = fresh("qw"), b = fresh("qb");
-      const into = bin("+", k4(QUEUE2), V2(w));
-      const byte = (j) => [poke(into, j ? bin("*", value, k4(2 ** (8 * j))) : value, 255 * 2 ** (8 * j) >>> 0)];
-      return [
-        dec(w, bin(">>>", at2, k4(2)), 1073741823),
-        dec(b, bin("&", at2, k4(3)), 3),
-        ...when(cmp2("==", V2(b), k4(0)), byte(0), when(cmp2("==", V2(b), k4(1)), byte(1), when(cmp2("==", V2(b), k4(2)), byte(2), byte(3))))
-      ];
-    };
-    const tags = [];
-    us.forEach((u3, j) => {
-      const tag = fresh("tag"), slot = fresh("slot");
-      tags.push(...when(alive(u3), [
-        dec(slot, { kind: "binary", op: "/", left: bin("-", u3.e, k4(UNIT_TABLE2)), right: k4(STRIDE2), unsigned: true, ...at() }, PLACES - 1),
-        dec(tag, bin("+", bin("+", V2(slot), k4(1)), bin("*", ks[j], k4(2048))), 65535),
-        ...putByte(bin("+", bin("+", V2(L), k4(2)), bin("*", m, k4(2))), bin("&", V2(tag), k4(255))),
-        ...putByte(bin("+", bin("+", V2(L), k4(3)), bin("*", m, k4(2))), bin(">>>", V2(tag), k4(8))),
-        set(M, bin("+", V2(M), k4(1)))
-      ]));
-    });
-    body3.push(...when(cmp2(">=", n, k4(1)), [
-      ...Array.from({ length: SELECTION_MOST }, (_, i) => when(cmp2("<=", n, k4(i)), [poke(k4(SELECTION2 + i), k4(0))])).flat(),
-      poke(k4(PANEL), k4(1), 255),
-      ...CHOSEN.slice(0, chosen).flatMap((c2, j) => j < us.length ? when(alive(us[j]), [set(c2.e, us[j].e), set(c2.k, ks[j])], [set(c2.e, k4(0))]) : [set(c2.e, k4(0))]),
-      dec(L, peek(k4(QUEUED2))),
-      // (Only when the queue has room for it, as eudplib's QueueGameCommand.)
-      ...when(cmp2(">=", peek(k4(QUEUE_MOST2)), ranged(bin("+", bin("+", V2(L), k4(4)), bin("*", n, k4(2))), 0, 2147483647)), [
-        ...putByte(V2(L), k4(SELECT_COMMAND)),
-        ...putByte(bin("+", V2(L), k4(1)), n),
-        ...tags,
-        poke(k4(QUEUED2), bin("+", bin("+", V2(L), k4(2)), bin("*", n, k4(2))))
-      ])
-    ]));
-    pre.push(...when(cmp2("==", peek(k4(LOCAL2)), who), body3));
+    pre.push(...when(cmp2("==", peek(k4(LOCAL2)), who), picked.choose(us.map((u3, i) => ({ e: u3.e, kept: ks[i], there: alive(u3) })))));
   };
-  const reselected = () => {
-    const shown = (i) => cmp2(">=", peek(k4(SHOWN2 + i)), k4(IN_TABLE * 4));
-    const from = (i) => [
-      ...when(cmp2("==", peek(k4(SELECTION2 + i)), k4(0)), routine("reselect", [[k4(i), SELECTION_MOST - 1]], ([slot]) => {
-        const p = fresh("sel"), e = ranged(V2(p), 0, UNIT_MOST);
-        return [
-          dec(p, peek(bin("+", k4(SHOWN2), slot), POINTER, 2), 1073741823),
-          ...when(cmp2("<=", V2(p), k4(IN_TABLE + STRIDE2 * (PLACES - 1))), [
-            set(p, bin("-", V2(p), k4(DEATHS4 / 4))),
-            ...when(all([cmp2(">=", peek(of(e, SPRITE)), k4(1)), cmp2(">=", bits(e, ORDER), k4(256))]), [
-              poke(bin("+", k4(SELECTION2), slot), bin("+", bin("*", e, k4(4)), k4(DEATHS4))),
-              ...carrier === void 0 ? [] : [set(SELECT_AGAIN, k4(1))]
-            ])
-          ])
-        ];
-      })),
-      ...i + 1 < SELECTION_MOST ? when(shown(i + 1), from(i + 1)) : []
-    ];
-    return when(all([cmp2("==", peek(k4(PANEL), 255), k4(0)), shown(0)]), from(0));
-  };
-  const unselected = () => CHOSEN.slice(0, chosen).flatMap((c2) => {
-    const e = ranged(V2(c2.e), 0, UNIT_MOST), uid = ranged(V2(c2.k), 0, 255), marked = fresh("mark");
-    return when(cmp2(">=", e, k4(1)), when({ kind: "not", expr: alive({ e, k: uid, none: true, killed: true }) }, [
-      ...routine("marked", [[e, UNIT_MOST], [uid, 255]], ([u3, kept4]) => {
-        const sprite = fresh("spr"), m = fresh("m");
-        return [
-          dec(m, k4(0)),
-          dec(sprite, peek(of(u3, SPRITE), POINTER, 2), 1073741823),
-          ...when(all([cmp2(">=", V2(sprite), k4(1)), cmp2("==", bits(u3, UID), ranged(bin("*", kept4, k4(256)), 0, 65280))]), [set(m, peek(bin("-", V2(sprite), k4(DEATHS4 / 4 - SPRITE_FLAGS)), SELECTED_MARK))]),
-          { kind: "return", value: V2(m), ...at() }
-        ];
-      }, marked),
-      ...when(cmp2("==", V2(marked), k4(0)), [...routine("unselect", [[e, UNIT_MOST]], ([gone2]) => {
-        const P = fresh("gone"), I = fresh("i"), N = fresh("n"), W = fresh("was");
-        const i = ranged(V2(I), 0, SELECTION_MOST), n = ranged(V2(N), 0, SELECTION_MOST);
-        const on = (id) => set(id, bin("+", V2(id), k4(1)));
-        return [
-          dec(P, bin("+", bin("*", gone2, k4(4)), k4(DEATHS4))),
-          dec(I, k4(0), SELECTION_MOST),
-          dec(N, k4(0), SELECTION_MOST),
-          dec(W, k4(0)),
-          { kind: "while", cond: cmp2("<", i, k4(SELECTION_MOST)), body: [
-            set(W, peek(bin("+", k4(SELECTION2), i))),
-            ...when(cmp2("!=", V2(W), V2(P)), [...when(cmp2("<", n, i), [poke(bin("+", k4(SELECTION2), n), V2(W))]), on(N)]),
-            on(I)
-          ], ...at() },
-          ...when(cmp2("<", n, k4(SELECTION_MOST)), [
-            poke(k4(PANEL), k4(1), 255),
-            { kind: "while", cond: cmp2("<", n, k4(SELECTION_MOST)), body: [poke(bin("+", k4(SELECTION2), n), k4(0)), on(N)], ...at() }
-          ])
-        ];
-      }), set(c2.e, k4(0))])
-    ]));
-  });
   const same3 = (a2, b, pre) => {
     if (isNone(a2) || isNone(b)) return { kind: "const", value: false };
     a2 = held(a2, pre);
@@ -32448,7 +33134,7 @@ function unitValues(program, events, carrier) {
     if (a2.k && b.k) items.push(cmp2("==", a2.k, b.k));
     else if (a2.k || b.k) {
       const [kept4, now] = a2.k ? [a2, b] : [b, a2];
-      items.push(cmp2("==", bits(now.e, UID), ranged(bin("*", kept4.k, k4(256)), 0, 65280)));
+      items.push(cmp2("==", bits(now.e, UID2), ranged(bin("*", kept4.k, k4(256)), 0, 65280)));
     }
     return all(items);
   };
@@ -32474,7 +33160,7 @@ function unitValues(program, events, carrier) {
       if (!f?.result) throw new Leave();
       pre.push(set(r.k, V2(pair(f.result.decl.id).k)));
     }
-    return { e: ranged(V2(r.e), 0, UNIT_TABLE2 + STRIDE2 * PLACES), k: ranged(V2(r.k), 0, 255), none: true, killed: false };
+    return { e: ranged(V2(r.e), 0, UNIT_TABLE3 + STRIDE2 * PLACES), k: ranged(V2(r.k), 0, 255), none: true, killed: false };
   };
   const unitIds2 = /* @__PURE__ */ new Set();
   const loopIds = /* @__PURE__ */ new Set();
@@ -32518,7 +33204,7 @@ function unitValues(program, events, carrier) {
     }
     return Object.fromEntries(Object.entries(x).map(([key2, v]) => [key2, key2 === "at" ? v : kept3(v, pre)]));
   };
-  const inOrder = (parts2, pre) => {
+  const inOrder = (parts2, pre, apart = false) => {
     const marks = [];
     const out = parts2.map((part) => {
       const x = part();
@@ -32526,8 +33212,8 @@ function unitValues(program, events, carrier) {
       return x;
     });
     for (let i = out.length - 2; i >= 0; i--) {
-      const later = pre.slice(marks[i]);
-      if (!later.length || !(holds3(later, CALLS) || holds3(out[i], CALLS))) continue;
+      const later = pre.slice(marks[i]), standing = apart && holds3(out.slice(i + 1), CALLS);
+      if (!standing && (!later.length || !(holds3(later, CALLS) || holds3(out[i], CALLS)))) continue;
       const first = [];
       out[i] = kept3(out[i], first);
       pre.splice(marks[i], 0, ...first);
@@ -32578,6 +33264,8 @@ function unitValues(program, events, carrier) {
     if (!x || typeof x !== "object") return x;
     const o = x;
     switch (o.kind) {
+      case "unitsSelected":
+        return ranged(V2(picked.count(pre)), 0, SELECTION_MOST);
       case "and":
       case "or":
       case "ternary":
@@ -32624,9 +33312,10 @@ function unitValues(program, events, carrier) {
       }
       case "selected": {
         const e = o;
+        if (selects) return { e: ranged(V2(picked.selected(e.index, pre)), 0, UNIT_TABLE3 + STRIDE2 * PLACES), k: null, none: true, killed: true };
         const p = fresh("sel");
-        pre.push(dec(p, peek(k4(SELECTION2 + e.index), POINTER, 2), 1073741823), ...when(cmp2(">=", V2(p), k4(IN_TABLE)), [set(p, bin("-", V2(p), k4(DEATHS4 / 4)))], [set(p, k4(0))]));
-        return { e: ranged(V2(p), 0, UNIT_TABLE2 + STRIDE2 * PLACES), k: null, none: true, killed: true };
+        pre.push(dec(p, peek(k4(epd3(6456504) + e.index), POINTER2, 2), 1073741823), ...when(cmp2(">=", V2(p), k4(IN_TABLE)), [set(p, bin("-", V2(p), k4(DEATHS5 / 4)))], [set(p, k4(0))]));
+        return { e: ranged(V2(p), 0, UNIT_TABLE3 + STRIDE2 * PLACES), k: null, none: true, killed: true };
       }
     }
     if (o.kind === "call" && o.call && typeof o.call === "object") {
@@ -32648,13 +33337,13 @@ function unitValues(program, events, carrier) {
       pre.push(dec(t, fix(v.expr, pre)));
       return { ...v, expr: r ? ranged(V2(t), r[0], r[1]) : V2(t) };
     });
-    const p = fresh("new"), e = ranged(V2(p), 0, UNIT_TABLE2 + STRIDE2 * PLACES), into = pair(s.made);
-    pre.push(dec(p, peek(k4(FIRST_FREE_UNIT2), POINTER, 2), 1073741823));
+    const p = fresh("new"), e = ranged(V2(p), 0, UNIT_TABLE3 + STRIDE2 * PLACES), into = pair(s.made);
+    pre.push(dec(p, peek(k4(FIRST_FREE_UNIT2), POINTER2, 2), 1073741823));
     const { made: _, ...action2 } = s;
     pre.push({ ...action2, ...variables ? { variables } : {} }, set(into.e, k4(0)), set(into.k, k4(0)));
     pre.push(...when(cmp2(">=", V2(p), k4(IN_TABLE)), [
-      set(p, bin("-", V2(p), k4(DEATHS4 / 4))),
-      ...when(all([cmp2(">=", peek(of(e, SPRITE)), k4(1)), cmp2(">=", bits(e, ORDER), k4(256))]), [set(into.e, e), ...readInto(into.k, e, UID)])
+      set(p, bin("-", V2(p), k4(DEATHS5 / 4))),
+      ...when(all([cmp2(">=", peek(of(e, SPRITE2)), k4(1)), cmp2(">=", bits(e, ORDER2), k4(256))]), [set(into.e, e), ...readInto(into.k, e, UID2)])
     ]));
   };
   const stmts = (list) => list.flatMap(stmt);
@@ -32791,13 +33480,13 @@ function unitValues(program, events, carrier) {
   here = program.at;
   const body2 = stmts(program.body);
   const sources = events?.sources ?? /* @__PURE__ */ new Set();
-  here = AT02;
-  const passes = [...events?.lets ? [...reselected(), ...unselected()] : [], ...events?.pass && sources.size ? pass(sources) : []];
-  const passed = passes.length ? { pass: passes } : {};
+  here = AT03;
+  const passes = [...events?.lets ? picked.before(!events.early) : [], ...events?.pass && sources.size ? pass(sources) : []];
+  const passed = { ...passes.length ? { pass: passes } : {}, ...events?.ends ? { after: picked.after() } : {}, ...events?.early ? { early: picked.before(true) } : {} };
   const lists = sources.size ? [MADE2, ...sources.has("attacked") ? [HIT, HIT_WAS] : [], ...sources.has("died") || sources.has("killed") ? [GONE] : [], ...sources.has("ordered") ? [TURNED, TURNED_WAS] : [], ...sources.has("morphed") ? [CHANGED, CHANGED_WAS] : []] : [];
-  const arrays = [...program.arrays ?? [], ...lists.map((id) => ({ id, name: "(events)", kind: "number", length: EVENT_CAP2, shared: true, at: AT02 }))];
+  const arrays = [...program.arrays ?? [], ...lists.map((id) => ({ id, name: "(events)", kind: "number", length: EVENT_CAP2, shared: true, at: AT03 })), ...selects ? picked.arrays() : []];
   if (usesMe) body2.unshift(dec(ME_ID, peek(k4(CURRENT2))));
-  return { ...program, body: body2, ...program.functions || routines.size ? { functions: [...rewritten, ...routines.values()] } : {}, ...passed, ...lists.length ? { arrays } : {} };
+  return { ...program, body: body2, ...program.functions || routines.size ? { functions: [...rewritten, ...routines.values()] } : {}, ...passed, ...lists.length || selects ? { arrays } : {} };
 }
 
 // compiler/backend/shared.ts
@@ -32853,6 +33542,7 @@ function sharedCells(program, several) {
     ...program.functions ? { functions: walk(program.functions) } : {},
     ...program.pass ? { pass: walk(program.pass) } : {},
     ...program.after ? { after: walk(program.after) } : {},
+    ...program.early ? { early: walk(program.early) } : {},
     body: [...start, ...walk(program.body)]
   };
 }
@@ -32889,7 +33579,7 @@ function emitOwn(r, players = ANY_PLAYERS, textBase = 1, map = { ...ANY_MAP, hum
   const kept3 = [...(map.triggers ?? []).map((t) => [t, true]), ...r.triggers.map((t) => [t, false])].filter(([t]) => !isHyperTrigger(t));
   const hyperTriggersLeftOut = (map.triggers?.length ?? 0) + r.triggers.length - kept3.length;
   const triggers = kept3.map(([t, ofMap]) => ownTrigger(t, players, ofMap ? (i) => i ? { index: i } : void 0 : (i) => i ? r.strings[i - 1] : void 0));
-  const runs = [];
+  const runs2 = [];
   const values6 = /* @__PURE__ */ new Map();
   const pool = new TextPool(asksForText(r.ir));
   const known = [];
@@ -32901,15 +33591,15 @@ function emitOwn(r, players = ANY_PLAYERS, textBase = 1, map = { ...ANY_MAP, hum
   const texts = pool.finish();
   const sources = eventSources(known);
   const passer = sources.has("attacked") ? 0 : known.findIndex((p) => eventSources(p).size);
-  const chosen = selectMost(known);
+  const selects = hasSelect(known);
   const planned = ownInputPlan(known, map, r.input?.unitNames);
   if (typeof planned === "string") return planned;
   const input = planned;
   const reader = known.findIndex(hasInput);
   const written2 = sources.has("killed") ? killCountsWritten(known, triggers.map((t) => t.record.actions)) : void 0;
-  const programs = known.map((p, k5) => loopScoped(growingArrays(heldVariables(withInput(unitValues(p, { sources, pass: k5 === passer, chosen, lets: chosen > 0 && k5 === 0, ...k5 === passer && sources.has("killed") ? { written: written2 } : {} }, input?.carrier), k5)), options.heapCells)));
+  const programs = known.map((p, k5) => loopScoped(growingArrays(heldVariables(withInput(unitValues(p, { sources, pass: k5 === passer, selects, lets: selects && k5 === 0, early: selects && k5 === 0 && triggers.length > 0, ends: selects && k5 === (input ? reader : 0), ...k5 === passer && sources.has("killed") ? { written: written2 } : {} }, input?.carrier), k5)), options.heapCells)));
   function withInput(p, k5) {
-    return input && (hasInput(p) || k5 === reader) ? inputValues(p, input, k5 === reader, chosen > 0) : p;
+    return input && (hasInput(p) || k5 === reader) ? inputValues(p, input, k5 === reader, selects) : p;
   }
   for (const [k5, before] of [...programs.entries()].sort(([, a2], [, b]) => Number(!!b.first) - Number(!!a2.first))) {
     const all = ownerSlots(before, players), slots = options.oneRunEach && typeof all !== "string" ? all.slice(0, 1) : all;
@@ -32930,22 +33620,22 @@ function emitOwn(r, players = ANY_PLAYERS, textBase = 1, map = { ...ANY_MAP, hum
     const arrays = new Map((program.arrays ?? []).map((a2) => [a2.id, a2]));
     const shared = new Set(program.perPlayer ? [...[...decls.values()].filter((d) => d.shared).map((d) => d.id), ...[...arrays.values()].filter((a2) => a2.shared).map((a2) => a2.id)] : []);
     const across = new Set([...arrays.values()].filter((a2) => a2.across).map((a2) => a2.id));
-    const firstRun = runs.length;
+    const firstRun = runs2.length;
     for (const player of program.perPlayer ? [...slots].sort((a2, b) => a2 - b) : slots.slice(0, 1)) {
-      const n = runs.length;
+      const n = runs2.length;
       const own = outlined(program.perPlayer ? asPlayer(program, player) : program);
-      const graph = emitBody(own.body, decls, n ? `own${n}` : "own", own === program ? functions2 : new Map((own.functions ?? []).map((f) => [f.id, f])), arrays, options.stackDepth, player, players, program.errors, runs.length === firstRun ? program.pass : void 0, runs.length === firstRun ? program.after : void 0, TRIGGERS_MOST - runs.reduce((n2, x) => n2 + x.graph.triggers.length, 0));
+      const graph = emitBody(own.body, decls, n ? `own${n}` : "own", own === program ? functions2 : new Map((own.functions ?? []).map((f) => [f.id, f])), arrays, options.stackDepth, player, players, program.errors, runs2.length === firstRun ? program.pass : void 0, runs2.length === firstRun ? program.after : void 0, TRIGGERS_MOST - runs2.reduce((n2, x) => n2 + x.graph.triggers.length, 0), runs2.length === firstRun ? program.early : void 0);
       if (typeof graph === "string") return graph;
-      const name = (id) => !n || isHeapGlobal(id) || id === NOW || isEventGlobal(id) || isInputGlobal(id) || UNIT_GLOBALS.some((d) => d.id === id) || across.has(id) ? id : shared.has(id) ? k5 ? `${id}#p${k5}` : id : `${id}#${n}`;
+      const name = (id) => !n || isHeapGlobal(id) || id === NOW || isEventGlobal(id) || isInputGlobal(id) || isSelectionGlobal(id) || UNIT_GLOBALS.some((d) => d.id === id) || across.has(id) ? id : shared.has(id) ? k5 ? `${id}#p${k5}` : id : `${id}#${n}`;
       const g = n ? renamed2(graph, `#${n}`, name) : graph;
       const of = (i) => i ? r.strings[i - 1] : void 0;
       for (const t of g.triggers) for (const a2 of t.acts) if (a2.record && (a2.record.text || a2.record.wav)) a2.strings = { text: of(a2.record.text), wav: of(a2.record.wav) };
       for (const a2 of program.arrays ?? []) if (a2.values) values6.set(name(a2.id), a2.values);
-      runs.push({ program: k5, player, ...program.always ? { always: true } : {}, graph: g, rename: name });
+      runs2.push({ program: k5, player, ...program.always ? { always: true } : {}, graph: g, rename: name });
     }
   }
-  if (!runs.length) return "a script with no program";
-  return { programs, runs, values: values6, texts, triggers, hyperTriggersLeftOut, ...input ? { input } : {} };
+  if (!runs2.length) return "a script with no program";
+  return { programs, runs: runs2, values: values6, texts, triggers, hyperTriggersLeftOut, ...input ? { input } : {} };
 }
 function asPlayer(x, player, seen = /* @__PURE__ */ new Map()) {
   if (!x || typeof x !== "object") return x;
@@ -33000,7 +33690,8 @@ function renamed2(g, suffix, name) {
     ...g.even ? { even: g.even.map((r) => r.map(label)) } : {},
     ...g.tasks ? { tasks: label(g.tasks) } : {},
     ...g.pass ? { pass: label(g.pass) } : {},
-    ...g.after ? { after: label(g.after) } : {}
+    ...g.after ? { after: label(g.after) } : {},
+    ...g.early ? { early: label(g.early) } : {}
   };
 }
 var NOW_DECL = { id: NOW, name: "(frames)", kind: "number", shared: true, routed: true, global: true, at: { file: "", line: 0, column: 0 } };
@@ -33416,8 +34107,8 @@ function settleRecursion(program) {
         case "unitMoveTarget":
           return { ...e, unit: one(e.unit, "unit") };
         case "unitAt": {
-          const [ptr, epd4, uid] = operands([e.ptr, e.epd, e.uid].map((x) => ({ e: x, kind: "number" })), pre, w);
-          return { ...e, ptr, epd: epd4, uid };
+          const [ptr, epd5, uid] = operands([e.ptr, e.epd, e.uid].map((x) => ({ e: x, kind: "number" })), pre, w);
+          return { ...e, ptr, epd: epd5, uid };
         }
         case "pick": {
           const values6 = operands(askValues(e).map((x) => ({ e: x, kind: "number" })), pre, w);
@@ -33497,12 +34188,10 @@ function settleRecursion(program) {
           }
           case "unitDo": {
             const items = [{ e: s.unit, kind: "unit" }];
-            if (s.verb.do === "damage" || s.verb.do === "heal") items.push({ e: s.verb.amount, kind: "number" });
-            if (s.verb.do === "gather" || s.verb.do === "cast") items.push({ e: s.verb.target, kind: "unit" });
+            eachOfVerb(s.verb, (e) => items.push({ e, kind: "number" }), (e) => items.push({ e, kind: "unit" }));
             const done = operands(items, pre, w);
-            s.unit = done[0];
-            if (s.verb.do === "damage" || s.verb.do === "heal") s.verb.amount = done[1];
-            if (s.verb.do === "gather" || s.verb.do === "cast") s.verb.target = done[1];
+            s.unit = done.shift();
+            s.verb = mapVerb(s.verb, () => done.shift(), () => done.shift());
             break;
           }
           case "tableWrite":
@@ -34982,12 +35671,12 @@ var Moved = class {
       }).forEach((f) => {
         whole3(f.body);
       });
-      const runs = (n) => {
+      const runs2 = (n) => {
         const made3 = ts.isNewExpression(n) ? this.checker.getTypeAtLocation(n).symbol?.valueDeclaration : void 0, get = ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n) ? this.fieldAt(n)?.symbol?.declarations?.find((d) => ts.isAccessor(d)) : void 0;
         for (const d of [made3, get]) if (d && !d.getSourceFile().isDeclarationFile) whole3(d);
-        ts.forEachChild(n, runs);
+        ts.forEachChild(n, runs2);
       };
-      runs(body2);
+      runs2(body2);
     };
     const look = (n) => {
       const begun = this.begins(n), fn = !begun && ts.isCallExpression(n) ? this.runs(n) : void 0;
@@ -35561,28 +36250,28 @@ var Moved = class {
             return on === void 0 ? void 0 : !on;
           }
           if (!ts.isBinaryExpression(x)) return written2(x);
-          const a2 = is(x.left, value), b = is(x.right, value), K = ts.SyntaxKind;
+          const a2 = is(x.left, value), b = is(x.right, value), K2 = ts.SyntaxKind;
           switch (x.operatorToken.kind) {
-            case K.AmpersandAmpersandToken:
+            case K2.AmpersandAmpersandToken:
               return a2 !== void 0 && !a2 || b !== void 0 && !b ? false : void 0;
-            case K.BarBarToken:
+            case K2.BarBarToken:
               return a2 !== void 0 && !a2 && b !== void 0 && !b ? false : void 0;
           }
           if (a2 === void 0 || b === void 0) return void 0;
           switch (x.operatorToken.kind) {
-            case K.EqualsEqualsEqualsToken:
-            case K.EqualsEqualsToken:
+            case K2.EqualsEqualsEqualsToken:
+            case K2.EqualsEqualsToken:
               return a2 === b;
-            case K.ExclamationEqualsEqualsToken:
-            case K.ExclamationEqualsToken:
+            case K2.ExclamationEqualsEqualsToken:
+            case K2.ExclamationEqualsToken:
               return a2 !== b;
-            case K.LessThanToken:
+            case K2.LessThanToken:
               return a2 < b;
-            case K.LessThanEqualsToken:
+            case K2.LessThanEqualsToken:
               return a2 <= b;
-            case K.GreaterThanToken:
+            case K2.GreaterThanToken:
               return a2 > b;
-            case K.GreaterThanEqualsToken:
+            case K2.GreaterThanEqualsToken:
               return a2 >= b;
           }
           return void 0;
@@ -37050,9 +37739,9 @@ var Held = class {
     }
     if (ts.isConditionalExpression(x)) return this.all(this.of(x.whenTrue, env), this.of(x.whenFalse, env));
     if (ts.isBinaryExpression(x)) {
-      const op = x.operatorToken.kind, K = ts.SyntaxKind;
-      if (op === K.QuestionQuestionToken || op === K.BarBarToken || op === K.AmpersandAmpersandToken) return this.all(this.of(x.left, env), this.of(x.right, env));
-      if (op === K.CommaToken || op === K.EqualsToken) return this.of(x.right, env);
+      const op = x.operatorToken.kind, K2 = ts.SyntaxKind;
+      if (op === K2.QuestionQuestionToken || op === K2.BarBarToken || op === K2.AmpersandAmpersandToken) return this.all(this.of(x.left, env), this.of(x.right, env));
+      if (op === K2.CommaToken || op === K2.EqualsToken) return this.of(x.right, env);
     }
     if (ts.isCallExpression(x)) return this.called(x, env);
     return [this.slot(x, env)];
@@ -37199,8 +37888,8 @@ var Held = class {
   /** How often a function is being gone through already: one that calls itself is followed once more. */
   deep(fn, env) {
     let times = 0;
-    const { path } = env, runs = (n) => this.ts.isCallExpression(n) && this.target(n) === fn;
-    for (const s of path) if (runs(s.node)) times++;
+    const { path } = env, runs2 = (n) => this.ts.isCallExpression(n) && this.target(n) === fn;
+    for (const s of path) if (runs2(s.node)) times++;
     return times > 1 || path.length > 40;
   }
   /** The function a list's method, `l.forEach(f)`, `Array.from(l, f)`, is given, run with the rows. */
@@ -37945,7 +38634,7 @@ var TABLES = [
 
 // compiler/eudError.ts
 var hex2 = (n) => `0x${n.toString(16)}`;
-var UNIT_TABLE3 = { base: 5885096, stride: 336, count: 1700 };
+var UNIT_TABLE4 = { base: 5885096, stride: 336, count: 1700 };
 var UNIT_FIELDS = [
   [0, 4, "previous unit"],
   [4, 4, "next unit"],
@@ -38088,10 +38777,10 @@ var TABLES2 = [
   { name: "current player", base: 6621616, stride: 4, count: 1 }
 ];
 function placeOfAddress(address, list) {
-  const u3 = address - UNIT_TABLE3.base;
-  if (u3 >= 0 && u3 < UNIT_TABLE3.stride * UNIT_TABLE3.count) {
-    const at = u3 % UNIT_TABLE3.stride;
-    return `the unit table: slot ${Math.floor(u3 / UNIT_TABLE3.stride)} of ${UNIT_TABLE3.count.toLocaleString("en")}, ${unitFieldAt(at)} (+${hex2(at)})`;
+  const u3 = address - UNIT_TABLE4.base;
+  if (u3 >= 0 && u3 < UNIT_TABLE4.stride * UNIT_TABLE4.count) {
+    const at = u3 % UNIT_TABLE4.stride;
+    return `the unit table: slot ${Math.floor(u3 / UNIT_TABLE4.stride)} of ${UNIT_TABLE4.count.toLocaleString("en")}, ${unitFieldAt(at)} (+${hex2(at)})`;
   }
   for (const t of TABLES2) {
     const off = address - t.base;
@@ -38127,13 +38816,13 @@ function covers(e, byte) {
 // compiler/memoryWarning.ts
 var KINDS2 = ["allowed", "ends", "ignored", "unknown"];
 var MAPS_OWN = 419430400;
-function inRuns(runs, from, byte) {
+function inRuns(runs2, from, byte) {
   let at = from;
-  for (let i = 0; i < runs.length; i += 3) {
-    at += runs[i];
+  for (let i = 0; i < runs2.length; i += 3) {
+    at += runs2[i];
     if (byte < at) return void 0;
-    at += runs[i + 1];
-    if (byte < at) return runs[i + 2];
+    at += runs2[i + 1];
+    if (byte < at) return runs2[i + 2];
   }
   return void 0;
 }
@@ -39284,7 +39973,7 @@ var isRow = (v) => typeof v === "object" && v !== null && !Array.isArray(v) && !
 var NO_UNIT = { kind: "unitNull" };
 var MISSING = /* @__PURE__ */ new WeakMap();
 var MOVED = /* @__PURE__ */ new WeakMap();
-var HELD = /* @__PURE__ */ new WeakMap();
+var HELD2 = /* @__PURE__ */ new WeakMap();
 var WRITTEN = /* @__PURE__ */ new WeakMap();
 var worksOnce = (u3) => isOnce(u3) || u3.kind === "pick" && u3.by === "random";
 var MAKES_UNIT = /* @__PURE__ */ new Set([ActionType.CreateUnit, ActionType.CreateUnitWithProperties]);
@@ -39343,7 +40032,7 @@ function edgesIn(x, seen = /* @__PURE__ */ new Set()) {
   seen.add(x);
   return [...x.kind === "edge" ? [x] : [], ...Object.values(x).flatMap((y) => edgesIn(y, seen))];
 }
-var KEPT2 = {
+var KEPT3 = {
   once: (wanted, where) => `${wanted}, use a variable made ${where}: let said = false; \u2026 if (!said && \u2026) { said = true; \u2026 }.`,
   rose: (wanted, where) => `${wanted}, use a variable made ${where}: let was = false; \u2026 const now = \u2026; if (now && !was) { \u2026 } was = now;`
 };
@@ -40939,20 +41628,24 @@ var Structured = class _Structured {
   /** What to write where a player, a location, a unit type or a number has to be known and is a variable. */
   instead(e, numbers = true) {
     const { ts } = this, { checker } = this.c, written2 = e.getText().replace(/\s+/g, " ");
+    const kind = this.isPlayerTyped(e) ? "player" : this.brandOfType(checker.getTypeAtLocation(e)), named2 = kind === "location" || kind === "unit" || kind === "tech";
+    if (named2 && ts.isConditionalExpression(e) && this.evaluate(e.whenTrue) && this.evaluate(e.whenFalse)) {
+      const [cond, a2, b] = [e.condition, e.whenTrue, e.whenFalse].map((x) => x.getText().replace(/\s+/g, " ")), fit = cond.length + a2.length + b.length < 90;
+      return ` Write an if with the line in both of its branches: if (${fit ? cond : "\u2026"}) \u2026 ${fit ? `(with ${a2})` : ""} else \u2026 ${fit ? `(with ${b})` : ""}`.trimEnd();
+    }
     if (written2.length > 40) return "";
-    const kind = this.isPlayerTyped(e) ? "player" : this.brandOfType(checker.getTypeAtLocation(e));
     const free = (name, or) => new RegExp(`\\b${name}\\b`).test(written2) ? or : name;
     if (kind === "player") {
       const p = free("p", "who");
       return ` Write the line for each player it may be, with ${p} in the place of ${written2}: for (const ${p} of [P1, P2]) if (${p} === ${written2}) \u2026`;
     }
-    if (kind !== "location" && kind !== "unit") return numbers && !ts.isCallExpression(this.unwrap(e)) && checker.getTypeAtLocation(e).flags & ts.TypeFlags.NumberLike ? ` Write the line once for each value it may be, each in an if: if (${written2} === 1) \u2026` : "";
-    const one = kind === "location" ? free("at", "place") : free("type", "kind");
+    if (!named2) return numbers && !ts.isCallExpression(this.unwrap(e)) && checker.getTypeAtLocation(e).flags & ts.TypeFlags.NumberLike ? ` Write the line once for each value it may be, each in an if: if (${written2} === 1) \u2026` : "";
+    const one = kind === "location" ? free("at", "place") : kind === "tech" ? free("tech", "spell") : free("type", "kind");
     if (ts.isElementAccessExpression(e) && this.evaluate(e.expression)) {
       const index2 = e.argumentExpression.getText(), n = free("n", "count");
       return ` Go through the list with a counter, with ${one} in the place of ${written2}: let ${n} = 0; for (const ${one} of ${e.expression.getText()}) { if (${n} === ${index2}) \u2026; ${n}++; }`;
     }
-    return ` Write the line once for each ${kind === "location" ? "location" : "unit type"} it may be, each in an if: if (${written2} === ${kind === "location" ? "locations" : "units"}.\u2026) \u2026`;
+    return ` Write the line once for each ${kind === "location" ? "location" : kind === "tech" ? "technology" : "unit type"} it may be, each in an if: if (${written2} === ${kind === "location" ? "locations" : kind === "tech" ? "techs" : "units"}.\u2026) \u2026`;
   }
   /** A function of JavaScript's that a program does not have, asked of what it holds: `n.toFixed(2)`, `JSON.stringify(row)`. */
   notThere(expr) {
@@ -44367,8 +45060,8 @@ var Structured = class _Structured {
         case "text":
           return [name, this.textCells(of, key2, index2)];
         case "squad": {
-          const [ptr, epd4, uid] = UNIT_PARTS.map((part) => this.listsAt(of, `${key2} ${part}`, { of: "number", width: { unsigned: true } }));
-          return [name, { kind: "innerUnits", name: `${of.name}[\u2026].${key2.replace(/ /g, ".")}`, ptr, epd: epd4, uid, index: index2 }];
+          const [ptr, epd5, uid] = UNIT_PARTS.map((part) => this.listsAt(of, `${key2} ${part}`, { of: "number", width: { unsigned: true } }));
+          return [name, { kind: "innerUnits", name: `${of.name}[\u2026].${key2.replace(/ /g, ".")}`, ptr, epd: epd5, uid, index: index2 }];
         }
         case "record":
           return [name, { kind: "record", fields: build(f.shape, `${key2} `), ...f.cls ? { cls: f.cls } : {}, ...f.typeArgs ? { typeArgs: f.typeArgs } : {} }];
@@ -47917,12 +48610,12 @@ var Structured = class _Structured {
    */
   rowsHeldTwice() {
     const { ts } = this, { plan } = this.c.body, files = this.c.files ?? [this.c.body.sf];
-    const had = HELD.get(plan.root);
+    const had = HELD2.get(plan.root);
     let held = had?.copies === this.copiedLists.size ? had.held : void 0;
     if (!held) {
       this.placeOf(plan.root);
       held = new Held(ts, this.c.checker, files, plan.root, this.workedOut, plan.builtLists, this.moved.calls(plan.root), this.moved.waits(plan.root), this.copiedLists, new Set(plan.constList.flatMap((d) => d.initializer ? [d.initializer] : [])));
-      HELD.set(plan.root, { held, copies: this.copiedLists.size });
+      HELD2.set(plan.root, { held, copies: this.copiedLists.size });
     }
     const short2 = (n) => n.getText().split("\n")[0].slice(0, 60), listed = (e) => {
       const row = this.c.checker.getIndexTypeOfType(this.c.checker.getNonNullableType(this.c.checker.getTypeAtLocation(e)), ts.IndexKind.Number);
@@ -50753,7 +51446,7 @@ var Structured = class _Structured {
       const one = { kind: "ternary", cond: { kind: "compare", op: "!=", left: cell, right: num4(0), at, label }, whenTrue: num4(1), whenFalse: num4(0), at, label };
       sum = sum ? { kind: "binary", op: "+", left: sum, right: one, at, label } : one;
     }
-    return this.mark(sum, e);
+    return this.mark({ ...sum, selected: true }, e);
   }
   /**
    * `select(player, units)` (B5): what the player has selected becomes these units, at their computer and in the orders
@@ -51830,7 +52523,7 @@ var Structured = class _Structured {
       const edge = ++turns > 1 && !said ? edgesIn(body2)[0] : void 0;
       if (edge) {
         said = true;
-        this.emit({ kind: "remark", short: `${edge.edge}() for each yield`, at: this.at(s), text: `The body of this loop is written out at each yield of ${source2.name}(), and ${edge.edge}() is another one in each, so it can come once for every yield. ${KEPT2[edge.edge](edge.edge === "once" ? "For once in all" : "For one in all", "before the loop")}` }, s);
+        this.emit({ kind: "remark", short: `${edge.edge}() for each yield`, at: this.at(s), text: `The body of this loop is written out at each yield of ${source2.name}(), and ${edge.edge}() is another one in each, so it can come once for every yield. ${KEPT3[edge.edge](edge.edge === "once" ? "For once in all" : "For one in all", "before the loop")}` }, s);
       }
       if (pending && kept3) body2 = [{ kind: "try", body: body2, catch: [kept3.save, { kind: "assignBool", target: stop.id, value: TRUE, at: where, label: what }, { kind: "assignBool", target: pending.id, value: TRUE, at: where, label: what }], at: where, label: what }];
       this.emit({ kind: "do", body: body2, cond: FALSE, at: where, label: what, condLabel: what }, y);
@@ -57406,8 +58099,8 @@ var Structured = class _Structured {
         return { value: { kind: "ternary", cond: boolRef(had), whenTrue: kind === "number" ? note(popped, "in") : popped, whenFalse: none, at, label }, there: boolRef(had) };
       }
     }
-    const runs = getter ?? this.missing.gives(e);
-    if (!runs || !(this.maybeKind(this.c.checker.getTypeAtLocation(e)) || this.missing.mayGive(runs))) return void 0;
+    const runs2 = getter ?? this.missing.gives(e);
+    if (!runs2 || !(this.maybeKind(this.c.checker.getTypeAtLocation(e)) || this.missing.mayGive(runs2))) return void 0;
     const there = this.newVar("(there)", "boolean", at, { temp: true });
     this.emit({ kind: "declare", decl: there, init: FALSE, at, label }, e);
     const value = this.saying(e, there, () => kind === "number" ? this.num(e) : this.boolValue(e));
@@ -57924,11 +58617,11 @@ var Structured = class _Structured {
       cell = { home: scope, at: (i) => ({ kind: "cell", a: a2, index: i }), copy: (to, from) => [{ kind: "store", array: a2.id, index: to, value: read(from), at, label }] };
       into = [{ kind: "store", array: a2.id, index: index2, value: refOf(v), at, label }];
     } else if (v.kind === "unit") {
-      const [ptr, epd4, uid] = UNIT_PARTS.map((part) => this.newArray(`${named2} ${part}`, "number", CLOSURE_CAP, at));
-      const parts2 = [[ptr, "ptr"], [epd4, "epd"], [uid, "uid"]];
+      const [ptr, epd5, uid] = UNIT_PARTS.map((part) => this.newArray(`${named2} ${part}`, "number", CLOSURE_CAP, at));
+      const parts2 = [[ptr, "ptr"], [epd5, "epd"], [uid, "uid"]];
       cell = {
         home: scope,
-        at: (i) => ({ kind: "unitAt", ptr: { a: ptr, index: i }, epd: { a: epd4, index: i }, uid: { a: uid, index: i } }),
+        at: (i) => ({ kind: "unitAt", ptr: { a: ptr, index: i }, epd: { a: epd5, index: i }, uid: { a: uid, index: i } }),
         copy: (to, from) => parts2.map(([a2]) => ({ kind: "store", array: a2.id, index: to, value: { kind: "element", array: a2.id, index: from, at }, at, label }))
       };
       into = parts2.map(([a2, part]) => ({ kind: "store", array: a2.id, index: index2, value: { kind: "unitPart", unit: unitRef(v), part, at }, at, label }));
@@ -59382,7 +60075,7 @@ var Structured = class _Structured {
     }
     for (const { edge: { edge, at }, event, many, idle } of places.values()) {
       const one = edge === "once" ? "For once" : "For one", other = `one that ${event ? "comes" : "is started"} after another has ended finds what that one saw${many ? ", and those that run at the same time have one each" : ""}`;
-      program.body.unshift(idle ? { kind: "remark", short: `${edge}() kept between events`, at, text: `This handler is async and never waits. Each event is a task of its own all the same, and those that come in the same frame have ${edge === "once" ? "a once()" : "a rose()"} each. Take the async away, and it is one for all of them.` } : event ? { kind: "remark", short: `${edge}() kept between events`, at, text: `This handler waits, and ${edge}() does not begin anew with each event: ${other}. ${many ? `${KEPT2[edge](`${one} in all`, "outside the handler")} Made in the handler, it begins anew with each event.` : KEPT2[edge](`${one} in each event`, "in the handler")}` } : { kind: "remark", short: `${edge}() kept between tasks`, at, text: `This task can be started again, and ${edge}() does not begin anew with it: ${other}. ${KEPT2[edge](`${one} in each task`, "in the task")}${many ? " Made outside the task, it is one for all of them." : ""}` });
+      program.body.unshift(idle ? { kind: "remark", short: `${edge}() kept between events`, at, text: `This handler is async and never waits. Each event is a task of its own all the same, and those that come in the same frame have ${edge === "once" ? "a once()" : "a rose()"} each. Take the async away, and it is one for all of them.` } : event ? { kind: "remark", short: `${edge}() kept between events`, at, text: `This handler waits, and ${edge}() does not begin anew with each event: ${other}. ${many ? `${KEPT3[edge](`${one} in all`, "outside the handler")} Made in the handler, it begins anew with each event.` : KEPT3[edge](`${one} in each event`, "in the handler")}` } : { kind: "remark", short: `${edge}() kept between tasks`, at, text: `This task can be started again, and ${edge}() does not begin anew with it: ${other}. ${KEPT3[edge](`${one} in each task`, "in the task")}${many ? " Made outside the task, it is one for all of them." : ""}` });
     }
   }
   /**
@@ -60705,20 +61398,53 @@ var Structured = class _Structured {
         return;
       }
       case "cast": {
-        const tech = known(0, "the technology to cast and the unit to cast it at: medic.cast(techs.Restoration, marine)");
+        if (!e.arguments.length || this.ts.isSpreadElement(e.arguments[0])) {
+          this.c.error(e, `cast() takes the technology and what to cast it at: ${castForms(void 0, "techs.PsionicStorm")}.`);
+          return;
+        }
+        const tech = known(0, "the technology to cast");
         if (tech === void 0) return;
-        if (!CAST_ORDERS.some((c2) => c2.tech === tech)) {
-          const name = typeof tech === "number" ? TECH_NAMES[tech] ?? `technology ${tech}` : describe2(tech);
-          this.c.error(e.arguments[0], `cast() casts techs.Restoration only: ${name} has no cast yet.`);
+        const spell = CASTS.find((c2) => c2.tech === tech), name = typeof tech === "number" ? TECH_NAMES[tech] : void 0;
+        if (!spell) {
+          const why = name && !/^Unused/.test(name) ? noSpell(tech, name) : `cast() takes one of techs.*, and what to cast it at: templar.cast(techs.PsionicStorm, target). It got ${describe2(tech)}.`;
+          this.c.error(e.arguments[0], why);
           return;
         }
-        const a2 = e.arguments[1];
-        if (!a2 || e.arguments.length > 2 || !this.isUnitTyped(a2)) {
-          this.c.error(e, "cast() takes the technology and the unit to cast it at: medic.cast(techs.Restoration, marine).");
+        const id = `techs.${name.replace(/[^A-Za-z]/g, "")}`, two = e.arguments[1], three = e.arguments[2];
+        const forms = castForms(spell.at, id);
+        if (!two || e.arguments.length > 3) {
+          this.c.error(e, `cast() takes the technology and what to cast it at: ${forms}.`);
           return;
         }
-        const target = this.unitExpr(a2);
-        if (target) emit({ do: "cast", tech, target });
+        if (!three && this.isUnitTyped(two)) {
+          if (spell.at === "ground") {
+            this.c.error(two, `A mine is laid at a place, not at a unit: ${forms}.`);
+            return;
+          }
+          const target = this.unitExpr(two);
+          if (target) emit({ do: "cast", tech: spell.tech, target });
+          return;
+        }
+        if (spell.at === "unit") {
+          this.c.error(two, `${name} is cast at a unit, not at a place: ${forms}.`);
+          return;
+        }
+        if (three) {
+          if (this.isUnitTyped(two)) {
+            this.c.error(three, `cast() takes a unit alone, or a point, its x and its y: ${forms}.`);
+            return;
+          }
+          const x = this.num(two), y = this.num(three);
+          if (x && y) emit({ do: "cast", tech: spell.tech, x, y });
+          return;
+        }
+        const at = known(1, "the location to cast it at");
+        if (at === void 0) return;
+        if (!location(at) || at === 64) {
+          this.c.error(two, `cast() takes a unit, a point or one of locations.*, whose middle is the place (not Anywhere): ${forms}.`);
+          return;
+        }
+        emit({ do: "cast", tech: spell.tech, location: at });
         return;
       }
       case "stop":
@@ -61830,28 +62556,28 @@ var entryOf = (files) => [...files].includes(ENTRY_TSX) ? ENTRY_TSX : ENTRY_FILE
 var LIB_FILE = "lib.d.ts";
 var IS_13 = " is 13";
 function currentPlayerHints(ts, checker, body2, several) {
-  const out = [], sf = body2.getSourceFile(), K = ts.SyntaxKind;
+  const out = [], sf = body2.getSourceFile(), K2 = ts.SyntaxKind;
   const MATHS = /* @__PURE__ */ new Set([
-    K.PlusToken,
-    K.MinusToken,
-    K.AsteriskToken,
-    K.SlashToken,
-    K.PercentToken,
-    K.AsteriskAsteriskToken,
-    K.AmpersandToken,
-    K.BarToken,
-    K.CaretToken,
-    K.LessThanLessThanToken,
-    K.GreaterThanGreaterThanToken,
-    K.GreaterThanGreaterThanGreaterThanToken,
-    K.PlusEqualsToken,
-    K.MinusEqualsToken,
-    K.AsteriskEqualsToken,
-    K.SlashEqualsToken,
-    K.PercentEqualsToken,
-    K.AmpersandEqualsToken,
-    K.BarEqualsToken,
-    K.CaretEqualsToken
+    K2.PlusToken,
+    K2.MinusToken,
+    K2.AsteriskToken,
+    K2.SlashToken,
+    K2.PercentToken,
+    K2.AsteriskAsteriskToken,
+    K2.AmpersandToken,
+    K2.BarToken,
+    K2.CaretToken,
+    K2.LessThanLessThanToken,
+    K2.GreaterThanGreaterThanToken,
+    K2.GreaterThanGreaterThanGreaterThanToken,
+    K2.PlusEqualsToken,
+    K2.MinusEqualsToken,
+    K2.AsteriskEqualsToken,
+    K2.SlashEqualsToken,
+    K2.PercentEqualsToken,
+    K2.AmpersandEqualsToken,
+    K2.BarEqualsToken,
+    K2.CaretEqualsToken
   ]);
   const handed = (e) => {
     const p = several ? declarationOf(ts, checker, e) : void 0, fn = p && ts.isParameter(p) ? p.parent : void 0, call = fn?.parent;
@@ -61868,7 +62594,7 @@ function currentPlayerHints(ts, checker, body2, several) {
     const p = n.parent;
     if (ts.isElementAccessExpression(p)) return p.argumentExpression === n;
     if (ts.isComputedPropertyName(p) || ts.isCaseClause(p)) return true;
-    if (ts.isBinaryExpression(p)) return ![K.PlusToken, K.PlusEqualsToken, K.EqualsToken].includes(p.operatorToken.kind);
+    if (ts.isBinaryExpression(p)) return ![K2.PlusToken, K2.PlusEqualsToken, K2.EqualsToken].includes(p.operatorToken.kind);
     if (ts.isCallExpression(p)) return ts.isPropertyAccessExpression(p.expression) && !!checker.getPropertyOfType(checker.getTypeAtLocation(p.expression.expression), "has") || ts.isPropertyAccessExpression(p.expression) && /^(?:includes|indexOf|lastIndexOf|startsWith|endsWith)$/.test(p.expression.name.text);
     return ts.isParenthesizedExpression(p) && isKey(p);
   };
@@ -61888,16 +62614,16 @@ function currentPlayerHints(ts, checker, body2, several) {
     if (ts.isSwitchStatement(n) && is(n.expression) && !isPlayer(n.expression)) say(n, n.expression, "CurrentPlayer is 13 as a number, not the player's own, and that is what this switch goes by. Write switch (CurrentPlayer), with case P1, case P2.");
     if (!ts.isBinaryExpression(n) || is(n.left) === is(n.right)) return;
     const k5 = n.operatorToken.kind, [of, other] = is(n.left) ? [n.left, n.right] : [n.right, n.left], type = checker.getTypeAtLocation(other);
-    if ([K.LessThanToken, K.GreaterThanToken, K.LessThanEqualsToken, K.GreaterThanEqualsToken].includes(k5)) say(n, of, "CurrentPlayer is 13 as a number, not the player's own, so this is the same for every player. Name the players it is for: CurrentPlayer === P1 || CurrentPlayer === P2.");
-    if (![K.EqualsEqualsEqualsToken, K.EqualsEqualsToken, K.ExclamationEqualsEqualsToken, K.ExclamationEqualsToken].includes(k5) || isPlayer(n.left) && isPlayer(n.right) || !(isPlayer(other) || isCount(type))) return;
+    if ([K2.LessThanToken, K2.GreaterThanToken, K2.LessThanEqualsToken, K2.GreaterThanEqualsToken].includes(k5)) say(n, of, "CurrentPlayer is 13 as a number, not the player's own, so this is the same for every player. Name the players it is for: CurrentPlayer === P1 || CurrentPlayer === P2.");
+    if (![K2.EqualsEqualsEqualsToken, K2.EqualsEqualsToken, K2.ExclamationEqualsEqualsToken, K2.ExclamationEqualsToken].includes(k5) || isPlayer(n.left) && isPlayer(n.right) || !(isPlayer(other) || isCount(type))) return;
     const value = type.isNumberLiteral() ? type.value : void 0, bare2 = (x) => ts.isParenthesizedExpression(x) || ts.isAsExpression(x) ? bare2(x.expression) : x, plain2 = isPlayer(bare2(other)) ? bare2(other) : other, text = plain2.getText();
     if (value !== 13) say(n, of, `CurrentPlayer is 13 beside a number, not the player's own. Compare it with a player: ${isPlayer(plain2) ? text : value !== void 0 && value >= 0 && value < 12 && Number.isInteger(value) ? `P${value + 1}` : `(${text.length < 30 ? text : "n"} as Player)`} ${n.operatorToken.getText()} CurrentPlayer.`);
   };
   const visit = (n) => {
     compared(n);
-    const shown = ts.isTemplateSpan(n) && is(n.expression) && !ts.isTaggedTemplateExpression(n.parent.parent) && !isKey(n.parent) ? n.expression : ts.isBinaryExpression(n) && n.operatorToken.kind === K.PlusToken && !isKey(n) ? is(n.left) && isText(n.right) ? n.left : is(n.right) && isText(n.left) ? n.right : void 0 : void 0;
+    const shown = ts.isTemplateSpan(n) && is(n.expression) && !ts.isTaggedTemplateExpression(n.parent.parent) && !isKey(n.parent) ? n.expression : ts.isBinaryExpression(n) && n.operatorToken.kind === K2.PlusToken && !isKey(n) ? is(n.left) && isText(n.right) ? n.left : is(n.right) && isText(n.left) ? n.right : void 0 : void 0;
     if (shown) say(shown, shown, "CurrentPlayer is 13 as a number, not the player's own, and that is what this text shows. Write ${name(CurrentPlayer)} for the player's name.");
-    else if (ts.isBinaryExpression(n) && MATHS.has(n.operatorToken.kind) && (is(n.right) || is(n.left)) && !isText(n) || ts.isPrefixUnaryExpression(n) && [K.MinusToken, K.PlusToken, K.TildeToken].includes(n.operator) && is(n.operand))
+    else if (ts.isBinaryExpression(n) && MATHS.has(n.operatorToken.kind) && (is(n.right) || is(n.left)) && !isText(n) || ts.isPrefixUnaryExpression(n) && [K2.MinusToken, K2.PlusToken, K2.TildeToken].includes(n.operator) && is(n.operand))
       say(n, ts.isPrefixUnaryExpression(n) ? n.operand : is(n.left) ? n.left : n.right, "CurrentPlayer is 13 as a number, not the player's own, and that is what this counts with. Keep a number for each player in a list of the program's, let slot = [1, 2, 3, 4, 5, 6, 7, 8]: slot[CurrentPlayer] is the cell of the player the program runs for.");
     ts.forEachChild(n, visit);
   };
@@ -63152,7 +63878,7 @@ function fixNullTiles(s) {
 
 // compiler/backend/layout.ts
 var STRINGS = 421086152;
-var DEATHS5 = 5808996;
+var DEATHS6 = 5808996;
 var CURRENT_PLAYER7 = 6621616;
 var TRIGGER_WAIT = 6621600;
 var MASKED4 = 17235;
@@ -63160,7 +63886,7 @@ var NODE = TRIGGER_BYTES;
 var COMPARE = { atLeast: 0, atMost: 1, exactly: 10 };
 var MODIFIER2 = { set: 7, add: 8, subtract: 9 };
 var u2 = (n) => (n % 2 ** 32 + 2 ** 32) % 2 ** 32;
-var epd3 = (addr) => u2((addr - DEATHS5) / 4);
+var epd4 = (addr) => u2((addr - DEATHS6) / 4);
 function holds2(conds, acts2, listed) {
   const out = listed ? [0, 1] : [1];
   for (let k5 = 0; k5 < 5 * conds; k5++) out.push(2 + k5);
@@ -63348,21 +64074,23 @@ function expandCopies(graph) {
 }
 function layout(input) {
   const given = input.runs ?? [{ graph: input.graph, owner: input.owner ?? 0 }];
-  const runs = given.map((r) => ({ owner: r.owner, always: !!r.always, ...expandCopies(r.graph) }));
+  const runs2 = given.map((r) => ({ owner: r.owner, always: !!r.always, ...expandCopies(r.graph) }));
   const players = input.players ?? [0, 1, 2, 3, 4, 5, 6, 7];
-  const routed = new Set(runs.flatMap((r) => [...r.routed]));
+  const routed = new Set(runs2.flatMap((r) => [...r.routed]));
   const pad = -input.strings & 3;
   const base = STRINGS + input.strings + pad;
   const wake = (i) => i ? `@wake#${i}` : "@wake", init = (i) => i ? `@init#${i}` : "@init";
   const stop = "@stop", run = "@run", entry = (p) => `@entry${p}`, gate = (p) => `@gate${p}`;
   const cur = (i) => i ? `@cur#${i}` : "@cur";
-  const before = (i) => runs[i].graph.tasks ? cur(i) : wake(i);
-  const first = (i) => runs[i].graph.pass ?? before(i);
-  const sendPass = runs.find((r) => r.graph.after)?.graph.after;
-  const after2 = (i) => i + 1 < runs.length ? first(i + 1) : sendPass ?? stop;
+  const before = (i) => runs2[i].graph.tasks ? cur(i) : wake(i);
+  const first = (i) => runs2[i].graph.pass ?? before(i);
+  const sendPass = runs2.find((r) => r.graph.after)?.graph.after;
+  const after2 = (i) => i + 1 < runs2.length ? first(i + 1) : sendPass ?? stop;
+  const earlyOf = runs2.findIndex((r) => r.graph.early), early = earlyOf < 0 ? void 0 : runs2[earlyOf].graph.early;
+  const earlyOnce = "@early", earlyEnd = "@earlyEnd", earlyAt = (p) => `@early${p}`;
   const list = (p) => TRIGGER_LISTS + 12 * p;
   const listEnd = (p) => u2(~(list(p) + 4));
-  const ends = new Map(runs.flatMap((_, i) => [[i ? `${END}#${i}` : END, after2(i)], [i ? `${PASS_END}#${i}` : PASS_END, before(i)], [i ? `${AFTER_END}#${i}` : AFTER_END, stop]]));
+  const ends = new Map(runs2.flatMap((_, i) => [[i ? `${END}#${i}` : END, after2(i)], [i ? `${PASS_END}#${i}` : PASS_END, before(i)], [i ? `${AFTER_END}#${i}` : AFTER_END, stop], [i ? `${EARLY_END}#${i}` : EARLY_END, earlyEnd]]));
   const endOf = (l) => ends.get(l) ?? l;
   const own = (p, k5) => `@trig${k5}.p${p}`;
   const chains = new Map(players.map((p) => [p, (input.triggers ?? []).flatMap((t, k5) => t.slots.includes(p) ? [own(p, k5)] : [])]));
@@ -63370,7 +64098,7 @@ function layout(input) {
     const chain = chains.get(p), i = chain.indexOf(own(p, k5));
     return { label: own(p, k5), prev: 0, conds: t.conds, acts: t.acts, next: chain[i + 1] ?? gate(p), flags: t.record.flags };
   }));
-  const triggers = runs.flatMap(({ graph, owner, always: always2 }, i) => [
+  const triggers = runs2.flatMap(({ graph, owner, always: always2 }, i) => [
     ...graph.tasks ? [{ label: cur(i), conds: [], acts: [{ dword: { game: CURRENT_PLAYER7 }, modifier: "set", value: owner }], next: wake(i) }] : [],
     {
       label: wake(i),
@@ -63395,10 +64123,21 @@ function layout(input) {
       acts: [
         { dword: { game: list(p) + 8 }, modifier: "set", value: { label: entry(p) } },
         { dword: { game: list(p) + 4 }, modifier: "set", value: { label: entry(p) } },
-        { dword: { at: entry(p), field: "next" }, modifier: "set", value: { label: chains.get(p)[0] ?? gate(p) } }
+        { dword: { at: entry(p), field: "next" }, modifier: "set", value: { label: early ? earlyAt(p) : chains.get(p)[0] ?? gate(p) } }
       ],
       next: listEnd(p)
     })),
+    ...early ? [
+      ...players.map((p) => ({
+        label: earlyAt(p),
+        conds: [],
+        next: earlyOnce,
+        acts: [{ dword: { at: earlyEnd, field: "next" }, modifier: "set", value: { label: chains.get(p)[0] ?? gate(p) } }, { dword: { at: earlyEnd, field: { act: 0, part: "value" } }, modifier: "set", value: p }]
+      })),
+      { label: earlyOnce, conds: [], acts: [], next: early },
+      // (The current player is whose list it is again.)
+      { label: earlyEnd, conds: [], acts: [{ dword: { game: CURRENT_PLAYER7 }, modifier: "set", value: 0 }, { dword: { at: earlyOnce, field: "next" }, modifier: "set", value: { label: earlyEnd } }], next: stop }
+    ] : [],
     ...chainTriggers,
     // The gate: into the programs when each player after this one has an empty list — so the programs run from the
     // last player's list still there, after every player's own triggers, as eudplib's build runs them (its
@@ -63410,15 +64149,15 @@ function layout(input) {
       next: listEnd(p)
     })),
     // Every entry and gate back to ending at its list's end, the count of frames one more, then the first run.
-    { label: run, conds: [], acts: [...players.flatMap((p) => [{ dword: { at: entry(p), field: "next" }, modifier: "set", value: listEnd(p) }, { dword: { at: gate(p), field: "next" }, modifier: "set", value: listEnd(p) }]), { dword: { var: NOW }, modifier: "add", value: 1 }], next: first(0) }
+    { label: run, conds: [], acts: [...players.flatMap((p) => [{ dword: { at: entry(p), field: "next" }, modifier: "set", value: listEnd(p) }, { dword: { at: gate(p), field: "next" }, modifier: "set", value: listEnd(p) }]), { dword: { var: NOW }, modifier: "add", value: 1 }, ...early ? [{ dword: { at: earlyOnce, field: "next" }, modifier: "set", value: { label: early } }] : []], next: first(0) }
   ]);
-  for (const t of runs.flatMap((r) => r.graph.triggers)) if (t.copy) throw new Error(`${t.label}: a copy was not made into triggers`);
+  for (const t of runs2.flatMap((r) => r.graph.triggers)) if (t.copy) throw new Error(`${t.label}: a copy was not made into triggers`);
   const space = new Space();
   const at = /* @__PURE__ */ new Map();
   const rowOf = /* @__PURE__ */ new Map();
-  for (const row of runs.flatMap((r) => r.graph.rows ?? [])) for (const l of row) rowOf.set(l, row);
+  for (const row of runs2.flatMap((r) => r.graph.rows ?? [])) for (const l of row) rowOf.set(l, row);
   const byLabel = new Map(triggers.map((t) => [t.label, t]));
-  for (const run2 of runs.flatMap((r) => r.graph.even ?? [])) {
+  for (const run2 of runs2.flatMap((r) => r.graph.even ?? [])) {
     const n = space.stack(run2.flatMap((l, i) => holds2(byLabel.get(l).conds.length, byLabel.get(l).acts.length, false).map((d) => d + EVEN_BYTES / 4 * i)));
     run2.forEach((l, i) => at.set(l, base + 4 * n + EVEN_BYTES * i));
   }
@@ -63429,7 +64168,7 @@ function layout(input) {
     row.forEach((l, i) => at.set(l, base + 4 * n + NODE * i));
   }
   const routes = [...routed];
-  const graphs = runs.map((r) => r.graph);
+  const graphs = runs2.map((r) => r.graph);
   const regionList = [...new Map(graphs.flatMap((g) => g.cells ?? []).map((r) => [r.id, r])).values()];
   const cellCount = routes.length + regionList.reduce((n, r) => n + r.cells, 0);
   const cellBase = cellCount ? base + 4 * space.stack(Array.from({ length: cellCount }, (_, k5) => CELL_HOLDS.map((d) => d + CELL_DWORDS * k5)).flat(), space.top) : base;
@@ -63505,7 +64244,7 @@ function layout(input) {
   };
   const value = (v) => {
     if (typeof v === "number") return u2(v);
-    if ("epd" in v) return epd3(address(v.epd));
+    if ("epd" in v) return epd4(address(v.epd));
     if ("label" in v) {
       const t = at.get(endOf(v.label));
       if (t === void 0) throw new Error(`no trigger ${v.label}`);
@@ -63513,17 +64252,17 @@ function layout(input) {
     }
     if ("addrOf" in v && regionOf(v.addrOf) !== void 0) return u2(regionOf(v.addrOf) + v.plus);
     if ("addrOf" in v) throw new Error(`a jump into ${v.addrOf}'s cells, which a map of our own does not lay out`);
-    if (regionOf(v.epdOf) !== void 0) return u2(epd3(regionOf(v.epdOf) + 348) + v.plus);
+    if (regionOf(v.epdOf) !== void 0) return u2(epd4(regionOf(v.epdOf) + 348) + v.plus);
     const l = lists.get(v.epdOf);
     if (l === void 0) throw new Error(`no list ${v.epdOf}`);
-    return u2(epd3(l) + v.plus);
+    return u2(epd4(l) + v.plus);
   };
   const encoded2 = triggers.map((t) => ({
     t,
-    conds: t.conds.map((c2) => ({ c: c2, player: c2.game ? 0 : epd3(address(c2.dword)) })),
+    conds: t.conds.map((c2) => ({ c: c2, player: c2.game ? 0 : epd4(address(c2.dword)) })),
     acts: t.acts.map((a2) => {
       const none = a2.display !== void 0 || a2.show !== void 0 || a2.randomize !== void 0 || a2.record !== void 0;
-      return { a: a2, player: none ? 0 : epd3(address(a2.dword)), number: none ? 0 : value(a2.value) };
+      return { a: a2, player: none ? 0 : epd4(address(a2.dword)), number: none ? 0 : value(a2.value) };
     })
   }));
   const size2 = 4 * space.top;
@@ -63655,11 +64394,11 @@ function startUp(players, entry) {
     records.push(r);
   };
   const CURRENT3 = 13;
-  for (const p of players) record([p], [], [{ player: epd3(CURRENT_PLAYER7), modifier: 7, value: epd3(TRIGGER_LISTS + 4 + 12 * p) }, { player: SCRATCH, modifier: 7, value: 0 }]);
+  for (const p of players) record([p], [], [{ player: epd4(CURRENT_PLAYER7), modifier: 7, value: epd4(TRIGGER_LISTS + 4 + 12 * p) }, { player: SCRATCH, modifier: 7, value: 0 }]);
   for (let e = 2; e < 32; e++) record(players, [{ player: CURRENT3, compare: 0, value: 1, mask: 2 ** e }], [{ player: SCRATCH, modifier: 8, value: 2 ** e }]);
-  record(players, [], [{ player: epd3(CURRENT_PLAYER7), modifier: 7, value: epd3(4) }]);
-  for (let e = 2; e < 32; e++) record(players, [{ player: SCRATCH, compare: 0, value: 1, mask: 2 ** e }], [{ player: epd3(CURRENT_PLAYER7), modifier: 8, value: 2 ** (e - 2) }]);
-  for (const p of players) record([p], [], [{ player: CURRENT3, modifier: 7, value: entry(p) }, { player: SCRATCH, modifier: 7, value: 0 }, { player: epd3(CURRENT_PLAYER7), modifier: 7, value: p }]);
+  record(players, [], [{ player: epd4(CURRENT_PLAYER7), modifier: 7, value: epd4(4) }]);
+  for (let e = 2; e < 32; e++) record(players, [{ player: SCRATCH, compare: 0, value: 1, mask: 2 ** e }], [{ player: epd4(CURRENT_PLAYER7), modifier: 8, value: 2 ** (e - 2) }]);
+  for (const p of players) record([p], [], [{ player: CURRENT3, modifier: 7, value: entry(p) }, { player: SCRATCH, modifier: 7, value: 0 }, { player: epd4(CURRENT_PLAYER7), modifier: 7, value: p }]);
   const out = new Uint8Array(2400 * records.length);
   records.forEach((r, i) => out.set(r, 2400 * i));
   return out;
