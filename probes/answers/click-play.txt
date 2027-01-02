@@ -2,7 +2,7 @@ TrigScript click test: eight times the same two clicks
 ======================================================
 
 Played in Remastered 2027-01-02, from a recording: all eight rounds walk, within the 20 seconds. So none of these
-things does it alone, and what stopped the two Marines is not known yet.
+things does it alone, and what stopped the two Marines was found later: select-click-play.txt.
 
 The map: trigscript-click-play.scx, beside this file ("TrigScript click test" in the lobby). In Remastered, play it alone, game type
 Use Map Settings, as Player 1, and leave the computers in. About two minutes.

@@ -2,6 +2,7 @@ TrigScript give units: four stops in one map
 ============================================
 
 Played in Remastered 2027-01-02, from a recording: give() is right at all four stops. One thing is not: the Marines of 3c.
+That was select()'s, used at stop 2, and not give()'s. It is mended and played since (select-click-play.txt).
 
 The map: trigscript-give-play.scx, beside this file ("TrigScript give units" in the lobby). In Remastered, play it alone, game
 type Use Map Settings: you are Player 1, leave the computers as Players 2 and 3 (3 is your ally). Speed Fastest.
@@ -67,7 +68,7 @@ right shows no supply.
 3c. When the last line says "Done": are there two Marines in your colour? Click one and send it somewhere, before you press N. Does
     it go?
   -> two Marines, yours, and one can be selected. NO, IT DOES NOT GO: some nine right clicks on the ground, on both Marines, and the Move
-     button never lights. In the lifted 1.16.1 game both walk. Looked into with the click test (click-play.txt).
+     button never lights. In the lifted 1.16.1 game both walk. Why: select-click-play.txt.
 
 STOP 4: given units die (about 25 seconds)
 Eight units of Player 3's become yours and are killed. Eight of yours become his and are removed. Then a Dropship with two Marines

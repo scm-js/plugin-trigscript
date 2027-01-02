@@ -8461,7 +8461,7 @@ What is left is in the Open list (*The ledger* → *Open*).
 
 ## Scripts that were silently wrong (2027-01-01)
 
-*Status: built on `fix-silent-wrong`, not played in Remastered.* The Open list had a page of scripts that gave a wrong result without a word. Each was mended, or is refused with what to write, or is marked at its line. The rule of the
+*Status: merged (#127). Of it, `u.give()`'s counts and supply are played in Remastered (2027-01-02, `probes/give-play.tsx`): right at all four stops, and the supply at the top right as the map says it must be. The rest is not played.* The Open list had a page of scripts that gave a wrong result without a word. Each was mended, or is refused with what to write, or is marked at its line. The rule of the
 round before holds: when the compiler cannot be sure, it refuses.
 
 - *Tasks and rows* (`moved.ts`). A record with a name that is handed to a task is followed as the list moves. One handed over by its place, `start(burn(foes[1]))`, is refused where anything that may run beside the task moves that list, and so
