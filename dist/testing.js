@@ -12914,6 +12914,9 @@ ${indent} */`;
     ` * computer runs for them, as if they had dragged a box round them: a Select command, sent from their computer as`,
     ` * MSQC sends one. The units may be any, Local ones too: select(P1, local.selected) is safe. Up to twelve, written out;`,
     ` * no selection circles are drawn. One that dies or is removed leaves the selection, and the others stay.`,
+    ` *`,
+    ` * Not safe yet while the player has other units selected by hand: when one of those dies, is removed or is given away later,`,
+    ` * the game can take a chosen unit out of the selection for it, or crash.`,
     ` */`,
     `${kw}function select(player: Player, units: Unit | readonly Unit[]): void;`
   );
@@ -30610,7 +30613,8 @@ var KIND_STATE = 0;
 var KIND_SYNC = 1;
 var KIND_CHAT = 2;
 var global = (id) => ({ id, name: "(input)", kind: "number", shared: true, routed: true, global: true, at: AT0 });
-var INPUT_GLOBALS = [global(MADE), global(RING), global(NAME_LENGTH), global(LINE_LENGTH), global(TYPED)];
+var SELECT_AGAIN = "@in.again";
+var INPUT_GLOBALS = [global(MADE), global(RING), global(NAME_LENGTH), global(LINE_LENGTH), global(TYPED), { ...global(SELECT_AGAIN), top: 1 }];
 var isInputGlobal = (id) => id.startsWith("@in.");
 var MOUSE_CELLS = { x: MX, y: MY };
 function inputArrays(plan) {
@@ -30711,7 +30715,7 @@ function carrierDat(type) {
     // movement flags, elevation
   ];
 }
-function inputValues(program, plan, passes) {
+function inputValues(program, plan, passes, selects = false) {
   let here = program.at;
   let made3 = 0;
   const fresh = (what) => `@in.${what}${made3++}`;
@@ -31226,10 +31230,12 @@ function inputValues(program, plan, passes) {
             const fixes = pad ? [poke(bin("+", V3(w), k5(dwords - 1)), k5(84215045 * 2 ** (8 * (4 - pad)) >>> 0), 4294967295 * 2 ** (8 * (4 - pad)) >>> 0)] : [];
             return when(cmp2("==", V3(n), k5(c2)), [...fixes, set(q, bin("+", V3(q), k5(dwords * 4)))]);
           }),
-          poke(k5(QUEUED), V3(q))
+          poke(k5(QUEUED), V3(q)),
+          ...selects ? [set(SELECT_AGAIN, k5(0))] : []
         ]));
       }
-      body3.push(...when(cmp2("==", V3(sent), k5(1)), restore));
+      const put = cmp2("==", V3(sent), k5(1));
+      body3.push(...when(selects ? { kind: "or", items: [put, cmp2("==", V3(SELECT_AGAIN), k5(1))] } : put, restore));
       out.push(...when(cmp2("==", local(), k5(h)), body3));
     }
     return out;
@@ -31489,11 +31495,14 @@ var IN_TABLE = 5885096 / 4;
 var LOCAL2 = epd2(5318276);
 var SELECTION2 = epd2(6456504);
 var PANEL = epd2(5861948);
+var SHOWN2 = epd2(5861896);
 var QUEUE2 = epd2(6637696);
 var QUEUED2 = epd2(6638240);
 var QUEUE_MOST2 = epd2(5763288);
 var SELECT_COMMAND = 9;
 var SELECTION_MOST = 12;
+var SPRITE_FLAGS = 12 >> 2;
+var SELECTED_MARK = 524288;
 var FORGET_COUNTS2 = { location: 0, text: 0, wav: 0, time: 0, player: 11, target: 0, unitId: 228, type: 22, modifier: 0, flags: 16, padding: 0, mask: 0 };
 var NONE2 = { e: { kind: "const", value: 0 }, k: null, none: true, killed: false };
 var Leave = class extends Error {
@@ -32679,10 +32688,39 @@ function unitValues(program, events, carrier) {
     ]));
     pre.push(...when(cmp2("==", peek(k4(LOCAL2)), who), body3));
   };
+  const reselected = () => {
+    const shown = (i) => cmp2(">=", peek(k4(SHOWN2 + i)), k4(IN_TABLE * 4));
+    const from = (i) => [
+      ...when(cmp2("==", peek(k4(SELECTION2 + i)), k4(0)), routine("reselect", [[k4(i), SELECTION_MOST - 1]], ([slot]) => {
+        const p = fresh("sel"), e = ranged(V2(p), 0, UNIT_MOST);
+        return [
+          dec(p, peek(bin("+", k4(SHOWN2), slot), POINTER, 2), 1073741823),
+          ...when(cmp2("<=", V2(p), k4(IN_TABLE + STRIDE2 * (PLACES - 1))), [
+            set(p, bin("-", V2(p), k4(DEATHS4 / 4))),
+            ...when(all([cmp2(">=", peek(of(e, SPRITE)), k4(1)), cmp2(">=", bits(e, ORDER), k4(256))]), [
+              poke(bin("+", k4(SELECTION2), slot), bin("+", bin("*", e, k4(4)), k4(DEATHS4))),
+              ...carrier === void 0 ? [] : [set(SELECT_AGAIN, k4(1))]
+            ])
+          ])
+        ];
+      })),
+      ...i + 1 < SELECTION_MOST ? when(shown(i + 1), from(i + 1)) : []
+    ];
+    return when(all([cmp2("==", peek(k4(PANEL), 255), k4(0)), shown(0)]), from(0));
+  };
   const unselected = () => CHOSEN.slice(0, chosen).flatMap((c2) => {
-    const e = ranged(V2(c2.e), 0, UNIT_MOST);
-    return when(cmp2(">=", e, k4(1)), when({ kind: "not", expr: alive({ e, k: ranged(V2(c2.k), 0, 255), none: true, killed: true }) }, [
-      ...routine("unselect", [[e, UNIT_MOST]], ([gone2]) => {
+    const e = ranged(V2(c2.e), 0, UNIT_MOST), uid = ranged(V2(c2.k), 0, 255), marked = fresh("mark");
+    return when(cmp2(">=", e, k4(1)), when({ kind: "not", expr: alive({ e, k: uid, none: true, killed: true }) }, [
+      ...routine("marked", [[e, UNIT_MOST], [uid, 255]], ([u2, kept4]) => {
+        const sprite = fresh("spr"), m = fresh("m");
+        return [
+          dec(m, k4(0)),
+          dec(sprite, peek(of(u2, SPRITE), POINTER, 2), 1073741823),
+          ...when(all([cmp2(">=", V2(sprite), k4(1)), cmp2("==", bits(u2, UID), ranged(bin("*", kept4, k4(256)), 0, 65280))]), [set(m, peek(bin("-", V2(sprite), k4(DEATHS4 / 4 - SPRITE_FLAGS)), SELECTED_MARK))]),
+          { kind: "return", value: V2(m), ...at() }
+        ];
+      }, marked),
+      ...when(cmp2("==", V2(marked), k4(0)), [...routine("unselect", [[e, UNIT_MOST]], ([gone2]) => {
         const P = fresh("gone"), I = fresh("i"), N = fresh("n"), W = fresh("was");
         const i = ranged(V2(I), 0, SELECTION_MOST), n = ranged(V2(N), 0, SELECTION_MOST);
         const on = (id) => set(id, bin("+", V2(id), k4(1)));
@@ -32701,8 +32739,7 @@ function unitValues(program, events, carrier) {
             { kind: "while", cond: cmp2("<", n, k4(SELECTION_MOST)), body: [poke(bin("+", k4(SELECTION2), n), k4(0)), on(N)], ...at() }
           ])
         ];
-      }),
-      set(c2.e, k4(0))
+      }), set(c2.e, k4(0))])
     ]));
   });
   const same2 = (a2, b, pre) => {
@@ -33057,7 +33094,7 @@ function unitValues(program, events, carrier) {
   const body2 = stmts(program.body);
   const sources = events?.sources ?? /* @__PURE__ */ new Set();
   here = AT02;
-  const passes = [...events?.lets ? unselected() : [], ...events?.pass && sources.size ? pass(sources) : []];
+  const passes = [...events?.lets ? [...reselected(), ...unselected()] : [], ...events?.pass && sources.size ? pass(sources) : []];
   const passed = passes.length ? { pass: passes } : {};
   const lists = sources.size ? [MADE2, ...sources.has("attacked") ? [HIT, HIT_WAS] : [], ...sources.has("died") || sources.has("killed") ? [GONE] : [], ...sources.has("ordered") ? [TURNED, TURNED_WAS] : [], ...sources.has("morphed") ? [CHANGED, CHANGED_WAS] : []] : [];
   const arrays = [...program.arrays ?? [], ...lists.map((id) => ({ id, name: "(events)", kind: "number", length: EVENT_CAP2, shared: true, at: AT02 }))];
@@ -33174,7 +33211,7 @@ function emitOwn(r, players = ANY_PLAYERS, textBase = 1, map = { ...ANY_MAP, hum
   const written2 = sources.has("killed") ? killCountsWritten(known, triggers.map((t) => t.record.actions)) : void 0;
   const programs = known.map((p, k5) => loopScoped(growingArrays(heldVariables(withInput(unitValues(p, { sources, pass: k5 === passer, chosen, lets: chosen > 0 && k5 === 0, ...k5 === passer && sources.has("killed") ? { written: written2 } : {} }, input?.carrier), k5)), options.heapCells)));
   function withInput(p, k5) {
-    return input && (hasInput(p) || k5 === reader) ? inputValues(p, input, k5 === reader) : p;
+    return input && (hasInput(p) || k5 === reader) ? inputValues(p, input, k5 === reader, chosen > 0) : p;
   }
   for (const [k5, before] of [...programs.entries()].sort(([, a2], [, b]) => Number(!!b.first) - Number(!!a2.first))) {
     const all = ownerSlots(before, players), slots = options.oneRunEach && typeof all !== "string" ? all.slice(0, 1) : all;

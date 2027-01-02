@@ -8957,7 +8957,8 @@ var LINE_LENGTH = "@in.llen";
 var TYPED = "@in.typed";
 var MADE = "@in.made";
 var global = (id) => ({ id, name: "(input)", kind: "number", shared: true, routed: true, global: true, at: AT0 });
-var INPUT_GLOBALS = [global(MADE), global(RING), global(NAME_LENGTH), global(LINE_LENGTH), global(TYPED)];
+var SELECT_AGAIN = "@in.again";
+var INPUT_GLOBALS = [global(MADE), global(RING), global(NAME_LENGTH), global(LINE_LENGTH), global(TYPED), { ...global(SELECT_AGAIN), top: 1 }];
 
 // compiler/backend/units.ts
 var DEATHS2 = 5808996;
@@ -9066,9 +9067,11 @@ var IN_TABLE = 5885096 / 4;
 var LOCAL2 = epd2(5318276);
 var SELECTION2 = epd2(6456504);
 var PANEL = epd2(5861948);
+var SHOWN2 = epd2(5861896);
 var QUEUE2 = epd2(6637696);
 var QUEUED2 = epd2(6638240);
 var QUEUE_MOST2 = epd2(5763288);
+var SPRITE_FLAGS = 12 >> 2;
 var KILLS2 = /* @__PURE__ */ new Set([ActionType.KillUnit, ActionType.KillUnitAt, ActionType.RemoveUnit, ActionType.RemoveUnitAt]);
 var TOLD = /* @__PURE__ */ new Set([ActionType.ModifyHitPoints, ActionType.ModifyShields, ...KILLS2]);
 var CALLS = /* @__PURE__ */ new Set(["call", "textCall", "pop"]);
@@ -9322,6 +9325,7 @@ var MOUSE = 7134660;
 var SCREEN_X2 = 6456460;
 var SCREEN_Y2 = 6456488;
 var SELECTION3 = 6456504;
+var PANEL_TOLD = 5861948;
 var SCRATCH = 255;
 var SCRATCH_TO = 254;
 var COUNT_DEATH = 4754160;
@@ -9820,7 +9824,8 @@ var GameSim = class {
   }
   /**
    * The player selects units, as a drag would at their computer: the twelve slots of the selection the computer keeps
-   * (0x6284B8), each a unit's address, the rest 0 — what local.selected reads. The panel and the orders are not told.
+   * (0x6284B8), each a unit's address, the rest 0 — what local.selected reads. The flag that has the panel take
+   * its copy of them is set (0x59723C); the orders are not told.
    */
   selectUnits(units, player) {
     if (!this.local(player, "selectUnits")) return this;
@@ -9830,6 +9835,8 @@ var GameSim = class {
       m.setUint32(SELECTION3 + i * 4, u && typeof u.slot === "number" ? UNITS + u.slot * UNIT_BYTES : 0, true);
     }
     this.game.wrote?.(SELECTION3, 48);
+    this.game.u8[PANEL_TOLD] = 1;
+    this.game.wrote?.(PANEL_TOLD, 1);
     return this;
   }
   /** The screen to a place on the map, its top left corner in pixels: what local.camera reads (B5). The mouse stays where it is on the map. */
