@@ -8429,7 +8429,7 @@ frame on every computer. One that is gone is taken out of the slots that still h
 with twelve units at once; of 3,331 scripts the 3,319 without it are the same byte for byte. `probes/game-select.tsx` has the cases, in the lifted 1.16.1 game and the simulator. Played in Remastered the same day (`probes/select-play.tsx`): the panel goes
 empty a frame after the unit is gone, a group goes on with the others, and a Medic clicked by hand stays.
 
-*What the player selects after a `select()`* (found in the play of the give map, 2027-01-02, as old as `select()`). Status: built, not played in Remastered. After `select(P1, barracks)` and the Barracks' end, a Marine the player clicked was in the
+*What the player selects after a `select()`* (found in the play of the give map, 2027-01-02, as old as `select()`). Status: built, and played in Remastered 2027-01-02, all five rounds right. After `select(P1, barracks)` and the Barracks' end, a Marine the player clicked was in the
 panel and took no right click: what the orders go to (`0x6284E8`) held it for two frames and was empty again. Remastered's own memory code, run from the dump (scm-sim-reader, `remastered/selection-shadow.py` and `selection-panel.py`), says why.
 The address of a unit written to a slot of the selection (`0x6284B8 + 4i`) goes into the game. Anything else, 0 too, is kept beside the game and read back from then on, whatever the player selects, until a unit's address is written to that slot.
 `select()` writes 0 to the slots after the chosen ones, and the pass above to all that are left empty. So a group dragged after it read as its first unit, and after the chosen unit's end every slot read 0. Each message of the input ends with
@@ -8451,7 +8451,7 @@ scenario is 3 to 53 KB larger over the 13 scripts with `select()` in the probes 
 
 The wait for a dying unit that the player selected too makes the same 13 maps 6 to 39 KB larger again, and costs an idle frame nothing. Its four fights in `probes/game-select.tsx` break the lifted game or lose a unit of the selection without it.
 
-*To play:* `probes/select-click-play.tsx`, five rounds of a click or a drag, K and a right click, each after a `select()` of another kind; the map says who walks (`probes/answers/select-click-play.txt`). Its tests click with the game's own code, the
+*Played in Remastered* (2027-01-02, recording 06.01.57): `probes/select-click-play.tsx`, five rounds of a click or a drag, K and a right click, each after a `select()` of another kind; the map says who walks (`probes/answers/select-click-play.txt`). One Marine walked where one was clicked and six of six where six were dragged, and the orders kept them through the button's messages and K's. The live line read the mouse's buttons there, 2 and 8, as they went down. Its tests click with the game's own code, the
 mouse's button going down and up. All five rounds are right, and without `reselected` all five are wrong; with no button pressed, rounds 2 to 4, where K is the message.
 
 A check that the compiler never reads a variable ahead of its declaration was built and taken out again. It caught one script of 14,000, which was refused for something else already, and it refused

@@ -1,7 +1,7 @@
 TrigScript select clicks: who walks after the script chose a unit
 =================================================================
 
-Not played yet.
+Played in Remastered 2027-01-02, from a recording: right in all five rounds.
 
 The map: trigscript-select-click-play.scx, beside this file ("TrigScript select clicks" in the lobby). In Remastered, play it alone,
 game type Use Map Settings, as Player 1, and leave the computers in. About two minutes.
@@ -16,14 +16,14 @@ goes to the ground far to the left. When the Marines walk, the next round comes 
 What to send: the recording of the whole screen. The grey line at the bottom is for that, you need not read it.
 
 1. Press M when it says so. Then click a Marine, right-click. It has to say "walks":
-  ->
+  -> walks.
 2. Press M. Then click a Marine, press K, right-click. "walks":
-  ->
+  -> walks, with K pressed in between.
 3. Drag a box round the six Marines (not the Ghost on the right), press K, right-click. "6 of 6 walk":
-  ->
+  -> 6 of 6 walk, with K.
 4. Three Ghosts come and go. Then the six Marines again: box, K, right-click. "6 of 6 walk":
-  ->
+  -> 6 of 6 walk, with K.
 5. Click the Marine, right-click. "walks":
-  ->
+  -> walks.
 Did the panel at the bottom show what you had selected, each time?
-  ->
+  -> yes: the Marine, the six Marines, and before them the Barracks and the Ghosts the script chose.
