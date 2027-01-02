@@ -38,6 +38,10 @@ export interface SimUnit {
   orderTarget?: SimUnit;
   /** The unit it was last sent toward by an order at a unit, if any: kept when that order ends. The test world moves nothing, so a test gives it. */
   moveTarget?: SimUnit;
+  /** Whether anybody said what energy it has: it is made with some in the game, which the simulator does not know and reads as 0. */
+  energyKnown?: boolean;
+  /** How many Spider Mines a Vulture still carries, where the test says so: the simulator does not know. */
+  mines?: number;
   hallucinated: boolean; cloaked: boolean; burrowed: boolean; invincible: boolean; underAttack: boolean; speedUpgrade: boolean; hasTarget: boolean; inTransport: boolean;
   opticalFlare: boolean;
   /** Still on the map. */
@@ -200,7 +204,7 @@ export class World {
       stim: 0, ensnare: 0, plague: 0, lockdown: 0, maelstrom: 0, irradiate: 0, stasis: 0, buildTime: 0, rank: 0, matrix: 0, speed: 0, orderTargetX: 0, orderTargetY: 0,
       acidSpores: 0, orderState: 0, queuedOrders: 0, morphingInto: 228,
       hallucinated: false, cloaked: false, burrowed: false, invincible: false, underAttack: false, speedUpgrade: false, hasTarget: false, inTransport: false, opticalFlare: false,
-      ...init, hp, maxHp: init.maxHp ?? hp, shields, maxShields: init.maxShields ?? shields, alive: true, slot, uid,
+      ...(init.energy !== undefined ? { energyKnown: true } : {}), ...init, hp, maxHp: init.maxHp ?? hp, shields, maxShields: init.maxShields ?? shields, alive: true, slot, uid,
     };
     this.table[slot] = unit;
     this.units.push(unit);
@@ -226,11 +230,12 @@ export class World {
     const s = this.stats(type) ?? {};
     const maxHp = Math.max(1, s.hp ?? 1);
     const maxShields = this.shieldsOf(type);
-    const { hpPercent, shieldPercent } = properties ?? {};
+    const { hpPercent, shieldPercent, energyPercent } = properties ?? {};
+    const energy = energyPercent === undefined ? s.energy : Math.floor((200 * Math.min(100, Math.max(0, energyPercent))) / 100);
     const unit = this.make({
       type, owner, x, y, maxHp, maxShields,
       shields: shieldPercent === undefined ? maxShields : Math.floor((maxShields * Math.min(100, Math.max(0, shieldPercent))) / 100),
-      energy: properties?.energyPercent === undefined ? s.energy ?? 0 : Math.floor((200 * Math.min(100, Math.max(0, properties.energyPercent))) / 100),
+      ...(energy !== undefined ? { energy } : {}),
       resources: properties?.resources ?? 0,
       cloaked: properties?.cloaked ?? false, burrowed: properties?.burrowed ?? false,
       hallucinated: properties?.hallucinated ?? false, invincible: properties?.invincible ?? false,
@@ -529,7 +534,7 @@ export class World {
       }
       case ActionType.ModifyHitPoints: for (const u of this.taken(owners, a)) this.setPoints(u, share(u.maxHp, a.target)); return true;
       case ActionType.ModifyShields: for (const u of this.taken(owners, a)) u.shields = Math.floor((u.maxShields * Math.min(100, a.target)) / 100); return true;
-      case ActionType.ModifyEnergy: for (const u of this.taken(owners, a)) u.energy = Math.floor((200 * Math.min(100, a.target)) / 100); return true;
+      case ActionType.ModifyEnergy: for (const u of this.taken(owners, a)) { u.energy = Math.floor((200 * Math.min(100, a.target)) / 100); u.energyKnown = true; } return true;
       case ActionType.ModifyResourceAmount: for (const u of this.taken(owners, a)) u.resources = Math.min(0xffff, a.target >>> 0); return true;
       case ActionType.SetResources: {
         const n = a.target >>> 0;

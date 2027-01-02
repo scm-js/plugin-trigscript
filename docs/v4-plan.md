@@ -7311,7 +7311,7 @@ follow-up on `library-names-and-guards`.
   game runs no orders for it, so the order waits until the unit wakes. `autoRestore()` passes over such a Medic.
 - *Workers and casters are fixed types:* SCV, Drone, Probe; Medic. The game takes a worker from its units.dat flag, so
   a mod's own worker gets nothing from `gather()` or `autoMining()`. Proposed: read the flag.
-- *`cast()` is Restoration only:* every other technology is an error when the script is built.
+- ~~*`cast()` is Restoration only.*~~ Built 2027-01-02: *Every spell from a script*, below.
 - *The simulator's `local.card.buttonSet`* is the selection's type, which is the game's number for most units, not all.
 - *scm-js:* the guides (PR #233 there) wait on a release with this; the command line's build does not pass `mapSize`
   to the test world yet, so its simulator takes a map to be 128 by 128.
@@ -8494,6 +8494,50 @@ where the test never holds; a function kept in a list before the change and call
 cells are filled at the top; a player put into an instance by a method (`t.setOwner(CurrentPlayer)`) or by way of a `const`, compared in a `trigger()`; `START.at(k)` of a constant list; `(k > 0 ? A : B)[CurrentPlayer]`; `T[memory.u8[a]][1]` of a list of lists, without a name for the place first.
 
 *Freezes still, and JavaScript's loop would not end either:* a loop that kills units until it finds one that is dead already.
+
+## Every spell from a script (2027-01-02)
+
+*Status: built, run in the lifted 1.16.1 game, and played in Remastered 2027-01-02, all six stops right.* `u.cast(tech, target)`, `u.cast(tech, x, y)` and `u.cast(tech, location)`: the 25 technologies that are cast at something, by any unit that has a cast animation.
+
+- *What it writes* (`castAt` in `backend/units.ts`, the table in `orders.ts`): the spell's order with its state at 0, the place (`+0x58`) and the target (`+0x5C`, 0 for a place), as a player's command leaves them. Research is asked nowhere in the order, so nothing
+  need be researched; range and what the spell takes are asked in it, and stay the game's. A point is brought inside the map. Scanner Sweep takes no unit, so its place is written; Spider Mines hang at a unit, so a unit is an error.
+- *Who casts.* The game pays as the state becomes 2 and then waits for the caster's animation to fire the spell. 29 types have such an animation, and each of them finishes each spell. Any other type pays and hangs, with data of other kinds read as its
+  picture, so no other type is ever given the order. Scanner Sweep, Spider Mines, Infestation and Healing have no such wait and have casters of their own.
+- *Every frame.* An order written again after it is paid and before it fires loses the energy. So a caster is left where its order is one of these with state 2 and its animation at it (`+0x20`, 8) or done (`+0x4F`, 2), or is Recall from state 1.
+  In state 2 with neither, a Stasis Field, a Maelstrom or a Lockdown has cut the animation short. Such a caster stands there for good, and a new cast frees it. Laying a mine and infesting never get past their start if begun anew each frame, so
+  a caster already at this very cast (the same order and the same aim, state not 2) is left too.
+- *The energy* is asked before the order is given (`+0xA2` against the technology's cell, `0x656380`, which a map may change). The game asks it too, but by then the order the unit had is gone: a Battlecruiser with 20 energy, asked for a Yamato Gun every
+  frame, did 0 damage in 200 frames where it does 168 left alone, and a Templar sent off did not walk. At a target the spell does not take the same happens still, and is told (README, hover): what each spell takes is a table of its own, which the game keeps in code.
+- *A far target nobody of its player sees.* Defensive Matrix, Hallucination, Mind Control and Feedback have no walking of their own there and end at once, unpaid. They walk if the caster is moving already, so its way (`+0x10`, `+0x18`) and the start of it (`+0x20`:
+  1 set, 4 cleared) are written too where the target is more than 300 pixels off either way. Not for a caster with a Lockdown, a Stasis Field or a Maelstrom on it (`+0x117`, `+0x119`, `+0x124`): it set out in its Stasis Field, 938 pixels in 200 frames. It has the order alone.
+- *An Arbiter as it is made* (order 130, status `0x1000`: no order may interrupt) kept the cast, and took no order after it. The bit is cleared with the cast. So it is for a Medic in the frame after her heal (order 179, `HELD_ORDERS`), where one cast was lost without a word.
+  Any other order with that bit is left alone.
+- *Left alone besides:* a caster burrowed or loaded, which hangs; a target dying or loaded; Consume, Feedback and the Yamato Gun at the caster itself; a Vulture with no mines, whose count would go round to 255.
+- *The simulator* writes the same order under the same questions and casts nothing. It does not know a Vulture's mines, nor the energy of a unit nobody gave any: it takes the one to be there and the other to be enough, and says so at the line. A test run in the game does.
+- *What looks through a program* goes by one list of a verb's operands now (`mapVerb` in `ir.ts`). Found with it: the `by` of `u.kill()` and `u.damage()` was passed over by the number types, so one with a fraction gave the kill to another player. It is an error now. And found in review: `who.damage(await f())`, `who.hp = await f()` and `who.cast(tech, x, await f())` read `who`, and `x`, after the wait,
+  so another task's change of it went to another unit in the map (not in the simulator). `inOrder` keeps what comes before a call that is left standing (`apart`).
+- *The middle of a location* is worked out in a routine of its own, from the location's number: 20 casts at 20 locations add 200 KB to a map, 20 at a unit 182 KB, one 51 KB (1,130 KB for the 20 when each read the four sides in place).
+
+*Checked.* `probes/game-cast.ts`, 80 tests in the lifted game, all pass: each spell at a unit, and at a point and a location where it takes one, by what it does and by what it costs; two storms and no more out of 200 energy, asked for every frame; three mines and no fourth; the far
+targets; a point 9,000 pixels outside the map; a burrowed and a loaded caster, a loaded and a dead target; an Arbiter in the frame it is made; a Queen caught by a Maelstrom as she casts; a Medic asked as her heal ends; a Science Vessel in a Stasis Field; a Templar without the energy. Payload and simulator are held against each other in `tests/emitter.test.ts`. A cast takes 250 to 450 records in the
+frame it is asked for (0.005 to 0.007 ms in Remastered's time).
+
+**Open:**
+- *Played in Remastered* (2027-01-02, recording 06.34.44): `probes/cast-play.tsx`, its sheet `probes/answers/cast-play.txt`. All 25 technologies but Restoration's effect, which is seen only as paid: the 16 of 2026-12-28 again, now by
+  `cast()`, and the Yamato Gun, Consume, Parasite, Optical Flare, Infestation, Healing, Spider Mines and Scanner Sweep for the first time; four spells by units that do not have them; two far targets out of sight; a cast asked for every frame; the
+  Arbiter as it is made and the Medic as her heal ends, so the status bit (`+0xDC`, `0x1000`) is cleared there (Remastered's own memory code, run from the dump, says so too); four units that cast nothing. The pictures stay whole.
+  *Not played:* a caster freed after its cast was cut short, and a caster held by Stasis Field or Lockdown that is given a far target.
+- *What is no spell at something* has no word of its own yet: Siege Mode, Burrowing and the cloaks (the game sets a bit beside the order, and the way back is refused to a player who has not researched them), Lurker Aspect, the two merges, a nuclear strike. Stim Packs are written out.
+- *A Vulture's mines* (`+0xC0`) cannot be read or given in a program but by `memory`.
+- *A target the spell does not take* ends the cast unpaid, and with it the order the caster had: `ghost.cast(techs.Lockdown, marine)` every frame, and the Ghost shoots less (95 points in 300 frames for 127). To leave it alone as one without the energy is, the routine
+  would ask what each spell takes (mechanical, organic, a building, invincible, in stasis, whose it is), which the game has in code and no table.
+- *A caster held fast, at a target far out of sight:* the four spells with no walking of their own are dropped unpaid once it is free, as it did not set out. Cast every frame, the next one sends it.
+- *A mine where something stands:* the Vulture is in PlaceMine beside it for good (600 frames beside a Marine, no mine), as is one asked for a second mine at the point of the first; `u.stop()` ends it. Free ground could be looked for, and is not.
+- *`u.cooldown` holds 16 of the 25.* Defensive Matrix, Hallucination, Mind Control, Feedback, Recall, Scanner Sweep, Infestation, Healing and Spider Mines never ask it (`+0x57`). Asked every frame with 200 energy, Defensive Matrix is paid twice in two frames and Feedback four times in four.
+- *A computer player's caster* refuses Stasis Field and Plague at a bare place, unpaid (run: a Defiler and an Arbiter made by Create Unit, no AI script in the map); at a unit it casts. Its AI pointer (`+0x134`) is there without a script too, and a map may not read it.
+- *The energy a unit begins with* is not known to the simulator, and `u.energy` reads 0 there until somebody gives it some. A cast says so at its line; a program's own `if (u.energy >= 75)` is simply false in Simulate.
+- *A target the caster cannot see where it stands* (cloaked, burrowed) is waited for without end, unpaid, as the game does with a player's own cast. `u.stop()` ends it. So is a caster that a Stasis Field holds: the cast begins when it wakes.
+- *A caster made by a mod* is not among the 29.
 
 ## Work outside this repository
 

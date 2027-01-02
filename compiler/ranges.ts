@@ -26,7 +26,7 @@
  * - **A statement kind the pass does not know** leaves the whole program without ranges.
  */
 import { startCell } from "./numbers";
-import { askValues, eachCall, isTextExpr, mapText, mapTextOperands, mapTextParts, programDeclarations, UNIT_FLAGS, type ArrayDecl, type BoolExpr, type Call, type NumExpr, type Program, type Stmt, type TextExpr, type TextMap, type TextPart, type UnitExpr, type VarDecl } from "./ir";
+import { eachOfVerb, askValues, eachCall, isTextExpr, mapText, mapTextOperands, mapTextParts, programDeclarations, UNIT_FLAGS, type ArrayDecl, type BoolExpr, type Call, type NumExpr, type Program, type Stmt, type TextExpr, type TextMap, type TextPart, type UnitExpr, type VarDecl } from "./ir";
 
 /** Lowest and highest, both inclusive, of the signed reading. */
 export type Range = readonly [number, number];
@@ -460,7 +460,7 @@ export function rangeNumbers(program: Program): void {
         return;
       }
       case "unitWrite": unit(s.unit, facts); if (FLAGS.has(s.field)) bool(s.value as BoolExpr, facts); else num(s.value as NumExpr, facts); return;
-      case "unitDo": unit(s.unit, facts); if (s.verb.do === "damage" || s.verb.do === "heal") num(s.verb.amount, facts); if (s.verb.do === "gather" || s.verb.do === "cast") unit(s.verb.target, facts); return;
+      case "unitDo": unit(s.unit, facts); eachOfVerb(s.verb, (e) => num(e, facts), (e) => unit(e, facts)); return;
       case "tableWrite": if (isTextExpr(s.value as { kind: string })) text(s.value as TextExpr, facts); else if (s.boolean) bool(s.value as BoolExpr, facts); else num(s.value as NumExpr, facts); return;
       case "memoryWrite": num(s.address, facts); num(s.value, facts); return;
       case "if": {

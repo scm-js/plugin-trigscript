@@ -20,7 +20,7 @@
 import { ATTACK_AMOUNT, ATTACK_BY, isNumExpr, isTextExpr, mapAsk, type UnitAsk, MORPH_ORDERS, NO_UNIT_TYPE } from "../ir";
 import type { ArrayDecl, At, BoolExpr, Call, CompareOp, EventSource, FuncDecl, NumExpr, Program, Stmt, TextExpr, UnitExpr, UnitFilter, UnitFlag, UnitNumField, VarDecl } from "../ir";
 import { ActionType, type ActionRecord, type ConditionRecord } from "../../vendor/triggers";
-import { CAST_ORDERS, GATHER_ORDERS, GATHER_WORKERS, STOP_ORDER } from "../orders";
+import { ANIMATED_CASTS, CAST_ANIMATION, CASTS, GATHER_ORDERS, GATHER_WORKERS, HELD_ORDERS, MINE_EDGE, RECALL_ORDER, STOP_ORDER, TECH_ENERGY, type CastSpell } from "../orders";
 import { UNIT_DIMENSIONS } from "../tables";
 import { TURRET } from "../weapons";
 import { STATEMENT_KINDS } from "./emit";
@@ -130,6 +130,23 @@ const TAKES_NO_ORDER = 0x10 | 0x40;
  * matrix's hit points (a word, 256 a point) beside its timer.
  */
 const ORDER_TARGET = 0x5c >> 2, MOVE_TARGET = 0x14 >> 2, MATRIX_HP = word(0x112, 2), MATRIX_POINTS = 250 * 256;
+/**
+ * What `cast()` goes by besides (docs/v4-plan.md, "Every spell from a script"): where an order is aimed in the map; where
+ * the unit is walking, now and next (+0x10, +0x18), and how (+0x20: 1 sets out, 4 comes to a stop, 8 an attack or a cast
+ * under way); the byte the animation answers in (+0x4F, 2: it has fired), beside the order's state; the mines a Vulture
+ * has; and the status of an order nothing may interrupt.
+ */
+const ORDER_PLACE = 0x58 >> 2, WALKS_TO = [0x10 >> 2, 0x18 >> 2], MOVING = 0x20 >> 2, SETS_OUT = 1, COMES_TO_A_STOP = 4, ACTING = 8, FIRED = 0x02000000, MINES = word(0xc0, 1), KEPT_ORDER = 0x1000;
+/** What a caster held fast is held by, a timer each: Lockdown, a Stasis Field, a Maelstrom. */
+const HELD_BY = [FIELDS.lockdown!, FIELDS.stasis!, FIELDS.maelstrom!];
+/** The energy each technology takes, a word each (techdata.dat's column, which `stats(tech).energy` writes). */
+const CAST_COSTS = epd(TECH_ENERGY);
+/** The map's width and height in tiles, a word each, 256 at the most. */
+const MAP_TILES = epd(0x57f1d4);
+/** Nearer than this either way the game walks a caster to a target its player does not see (it goes by 448 pixels, as the crow flies). */
+const WALKS_BY_ITSELF = 300;
+/** Numbers as runs of consecutive ones: [1, 2, 3, 7] is 1 to 3 and 7. */
+const runs = (ns: readonly number[]): [number, number][] => [...ns].sort((a, b) => a - b).reduce<[number, number][]>((out, n) => { const last = out[out.length - 1]; if (last && n === last[1] + 1) last[1] = n; else out.push([n, n]); return out; }, []);
 /** The most a field written holds, as the simulator stops it: points for hit points and shields, a byte, a word. */
 const TOPS: Partial<Record<UnitNumField, number>> = { hp: 0xffffff, shields: 0xffffff, energy: 255, kills: 255, cooldown: 255, resources: 0xffff, stim: 255, ensnare: 255, plague: 255, lockdown: 255, maelstrom: 255, irradiate: 255, stasis: 255, buildTime: 0xffff, rank: 255, matrix: 255 };
 /** The Order action's orders. */
@@ -1418,11 +1435,11 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     const u0 = unit(s.unit, pre);
     if (s.field === "invincible" || s.field === "hallucinated" || s.field === "speedUpgrade") {
       const mask = FLAG_BITS[s.field]!;
-      const on = fixBool(s.value as BoolExpr, pre);
+      const [was, on] = inOrder([() => u0, () => fixBool(s.value as BoolExpr, pre)], pre, true) as [Unit, BoolExpr];
       const t = fresh("b");
       pre.push(dec(t, k(0), 1), ...when(on, [set(t, k(1))]));
-      if (isNone(u0)) return;
-      const u = held(u0, pre);
+      if (isNone(was)) return;
+      const u = held(was, pre);
       const write_ = (e: NumExpr) => poke(of(e, STATUS), bin("*", ranged(V(t), 0, 1), k(mask)), mask);
       // (A shot is a hallucination's by its guns.)
       pre.push(...when(alive(u), [write_(u.e), ...(s.field === "hallucinated" ? withGuns(u, (g) => [write_(g)]) : [])]));
@@ -1432,7 +1449,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     const top = TOPS[f];
     if (top === undefined) throw new Leave();
     // (The unit first, as it is before the value is worked out: `u.hp = f()`, f giving u another unit.)
-    const [was, value] = inOrder([() => u0, () => fix(s.value, pre)], pre) as [Unit, NumExpr];
+    const [was, value] = inOrder([() => u0, () => fix(s.value, pre)], pre, true) as [Unit, NumExpr];
     const v = plain(atMost(value, top), pre, top);
     if (isNone(was)) return;
     const u = held(was, pre);
@@ -1461,15 +1478,95 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     pre.push(...when(alive(u), body));
   };
 
+  /**
+   * `u.cast(…)`, as a routine the casts of a kind share: the spell's order written into the caster with where it is aimed,
+   * its state at the start, as a player's command leaves them — where a command would be taken at all, and where the game
+   * would not come to harm by it. Left alone are a caster of a type that does not cast (`CAST_ANIMATION` says why), one
+   * that is burrowed, loaded or dying, one whose order nothing may interrupt, one whose last spell is paid and on its way
+   * (written over, the energy is gone for nothing), one that is at this very cast already (begun again every frame,
+   * laying a mine or infesting never gets past its beginning), one without the energy (the game drops the cast, and with it
+   * whatever the caster was doing: asked every frame, it would stand there), and a target that is dying or loaded.
+   * Everything else is the game's: range, whether the spell takes the target, a caster that is locked down.
+   */
+  const castAt = (spell: CastSpell, caster: NumExpr, x: NumExpr | null, y: NumExpr | null, target?: NumExpr): Stmt[] => {
+    const aimed = target && spell.at !== "spot" ? target : undefined, casters = spell.casters ?? CAST_ANIMATION, edge = spell.at === "ground" ? MINE_EDGE : 0;
+    const ordered: [NumExpr, number] = [k(spell.order * 2 ** ORDER.shift), ORDER.mask];
+    // (Where the technology's energy is kept: a dword, and which half of it.)
+    const costs: [NumExpr, number][] = [[k(CAST_COSTS + (spell.tech >> 1)), 0x3fffffff], [k(spell.tech & 1), 1]];
+    const name = `cast.${spell.casters ? spell.casters.join(".") : "any"}.${aimed ? (spell.walks ? "walks" : "unit") : "place"}`;
+    const laid = (e: NumExpr, order: NumExpr, cost: NumExpr, half: NumExpr, to: { t: NumExpr } | { x: NumExpr; y: NumExpr }): Stmt[] => {
+      const tx = fresh("tx"), ty = fresh("ty"), yes = fresh("yes"), no = fresh("no"), acts = fresh("acts"), held = fresh("held"), same = fresh("same"), ptr = fresh("ptr"), need = fresh("need"), has = fresh("has");
+      const X_ = ranged(V(tx), 0, 0xffff), Y_ = ranged(V(ty), 0, 0xffff), up = (n: NumExpr) => ranged(bin("*", n, k(0x10000)), 0, 0xffff0000);
+      const is1 = (id: string) => cmp(">=", V(id), k(1)), flag = (id: string) => dec(id, k(0), 1);
+      const from = (n: NumExpr, lo: number, hi: number) => (lo === hi ? cmp("==", n, k(lo)) : all([cmp(">=", n, k(lo)), cmp("<=", n, k(hi))]));
+      const out: Stmt[] = [];
+      if ("t" in to) out.push(dec(tx, k(0), 0xffff), dec(ty, k(0), 0xffff), ...through(of(to.t, POSITION), (h) => [set(tx, h(X.mask, X.shift)), set(ty, h(Y.mask, Y.shift))]), dec(ptr, bin("+", bin("*", to.t, k(4)), k(DEATHS))));
+      else {
+        // (A point brought inside the map, as the game takes no command outside it: a caster sent there stands at the edge for good.)
+        const w = fresh("w"), h_ = fresh("h");
+        out.push(dec(tx, to.x), dec(ty, to.y), dec(w, k(0), 0x1ff), dec(h_, k(0), 0x1ff), ...through(k(MAP_TILES), (h) => [set(w, h(0x1ff)), set(h_, h(0x1ff0000, 16))]));
+        for (const [at_, tiles] of [[tx, w], [ty, h_]]) {
+          const most = fresh("most");
+          out.push(dec(most, bin("-", bin("*", V(tiles), k(32)), k(edge || 1))), ...when(cmp(">", V(at_), V(most)), [set(at_, V(most))]), ...(edge ? when(cmp("<", V(at_), k(edge)), [set(at_, k(edge))]) : []));
+        }
+      }
+      const TARGET: NumExpr = "t" in to ? V(ptr) : k(0);
+      out.push(dec(has, k(0), 255), dec(need, k(0), 0xffff), ...through(cost, (h) => when(cmp("==", half, k(0)), [set(need, h(0xffff))], [set(need, h(0xffff0000, 16))])));
+      out.push(flag(yes), flag(no), flag(acts), flag(held), dec(same, k(0), 2), ...through(of(e, MOVING), (h) => [
+        ...when(cmp(">=", h(ACTING), k(1)), [set(acts, k(1))]), moved(ORDER.dword - MOVING),
+        ...when(cmp(">=", h(FIRED), k(1)), [set(acts, k(1))]),
+        // (Paid and on its way: in state 2 with the animation at it or done. In that state without either, the animation was cut short by a
+        // Stasis Field, a Maelstrom or a Lockdown: the caster would stand there for good, and this cast frees it.)
+        ...when(any([all([is1(acts), any(ANIMATED_CASTS.map(([a, b]) => from(h(ORDER.mask | ORDER_STATE.mask), 0x20000 + 256 * a, 0x20000 + 256 * b)))]), all([cmp("==", h(ORDER.mask), k(256 * RECALL_ORDER)), cmp(">=", h(ORDER_STATE.mask), k(0x10000))]), cmp("<", h(ORDER.mask), k(0x100))]), [set(no, k(1))]),
+        ...when(any(HELD_ORDERS.map((n) => cmp("==", h(ORDER.mask), k(256 * n)))), [set(held, k(1))]),
+        ...when(all([cmp("==", h(ORDER.mask), order), cmp("!=", h(ORDER_STATE.mask), k(0x20000))]), [set(same, k("t" in to ? 2 : 1))]), moved(ORDER_PLACE - ORDER.dword),
+        ...("t" in to ? [] : when(all([cmp("==", V(same), k(1)), cmp("==", h(0xffff), X_), cmp("==", h(0xffff0000), up(Y_))]), [set(same, k(2))])), moved(ORDER_TARGET - ORDER_PLACE),
+        ...when(all([cmp("==", V(same), k(2)), cmp("==", h(), TARGET)]), [set(no, k(1))]), moved(TYPE.dword - ORDER_TARGET),
+        ...when(any(runs(casters).map(([a, b]) => from(h(TYPE.mask), a, b))), [set(yes, k(1))]), moved(ENERGY.dword - TYPE.dword),
+        // (Whole points: the word is in 256ths, and the price is not.)
+        set(has, h(0xff000000, 24)), moved(STATUS - ENERGY.dword),
+        ...when(any([cmp(">=", h(TAKES_NO_ORDER), k(1)), all([cmp(">=", h(KEPT_ORDER), k(1)), cmp("==", V(held), k(0))])]), [set(no, k(1))]),
+      ]));
+      const give: Stmt[] = [poke(of(e, ORDER_PLACE), X_, 0xffff), poke(of(e, ORDER_PLACE), up(Y_), 0xffff0000), poke(of(e, ORDER_TARGET), TARGET), poke(of(e, ORDER.dword), order, (ORDER.mask | ORDER_STATE.mask) >>> 0)];
+      // (`HELD_ORDERS`: what would hold on to this order too, for good.)
+      give.push(...when(is1(held), [poke(of(e, STATUS), k(0), KEPT_ORDER)]));
+      if (spell.walks && "t" in to) {
+        // (A target far off that the caster's player does not see: the order ends at once where the caster stands still, and is carried out where it is walking there.
+        // Not where it is held fast: it would set out in its Stasis Field. It casts when it is free, or the next cast sends it.)
+        const cx = fresh("cx"), cy = fresh("cy"), far = (a: NumExpr, b: string) => [cmp(">", a, bin("+", V(b), k(WALKS_BY_ITSELF))), cmp(">", V(b), bin("+", a, k(WALKS_BY_ITSELF)))];
+        give.push(dec(cx, k(0), 0xffff), dec(cy, k(0), 0xffff), ...through(of(e, POSITION), (h) => [set(cx, h(X.mask, X.shift)), set(cy, h(Y.mask, Y.shift))]),
+          ...when(all([any([...far(X_, cx), ...far(Y_, cy)]), ...HELD_BY.map((b) => cmp("==", bits(e, b), k(0)))]), [...WALKS_TO.flatMap((at_) => [poke(of(e, at_), X_, 0xffff), poke(of(e, at_), up(Y_), 0xffff0000)]), poke(of(e, MOVING), k(SETS_OUT), SETS_OUT | COMES_TO_A_STOP)]));
+      }
+      out.push(...when(all([is1(yes), cmp("==", V(no), k(0)), cmp(">=", V(has), V(need)), ...(spell.at === "ground" ? [cmp(">=", bits(e, MINES), k(1))] : [])]), give));
+      return out;
+    };
+    const there = (t: NumExpr) => all([cmp("==", peek(of(t, STATUS), TAKES_NO_ORDER & ~0x10), k(0)), cmp(">=", bits(t, ORDER), k(0x100))]);
+    if (aimed) return routine(name, [[caster, UNIT_MOST], ordered, ...costs, [aimed, UNIT_MOST]], ([e, order, cost, half, t]) => when(there(t), laid(e, order, cost, half, { t })));
+    const at_ = routine(name, [[caster, UNIT_MOST], ordered, ...costs, [x!, undefined], [y!, undefined]], ([e, order, cost, half, x_, y_]) => laid(e, order, cost, half, { x: x_, y: y_ }));
+    return target ? when(there(target), at_) : at_;
+  };
+  /** The middle of a location where it is then, as `cast()` takes it: half of what its two sides come to, from 0 up. One routine for each way, `side` the left one's place or the top one's. */
+  const middleOf = (location: number, side: 0 | 1, pre: Stmt[]): NumExpr => {
+    const out = fresh("mid");
+    pre.push(...routine("middle", [[k(MRGN + 5 * (location - 1) + side), 0x3fffffff]], ([at_]) => {
+      const a = fresh("side"), b = fresh("side");
+      const half: NumExpr = { kind: "binary", op: ">>", left: bin("+", V(a), V(b)), right: k(1), ...at() } as NumExpr;
+      return [dec(a, k(0)), dec(b, k(0)), ...through(at_, (h) => [set(a, h()), moved(2), set(b, h())]),
+        { kind: "return", value: { kind: "intrinsic", name: "max", args: [half, k(0)], ...at() } as NumExpr, ...at() } as Stmt];
+    }, out));
+    return V(out);
+  };
+
   /** `u.kill()` and the rest: nothing happens when the unit is none or gone. */
   const verb = (s: Extract<Stmt, { kind: "unitDo" }>, pre: Stmt[]): void => {
     const u0 = unit(s.unit, pre);
     const v = s.verb;
     // (The amount is worked out whether or not there is a unit.)
     // (And after the unit it is done to, which it may change: `u.damage(f())`.)
-    const [was, more, whose] = inOrder([() => u0, () => (v.do === "damage" || v.do === "heal" ? fix(v.amount, pre) : v.do === "gather" || v.do === "cast" ? unit(v.target, pre) : null), () => ((v.do === "damage" || v.do === "kill") && typeof v.by === "object" ? fix(v.by, pre) : null)], pre) as [Unit, NumExpr | Unit | null, NumExpr | null];
-    const amount = v.do === "damage" || v.do === "heal" ? plain(more as NumExpr, pre) : null;
-    const target = v.do === "gather" || v.do === "cast" ? held(more as Unit, pre) : null;
+    const aimed = v.do === "gather" || (v.do === "cast" && "target" in v) ? v.target : null, point = v.do === "cast" && "x" in v ? v : null;
+    const [was, more, whose] = inOrder([() => u0, () => (v.do === "damage" || v.do === "heal" ? fix(v.amount, pre) : aimed ? unit(aimed, pre) : point ? fix(point.x, pre) : null), () => (point ? fix(point.y, pre) : (v.do === "damage" || v.do === "kill") && typeof v.by === "object" ? fix(v.by, pre) : null)], pre, true) as [Unit, NumExpr | Unit | null, NumExpr | null];
+    const amount = v.do === "damage" || v.do === "heal" || point ? plain(more as NumExpr, pre) : null;
+    const target = aimed ? held(more as Unit, pre) : null;
     const by = whose ? plain(whose, pre) : v.do === "damage" || v.do === "kill" ? (v.by as number | undefined) : undefined;
     if (isNone(was)) return;
     const u = held(was, pre);
@@ -1563,15 +1660,17 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
         break;
       }
       case "cast": {
-        // The spell's order at the target, its state back to the start, as a player's command leaves them.
-        const spell = CAST_ORDERS.find((c) => c.tech === v.tech);
-        if (!spell || !target || isNone(target)) break;
-        const caster = fresh("ty");
-        body.push(dec(caster, k(0), 0xffff), ...readInto(caster, e, TYPE));
-        body.push(...when(all([is(caster, spell.casters), free(), alive(target)]), [
-          poke(of(e, ORDER_TARGET), bin("+", bin("*", target.e, k(4)), k(DEATHS))),
-          poke(of(e, ORDER.dword), k(spell.order * 2 ** ORDER.shift), (ORDER.mask | ORDER_STATE.mask) >>> 0),
-        ]));
+        const spell = CASTS.find((c) => c.tech === v.tech);
+        if (!spell) break;
+        if (point) { body.push(...castAt(spell, e, amount!, by as NumExpr)); break; }
+        if ("location" in v) { const x = middleOf(v.location, 0, body), y = middleOf(v.location, 1, body); body.push(...castAt(spell, e, x, y)); break; }
+        if (!target || isNone(target)) break;
+        const there: Stmt[] = [];
+        if (spell.at === "spot") {
+          const x = fresh("x"), y = fresh("y");
+          there.push(dec(x, k(0), 0xffff), dec(y, k(0), 0xffff), ...through(of(target.e, POSITION), (h) => [set(x, h(X.mask, X.shift)), set(y, h(Y.mask, Y.shift))]), ...castAt(spell, e, V(x), V(y), target.e));
+        } else there.push(...castAt(spell, e, null, null, target.e));
+        body.push(...when(all([alive(target), ...(spell.notSelf ? [cmp("!=", e, target.e)] : [])]), there));
         break;
       }
       case "damage": case "heal": {
@@ -1601,7 +1700,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
   const select = (s: Extract<Stmt, { kind: "select" }>, pre: Stmt[]): void => {
     if (s.player !== CURRENT_PLAYER && (s.player < 0 || s.player > 11)) throw new Leave();
     const who = playerOf(s.player, pre);
-    const us = s.units.slice(0, SELECTION_MOST).map((x) => held(unit(x, pre), pre)).filter((u) => !isNone(u));
+    const us = (inOrder(s.units.slice(0, SELECTION_MOST).map((x) => () => unit(x, pre)), pre) as Unit[]).map((u) => held(u, pre)).filter((u) => !isNone(u));
     const ks = us.map((u) => uidOf(u, pre));
     const N = fresh("n"), M = fresh("m"), L = fresh("len"), body: Stmt[] = [dec(N, k(0), SELECTION_MOST), dec(M, k(0), SELECTION_MOST)];
     const n = ranged(V(N), 0, SELECTION_MOST), m = ranged(V(M), 0, SELECTION_MOST);
@@ -1806,13 +1905,17 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     }
     return Object.fromEntries(Object.entries(x).map(([key, v]) => [key, key === "at" ? v : kept(v, pre)]));
   };
-  /** Several parts worked out as JavaScript does, each before the next: one that a call for a later part could change is kept first. */
-  const inOrder = (parts: (() => unknown)[], pre: Stmt[]): unknown[] => {
+  /**
+   * Several parts worked out as JavaScript does, each before the next: one that a call for a later part could change is kept first.
+   * `apart`: the parts are put into statements of their own after this, and a call left standing in a later one counts too. (Where they
+   * stay in one expression the emitter keeps them in order itself.) `who.damage(await f())`: another task may give `who` another unit meanwhile.
+   */
+  const inOrder = (parts: (() => unknown)[], pre: Stmt[], apart = false): unknown[] => {
     const marks: number[] = [];
     const out = parts.map((part) => { const x = part(); marks.push(pre.length); return x; });
     for (let i = out.length - 2; i >= 0; i--) {
-      const later = pre.slice(marks[i]);
-      if (!later.length || !(holds(later, CALLS) || holds(out[i], CALLS))) continue;
+      const later = pre.slice(marks[i]), standing = apart && holds(out.slice(i + 1), CALLS);
+      if (!standing && (!later.length || !(holds(later, CALLS) || holds(out[i], CALLS)))) continue;
       const first: Stmt[] = [];
       out[i] = kept(out[i], first);
       pre.splice(marks[i], 0, ...first);

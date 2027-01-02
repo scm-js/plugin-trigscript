@@ -21,7 +21,7 @@
  *
  * A function off every cycle is left exactly as it was, and so is the program's body: only what recurses pays.
  */
-import { askValues, mapAsk, STACK_DEPTH, UNIT_FLAGS, declarations, eachCall, borrowed, isTextExpr, mapText, mapTextOperands, mapTextParts, textHasId, type TextExpr, type TextMap, type At, type BoolExpr, type Call, type FuncDecl, type NumExpr, type Program, type Stmt, type UnitExpr, type VarDecl } from "./ir";
+import { eachOfVerb, mapVerb, askValues, mapAsk, STACK_DEPTH, UNIT_FLAGS, declarations, eachCall, borrowed, isTextExpr, mapText, mapTextOperands, mapTextParts, textHasId, type TextExpr, type TextMap, type At, type BoolExpr, type Call, type FuncDecl, type NumExpr, type Program, type Stmt, type UnitExpr, type VarDecl } from "./ir";
 import type { ProgramDiagnostic } from "./check";
 
 type Kind = "number" | "boolean" | "unit";
@@ -462,12 +462,10 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
           case "select": { s.units = operands(s.units.map((e) => ({ e, kind: "unit" as const })), pre, w) as UnitExpr[]; break; }
           case "unitDo": {
             const items: { e: Expr; kind: Kind }[] = [{ e: s.unit, kind: "unit" }];
-            if (s.verb.do === "damage" || s.verb.do === "heal") items.push({ e: s.verb.amount, kind: "number" });
-            if (s.verb.do === "gather" || s.verb.do === "cast") items.push({ e: s.verb.target, kind: "unit" });
+            eachOfVerb(s.verb, (e) => items.push({ e, kind: "number" }), (e) => items.push({ e, kind: "unit" }));
             const done = operands(items, pre, w);
-            s.unit = done[0] as UnitExpr;
-            if (s.verb.do === "damage" || s.verb.do === "heal") s.verb.amount = done[1] as NumExpr;
-            if (s.verb.do === "gather" || s.verb.do === "cast") s.verb.target = done[1] as UnitExpr;
+            s.unit = done.shift() as UnitExpr;
+            s.verb = mapVerb(s.verb, () => done.shift() as NumExpr, () => done.shift() as UnitExpr);
             break;
           }
           case "tableWrite": s.value = isTextExpr(s.value) ? rewriteText(s.value, pre, w) : (value(s.value, s.boolean ? "boolean" : "number") as NumExpr | BoolExpr); break;

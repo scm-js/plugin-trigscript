@@ -42,7 +42,7 @@
  *   pass adds to the program (`__sin`), and `atan2` one of 1 025 (`__atan`), both between their cells, so that both
  *   backends read the same values and are as close as a fixed number can be.
  */
-import { FIELD_AMONG, mapAsk, I32_MAX, UNIT_FLAGS, isTextExpr, mapText, mapTextOperands, programDeclarations, type At, type BoolExpr, type Call, type NumExpr, type Program, type Stmt, type TextExpr, type TextMap, type TextPart, type UnitExpr, type VarDecl } from "./ir";
+import { mapVerb, FIELD_AMONG, mapAsk, I32_MAX, UNIT_FLAGS, isTextExpr, mapText, mapTextOperands, programDeclarations, type At, type BoolExpr, type Call, type NumExpr, type Program, type Stmt, type TextExpr, type TextMap, type TextPart, type UnitExpr, type VarDecl } from "./ir";
 import type { ProgramDiagnostic } from "./check";
 import type { LineHint } from "./compiler";
 import { divisionByThresholds } from "./thresholds";
@@ -609,8 +609,8 @@ export function typeNumbers(program: Program, hints: LineHint[] = []): ProgramDi
       case "select": s.units.forEach(unit); break;
       case "unitDo":
         unit(s.unit);
-        if (s.verb.do === "damage" || s.verb.do === "heal") s.verb.amount = floor(s.verb.amount, s.at);
-        if (s.verb.do === "gather" || s.verb.do === "cast") unit(s.verb.target);
+        // (A player whose kill it is that is below zero is nobody, not the first one.)
+        s.verb = mapVerb(s.verb, (e) => ((s.verb.do === "damage" || s.verb.do === "kill") && e === s.verb.by ? whole(e, s.at, "The player given as by") : floor(e, s.at)), (e) => { unit(e); return e; });
         break;
       case "tableWrite":
         s.value = isTextExpr(s.value) ? text(s.value) : s.boolean ? bool(s.value as BoolExpr) : floor(s.value as NumExpr, s.at);
