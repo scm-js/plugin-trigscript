@@ -149,6 +149,48 @@ describe("a record of a list in a task that waits, and the list moved meanwhile"
     expect(refused(`${HIT} let k = 0; while (k < 3) { k++; if (k === 2) foes.shift(); start(hit(foes[0])); if (k === 1) continue; await nextFrame(); }`)).toEqual(handed("foes[0]", "foes.shift()", CLASS));
     expect(refused(`${HIT.replace("print(\"on\")", "print(`${f.hp}`)")} start(hit(foes[0])); await nextFrame(); foes.shift();`)).toEqual(handed("foes[0]", "foes.shift()", first));
   });
+  it("one a task keeps under something else before its first wait is refused, and one it only asks is not", async () => {
+    const first = NAME.replace("foes[1]", "foes[0]"), run = (task: string, top = "") => `${top} const hit = async (f: Foe) => { ${task} }; start(hit(foes[0])); await nextFrame(); foes.shift();`, W = "await nextFrame(); await nextFrame();";
+    for (const body of [run(`const b = new Burn(f); b.tick(); ${W} b.tick();`, "class Burn { constructor(public on: Foe) {} tick() { this.on.hp -= 2; } }"), run(`const shot = { at: f, power: 3 }; ${W} shot.at.hp -= shot.power;`), run(`for (const q of [f]) { q.hp--; ${W} q.hp -= 5; }`),
+      run("for (const id of steps(f)) { print(`${id}`); await nextFrame(); }", "function* steps(f: Foe) { for (let i = 0; i < 3; i++) { f.hp--; yield f.id; } }"), run(`const t = new Later(() => { f.hp--; }); ${W} t.fire();`, "class Later { constructor(public go: () => void) {} fire() { this.go(); } }"),
+      run(`const go = () => { f.hp--; }; go(); ${W} go();`)]) expect(refused(body), body).toEqual(handed("foes[0]", "foes.shift()", first));
+    expect(refused("const go = async (f: Foe) => { const shot = { at: f }; foes.shift(); shot.at.hp--; }; start(go(foes[0]));")).toEqual(handed("foes[0]", "foes.shift()", first));
+    await agrees(run(`hurt(f, 3); [1, 2].forEach((i) => { f.hp -= i; }); const go = () => { f.hp--; }; go(); const { id, hp } = f, was = { ...f }; ${W} print(\`\${id} \${hp} \${was.hp}\`);`, "const hurt = (q: Foe, by: number) => { q.hp -= by; if (q.hp < 0) print(`${q.id} fell`); };"), ["1 3 3", "2:20 3:30"]);
+    // (A record in the record, whose own fields nothing changes.)
+    const parts = (one: string) => `const rs: { pos: { x: number } }[] = [{ pos: { x: 1 } }, { pos: { x: 2 } }]; const go = async (r: { pos: { x: number } }) => { ${W} r.pos.x += 5; print(\`\${r.pos.x}\`); }; ${one} await nextFrame(); rs.shift();`;
+    expect(refused(parts("start(go(rs[0]));"))[0]).toContain("The task is handed rs[0], a record, and rs.shift() on line 3 may move the records while the task runs");
+    await agrees(parts("const one = rs[0]; start(go(one));"), ["6", "1:10 2:20 3:30"]);
+  });
+  it("one is where an earlier turn of the same start(), or what it left running, moves the rows before the task begins", async () => {
+    const EAT = "const eat = async (f: Foe) => { f.hp--; print(`e ${f.id}`); await nextFrame(); foes.shift(); };", MOVE = "const move = async () => { await nextFrame(); foes.shift(); };";
+    for (const body of [`${EAT} let k = 0; while (k < 2) { k++; start(eat(foes[0])); await nextFrame(); foes.shift(); }`, `${EAT} const turn = async () => { start(eat(foes[0])); await nextFrame(); foes.shift(); }; await turn(); await turn();`,
+      `${MOVE} const turn = async () => { const t = start(burn(foes[0])); await t; start(move()); }; await turn(); await turn();`]) expect(refused(body), body).toEqual(handed("foes[0]", "foes.shift()", CLASS));
+    await agrees(`${EAT} start(eat(foes[0])); await nextFrame(); foes.shift();`, ["e 1", "3:30"]);
+    await agrees(`${MOVE} const turn = async () => { const t = start(burn(foes[0])); await t; const u = start(move()); await u; }; await turn(); await turn();`, ["b 1 9", "b 2 19", "3:30"]);
+    // (A race may be over before what it stops has waited.)
+    const HIT = "const hit = async (f: Foe) => { f.hp -= 5; print(`h ${f.id}`); await nextFrame(); print(\"on\"); }; const strike = async () => { start(hit(foes[0])); await nextFrame(); };";
+    expect(refused(`${HIT} await Promise.race([strike(), until(() => foes.length > 2)]); foes.shift();`)).toEqual(handed("foes[0]", "foes.shift()", CLASS));
+    await agrees(`${HIT} await strike(); foes.shift();`, ["h 1", "on", "2:20 3:30"]);
+  });
+  it("one is not for an error nothing catches, nor for a break past all that moves the rows", async () => {
+    const MUST = "const must = (ok: boolean) => { if (!ok) throw new Error(\"no\"); };", turns = (between: string, label = "", after = "") => `let k = 0; ${label} while (k < 2) { k++; const t = start(burn(foes[0])); ${between} await t; foes.shift(); } ${after}`;
+    await agrees(`${MUST} ${turns("must(k > 0);")}`, ["b 1 9", "b 2 19", "3:30"]);
+    await agrees(turns("if (foes.length < 2) throw new Error(\"none left\");"), ["b 1 9", "b 2 19", "3:30"]);
+    await agrees(`${MUST} try { must(foes.length > 5); } catch { print("c"); } ${turns("must(k > 0);")}`, ["c", "b 1 9", "b 2 19", "3:30"]);
+    await agrees(turns("for (const f of foes) { if (f.hp > 300) break game; }", "game:"), ["b 1 9", "b 2 19", "3:30"]);
+    const out = "for (const f of foes) { if (f.hp > 3) break game; }";
+    for (const body of [turns(out, "game:", "foes.shift();"), turns(out.replace("break", "continue"), "game:"), turns(`if (k === 1) break; ${out}`, "game:", "foes.shift();"), `let n = 0; while (n < 2) { n++; ${turns(out, "game:")} }`]) expect(refused(body), body).toEqual(handed("foes[0]", "foes.shift()", CLASS));
+    const go = `${MUST} const go = async () => { const t = start(burn(foes[0])); await nextFrame(); must(foes.length > 5); await t; };`;
+    for (const end of ["try { await go(); } catch { print(\"c\"); } foes.shift();", "const u = start(go()); try { await u; } catch { print(\"c\"); } foes.shift();", "const u = start(go()); while (u.running) await nextFrame(); foes.shift();"]) expect(refused(`${go} ${end}`), end).toEqual(handed("foes[0]", "foes.shift()", CLASS));
+  });
+  it("a part of one that is handed on is not refused for a list it is not from", async () => {
+    const two = (move: string, calls = "go(foes[0].pos); go(foes[1].pos);") => `interface Pos { x: number }\nprogram(async () => { const foes: { id: number; pos: Pos }[] = [{ id: 1, pos: { x: 1 } }, { id: 2, pos: { x: 2 } }], shots: { pos: Pos }[] = [{ pos: { x: 5 } }, { pos: { x: 6 } }];\nconst walk = async (p: Pos) => { for (let k = 0; k < 3; k++) { p.x += 10; await nextFrame(); } print(\`\${p.x}\`); };\nconst go = (p: Pos) => { start(walk(p)); }; ${calls} await nextFrame(); ${move} for (let i = 0; i < 4; i++) await nextFrame(); });`;
+    const got = await three(two("shots.shift();"));
+    expect(got).toEqual({ js: ["31", "32"], sim: ["31", "32"], map: ["31", "32"], faults: [] });
+    const said = (move: string) => [`The task is handed p, a record, and ${move} on line 4 may move the records while the task runs: it would go on with another. Make what is handed over an instance of a class of its own, which a task keeps.`];
+    expect(messages(two("foes.shift();"))).toEqual(said("foes.shift()"));
+    expect(messages(two("shots.shift();", "go(foes[0].pos); go(shots[1].pos);"))).toEqual(said("shots.shift()"));
+  });
   it("what is said to write is what was written, or the place or the field meant, and it is right", async () => {
     expect(refused("const weakest = () => foes[1]; start(burn(weakest())); await nextFrame(); foes.shift();")).toEqual(handed("weakest()", "foes.shift()", NAME.replace("foes[1]", "weakest()")));
     await agrees("const weakest = () => foes[1]; const one = weakest(); start(burn(one)); await nextFrame(); foes.shift();", ["b 2 19", "2:19 3:30"]);

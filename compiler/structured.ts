@@ -11001,7 +11001,7 @@ export class Structured {
    * reference, its class walked again so; and what is made once is itself.
    * Null with a diagnostic when none of these is so.
    */
-  private handOver(b: Binding, name: string, from: TS.Expression | undefined, at: TS.Node, params: Call["params"], handing: Handed[]): Binding | null {
+  private handOver(b: Binding, name: string, from: TS.Expression | undefined, at: TS.Node, params: Call["params"], handing: Handed[], whole?: TS.Expression): Binding | null {
     const { ts } = this;
     if (b.kind === "record" && b.ref) {
       const v = this.newVar(name, "number", this.sourceOf(at));
@@ -11019,20 +11019,21 @@ export class Structured {
     }
     const made = e && this.madeOnlyFor(e, decl);
     if (!made && !kept.row && decl && this.madeOnce(decl)) return b;
-    if (this.canBeApart(b, made)) return this.takenApart(this.heldNow(b, at), made, name, at, params, handing);
+    if (this.canBeApart(b, made)) return this.takenApart(this.heldNow(b, at), made, name, at, params, handing, made ? undefined : e ?? whole);
     if (b.cls && kept.row) {
       this.keepOwn(b.cls, name, at);
       return b;
     }
-    const named = e && this.madeByName(e), its = named?.once, once = !this.aroundOf(at, this.loopsWritten);
-    if (kept.moving && !its) {
+    // (`whole`: what a part of it is handed over with, `foes[0]` for its `foes[0].pos`.)
+    const given = e ?? whole, named = given && this.madeByName(given), its = named?.once, once = !this.aroundOf(at, this.loopsWritten);
+    if (kept.moving && !(e && its)) {
       this.c.error(at, once && !decl && ts.isExpression(at) ? `The task is handed ${at.getText()}, a record at a place that is worked out while the game runs. Give it a name first, which goes with it: const one = ${at.getText()}; start(run(one)).` : this.changedUnder(name, "record"));
       return null;
     }
-    if (kept.row && e && this.startedAt && !its) {
+    if (kept.row && given && this.startedAt && !its) {
       const list = named!.from, follows = this.keptRows.get(b), of = this.rowFrom.get(b)?.of ?? follows?.of;
-      const moves = this.moved.movedUnder(this.startedAt, e, ts.isElementAccessExpression(list) ? list.expression : undefined);
-      const said = ts.isCallExpression(e) ? e.getText() : name, part = this.partName(e), place = this.patternPlace(list);
+      const moves = this.moved.movedUnder(this.startedAt, given, ts.isElementAccessExpression(list) ? list.expression : undefined);
+      const said = e && !ts.isCallExpression(e) ? name : given.getText(), part = e && this.partName(e), place = this.patternPlace(list);
       // (A name of a name that no place stands behind, one of a loop's or a pattern's, goes with nothing.)
       const cure = once && place ? `Name it by its place, not by a pattern, and the name goes with it: const ${list.getText()} = ${place};`
         : once && (ts.isElementAccessExpression(list) || ts.isCallExpression(list)) ? `Give the record a name first, which goes with it: const one = ${said}; start(run(one)).`
@@ -11141,12 +11142,12 @@ export class Structured {
     return [...new Set([this.c.body.sf, this.body.sf, ...(this.c.files ?? []), cls.getSourceFile()])].every(reads);
   }
 
-  private takenApart(b: Instance, made: TS.NewExpression | TS.ObjectLiteralExpression | undefined, name: string, at: TS.Node, params: Call["params"], handing: Handed[]): Binding | null {
+  private takenApart(b: Instance, made: TS.NewExpression | TS.ObjectLiteralExpression | undefined, name: string, at: TS.Node, params: Call["params"], handing: Handed[], whole?: TS.Expression): Binding | null {
     const { truth, fields, ...rest } = b;
     const mine = new Map<string, Binding>();
     for (const [key, f] of fields) {
       const own = f.kind === "record" && made ? this.madeField(made, key) : undefined, full = `${name}.${key}`;
-      const got = f.kind !== "record" || (!f.ref && !own && this.neverChanges(f)) ? this.asParams(f, full, at, params) : own ? this.takenApart(f, own, full, at, params, handing) : this.handOver(f, full, undefined, at, params, handing);
+      const got = f.kind !== "record" || (!f.ref && !own && this.neverChanges(f)) ? this.asParams(f, full, at, params) : own ? this.takenApart(f, own, full, at, params, handing) : this.handOver(f, full, undefined, at, params, handing, whole);
       if (!got) return null;
       mine.set(key, got);
     }

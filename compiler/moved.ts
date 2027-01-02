@@ -909,32 +909,34 @@ export class Moved {
    */
   private next(at: TS.Node, task: boolean): { nodes: TS.Node[]; waited: boolean; begun?: number } {
     const { ts } = this, nodes: TS.Node[] = [];
-    let name: TS.VariableDeclaration | undefined, itself = task && !(ts.isCallExpression(at) && isOnCall(ts, this.checker, at)), gone: "return" | "break" | "continue" | undefined, begun: number | undefined;
+    let name: TS.VariableDeclaration | undefined, itself = task && !(ts.isCallExpression(at) && isOnCall(ts, this.checker, at)), gone: "return" | "break" | "continue" | TS.LabeledStatement | undefined, begun: number | undefined;
+    const caught = this.caughtAround(at);
     for (let n = at, p = at.parent; p && !ts.isFunctionLike(n); n = p, p = p.parent) {
       if (itself && ts.isVariableDeclaration(p) && !this.givenAgain(p)) name = p;
       itself &&= ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isNonNullExpression(p);
       if (ts.isReturnStatement(n)) gone = "return";
+      if (n === gone) gone = undefined;
       const then = (c: TS.Node | undefined) => { if (c && !gone) nodes.push(c); };
       if (ts.isBlock(p) || ts.isSourceFile(p) || ts.isCaseOrDefaultClause(p)) {
         for (const s of p.statements) {
           if (s.pos < n.end || gone) continue;
           const ends = !!name && name.parent.parent.parent === p && this.endsTask(s, name);
           if (ends) {
-            const turn = ts.isWhileStatement(s) || ts.isDoStatement(s) ? this.getsOut([s.statement], name) : undefined;
+            const turn = ts.isWhileStatement(s) || ts.isDoStatement(s) ? this.getsOut([s.statement], caught, name) : undefined;
             // (A break of the loop that waits for it: it goes on after that.)
-            const left = turn === "break" || turn === "continue" ? "jump" : this.getsOut([...nodes, s], name);
+            const left = turn === "break" || turn === "continue" ? "jump" : this.getsOut([...nodes, s], caught, name);
             if (!ts.isExpressionStatement(s) && left !== "jump") nodes.push(s);
             if (!left) return { nodes, waited: true, ...(begun === undefined ? {} : { begun }) };
             // (`if (lost) break; await t;`: it goes on after the loop, and nothing more of the turn does.)
             if (left !== "jump") { gone = left; continue; }
           }
           nodes.push(s);
-          if (begun === undefined && this.givesFrame(s) && !this.getsOut(nodes)) begun = nodes.length;
+          if (begun === undefined && this.givesFrame(s) && !this.getsOut(nodes, caught)) begun = nodes.length;
           if (ts.isReturnStatement(s) || ts.isThrowStatement(s)) gone = "return";
           else if (ts.isBreakOrContinueStatement(s)) gone = s.label ? undefined : ts.isBreakStatement(s) ? "break" : "continue";
         }
       } else if (ts.isIterationStatement(p, false)) {
-        if (gone !== "return" && !((ts.isForOfStatement(p) || ts.isForInStatement(p)) && n === p.expression)) { const left = gone === "break"; gone = undefined; if (!left) then(p); } else then(p.statement);
+        if (gone !== "return" && typeof gone !== "object" && !((ts.isForOfStatement(p) || ts.isForInStatement(p)) && n === p.expression)) { const left = gone === "break"; gone = undefined; if (!left) then(p); } else then(p.statement);
       } else if (ts.isTryStatement(p)) { if (n === p.tryBlock) then(p.catchClause); if (n !== p.finallyBlock && p.finallyBlock) nodes.push(p.finallyBlock); }
       else if (ts.isIfStatement(p) || ts.isConditionalExpression(p)) { if (n === (ts.isIfStatement(p) ? p.expression : p.condition)) ts.forEachChild(p, (c) => { if (c !== n) then(c); }); }
       else if (ts.isSwitchStatement(p)) { if (gone === "break") gone = undefined; else if (n === p.expression) then(p.caseBlock); }
@@ -965,27 +967,54 @@ export class Moved {
     return unit === "seconds" || unit === "minutes" || (unit === "frames" && ts.isNumericLiteral(n) && Number(n.text) >= 1);
   }
 
-  /** How what runs in `nodes` may go on elsewhere than after them, not past the end of the task `over`: by the furthest way, a label, a `yield` or an error ("jump") the last of them. */
-  private getsOut(nodes: readonly TS.Node[], over?: TS.Node): "return" | "break" | "continue" | "jump" | undefined {
-    const { ts } = this, ways = ["return", "break", "continue", "jump"] as const;
-    let far = -1;
+  /**
+   * How what runs in `nodes` may go on elsewhere than after them, not past the end of the task `over`: by the furthest way. A `break` to a label
+   * around the loop goes on after that (the labelled statement); a `continue` to one, a `yield`, and an error where one is `caught` are a "jump".
+   */
+  private getsOut(nodes: readonly TS.Node[], caught: boolean, over?: TS.Node): "return" | "break" | "continue" | "jump" | TS.LabeledStatement | undefined {
+    const { ts } = this, ways = ["return", "label", "break", "continue", "jump"] as const;
+    let far = -1, label: TS.LabeledStatement | undefined;
     const out = (way: (typeof ways)[number]) => { far = Math.max(far, ways.indexOf(way)); };
+    // (One of a label in the same turn of a loop, or of two labels: not followed.)
+    const leaves = (n: TS.BreakOrContinueStatement): void => {
+      let to: TS.Node | undefined = n, loops = false;
+      for (; to && !(ts.isLabeledStatement(to) && to.label.text === n.label!.text); to = to.parent) loops ||= ts.isIterationStatement(to, false) && to.parent !== undefined && nodes.every((x) => x.pos >= to!.pos && x.end <= to!.end && x !== to);
+      if (!to || !loops || ts.isContinueStatement(n) || (label && label !== to)) return out("jump");
+      label = to as TS.LabeledStatement;
+      out("label");
+    };
     const look = (n: TS.Node, loop: boolean, left: boolean, top: TS.Node): void => {
       if (over && ts.isExpressionStatement(n) && this.endsTask(n, over)) return;
-      if (ts.isThrowStatement(n) || ts.isYieldExpression(n) || (this.throws() && this.mayThrow(n))) out("jump");
+      if (ts.isYieldExpression(n) || (caught && (ts.isThrowStatement(n) || (this.throws() && this.mayThrow(n))))) out("jump");
       if (ts.isFunctionLike(n)) return;
       if (ts.isReturnStatement(n)) out("return");
       if (ts.isBreakOrContinueStatement(n)) {
         let to: TS.Node | undefined;
         if (n.label) for (let up: TS.Node = n; up !== top && !to; up = up.parent) if (ts.isLabeledStatement(up.parent) && up.parent.label.text === n.label.text) to = up.parent;
-        if (n.label) { if (!to) out("jump"); } else if (ts.isBreakStatement(n) ? !left : !loop) out(ts.isBreakStatement(n) ? "break" : "continue");
+        if (n.label) { if (!to) leaves(n); } else if (ts.isBreakStatement(n) ? !left : !loop) out(ts.isBreakStatement(n) ? "break" : "continue");
       }
       if (ts.isBlock(n)) { for (const s of n.statements) { look(s, loop, left, top); if (over && this.endsTask(s, over)) break; } return; }
       const turns = ts.isIterationStatement(n, false);
       ts.forEachChild(n, (c) => look(c, loop || turns, left || turns || ts.isSwitchStatement(n), top));
     };
     for (const n of nodes) look(n, false, false, n);
-    return ways[far];
+    return far < 0 ? undefined : ways[far] === "label" ? label : ways[far] as "return" | "break" | "continue" | "jump";
+  }
+  private readonly catching = new Map<TS.Node, boolean>();
+  /**
+   * Whether an error after `n` may be caught and the script go on: by a try around it, or around a call of the function it stands in; for
+   * a task, which an error ends alone, by any, and where the script asks whether one is `running`.
+   */
+  private caughtAround(n: TS.Node, seen?: Set<TS.Node>): boolean {
+    const had = seen?.has(n) ? false : this.catching.get(n);
+    if (had !== undefined) return had;
+    const on = (seen ?? new Set<TS.Node>()).add(n);
+    const { ts } = this, tries = (x: TS.Node): boolean => ts.isTryStatement(x) || (ts.isPropertyAccessExpression(x) && x.name.text === "running") || !!ts.forEachChild(x, (c) => tries(c) || undefined);
+    let out = false, c = n;
+    for (; c.parent && !ts.isFunctionLike(c); c = c.parent) out ||= ts.isTryStatement(c.parent) && c !== c.parent.finallyBlock;
+    if (!out && ts.isFunctionLike(c)) out = this.placesOf(c).some((p) => !(ts.isCallExpression(p) && libraryCallName(ts, this.checker, p) === "program") && (this.begins(p) ? this.files.some(tries) : this.caughtAround(p, on)));
+    if (!seen || out) this.catching.set(n, out);
+    return out;
   }
   /** Whether an error may come from there, in a script that throws any: from a function it calls or is handed, a getter, a task waited for. */
   private mayThrow(n: TS.Node): boolean {
@@ -1000,6 +1029,28 @@ export class Moved {
   /** Whether the script stops a task anywhere. */
   private cancels(): boolean { const look = (n: TS.Node): boolean => (this.ts.isPropertyAccessExpression(n) && n.name.text === "cancel") || !!this.ts.forEachChild(n, (c) => look(c) || undefined); return this.cancelling ??= this.files.some(look); }
 
+  /** Whether a function is over each time before it runs again: awaited wherever it is called, or not async. */
+  private inTurn(fn: TS.Node | undefined, known = new Map<TS.Node, boolean>()): boolean {
+    const { ts } = this, had = fn ? known.get(fn) : true;
+    if (!fn || had !== undefined) return !!had;
+    known.set(fn, false);
+    const is = this.placesOf(fn).every((p) => (ts.isCallExpression(p) && libraryCallName(ts, this.checker, p) === "program") || (!this.runsAgain(p) && !!this.begins(p))
+      || (ts.isCallExpression(p) && !isOnCall(ts, this.checker, p) && (this.waitedFor(p).waited || (!this.begins(p) && !this.isAsync(fn as Fn))) && this.inTurn(this.around(p), known)));
+    known.set(fn, is);
+    return is;
+  }
+  /** Whether what is started at `b` is over where the function `fn` ends, in which it is started or called. */
+  private ended(b: TS.Node, fn: TS.Node): boolean {
+    for (let n: TS.Node = b, more = 8; more--;) {
+      if (!this.waitedFor(n).waited && !this.next(n, true).waited) return false;
+      const f = this.around(n), at: readonly TS.Node[] = f && f !== fn ? this.placesOf(f) : [];
+      if (f === fn) return true;
+      if (at.length !== 1) return false;
+      n = at[0];
+    }
+    return false;
+  }
+
   /** Whether one of two things that are started is over, waited for, before the other begins. */
   private over(a: TS.Node, b: TS.Node): boolean {
     const { ts } = this;
@@ -1010,7 +1061,7 @@ export class Moved {
       if (to && this.around(to) === fn && to.pos >= c.end) {
         let loop: TS.Node | undefined = c.parent;
         while (loop && loop !== fn && !(ts.isIterationStatement(loop, false) && to.end <= loop.end)) loop = loop.parent;
-        return (!loop || loop === fn) && (this.waitedFor(c).waited || (this.next(c, true).waited && !this.next(c, true).nodes.some((x) => x.pos <= to!.pos && x.end >= to!.end)));
+        return (!loop || loop === fn) && (!this.runsAgain(c) || (this.inTurn(fn) && !!fn && this.ended(b, fn))) && (this.waitedFor(c).waited || (this.next(c, true).waited && !this.next(c, true).nodes.some((x) => x.pos <= to!.pos && x.end >= to!.end)));
       }
       const at: readonly TS.Node[] = fn ? this.placesOf(fn) : [];
       if (!this.waitedFor(c).waited || at.length !== 1 || !ts.isAwaitExpression(at[0].parent)) return false;
@@ -1019,16 +1070,17 @@ export class Moved {
     return false;
   }
 
-  private readonly alongside = new Map<TS.Node, { bodies: TS.Node[]; late: ReadonlySet<TS.Node>; once?: Fn }>();
+  private readonly alongside = new Map<TS.Node, { bodies: TS.Node[]; late: ReadonlySet<TS.Node>; before: readonly Fn[]; once?: Fn }>();
   /**
    * What may run while a task does that is started at `at`: what comes after it in the program, and after each call of the functions it is
    * started in, unless it is waited for there; each other task and handler that is not over by then. `once`: what the task runs itself,
-   * where a loop around the start() starts it only once. `late`: those of them that run only once the task has begun.
+   * where a loop around the start() starts it only once. `late`: those of them that run only once the task has begun. `before`: what an earlier
+   * turn started and may still run as it begins: the same task, and the one it is started in.
    */
-  private runsBeside(at: TS.Node): { bodies: TS.Node[]; late: ReadonlySet<TS.Node>; once?: Fn } {
+  private runsBeside(at: TS.Node): { bodies: TS.Node[]; late: ReadonlySet<TS.Node>; before: readonly Fn[]; once?: Fn } {
     const had = this.alongside.get(at);
     if (had) return had;
-    const { ts } = this, bodies: TS.Node[] = [], after = new Set<TS.Node>(), chain = new Map<TS.Node, { outlives: boolean; begun: boolean }>(), known: { bodies: TS.Node[]; late: ReadonlySet<TS.Node>; once?: Fn } = { bodies, late: after };
+    const { ts } = this, bodies: TS.Node[] = [], after = new Set<TS.Node>(), chain = new Map<TS.Node, { outlives: boolean; begun: boolean }>(), before: Fn[] = [], known: { bodies: TS.Node[]; late: ReadonlySet<TS.Node>; before: readonly Fn[]; once?: Fn } = { bodies, late: after, before };
     this.alongside.set(at, known);
     // (`begun`: undefined where what runs there does not wait for the function the task is started in.)
     const up = (n: TS.Node, outlives: boolean, begun: boolean | undefined): void => {
@@ -1049,8 +1101,9 @@ export class Moved {
         // (An event's handler, and what an array method is handed, run again while the task goes on.)
         if (outlives && !(event && oneAtATime(ts, c)) && !this.begins(c) && ts.isCallExpression(c) && !this.runs(c)) bodies.push((fn as Fn).body!);
         if (outlives && event && !oneAtATime(ts, c)) bodies.push((fn as Fn).body!);
-        // (One that is waited for in an async function goes on where that is stopped: by a race.)
-        up(c, outlives || event || (this.isAsync(fn as Fn) && !this.begins(c) && !this.waitedFor(c).waited), this.begins(c) || !ts.isCallExpression(c) || !this.runs(c) ? undefined : begun);
+        // (One that is waited for in an async function goes on where that is stopped: by a race, which may be over before it waited.)
+        const stopped = this.isAsync(fn as Fn) && !this.begins(c) && !this.waitedFor(c).waited;
+        up(c, outlives || event || stopped, this.begins(c) || stopped || !ts.isCallExpression(c) || !this.runs(c) ? undefined : begun);
       }
     };
     up(at, false, false);
@@ -1060,9 +1113,23 @@ export class Moved {
       ts.forEachChild(n, look);
     };
     this.files.forEach(look);
+    for (const n of chain.keys()) if (this.begins(n) && this.runsAgain(n)) for (const a of this.begins(n)!) { const fn = this.startedBy(a); if (fn) before.push(fn); }
     // (`if (once(…)) start(boss());` in the loop a program waits in.)
     for (let n = at; n.parent && !ts.isFunctionLike(n); n = n.parent) if (ts.isIfStatement(n.parent) && n.parent.thenStatement === n && this.asksOnce(n.parent.expression)) { const fn = this.startedBy(this.begins(at)![0]); if (fn) known.once = fn; }
     return known;
+  }
+
+  /** Whether a place of the script may run more than once: in a loop, or in a function that is called twice, in a loop, or by an event or an array. */
+  private runsAgain(n: TS.Node, seen = new Set<TS.Node>()): boolean {
+    const { ts } = this;
+    for (; n.parent && !ts.isFunctionLike(n); n = n.parent) if (ts.isIterationStatement(n, false)) return true;
+    if (!ts.isFunctionLike(n)) return false;
+    if (seen.has(n)) return true;
+    seen.add(n);
+    const places = this.placesOf(n), [at] = places;
+    if (places.length !== 1) return true;
+    if (ts.isCallExpression(at) && libraryCallName(ts, this.checker, at) === "program") return false;
+    return ts.isCallExpression(at) && (isOnCall(ts, this.checker, at) || !(this.begins(at) || this.runs(at) === n)) ? true : this.runsAgain(at, seen);
   }
 
   private isAsync(fn: Fn | undefined): boolean { return !!fn && !!(this.ts.getCombinedModifierFlags(fn as unknown as TS.Declaration) & this.ts.ModifierFlags.Async); }
@@ -1118,7 +1185,7 @@ export class Moved {
         /** What it may be given from `v` on: by each place that sets it, but where an if around that is false of it (`if (phase === 1) phase = 2;`). Undefined where a value is not written out. */
         const onFrom = (v: string | number | boolean): Set<string | number | boolean> | undefined => {
           const all = new Set([v]);
-          for (const from of all) for (const w of sets) { const e = given(w), to = e && written(e); if (to === undefined) return undefined; if (!this.ifsOf(w).some((test) => is(test, from) === false)) all.add(to); }
+          for (const from of all) for (const w of sets) { const e = given(w), to = e && written(e); if (to === undefined) return undefined; if (!this.ifsOf(w, sets).some((test) => is(test, from) === false)) all.add(to); }
           return all;
         };
         for (const w of sets) {
@@ -1177,16 +1244,17 @@ export class Moved {
     const { ts } = this, line = w.parent, block = line.parent;
     if (!ts.isExpressionStatement(line) || !ts.isBlock(block) || block.pos < test.thenStatement.pos || at.pos < block.pos || at.end > block.end) return false;
     const mine = block.statements.findIndex((x) => at.pos >= x.pos && at.end <= x.end), i = block.statements.indexOf(line);
-    if (mine < 0 || (i > mine && this.getsOut(block.statements.slice(mine, i)))) return false;
+    if (mine < 0 || (i > mine && this.getsOut(block.statements.slice(mine, i), this.caughtAround(at)))) return false;
     return !this.pausesBefore(test.thenStatement, line);
   }
   private pausesBefore(n: TS.Node, to: TS.Node): boolean { return n.end <= to.pos ? this.pauses(n) : n.pos < to.pos && !!this.ts.forEachChild(n, (c) => this.pausesBefore(c, to) || undefined); }
-  /** The tests of the ifs `n` is done under, with no wait since they were asked. */
-  private ifsOf(n: TS.Node): TS.Expression[] {
+  /** The tests of the ifs `n`, one of `sets`, is done under, with no wait since they were asked, and no other of them in the if, which could have come between. */
+  private ifsOf(n: TS.Node, sets: readonly TS.Node[]): TS.Expression[] {
     const { ts } = this, out: TS.Expression[] = [];
+    const alone = (up: TS.IfStatement): boolean => { const all = [up.expression, up.thenStatement, ...this.calls(up.expression), ...this.calls(up.thenStatement)]; return !sets.some((w) => w !== n && all.some((x) => w.pos >= x.pos && w.end <= x.end)); };
     for (let c = n, up = n.parent; up && !ts.isFunctionLike(up); c = up, up = up.parent) {
       if (ts.isIterationStatement(up, false) && this.pauses(up)) break;
-      if (ts.isIfStatement(up) && up.thenStatement === c && !this.pauses(up.expression) && !this.pausesBefore(c, n)) out.push(up.expression);
+      if (ts.isIfStatement(up) && up.thenStatement === c && !this.pauses(up.expression) && !this.pausesBefore(c, n) && alone(up)) out.push(up.expression);
     }
     return out;
   }
@@ -1195,8 +1263,8 @@ export class Moved {
 
   /** The places that may move the rows of such a list while the task started at `at` runs, other than what it does itself. */
   private movesBeside(at: TS.Node, same: (list: TS.Expression) => boolean): Move[] {
-    const { bodies, late, once } = this.runsBeside(at), out = new Map<TS.Node, Move>();
-    const add = (body: TS.Node, begun?: true) => { for (const m of this.movesIn({ body } as unknown as Fn, same, new Set(once ? [once] : []))) out.set(m.node, { ...m, via: m.node, later: true, ...(begun ? { begun } : {}) }); };
+    const { bodies, late, before, once } = this.runsBeside(at), out = new Map<TS.Node, Move>(), earlier = new Set(before.flatMap((fn) => this.movesIn(fn, same).map((m) => m.node)));
+    const add = (body: TS.Node, begun?: true) => { for (const m of this.movesIn({ body } as unknown as Fn, same, new Set(once ? [once] : []))) out.set(m.node, { ...m, via: m.node, later: true, ...(begun && !earlier.has(m.node) ? { begun } : {}) }); };
     for (const body of late) add(body, true);
     for (const body of bodies) add(body);
     return [...out.values()];
@@ -1210,7 +1278,9 @@ export class Moved {
     const { ts } = this, given = this.begins(at)?.[0], x = given && this.unwrap(given), fn = given && this.startedBy(given);
     if (!x || !fn?.body) return [];
     const mine = typeof list === "function" || !list ? undefined : this.listOf(list), type = typeof list === "function" ? undefined : list ? this.element(list) : this.checker.getNonNullableType(this.checker.getTypeAtLocation(arg));
-    const same = typeof list === "function" ? list : (l: TS.Expression): boolean => { const other = this.listOf(l), el = this.element(l); return mine && other ? mine === other : !!el && !!type && (this.like(el, type) || (!list && this.holds(el, type))); };
+    // (`go(foes[0].pos)`: the lists a part that is handed on by a parameter comes from.)
+    const from = list ? undefined : this.listsOf(arg as TS.Expression);
+    const same = typeof list === "function" ? list : (l: TS.Expression): boolean => { const other = this.listOf(l), el = this.element(l); return mine && other ? mine === other : !!el && !!type && (this.like(el, type) || (!list && !(from && other && !from.has(other)) && this.holds(el, type))); };
     const beside = this.movesBeside(at, same), own = this.movesIn(fn, same).map((m): Move => ({ ...m, via: m.node, later: true }));
     if (!beside.length && !own.length) return [];
     // (Its parameter, or what the function written there reads from around it.)
@@ -1220,18 +1290,105 @@ export class Moved {
     if (p && !ts.isIdentifier(p.name)) return this.onlyValues(p.name) ? beside.filter((m) => !m.begun) : beside;
     if (!d || !name || !ts.isIdentifier(name)) return [...beside, ...own];
     let found = false;
-    const begun: ReadonlyMap<TS.Node, Move> = new Map(beside.flatMap((m) => (m.begun ? [] : [[m.node, m]])));
+    // (Where the task may keep it under something else, `[f]`, `new Burn(f)`, it may be used by that whenever.)
+    const kept = !this.onlyAsked(d, fn), begun: ReadonlyMap<TS.Node, Move> = new Map(beside.flatMap((m) => (m.begun ? [] : [[m.node, m]])));
+    if (kept && beside.length) return [...beside, ...own];
     const waited = (s: ReadonlyMap<TS.Node, Move>): ReadonlyMap<TS.Node, Move> => new Map([...s, ...beside.map((m): [TS.Node, Move] => [m.node, m])]);
     const done = this.flow(fn.body, fn, {
       begun,
       anew: () => false,
-      name: (n, s) => { if (s.size && ts.isIdentifier(n) && n !== name && n.text === name.text && declarationOf(ts, this.checker, n) === d) found = true; return s; },
+      name: (n, s) => {
+        const of = s.size && ts.isIdentifier(n) ? declarationOf(ts, this.checker, n) : undefined;
+        // (`const shot = { at: f }; foes.shift(); shot.at.hp--;`)
+        if (of && n !== name && (of === d || (kept && ts.isVariableDeclaration(of) && this.inside(of, fn) && !this.isValue(this.checker.getNonNullableType(this.checker.getTypeAtLocation(n))) && own.some((m) => s.has(m.node) && of.end <= m.node.pos)))) found = true;
+        return s;
+      },
       after: (n, s) => { if (ts.isAwaitExpression(n)) return waited(s); const m = own.find((y) => y.node === n); return m ? new Map([...s, [n, m]]) : s; },
       asks: (f) => this.moves(f) || this.writes(f.body!, name.text),
       later: waited,
     });
     return found || !done ? [...beside, ...own] : [];
   }
+  /**
+   * Whether the function a task runs does no more with a record than ask for its numbers and texts and change them where it stands, so that it
+   * has no other name for it after a wait: `f.hp -= 5`, `const { id } = f`, `foes.indexOf(f)`, and a function of the script that does no more.
+   */
+  private onlyAsked(d: TS.Node, fn: Fn, seen = new Set<TS.Node>()): boolean {
+    const { ts, checker } = this, name = ((d as TS.ParameterDeclaration).name as TS.Identifier).text;
+    if (seen.has(d)) return true;
+    seen.add(d);
+    const run = new Set<TS.Node>([fn, ...this.calls(fn.body!)]), value = (n: TS.Node) => this.isValue(checker.getNonNullableType(checker.getTypeAtLocation(n)));
+    const array = (e: TS.Expression): string | undefined => { const x = this.unwrap(e); return ts.isPropertyAccessExpression(x) && checker.getSymbolAtLocation(x.name)?.declarations?.every((y) => y.getSourceFile().isDeclarationFile) ? x.name.text : undefined; };
+    /** In what the task runs as it stands: a function of its own, or one an array asks there and then. */
+    const here = (n: TS.Node): boolean => {
+      for (let f = this.around(n); f && f !== fn; f = this.around(f)) {
+        if (ts.isMethodDeclaration(f) || ts.isConstructorDeclaration(f) || ts.isAccessor(f) || (f as TS.FunctionExpression).asteriskToken) return false;
+        if (!run.has(f)) return ts.isArrowFunction(f) && ts.isCallExpression(f.parent) && !!array(f.parent.expression) && here(f.parent);
+        if (!this.onlyCalled(f)) return false;
+        if (!this.inside(f, fn)) return true;
+      }
+      return true;
+    };
+    const use = (n: TS.Node): boolean => {
+      let e = n, up = n.parent;
+      for (;; e = up, up = up.parent) {
+        if (ts.isParenthesizedExpression(up) || ts.isNonNullExpression(up) || ts.isAsExpression(up)) continue;
+        if (!(ts.isPropertyAccessExpression(up) || ts.isElementAccessExpression(up)) || up.expression !== e) break;
+        if (value(up)) return true;
+      }
+      if (ts.isVariableDeclaration(up)) return !ts.isIdentifier(up.name) && this.onlyValues(up.name);
+      // (`{ ...f }`: a copy, where it has no record in it.)
+      if (ts.isSpreadAssignment(up)) return checker.getTypeAtLocation(e).getProperties().every((p) => this.isValue(checker.getNonNullableType(checker.getTypeOfSymbol(p))));
+      if (!ts.isCallExpression(up)) return false;
+      // (`f.log.push(3)`, `f.log.includes(3)`)
+      if (up.expression === e) return !!array(e as TS.Expression) && value(up) && up.arguments.every((a) => value(a));
+      const to = this.runs(up), p = to?.parameters[up.arguments.indexOf(e as TS.Expression)];
+      if (!to) return ["indexOf", "includes"].includes(array(up.expression) ?? "");
+      return !!p && ts.isIdentifier(p.name) && !p.dotDotDotToken && !this.isAsync(to) && !(to as TS.FunctionDeclaration).asteriskToken && this.onlyAsked(p, to, seen);
+    };
+    const look = (n: TS.Node): boolean => {
+      if (ts.isIdentifier(n) && n.text === name && n !== (d as TS.ParameterDeclaration).name && (ts.isShorthandPropertyAssignment(n.parent) || declarationOf(ts, checker, n) === d)) return here(n) && use(n);
+      return !ts.forEachChild(n, (c) => !look(c) || undefined);
+    };
+    return [...run].every((f) => look((f as Fn).body!));
+  }
+  private inside(n: TS.Node, of: TS.Node): boolean { return n.pos >= of.pos && n.end <= of.end && n.getSourceFile() === of.getSourceFile(); }
+
+  /** The lists a record handed on by a parameter is from, by what each call of its function hands over: `go(foes[0].pos)`. Undefined where that cannot be told. */
+  private listsOf(e: TS.Expression, deep = 0): ReadonlySet<TS.Node> | undefined {
+    const { ts, checker } = this;
+    let x = this.unwrap(e);
+    for (let f = this.fieldAt(x); f; f = this.fieldAt(x)) x = this.unwrap(f.on);
+    if (deep > 6) return undefined;
+    // (A list that is a variable made with its rows in it: one in a record moves with that.)
+    if (ts.isElementAccessExpression(x)) { const list = this.unwrap(x.expression), d = ts.isIdentifier(list) ? declarationOf(ts, checker, list) : undefined; return d && ts.isVariableDeclaration(d) && d.initializer && ts.isArrayLiteralExpression(this.unwrap(d.initializer)) ? new Set([d]) : undefined; }
+    const d = ts.isIdentifier(x) ? declarationOf(ts, checker, x) : undefined;
+    if (!d) return undefined;
+    if (ts.isVariableDeclaration(d)) return d.initializer && ts.isIdentifier(d.name) && d.parent.flags & ts.NodeFlags.Const ? this.listsOf(d.initializer, deep + 1) : undefined;
+    if (!ts.isParameter(d) || !ts.isIdentifier(d.name) || d.dotDotDotToken) return undefined;
+    const fn = d.parent as Fn, i = fn.parameters.indexOf(d), calls = this.callersOf(fn), all = new Set<TS.Node>();
+    if (!calls.length || this.givenIn(fn.body!, d) || !this.onlyCalled(fn)) return undefined;
+    for (const call of calls) {
+      const given = call.arguments[i], of = given && !call.arguments.some(ts.isSpreadElement) ? this.listsOf(given, deep + 1) : undefined;
+      if (!of) return undefined;
+      of.forEach((y) => all.add(y));
+    }
+    return all;
+  }
+  /** Whether a function is called by its name wherever that stands, and is kept and handed on nowhere. */
+  private onlyCalled(fn: TS.Node): boolean {
+    const { ts, checker } = this, name = ts.isVariableDeclaration(fn.parent) ? fn.parent.name : (fn as TS.FunctionDeclaration).name;
+    if (!name || !ts.isIdentifier(name)) return false;
+    const called = (n: TS.Node): boolean => !(ts.isIdentifier(n) && n.text === name.text && n !== name && (ts.isShorthandPropertyAssignment(n.parent) || checker.getSymbolAtLocation(n)?.declarations?.some((y) => y === fn || y === fn.parent)) && !(ts.isCallExpression(n.parent) && n.parent.expression === n)) && !ts.forEachChild(n, (c) => !called(c) || undefined);
+    return this.files.every(called);
+  }
+  /** Whether something in `n` gives a parameter another value. */
+  private givenIn(n: TS.Node, d: TS.Node): boolean {
+    let is = false;
+    this.targets(n, (x) => { is ||= this.ts.isIdentifier(x) && declarationOf(this.ts, this.checker, x) === d; });
+    return is || !!this.ts.forEachChild(n, (c) => this.givenIn(c, d) || undefined);
+  }
+
   /** Whether a record has such a one in it: `go(foe.pos)`, whose parameter is handed on. */
   private holds(of: TS.Type, type: TS.Type, deep = 0): boolean {
     return deep < 4 && !this.isValue(of) && of.getProperties().some((p) => { const t = this.checker.getNonNullableType(this.checker.getTypeOfSymbol(p)); return !t.getCallSignatures().length && !this.checker.isArrayType(t) && (t.isUnion() ? t.types : [t]).some((x) => this.like(x, type) || this.holds(x, type, deep + 1)); });
