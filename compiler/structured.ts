@@ -61,7 +61,7 @@ import { ActionFlag, ActionType, ConditionFlag, PlayerGroup } from "../vendor/tr
 import type { ActionRecord } from "../vendor/triggers";
 import type { HoistedThunks, ProgramPlan } from "./hoist";
 import { isMemoryElement, LOOKS_FOR, atPlayer, namesCurrent, asksOnlyWho, asksWhichPlayer, ownFunction, actsInGame, looksInTable, isCurrent, asksCondition, answeredInGame, answersInGame, callIn, givesAction, isConditionType, isPlayerType, isTopShared, sharedNamed, usesShared, keepsUnit, clockCall, declarationOf, fieldAt, functionActs, givesUnit, madeUnit, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, libraryName, ON_EVENTS, scriptArrow } from "./hoist";
-import { CAST_ORDERS, ORDER_NAMES } from "./orders";
+import { castForms, CASTS, noSpell, ORDER_NAMES } from "./orders";
 import { TECH_NAMES } from "../vendor/gameNames";
 import { DEAF_KEYS, KEY_NAMES, keyName, parseChatPattern, type ChatPattern, type InputSource } from "./input";
 import { scriptParams } from "./api";
@@ -2200,19 +2200,24 @@ export class Structured {
   /** What to write where a player, a location, a unit type or a number has to be known and is a variable. */
   private instead(e: TS.Expression, numbers = true): string {
     const { ts } = this, { checker } = this.c, written = e.getText().replace(/\s+/g, " ");
+    const kind = this.isPlayerTyped(e) ? "player" : this.brandOfType(checker.getTypeAtLocation(e)), named = kind === "location" || kind === "unit" || kind === "tech";
+    // `n > 1 ? techs.Plague : techs.Ensnare`, both known: the line in each branch of an if.
+    if (named && ts.isConditionalExpression(e) && this.evaluate(e.whenTrue) && this.evaluate(e.whenFalse)) {
+      const [cond, a, b] = [e.condition, e.whenTrue, e.whenFalse].map((x) => x.getText().replace(/\s+/g, " ")), fit = cond.length + a.length + b.length < 90;
+      return ` Write an if with the line in both of its branches: if (${fit ? cond : "…"}) … ${fit ? `(with ${a})` : ""} else … ${fit ? `(with ${b})` : ""}`.trimEnd();
+    }
     if (written.length > 40) return "";
-    const kind = this.isPlayerTyped(e) ? "player" : this.brandOfType(checker.getTypeAtLocation(e));
     // (A name of its own: not `if (p === p)`.)
     const free = (name: string, or: string) => (new RegExp(`\\b${name}\\b`).test(written) ? or : name);
     if (kind === "player") { const p = free("p", "who"); return ` Write the line for each player it may be, with ${p} in the place of ${written}: for (const ${p} of [P1, P2]) if (${p} === ${written}) …`; }
-    if (kind !== "location" && kind !== "unit") return numbers && !ts.isCallExpression(this.unwrap(e)) && checker.getTypeAtLocation(e).flags & ts.TypeFlags.NumberLike ? ` Write the line once for each value it may be, each in an if: if (${written} === 1) …` : "";
+    if (!named) return numbers && !ts.isCallExpression(this.unwrap(e)) && checker.getTypeAtLocation(e).flags & ts.TypeFlags.NumberLike ? ` Write the line once for each value it may be, each in an if: if (${written} === 1) …` : "";
     // `PATH[i]`, a list of the script's: gone through with a counter.
-    const one = kind === "location" ? free("at", "place") : free("type", "kind");
+    const one = kind === "location" ? free("at", "place") : kind === "tech" ? free("tech", "spell") : free("type", "kind");
     if (ts.isElementAccessExpression(e) && this.evaluate(e.expression)) {
       const index = e.argumentExpression.getText(), n = free("n", "count");
       return ` Go through the list with a counter, with ${one} in the place of ${written}: let ${n} = 0; for (const ${one} of ${e.expression.getText()}) { if (${n} === ${index}) …; ${n}++; }`;
     }
-    return ` Write the line once for each ${kind === "location" ? "location" : "unit type"} it may be, each in an if: if (${written} === ${kind === "location" ? "locations" : "units"}.…) …`;
+    return ` Write the line once for each ${kind === "location" ? "location" : kind === "tech" ? "technology" : "unit type"} it may be, each in an if: if (${written} === ${kind === "location" ? "locations" : kind === "tech" ? "techs" : "units"}.…) …`;
   }
 
   /** A function of JavaScript's that a program does not have, asked of what it holds: `n.toFixed(2)`, `JSON.stringify(row)`. */
@@ -19687,17 +19692,36 @@ export class Structured {
         return;
       }
       case "cast": {
-        const tech = known(0, "the technology to cast and the unit to cast it at: medic.cast(techs.Restoration, marine)");
+        if (!e.arguments.length || this.ts.isSpreadElement(e.arguments[0])) { this.c.error(e, `cast() takes the technology and what to cast it at: ${castForms(undefined, "techs.PsionicStorm")}.`); return; }
+        const tech = known(0, "the technology to cast");
         if (tech === undefined) return;
-        if (!CAST_ORDERS.some((c) => c.tech === tech)) {
-          const name = typeof tech === "number" ? TECH_NAMES[tech] ?? `technology ${tech}` : describe(tech);
-          this.c.error(e.arguments[0], `cast() casts techs.Restoration only: ${name} has no cast yet.`);
+        const spell = CASTS.find((c) => c.tech === tech), name = typeof tech === "number" ? TECH_NAMES[tech] : undefined;
+        if (!spell) {
+          const why = name && !/^Unused/.test(name) ? noSpell(tech as number, name)
+              : `cast() takes one of techs.*, and what to cast it at: templar.cast(techs.PsionicStorm, target). It got ${describe(tech)}.`;
+          this.c.error(e.arguments[0], why);
           return;
         }
-        const a = e.arguments[1];
-        if (!a || e.arguments.length > 2 || !this.isUnitTyped(a)) { this.c.error(e, "cast() takes the technology and the unit to cast it at: medic.cast(techs.Restoration, marine)."); return; }
-        const target = this.unitExpr(a);
-        if (target) emit({ do: "cast", tech: tech as number, target });
+        const id = `techs.${name!.replace(/[^A-Za-z]/g, "")}`, two = e.arguments[1], three = e.arguments[2];
+        const forms = castForms(spell.at, id);
+        if (!two || e.arguments.length > 3) { this.c.error(e, `cast() takes the technology and what to cast it at: ${forms}.`); return; }
+        if (!three && this.isUnitTyped(two)) {
+          if (spell.at === "ground") { this.c.error(two, `A mine is laid at a place, not at a unit: ${forms}.`); return; }
+          const target = this.unitExpr(two);
+          if (target) emit({ do: "cast", tech: spell.tech, target });
+          return;
+        }
+        if (spell.at === "unit") { this.c.error(two, `${name} is cast at a unit, not at a place: ${forms}.`); return; }
+        if (three) {
+          if (this.isUnitTyped(two)) { this.c.error(three, `cast() takes a unit alone, or a point, its x and its y: ${forms}.`); return; }
+          const x = this.num(two), y = this.num(three);
+          if (x && y) emit({ do: "cast", tech: spell.tech, x, y });
+          return;
+        }
+        const at = known(1, "the location to cast it at");
+        if (at === undefined) return;
+        if (!location(at) || at === 64) { this.c.error(two, `cast() takes a unit, a point or one of locations.*, whose middle is the place (not Anywhere): ${forms}.`); return; }
+        emit({ do: "cast", tech: spell.tech, location: at });
         return;
       }
       case "stop":

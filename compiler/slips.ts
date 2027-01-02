@@ -7,7 +7,8 @@ import type * as TS from "typescript";
 import { ACTION_IDENTS, CANONICAL, IDENTIFIER, memberAccess } from "./api";
 import { DECLARATIONS_FILE } from "./declarations";
 import { DEAF_KEYS } from "./input";
-import { ORDER_OF_VERB } from "./orders";
+import { castForms, CASTS, noSpell, ORDER_OF_VERB } from "./orders";
+import { TECH_NAMES } from "../vendor/gameNames";
 import type { LineHint } from "./compiler";
 import { brandOfType, declarationOf, isCurrent, isPlayerType, isScriptFunction, libraryCallName, libraryName, madeUnit, scriptArrow } from "./hoist";
 import { allTables, type ScriptNames } from "./names";
@@ -398,6 +399,12 @@ export function plainFault(d: TS.Diagnostic, c: FaultContext): string | undefine
     if (!ts.isExpression(node) || !checker.getPropertyOfType(checker.getNonNullableType(checker.getTypeAtLocation(node)), "__unit")) return undefined;
     return ts.isIdentifier(node) ? `${node.text} may be no unit at all: ask first, if (${node.text}) { … }.` : `${short(node)} may give no unit at all: keep it and ask first, const u = ${short(node)}; if (u) { … }.`;
   }
+  // `c.cast(techs.StimPacks)`: a technology without what to cast it at.
+  if (d.code === 2554 || d.code === 2575) {
+    let call: TS.Node = node;
+    while (!ts.isCallExpression(call) && call.parent && !ts.isStatement(call)) call = call.parent;
+    return ts.isCallExpression(call) && isCast(ts, checker, call) ? castTakes(call, c) : undefined;
+  }
   if (d.code === 2322 || d.code === 2345 || d.code === 2769 || d.code === 2740 || d.code === 2739) return notTaken(node, c);
   return undefined;
 }
@@ -445,12 +452,64 @@ function unitMethod(ts: typeof TS, checker: TS.TypeChecker, call: TS.CallExpress
   return ts.isPropertyAccessExpression(callee) && checker.getSymbolAtLocation(callee.name)?.declarations?.[0]?.getSourceFile().fileName === DECLARATIONS_FILE ? short(callee) : null;
 }
 
+/** Whether a call is a unit's cast(). */
+const isCast = (ts: typeof TS, checker: TS.TypeChecker, call: TS.CallExpression): boolean => unitMethod(ts, checker, call) !== null && (call.expression as TS.PropertyAccessExpression).name.text === "cast";
+/** The technology a cast() is given, where it is written there: how it is written, and which. */
+function castTech(call: TS.CallExpression, c: FaultContext): { tech: string; at?: "unit" | "place" | "spot" | "ground"; none?: string } {
+  const e = call.arguments[0], n = e && brandOfType(c.ts, c.checker, c.checker.getTypeAtLocation(e)) === "tech" ? numberOf(c.ts, c.checker, e, c.names) : undefined;
+  if (n === undefined) return { tech: "techs.PsionicStorm" };
+  const spell = CASTS.find((x) => x.tech === n);
+  return { tech: short(e), ...(spell ? { at: spell.at } : { none: noSpell(n, TECH_NAMES[n] ?? short(e)) }) };
+}
+/** What cast() takes, with the forms of the technology it is given; of one that is no spell cast at something, that. */
+function castTakes(call: TS.CallExpression, c: FaultContext): string {
+  const { tech, at, none } = castTech(call, c), u = (call.expression as TS.PropertyAccessExpression).expression;
+  return none ?? `cast() takes the technology and what to cast it at: ${castForms(at, tech, c.ts.isIdentifier(u) ? u.text : "u")}.`;
+}
+/** A value cast() is not given: TypeScript goes through each of its forms and says what none of them takes. */
+function castNotTaken(node: TS.Expression, call: TS.CallExpression, place: number, c: FaultContext): string | undefined {
+  const { ts, checker, names } = c, e = bare(ts, node), got = checker.getTypeAtLocation(e), is = parts(ts, got), all = got.isUnion() ? got.types : [got];
+  const text = node.getText().replace(/\s+/g, " "), it = text.length > 40 ? "this" : text, callee = (call.expression as TS.PropertyAccessExpression).expression, u = ts.isIdentifier(callee) ? callee.text : "u";
+  const brand = brandOfType(ts, checker, got), unit = (t: TS.Type) => !!checker.getPropertyOfType(t, "__unit");
+  if (place === 0) {
+    if (ts.isStringLiteralLike(e)) return undefined;
+    if (brand === "order") {
+      const n = numberOf(ts, checker, e, names), spell = CASTS.find((x) => x.order === n), key = spell && allTables(names).find((t) => t.object === "techs")?.entries.find((x) => x.value === spell.tech)?.keys[0];
+      return `cast() takes a technology, and ${it} is an order: write ${key ? memberAccess("techs", key) : "techs.…"}.`;
+    }
+    const a = is.length && is.every(unit) ? "a unit" : brand && Object.hasOwn(KINDS, brand) ? KINDS[brand].a : undefined;
+    return a && `cast() takes a technology first, and ${it} is ${a}: ${u}.cast(techs.PsionicStorm, target).`;
+  }
+  const { tech, at, none } = castTech(call, c);
+  if (none) return none;
+  const said = (args: string) => `${u}.cast(${tech}, ${args})`, free = u === "t" ? "target" : "t";
+  if (is.length && is.every(unit)) {
+    if (is.length === all.length) return `cast() takes ${at === "unit" ? "the unit alone" : at === "ground" ? "a point, its x and its y, or a location" : "a unit alone, or a point, its x and its y"}: ${castForms(at, tech, u)}.`;
+    return ts.isIdentifier(e) ? `${it} may be no unit at all: ask first, if (${it}) ${said(it)};` : `${short(node)} may give no unit at all: keep it and ask first, const ${free} = ${short(node)}; if (${free}) ${said(free)};`;
+  }
+  // (A number of a point: TypeScript's own words say that.)
+  if (place !== 1 || call.arguments.length > 2) return undefined;
+  const takes = at === "unit" ? "a unit" : at === "ground" ? "a point or a location" : "a unit, a point or a location";
+  if (ts.isStringLiteralLike(e)) {
+    const keys = allTables(names).find((t) => t.object === "locations")?.entries.flatMap((x) => x.keys) ?? [], like = at === "unit" ? [] : likeIt(keys, e.text);
+    return `cast() takes ${takes}, not a text: ${like.length ? `write ${oneOf(like.map((k) => memberAccess("locations", k)))}` : at === "unit" ? `write ${said("target")}` : `there is no location ${it}, and one is written locations.Here`}.`;
+  }
+  if (brand === "unit" || brand === "player") return `cast() takes ${takes}, and ${it} is ${KINDS[brand].a}: find a unit first, const ${free} = first({ ${brand === "unit" ? "type" : "owner"}: ${it} }); if (${free}) ${said(free)};`;
+  const has = (key: string) => is.length > 0 && is.every((t) => !!checker.getPropertyOfType(t, key)), name = ts.isIdentifier(e) || ts.isPropertyAccessExpression(e) ? it : "p";
+  if (at !== "unit" && has("x") && has("y")) return `cast() takes the x and the y of a point, each by itself: write ${said(`${name}.x, ${name}.y`)}.`;
+  if (at !== "unit" && is.length && is.every((t) => checker.isArrayLikeType(t) && parts(ts, checker.getIndexTypeOfType(t, ts.IndexKind.Number) ?? t).every((x) => x.flags & ts.TypeFlags.NumberLike))) return `cast() takes the x and the y of a point, each by itself: write ${said(ts.isArrayLiteralExpression(e) && e.elements.length === 2 ? e.elements.map((x) => x.getText()).join(", ") : `${name}[0], ${name}[1]`)}.`;
+  const several = is.length > 0 && is.every((t) => t.symbol?.name === "UnitSet" || (checker.isArrayLikeType(t) && parts(ts, checker.getIndexTypeOfType(t, ts.IndexKind.Number) ?? t).some(unit)));
+  if (several) return `cast() takes one unit, and ${it} ${it === "this" ? "is" : "gives"} several: for (const ${free} of ${it === "this" ? "…" : it}) ${said(free)};`;
+  return `cast() takes ${takes}: ${castForms(at, tech, u)}.`;
+}
+
 /** A value given where another kind is taken: an argument, an item of a trigger's lists. */
 function notTaken(node: TS.Node, c: FaultContext): string | undefined {
   const { ts, checker, names } = c;
   if (!ts.isExpression(node)) return undefined;
   const call = ts.isCallExpression(node.parent) && node.parent.arguments.includes(node) ? node.parent : undefined;
   const lib = call ? libraryCallName(ts, checker, call) ?? unitMethod(ts, checker, call) : null, place = call ? call.arguments.indexOf(node) : -1;
+  if (call && isCast(ts, checker, call)) { const said = castNotTaken(node, call, place, c); if (said) return said; }
   const wants: TS.Type[] = [];
   if (call) for (const sig of checker.getTypeAtLocation(call.expression).getCallSignatures()) {
     const p = sig.parameters[Math.min(place, sig.parameters.length - 1)];

@@ -8,7 +8,7 @@
  * moves would freeze the game. A loop with no `sleep()` on some path around it, whose
  * condition does not mention a variable the body assigns, is an error naming the loop.
  */
-import { askValues, bodiesOf, declarations, eachCall, isTextExpr, isUnitExpr, mapText, mapTextOperands, mapTextParts, NO_UNIT_TYPE, programDeclarations, type ArrayDecl, type At, type BoolExpr, type Call, type FuncDecl, type NumExpr, type Program, type Stmt, type TextExpr, type TextMap, type UnitExpr, type VarDecl } from "./ir";
+import { eachOfVerb, askValues, bodiesOf, declarations, eachCall, isTextExpr, isUnitExpr, mapText, mapTextOperands, mapTextParts, NO_UNIT_TYPE, programDeclarations, type ArrayDecl, type At, type BoolExpr, type Call, type FuncDecl, type NumExpr, type Program, type Stmt, type TextExpr, type TextMap, type UnitExpr, type VarDecl } from "./ir";
 import type { LineHint } from "./compiler";
 import { ActionType, ConditionType, ResourceType } from "../vendor/triggers";
 
@@ -88,7 +88,7 @@ function expressions(body: Stmt[], visit: (e: NumExpr | BoolExpr) => void, pick?
       case "textLoop": text(s.of); s.body.forEach(stmt); break;
       case "unitLoop": askValues(s).forEach(expr); s.body.forEach(stmt); break;
       case "unitWrite": unit(s.unit); expr(s.value); break;
-      case "unitDo": unit(s.unit); if (s.verb.do === "damage" || s.verb.do === "heal") expr(s.verb.amount); if (s.verb.do === "gather" || s.verb.do === "cast") unit(s.verb.target); break;
+      case "unitDo": unit(s.unit); eachOfVerb(s.verb, expr, unit); break;
       case "select": s.units.forEach(unit); break;
       case "tableWrite": any(s.value); break;
       case "memoryWrite": expr(s.address); expr(s.value); break;

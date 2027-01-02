@@ -191,6 +191,45 @@ again.
 **4.10.** Most of this turns scripts that quietly did the wrong thing into ones that work, or
 into an error that says what to write. Look at Problems after the update.
 
+New: `u.cast()` casts every spell that is cast at something, where it was a Medic's Restoration
+alone. It takes a unit, a point in pixels, or a location.
+
+```ts
+program(() => {
+  const templar = first({ owner: P1, type: units.ProtossHighTemplar }), target = first({ owner: P2 });
+  if (templar && target) templar.cast(techs.PsionicStorm, target); // follows the unit
+  const vessel = first({ owner: P1, type: units.TerranScienceVessel });
+  if (vessel) vessel.cast(techs.EMPShockwave, vessel.x + 64, vessel.y); // at a point
+  const arbiter = first({ owner: P1, type: units.ProtossArbiter });
+  if (arbiter) arbiter.cast(techs.Recall, locations.Base); // at the middle of a location
+});
+```
+
+- Nothing need be researched. The spell takes its usual energy, and the caster walks into range. A
+  caster without the energy is left at what it was doing. At a target the spell does not take, the
+  game drops the cast: nothing is paid, but the caster has lost the order it had, so ask first what
+  the target is.
+- Any unit that casts a spell of its own in the game casts all of them, heroes too, and so does a
+  Dark Templar. Scanner Sweep is also a Comsat Station's, which casts nothing else. Only a Queen infests, only a Medic
+  heals, and only a Vulture lays mines, as many as it carries. For any other unit nothing happens.
+- A loop may cast every frame. A spell that is paid and not yet fired is left to fire, so each one
+  is paid once, and the next follows as soon as there is energy for it. `u.cooldown` holds that one
+  back, but not for Defensive Matrix, Hallucination, Mind Control, Feedback, Recall, Scanner Sweep,
+  Infestation, Healing and Spider Mines, which do not ask it. Cast those on a condition of your own:
+  `if (marine.matrix === 0) vessel.cast(techs.DefensiveMatrix, marine);`.
+- A caster held by Stasis Field, Lockdown or Maelstrom stays where it is, and casts when it is free.
+  Defensive Matrix, Hallucination, Mind Control and Feedback at a target far out of sight are
+  dropped then: cast them again.
+- A mine needs free ground. Where a unit, a building or another mine is, the Vulture waits beside
+  it until `u.stop()`: lay the next one a little further on.
+- A storm hurts your own units too. A Dark Archon takes no cast for about 20 frames after it is
+  made. A computer player's caster, with an AI script or without, refuses Stasis Field and Plague at
+  a bare place: give it a unit.
+- Stim Packs, Siege Mode, Burrowing, the cloaks, Lurker Aspect and the two merges are not cast at
+  something, and are an error. For Stim Packs write `u.stim = 37; u.damage(10);`.
+- `on.order()` hears a cast as it hears a player's. Simulate gives the order and casts nothing, and
+  takes a unit whose energy nobody gave to have enough: run the tests in the game to see the spell.
+
 What works now:
 
 - `lives[CurrentPlayer]` is that player's own cell in every list: also in one that grows
@@ -230,6 +269,8 @@ What works now:
   Simulate. The map no longer takes it for the number 0.
 - A list that a `forEach` fills in a loop is filled each time.
 - `while (t.running) t.cancel();` ends. It used to freeze the map.
+- `who.damage(await n())`, `who.hp = await n()` and the rest reach the unit that `who` was when the
+  line began. In the map they reached another one where another task changed `who` during the wait.
 
 Errors now:
 
@@ -247,6 +288,7 @@ Errors now:
 - `[a, b].sort(…)` and `[a, b].filter(…)` of records with names, where a record is changed through
   one and read through the other. Make the list first, `const all = [{ … }, { … }]`, take
   `const a = all[0]`, and sort or filter `all`.
+- A fraction as the `by` of `u.kill()` or `u.damage()`. The kill went to another player.
 - `while (true)` without a `sleep()` whose `break` asks only what nothing in the loop changes, such
   as `minerals(P1) > 50`. It froze the game. `while (random(4) !== 2) {}` is allowed now.
 - `START[CurrentPlayer]` and `CFG.host === CurrentPlayer` in a `trigger()`. Write a trigger for

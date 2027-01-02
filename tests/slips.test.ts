@@ -219,6 +219,18 @@ describe("a variable where the game needs a value the script has", () => {
     ]);
   });
 
+  it("and for a technology", () => {
+    const cast = (line: string) => program(`const c = first({ owner: P1 }), t = first({ owner: P2 }); let n = 0; n++; if (c && t) { ${line} }`);
+    told([
+      [cast("let q: Tech = techs.Plague; if (n > 1) q = techs.Ensnare; c.cast(q, t);"), "The technology to cast must be known when the script is built, but q is a variable of the program. Write the line once for each technology it may be, each in an if: if (q === techs.…) …"],
+      [cast("c.cast(n > 1 ? techs.Plague : techs.Ensnare, t);"), "The technology to cast must be known when the script is built, but n is a variable of the program. Write an if with the line in both of its branches: if (n > 1) … (with techs.Plague) else … (with techs.Ensnare)"],
+      [cast("const both = [techs.Plague, techs.Ensnare]; c.cast(both[n], t);"), "The technology to cast must be known when the script is built, but n is a variable of the program. Go through the list with a counter, with tech in the place of both[n]: let count = 0; for (const tech of both) { if (count === n) …; count++; }"],
+      [cast("c.cast(techs.Plague, n > 1 ? locations.Base : locations.Exit);"), /^The location to cast it at must be known .* if \(n > 1\) … \(with locations\.Base\) else … \(with locations\.Exit\)$/],
+      // (And what is advised.)
+      [cast("const both = [techs.Plague, techs.Ensnare]; let count = 0; for (const tech of both) { if (count === n) c.cast(tech, t); count++; } let q: Tech = techs.Plague; if (n > 1) q = techs.Ensnare; if (q === techs.Ensnare) c.cast(techs.Ensnare, t);")],
+    ]);
+  });
+
   it("and what is advised compiles", () => {
     expect(errors(`
       const PATH = [locations.Base, locations.Exit];
@@ -322,6 +334,37 @@ describe("what waits, and which switch", () => {
       ['await sleep(seconds(1));\nprogram(() => { print("x"); });', "Nothing waits at the top of a file, which runs when the map is built. Write it inside program(async () => { … })."],
       [program('let d: Switch = switches.Door; if (random(1) === 0) d = switches.Switch2; if (switchIs(d, "set")) print("x");'),
         'switchIs()\'s switch must be known when the script is built, but d is a variable of the program. Write an if for each switch it may be: if (d === switches.… && switchIs(switches.…, "set")) …'],
+    ]);
+  });
+});
+
+describe("what cast() is not given", () => {
+  const FORMS = "c.cast(techs.PsionicStorm, target), c.cast(techs.PsionicStorm, x, y) or c.cast(techs.PsionicStorm, locations.Here).";
+  const cast = (line: string) => program(`const c = first({ owner: P1 }), t = first({ owner: P2 }); if (c && t) { ${line} }`);
+  it("is told in one sentence, with what to write", () => {
+    told([
+      [cast("c.cast(techs.PsionicStorm);"), `cast() takes the technology and what to cast it at: ${FORMS}`],
+      [cast("c.cast();"), `cast() takes the technology and what to cast it at: ${FORMS}`],
+      [cast("c.cast(techs.Lockdown);"), "cast() takes the technology and what to cast it at: c.cast(techs.Lockdown, target)."],
+      [cast("c.cast(techs.StimPacks);"), "Stim Packs are no spell cast at something: write u.stim = 37, and u.damage(10) for the hit points they take."],
+      [cast("c.cast(techs.Burrowing);"), "Burrowing is no spell cast at something: cast() does not do it."],
+      [cast("c.cast(techs.PsionicStorm, 1, 2, 3);"), `cast() takes the technology and what to cast it at: ${FORMS}`],
+      [cast("c.cast(techs.PsionicStorm, first({ owner: P2 }));"), "first(…) may give no unit at all: keep it and ask first, const t = first(…); if (t) c.cast(techs.PsionicStorm, t);"],
+      [cast("const k = first({ owner: P2 }); c.cast(techs.PsionicStorm, k);"), "k may be no unit at all: ask first, if (k) c.cast(techs.PsionicStorm, k);"],
+      [cast("c.cast(techs.Lockdown, c.orderTarget);"), "c.orderTarget may give no unit at all: keep it and ask first, const t = c.orderTarget; if (t) c.cast(techs.Lockdown, t);"],
+      [cast("c.cast(techs.PsionicStorm, null);"), `cast() takes a unit, a point or a location: ${FORMS}`],
+      [cast("c.cast(techs.PsionicStorm, unitsOf(P2));"), "cast() takes one unit, and unitsOf(P2) gives several: for (const t of unitsOf(P2)) c.cast(techs.PsionicStorm, t);"],
+      [cast('c.cast(techs.PsionicStorm, "base");'), "cast() takes a unit, a point or a location, not a text: write locations.Base."],
+      [cast('c.cast(techs.Lockdown, "Base");'), "cast() takes a unit, not a text: write c.cast(techs.Lockdown, target)."],
+      [cast("c.cast(techs.PsionicStorm, units.TerranMarine);"), "cast() takes a unit, a point or a location, and units.TerranMarine is a unit type: find a unit first, const t = first({ type: units.TerranMarine }); if (t) c.cast(techs.PsionicStorm, t);"],
+      [cast("c.cast(techs.PsionicStorm, P2);"), "cast() takes a unit, a point or a location, and P2 is a player: find a unit first, const t = first({ owner: P2 }); if (t) c.cast(techs.PsionicStorm, t);"],
+      [cast("const p = { x: 1, y: 2 }; c.cast(techs.PsionicStorm, p);"), "cast() takes the x and the y of a point, each by itself: write c.cast(techs.PsionicStorm, p.x, p.y)."],
+      [cast("c.cast(techs.PsionicStorm, [1, 2]);"), "cast() takes the x and the y of a point, each by itself: write c.cast(techs.PsionicStorm, 1, 2)."],
+      [cast("c.cast(techs.PsionicStorm, t, 1);"), `cast() takes a unit alone, or a point, its x and its y: ${FORMS}`],
+      [cast("c.cast(orders.CastPsionicStorm, t);"), "cast() takes a technology, and orders.CastPsionicStorm is an order: write techs.PsionicStorm."],
+      [cast("c.cast(units.ProtossHighTemplar, t);"), "cast() takes a technology first, and units.ProtossHighTemplar is a unit type: c.cast(techs.PsionicStorm, target)."],
+      [cast("c.cast(t, techs.PsionicStorm);"), "cast() takes a technology first, and t is a unit: c.cast(techs.PsionicStorm, target)."],
+      [cast('c.cast("Psionic Storm", t);'), "c.cast() takes a technology here, not a text: write techs.PsionicStorm."],
     ]);
   });
 });
