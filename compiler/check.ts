@@ -62,6 +62,7 @@ function expressions(body: Stmt[], visit: (e: NumExpr | BoolExpr) => void, pick?
       case "ternary": expr(e.cond); expr(e.whenTrue); expr(e.whenFalse); break;
       case "intrinsic": e.args.forEach(expr); break;
       case "randomInt": expr(e.bound); break;
+      case "memoryRead": expr(e.address); break;
       case "and": case "or": e.items.forEach(expr); break;
       case "not": expr(e.expr); break;
       case "test": expr(e.expr); break;
@@ -90,6 +91,7 @@ function expressions(body: Stmt[], visit: (e: NumExpr | BoolExpr) => void, pick?
       case "unitDo": unit(s.unit); if (s.verb.do === "damage" || s.verb.do === "heal") expr(s.verb.amount); if (s.verb.do === "gather" || s.verb.do === "cast") unit(s.verb.target); break;
       case "select": s.units.forEach(unit); break;
       case "tableWrite": any(s.value); break;
+      case "memoryWrite": expr(s.address); expr(s.value); break;
       case "if": expr(s.cond); s.then.forEach(stmt); s.else?.forEach(stmt); break;
       case "while": if (s.cond) expr(s.cond); s.body.forEach(stmt); break;
       case "do": s.body.forEach(stmt); expr(s.cond); break;
@@ -265,7 +267,7 @@ function remarks(body: Stmt[], out: LineHint[]) {
     if (o.kind === "remark") {
       // (A function's body inlined at several calls says the same of its line each time: once is enough.)
       const r = o as Extract<Stmt, { kind: "remark" }>;
-      if (r.short && !out.some((h) => h.file === r.at.file && h.line === r.at.line && h.label === r.short)) out.push({ file: r.at.file, line: r.at.line, label: r.short, note: r.text });
+      if (r.short && !out.some((h) => h.file === r.at.file && h.line === r.at.line && h.label === r.short)) out.push({ file: r.at.file, line: r.at.line, label: r.short, note: r.text, ...(r.warning ? { warning: true } : {}) });
       return;
     }
     Object.values(o).forEach((v) => { if (v && typeof v === "object") visit(v); });
@@ -278,7 +280,7 @@ function assigned(body: Stmt[], functions: Map<string, FuncDecl>, into = new Set
   const followed = new Set<string>();
   const stmt = (s: Stmt) => {
     switch (s.kind) {
-      case "action": case "unitWrite": case "unitDo": case "tableWrite": case "centerLocation": case "syncSend": case "select": into.add(THE_GAME); unitsChanged(s).forEach((id) => into.add(id)); if (s.kind === "action" && s.made !== undefined) into.add(s.made); break;
+      case "action": case "unitWrite": case "unitDo": case "tableWrite": case "memoryWrite": case "centerLocation": case "syncSend": case "select": into.add(THE_GAME); unitsChanged(s).forEach((id) => into.add(id)); if (s.kind === "action" && s.made !== undefined) into.add(s.made); break;
       case "declare": into.add(s.decl.id); break;
       case "assign": case "assignBool": case "assignUnit": case "assignText": into.add(s.target); break;
       case "textLoop": into.add(s.decl.id); s.body.forEach(stmt); break;
@@ -330,6 +332,8 @@ function unitsChanged(s: Stmt): string[] {
   // (What is made, goes or changes hands changes a pick by place too; what is moved changes no other.)
   const ids = (owner?: unknown, type?: unknown): string[] => unitIds("changes", owner, type), moved = (owner?: unknown, type?: unknown): string[] => unitIds("changes", owner, type, true);
   if (s.kind === "centerLocation") return moved();
+  // (The game's memory, written by address, holds the units too.)
+  if (s.kind === "memoryWrite") return [...ids(), ...moved()];
   if (s.kind === "action") {
     const known = (field: "player" | "unitId") => (s.variables?.some((v) => v.field === field) ? undefined : s.record[field]), act = s.record.type;
     return !CHANGES_UNITS.has(act) ? [] : act === ActionType.MoveLocation ? moved() : act === ActionType.MoveUnit ? moved(known("player"), known("unitId")) : ids(act === ActionType.GiveUnits ? undefined : known("player"), known("unitId"));
@@ -373,6 +377,7 @@ function reads(e: NumExpr | BoolExpr, into = new Set<string>(), functions?: Map<
     case "unitSame": for (const u of [e.left, e.right]) unitReads(u, into, number); break;
     case "unitDistance": into.add(THE_GAME); for (const u of [e.from, e.to]) unitReads(u, into, number); break;
     case "randomInt": reads(e.bound, into, functions, followed); break;
+    case "memoryRead": into.add(THE_GAME); reads(e.address, into, functions, followed); break;
     case "unary": case "cast": reads(e.expr, into, functions, followed); break;
     case "binary": case "compare": reads(e.left, into, functions, followed); reads(e.right, into, functions, followed); break;
     case "ternary": reads(e.cond, into, functions, followed); reads(e.whenTrue, into, functions, followed); reads(e.whenFalse, into, functions, followed); break;

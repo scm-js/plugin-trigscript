@@ -138,6 +138,8 @@ export interface LineHint {
   /** The short form the editor shows at the end of the line ("unrolled ×6"). */
   label: string;
   note: string;
+  /** Something that may go wrong in the game: the line is marked as a warning too, which stops no build. */
+  warning?: true;
 }
 
 const IS_13 = " is 13";
@@ -571,7 +573,12 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
       const d = diagnostics[i], key = `${d.file}:${d.line}:${d.column}:${d.message}`;
       if (said.has(key)) diagnostics.splice(i, 1); else said.add(key);
     }
-    return { triggers: [], sources: [], strings: [], sounds: [], variables: [], programs: [], buildTime: [], hints: [], refs, ir: [], input: null, tests: null, ...extra, diagnostics, ok: diagnostics.length === 0 };
+    // (A warning in a function several programs use, once: each of them has a copy of it.)
+    const warned = new Set<string>(), hints = (extra.hints ?? []).filter((h) => {
+      const key = `${h.file}:${h.line}:${h.label}`;
+      return !h.warning || (!warned.has(key) && !!warned.add(key));
+    });
+    return { triggers: [], sources: [], strings: [], sounds: [], variables: [], programs: [], buildTime: [], refs, ir: [], input: null, tests: null, ...extra, hints, diagnostics, ok: diagnostics.length === 0 };
   };
 
   const refs: MapReference[] = [];
@@ -1024,7 +1031,7 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
       if ("endless" in d && faulty.has(`${d.at.file}:${d.at.line}`)) continue;
       diagnostics.push({ file: d.at.file, line: d.at.line, column: d.at.column, endLine: d.at.line, endColumn: d.at.column + 1, message: d.message, source: "compiler" });
     }
-    hints.push(...check.hints, ...currentPlayerHints(ts, checker, body.plan.body, entry.options.perPlayer));
+    hints.push(...check.hints, ...local.warnings, ...currentPlayerHints(ts, checker, body.plan.body, entry.options.perPlayer));
     });
   }
   const told = new Set<string>();

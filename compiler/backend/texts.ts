@@ -2119,19 +2119,19 @@ const DISPLAY_TEXT = 9, MISSION_OBJECTIVES = 12, TRANSMISSION = 7;
 const LABELS = new Set([17, 18, 19, 20, 21, 33, 34, 35, 36, 37, 40]);
 // (`call` and `pop` are numbers too: a list of numbers that starts with one is walked as statements, which does to
 // each what walking it as a number would.)
-const STMT_KINDS = new Set(["action", "assign", "assignBool", "assignText", "assignUnit", "block", "break", "buildText", "call", "cancel", "centerLocation", "continue", "copyCells", "declare", "declareArray", "do", "for", "if", "parallel", "pop", "print", "push", "releaseText", "remark", "return", "select", "setLength", "sleep", "start", "store", "storeText", "switch", "syncSend", "tableWrite", "textLoop", "throw", "try", "uncaught", "unitDo", "unitLoop", "unitWrite", "unrolled", "watch", "while"]);
+const STMT_KINDS = new Set(["action", "assign", "assignBool", "assignText", "assignUnit", "block", "break", "buildText", "call", "cancel", "centerLocation", "continue", "copyCells", "declare", "declareArray", "do", "for", "if", "parallel", "pop", "print", "push", "releaseText", "remark", "return", "select", "setLength", "sleep", "start", "store", "storeText", "switch", "syncSend", "memoryWrite", "tableWrite", "textLoop", "throw", "try", "uncaught", "unitDo", "unitLoop", "unitWrite", "unrolled", "watch", "while"]);
 /** The fields of a statement or an expression that are no values of it to work out: what it declares, and its lists of statements. */
 const NOT_VALUES = new Set(["at", "decl", "was", "result", "record", "range", "saves", "body", "then", "else", "catch", "update", "before", "handler", "iterations", "branches"]);
 const BOOL_KINDS = new Set(["cond", "test", "compare", "and", "or", "not", "random", "running", "unitAlive", "unitSame", "unitFlag", "edge", "textCompare", "textTest"]);
-const NUM_KINDS = new Set(["const", "var", "element", "pop", "ternary", "call", "unitPart", "length", "unary", "cast", "binary", "read", "randomInt", "unitField", "unitDistance", "tableRead", "input", "intrinsic", "textLength", "textIndexOf", "textCode", "taskHandle"]);
+const NUM_KINDS = new Set(["const", "var", "element", "pop", "ternary", "call", "unitPart", "length", "unary", "cast", "binary", "read", "randomInt", "unitField", "unitDistance", "tableRead", "memoryRead", "input", "intrinsic", "textLength", "textIndexOf", "textCode", "taskHandle"]);
 /** Whether it is an expression: a number, a condition, a unit or a text (not what holds some, as a printed text's part). */
 const isExpr = (o: { kind?: string }): boolean => !!o.kind && (NUM_KINDS.has(o.kind) || BOOL_KINDS.has(o.kind) || isTextExpr(o as { kind: string }) || UNIT_KINDS.has(o.kind));
 const UNIT_KINDS = new Set(["unitNull", "unitVar", "pick", "unitAt", "selected", "unitOrderTarget", "unitMoveTarget"]);
 /** What reads the cells of the program's arrays, what writes them, what reads the game, and the statements that change it. */
 const CELL_READS = new Set(["element", "length", "pop", "textAt", "textOf"]);
 const CELL_WRITES = new Set(["pop", "push", "store", "setLength", "declareArray", "storeText", "releaseText"]);
-const GAME_READS = new Set(["cond", "read", "running", "taskHandle", "tableRead", "input", "unitAlive", "unitSame", "unitFlag", "unitField", "unitDistance", "unitPart", "unitLoop", ...UNIT_KINDS].filter((x) => x !== "unitNull" && x !== "unitVar"));
-const GAME_WRITES = new Set(["action", "centerLocation", "tableWrite", "copyCells", "unitWrite", "unitDo", "select", "syncSend", "start", "cancel", "sleep", "parallel", "uncaught"]);
+const GAME_READS = new Set(["cond", "read", "running", "taskHandle", "tableRead", "memoryRead", "input", "unitAlive", "unitSame", "unitFlag", "unitField", "unitDistance", "unitPart", "unitLoop", ...UNIT_KINDS].filter((x) => x !== "unitNull" && x !== "unitVar"));
+const GAME_WRITES = new Set(["action", "centerLocation", "tableWrite", "memoryWrite", "copyCells", "unitWrite", "unitDo", "select", "syncSend", "start", "cancel", "sleep", "parallel", "uncaught"]);
 /** Whether an expression holds one of these kinds, but for what a call's body does. */
 const holds = (x: unknown, kinds: ReadonlySet<string>): boolean => {
   if (Array.isArray(x)) return x.some((y) => holds(y, kinds));

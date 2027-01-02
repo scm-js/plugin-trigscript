@@ -96,6 +96,8 @@ export function typeNumbers(program: Program, hints: LineHint[] = []): ProgramDi
   const errors: ProgramDiagnostic[] = [];
   /** The signed variables nothing ever puts below zero, and every store the program makes, from which they are found. */
   const never = new Set<string>();
+  /** Of those, the ones a whole dword of the game's is stored into (`wide`). */
+  const dwords = new Set<string>();
   const stores: [string, NumExpr][] = [];
   /**
    * Loop counters (cheaper lowering): `for (…; i < e; i++)` adds 1 to `i` only after `i < e` held with that same `i`, so
@@ -249,7 +251,7 @@ export function typeNumbers(program: Program, hints: LineHint[] = []): ProgramDi
       case "var": return !!decls.get(e.id)?.bits || never.has(e.id);
       case "element": case "pop": return !!arrays.get(e.array)?.bits || never.has(e.array);
       case "length": case "textLength": case "taskHandle": return true;
-      case "read": case "unitField": case "unitDistance": case "tableRead": case "input": case "randomInt": return true;
+      case "read": case "unitField": case "unitDistance": case "tableRead": case "memoryRead": case "input": case "randomInt": return true;
       case "ternary": return nonNegative(e.whenTrue) && nonNegative(e.whenFalse);
       case "intrinsic": return e.unsigned ? false : e.name === "min" ? e.args.every(nonNegative) : e.name === "max" ? e.args.some(nonNegative) : e.name === "sqrt";
       case "binary":
@@ -265,6 +267,38 @@ export function typeNumbers(program: Program, hints: LineHint[] = []): ProgramDi
       default: return false;
     }
   };
+
+  /** Whether a value never below zero can be a whole dword of the game's, from 2^31 up, which i32() reads as below zero. */
+  const wide = (e: NumExpr): boolean => {
+    switch (e.kind) {
+      case "read": return true;
+      case "memoryRead": return e.width === 4;
+      case "tableRead": return e.cell.width === 4;
+      case "var": return !decls.get(e.id)?.bits && dwords.has(e.id);
+      case "element": case "pop": return !arrays.get(e.array)?.bits && dwords.has(e.array);
+      case "call": return !e.call.result?.decl.bits;
+      case "cast": return wide(e.expr);
+      case "ternary": return wide(e.whenTrue) || wide(e.whenFalse);
+      case "intrinsic": return (e.name === "min" || e.name === "max") && e.args.some(wide);
+      case "binary":
+        switch (e.op) {
+          case "&": return wide(e.left) && wide(e.right);
+          case "|": case "^": return wide(e.left) || wide(e.right);
+          case "%": case ">>": case "/": return wide(e.left);
+          default: return false;
+        }
+      default: return false;
+    }
+  };
+
+  /** A call of a function that is one `return` of a cell of the game's: the map reads the cell where the call is (`inlined`, emit.ts), from 0 up beside a constant. */
+  const cellCall = (e: NumExpr): boolean => {
+    if (e.kind !== "call" || e.call.result?.decl.bits) return false;
+    const body = (e.call.fn ? functions.get(e.call.fn)?.body : e.call.body)?.filter((s) => s.kind !== "remark");
+    const value = body?.length === 1 && body[0].kind === "return" ? body[0].value as NumExpr | undefined : undefined;
+    return !!value && (value.kind === "read" || value.kind === "memoryRead" || value.kind === "tableRead" || cellCall(value));
+  };
+  const above = (e: NumExpr): boolean => e.kind === "const" && nonNegative(e);
 
   /** A number where only a whole one makes sense: an index, a switch's value, a task. */
   const whole = (e: NumExpr, at: At, what = "This"): NumExpr => {
@@ -292,6 +326,10 @@ export function typeNumbers(program: Program, hints: LineHint[] = []): ProgramDi
           return [e, "fixed"];
         }
         if (t === "fixed") fraction(e.at, `${e.to}(…) reads a whole number's 32 bits; what it is given`, inner);
+        // (A whole dword of the game's counts as never below zero, its 32 bits read unsigned (`nonNegative`), and so does what it is
+        // kept in. Asked for as signed, `i32(memory.u32[a]) < 0`, it is a sum, which is the program's own number and has a sign.)
+        if (settled && e.to === "i32" && t !== "u32" && (cellCall(inner) || (nonNegative(inner) && wide(inner))))
+          return [{ kind: "binary", op: "+", left: inner, right: { kind: "const", value: 0 }, at: e.at, label: `${e.to}(…)` } as NumExpr, "i32"];
         if (settled) return [inner, e.to];
         e.expr = inner;
         return [e, e.to];
@@ -345,6 +383,8 @@ export function typeNumbers(program: Program, hints: LineHint[] = []): ProgramDi
         return [e, t === "flex" ? "i32" : t];
       }
       case "randomInt": e.bound = floor(e.bound, e.at); return [e, "i32"];
+      // (An address is 32 bits, whichever way they are read: nothing stops it at 0. What is there reads as the game's tables do.)
+      case "memoryRead": e.address = whole(e.address, e.at, "An address"); return [e, "i32"];
       case "taskHandle": return [e, "i32"];
       case "unitField": unit(e.unit); return [e, "i32"];
       case "unitDistance": unit(e.from); unit(e.to); return [e, "i32"];
@@ -437,7 +477,7 @@ export function typeNumbers(program: Program, hints: LineHint[] = []): ProgramDi
         if (leftU && rightU) e.unsigned = true;
         else if (leftU) e.unsigned = nonNegative(right) ? true : "left";
         else if (rightU) e.unsigned = nonNegative(left) ? true : "right";
-        else if (nonNegative(left) && nonNegative(right)) e.unsigned = true;
+        else if ((nonNegative(left) && nonNegative(right)) || (cellCall(left) && above(right)) || (above(left) && cellCall(right))) e.unsigned = true;
         // One side never below zero reads the same from 0 up: marked so, the lowering compares without an addition a side
         // (a loop's `i < n`). Not for a constant beside a signed value, which has a cheaper way of its own.
         else if (nonNegative(left) && right.kind !== "const" && left.kind !== "const") e.unsigned = "left";
@@ -575,6 +615,7 @@ export function typeNumbers(program: Program, hints: LineHint[] = []): ProgramDi
       case "tableWrite":
         s.value = isTextExpr(s.value) ? text(s.value) : s.boolean ? bool(s.value as BoolExpr) : floor(s.value as NumExpr, s.at);
         break;
+      case "memoryWrite": s.address = whole(s.address, s.at, "An address"); s.value = whole(s.value, s.at, "What is written to memory"); break;
       case "if": s.cond = bool(s.cond); s.then.forEach(stmt); s.else?.forEach(stmt); break;
       case "while": if (s.cond) s.cond = bool(s.cond); s.body.forEach(stmt); break;
       case "do": s.body.forEach(stmt); s.cond = bool(s.cond); break;
@@ -627,6 +668,10 @@ export function typeNumbers(program: Program, hints: LineHint[] = []): ProgramDi
   for (let changed = true; changed;) {
     changed = false;
     for (const [id, value] of stores) if (never.has(id) && !(counted.has(value) && !spoiled.has(id)) && !nonNegative(value)) { never.delete(id); changed = true; }
+  }
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const [id, value] of stores) if (never.has(id) && !dwords.has(id) && wide(value)) { dwords.add(id); changed = true; }
   }
   settled = true;
   errors.length = 0;

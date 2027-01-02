@@ -44,9 +44,9 @@ function mentions(root: unknown, kind: string): boolean {
 }
 
 /** Statements that show in the game, or that wait: `touches` has them write it. */
-const ACTS: ReadonlySet<string> = new Set(["action", "unitWrite", "unitDo", "tableWrite", "copyCells", "centerLocation", "syncSend", "select", "print", "buildText", "sleep", "start", "cancel", "throw", "parallel"]);
+const ACTS: ReadonlySet<string> = new Set(["action", "unitWrite", "unitDo", "tableWrite", "memoryWrite", "copyCells", "centerLocation", "syncSend", "select", "print", "buildText", "sleep", "start", "cancel", "throw", "parallel"]);
 /** Expressions that read the game. */
-const LOOKS: ReadonlySet<string> = new Set(["read", "tableRead", "cond", "edge", "unitField", "unitAlive", "unitFlag", "unitDistance", "unitOrderTarget", "unitMoveTarget", "pick", "running", "built"]);
+const LOOKS: ReadonlySet<string> = new Set(["read", "tableRead", "memoryRead", "cond", "edge", "unitField", "unitAlive", "unitFlag", "unitDistance", "unitOrderTarget", "unitMoveTarget", "pick", "running", "built"]);
 const ARRAY_WRITES: ReadonlySet<string> = new Set(["store", "push", "pop", "setLength", "declareArray"]);
 const THE_GAME = "(the game)";
 
@@ -387,6 +387,7 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
         case "unary": case "cast": return { ...e, expr: one(e.expr, "number") as NumExpr } as Expr;
         case "element": return { ...e, index: one(e.index, "number") as NumExpr } as Expr;
         case "randomInt": return { ...e, bound: one(e.bound, "number") as NumExpr };
+        case "memoryRead": return { ...e, address: one(e.address, "number") as NumExpr };
         case "unitField": case "unitPart": return { ...e, unit: one(e.unit, "unit") as UnitExpr } as Expr;
         case "unitAlive": case "unitFlag": return { ...e, unit: one(e.unit, "unit") as UnitExpr } as Expr;
         case "binary": case "compare": {
@@ -477,6 +478,7 @@ export function settleRecursion(program: Program): ProgramDiagnostic[] {
             if (s.text) s.text = done[done.length - 1] as TextExpr;
             break;
           }
+          case "memoryWrite": { [s.address, s.value] = operands([s.address, s.value].map((e) => ({ e, kind: "number" as const })), pre, w) as NumExpr[]; break; }
           case "syncSend": { s.value = (operands([{ e: s.value, kind: "number" as const }], pre, w) as NumExpr[])[0]; break; }
           case "centerLocation": {
             const done = operands([s.x, s.y, ...(s.size ? [s.size.width, s.size.height] : [])].map((e) => ({ e, kind: "number" as const })), pre, w) as NumExpr[];

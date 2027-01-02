@@ -97,6 +97,9 @@ interface Copy {
   started: Set<number>;
 }
 
+/** The last of the player groups: a Deaths of a player past it names a dword that many after the deaths table's first. */
+export const LAST_GROUP = 26;
+
 /** A wait slot that never frees. */
 const FOREVER = 0xffffffff;
 
@@ -137,9 +140,13 @@ export class Simulation {
     this.game.onDeath = (u) => this.deaths.set(u.type * 4096 + u.owner, ((this.deaths.get(u.type * 4096 + u.owner) ?? 0) + 1) >>> 0);
   }
 
+  /** What holds the game's memory besides the deaths, when programs run beside the triggers: a Deaths of a player past the groups, which is `memory()`, is asked there. */
+  memory?: { read(player: number, unit: number): number; write(player: number, unit: number, modifier: number, amount: number): void };
+
   /** A player's deaths of a unit; a group's are its players' together. Of a class (Any Unit, Men, Buildings, Factories), the units lost in fights. */
   death(player: number, unit: number): number {
     if (unit >= 229 && unit <= 232) return this.game.losses(this.game.players.of(player, this.current), unit);
+    if (this.memory && player > LAST_GROUP && unit < 228) return this.memory.read(player, unit);
     let n = 0;
     for (const p of this.game.players.of(player, this.current)) n += this.deaths.get(unit * 4096 + p) ?? 0;
     return n >>> 0;
@@ -153,6 +160,7 @@ export class Simulation {
   /** A Set Deaths action: set to, add or subtract, for each player the action names. */
   changeDeath(player: number, unit: number, modifier: number, amount: number) {
     const n = amount >>> 0;
+    if (this.memory && player > LAST_GROUP && unit < 228) { this.memory.write(player, unit, modifier, n); return; }
     for (const p of this.game.players.of(player, this.current)) {
       const cur = this.deaths.get(unit * 4096 + p) ?? 0;
       this.deaths.set(unit * 4096 + p, (modifier === SetModifier.SetTo ? n : modifier === SetModifier.Add ? cur + n : Math.max(0, cur - n)) >>> 0);

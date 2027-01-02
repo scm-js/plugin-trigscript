@@ -209,6 +209,56 @@ const BURNT_A_FRAME = 20, FIRST_BUILDING = 106;
 const EVENT_CAP = 512;
 /** on.killed()'s: the game's counts of kills as the pass last found them, a block of dwords in the order the game has its own (`KILL_COUNTS`). */
 const KILLS_SEEN = "@ev.kills";
+const KILLS_AT = 0x5878a4;
+/** A type and a player of the kills: how far beside the table a sum starts that counts either from 1. */
+const ONE_ON = 52;
+/** Below this an address's constant says nothing of which table it is in: a field's place from a pointer the program read. */
+const LOWEST_TABLE = 0x400000;
+/** What a Deaths of unit 0 names the dword by whose address is four times this. */
+const epdOf = (quarter: number): number => ((quarter & 0x3fffffff) - DEATHS / 4) >>> 0;
+/** An address's constant, multiplied out (`TABLE + 4 * (i + 3) - 12` is TABLE), and whether something worked out in the game is taken away from it: it then reaches down. */
+function baseOf(e: NumExpr, by = 1): { from: number; down: boolean } {
+  if (e.kind === "const") return { from: (e.value | 0) * by, down: false };
+  if (e.kind === "cast") return baseOf(e.expr, by);
+  if (e.kind === "binary" && (e.op === "+" || e.op === "-")) {
+    const a = baseOf(e.left, by), b = baseOf(e.right, e.op === "+" ? by : -by);
+    return { from: a.from + b.from, down: a.down || b.down };
+  }
+  if (e.kind === "binary" && e.op === "*" && e.right.kind === "const") return baseOf(e.left, by * (e.right.value | 0));
+  if (e.kind === "binary" && e.op === "*" && e.left.kind === "const") return baseOf(e.right, by * (e.left.value | 0));
+  if (e.kind === "binary" && e.op === "<<" && e.right.kind === "const") return baseOf(e.left, by * 2 ** (e.right.value & 31));
+  return { from: 0, down: by < 0 };
+}
+/** Whether a sum names a place of the kills table as it is written, whatever is taken away after: `0x5878a4 + 48 * (type - 10)`. */
+function namesKills(e: NumExpr): boolean {
+  if (e.kind === "const") return e.value >= KILLS_AT && e.value < KILLS_AT + 48 * COUNTED_TYPES;
+  if (e.kind === "cast") return namesKills(e.expr);
+  return e.kind === "binary" && (e.op === "+" || e.op === "-") && (namesKills(e.left) || (e.op === "+" && namesKills(e.right)));
+}
+/**
+ * An address as four times a value and a byte of it (0 to 3), when that byte is known when the map is built: a constant,
+ * a multiple of four, and sums of those (`TABLE + 4 * i + 2`, `p + 8` of no pointer `p`, whose own low bits nobody knows).
+ * A dword's place as the game's Deaths counts it is a sum modulo 2^30, so what wraps on the way comes out right.
+ */
+function quartered(e: NumExpr): { e: NumExpr; low: number } | null {
+  // (Of a constant its sign is kept, `p + -4`: the game's own sum is then of a place it has, not one that far round.)
+  const four = (left: NumExpr, n: number): { e: NumExpr; low: number } => ({ e: n === 1 ? left : ({ ...(e as object), kind: "binary", op: "*", left, right: { kind: "const", value: n }, range: undefined } as unknown as NumExpr), low: 0 });
+  if (e.kind === "const") { const v = e.value | 0; return { e: { kind: "const", value: (v >> 2) >>> 0 }, low: v & 3 }; }
+  if (e.kind === "cast") return quartered(e.expr);
+  if (e.kind !== "binary") return null;
+  if (e.op === "*") {
+    const [x, by] = e.right.kind === "const" ? [e.left, e.right.value] : e.left.kind === "const" ? [e.right, e.left.value] : [e.left, 1];
+    return by > 0 && by % 4 === 0 ? four(x, by / 4) : null;
+  }
+  if (e.op === "<<") return e.right.kind === "const" && e.right.value >= 2 && e.right.value < 31 ? four(e.left, 2 ** (e.right.value - 2)) : null;
+  if (e.op !== "+" && e.op !== "-") return null;
+  const a = quartered(e.left), b = quartered(e.right);
+  if (!a || !b) return null;
+  const low = e.op === "+" ? a.low + b.low : a.low - b.low, over = Math.floor(low / 4);
+  const plus = (x: NumExpr, n: number): NumExpr => (n === 0 ? x : x.kind === "const" ? { kind: "const", value: (x.value + n) >>> 0 } : ({ kind: "binary", op: "+", left: x, right: { kind: "const", value: n >>> 0 }, at: e.at, label: e.label } as NumExpr));
+  const sum: NumExpr = a.e.kind === "const" && b.e.kind === "const" ? { kind: "const", value: (e.op === "+" ? a.e.value + b.e.value : a.e.value - b.e.value) >>> 0 } : ({ kind: "binary", op: e.op, left: a.e, right: b.e, at: e.at, label: e.label } as NumExpr);
+  return { e: plus(sum, over), low: low - 4 * over };
+}
 /** The game's counts of kills, a dword a player, twelve a type. It counts none of players 9 to 12, a hallucination, or a player's own unit. */
 const KILL_COUNTS = epd(0x5878a4), COUNTED_TYPES = 228;
 /**
@@ -226,6 +276,15 @@ export function killCountsWritten(...parts: unknown[]): Set<number> {
       const to = (a.player + 12 * (a.unitId ?? 0)) >>> 0, cell = (to - KILL_COUNTS) >>> 0;
       if (cell < 12 * COUNTED_TYPES) out.add(Math.floor(cell / 12));
       else if (to === CURRENT) for (let t = 0; t < COUNTED_TYPES; t++) out.add(t);
+    }
+    // (`memory.u32[…] = …`: the counts its address is among, all of them where that is worked out in the game and may come to any.)
+    const w = x as { kind?: string; address?: NumExpr };
+    if (w.kind === "memoryWrite") {
+      const p = quartered(w.address!), at = p && p.e.kind === "const" ? epdOf(p.e.value) : undefined;
+      const cell = at === undefined ? undefined : (at - KILL_COUNTS) >>> 0, { from, down } = baseOf(w.address!);
+      if (cell !== undefined ? cell < 12 * COUNTED_TYPES : from < LOWEST_TABLE || namesKills(w.address!) || (from >= KILLS_AT - ONE_ON && from < KILLS_AT + 48 * COUNTED_TYPES + (down ? ONE_ON : 0))) {
+        if (cell !== undefined) out.add(Math.floor(cell / 12)); else for (let t = 0; t < COUNTED_TYPES; t++) out.add(t);
+      }
     }
     for (const v of Object.values(x)) if (v && typeof v === "object") look(v);
   };
@@ -294,6 +353,8 @@ function hasUnits(x: unknown): boolean {
   const o = x as { kind?: string; decl?: { kind?: string } };
   if (typeof o.kind === "string" && (o.kind.startsWith("unit") || o.kind === "assignUnit" || o.kind === "select" || o.kind === "selected")) return true;
   if (o.kind === "action" && ((o as { made?: string }).made !== undefined || (o as { reread?: boolean }).reread)) return true;
+  // (The game's memory at an address: read and written through the current player as a unit's record is, so it is this pass's too.)
+  if (o.kind === "memoryRead" || o.kind === "memoryWrite") return true;
   // (A pick: a unit's, not a printed text's, whose `by` is a value.)
   if (o.kind === "pick" && typeof (o as { by?: unknown }).by === "string") return true;
   if (o.decl && o.decl.kind === "unit") return true;
@@ -317,7 +378,7 @@ function mayKill(x: unknown): boolean {
   if (Array.isArray(x)) return x.some(mayKill);
   if (!x || typeof x !== "object") return false;
   const o = x as { kind?: string };
-  if (o.kind === "unitDo" || o.kind === "unitWrite" || o.kind === "action" || o.kind === "call" || o.kind === "select") return true;
+  if (o.kind === "unitDo" || o.kind === "unitWrite" || o.kind === "memoryWrite" || o.kind === "action" || o.kind === "call" || o.kind === "select") return true;
   return Object.values(o).some((v) => v && typeof v === "object" && mayKill(v));
 }
 
@@ -424,14 +485,67 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
   /** Functions of this pass's own, by name: what is much code is laid out once in a program, and called from every place. */
   const routines = new Map<string, FuncDecl>();
   /** A call of one, made at the first: its parameters each with the most it holds, and a variable for what it gives back, if any. */
-  const routine = (name: string, given: [NumExpr, number][], body: (params: NumExpr[]) => Stmt[], into?: string): Stmt[] => {
+  const routine = (name: string, given: [NumExpr, number | undefined][], body: (params: NumExpr[]) => Stmt[], into?: string): Stmt[] => {
     const id = `@u.fn.${name}`;
     let f = routines.get(id);
     if (!f) {
       const params = given.map(([, top], i) => num(`${id}.${i}`, top, "routed"));
-      routines.set(id, (f = { id, name: id, params, at: here, body: body(params.map((p, i) => ranged(V(p.id), 0, given[i][1]))), ...(into ? { result: { decl: num(`${id}.r`), kind: "number" } } : {}) }));
+      routines.set(id, (f = { id, name: id, params, at: here, body: body(params.map((p, i) => { const top = given[i][1]; return top === undefined ? V(p.id) : ranged(V(p.id), 0, top); })), ...(into ? { result: { decl: num(`${id}.r`), kind: "number" } } : {}) }));
     }
     return [{ kind: "call", call: { fn: id, name: id, params: given.map(([init], i) => ({ decl: f.params[i], init, label: "" })), ...(into ? { result: { decl: num(into), kind: "number" } } : {}), body: [], ...at() }, ...at() } as Stmt];
+  };
+
+  // ── the game's memory at an address ──
+  /** The bits of a dword a cell of `width` bytes is, `low` bytes up in it. */
+  const cellMask = (width: 1 | 2 | 4, low: number): number => (width === 4 ? 0xffffffff : ((2 ** (8 * width) - 1) * 2 ** (8 * low)) >>> 0);
+  /** A dword by the place a Deaths of unit 0 names it by, which is known: 12 to 26 are groups of players to the game, and the same dwords of another unit's row are not. */
+  const fixed = (epd_: number): { player: number; unitId: number } => (epd_ >= 12 && epd_ <= 26 ? { player: epd_ % 12, unitId: Math.floor(epd_ / 12) } : { player: epd_, unitId: 0 });
+  const PLACE = k(-(DEATHS / 4) >>> 0);
+  /** Of a cell whose address's two low bits are not known: `inner` for each place in its dword it may be at. */
+  const byLow = (r: NumExpr, width: 1 | 2, inner: (low: number) => Stmt[]): Stmt[] =>
+    width === 2 ? when(cmp(">=", r, k(2)), inner(2), inner(0)) : when(cmp(">=", r, k(2)), when(cmp("==", r, k(3)), inner(3), inner(2)), when(cmp("==", r, k(1)), inner(1), inner(0)));
+  /** `memory.u32[address]` and the narrower ones, `address` rewritten already: where it is known, the read in place; else a routine, which reads through the current player. */
+  const memoryAt = (address: NumExpr, width: 1 | 2 | 4, pre: Stmt[]): NumExpr => {
+    const p = quartered(address), low = p ? p.low & (4 - width) : 0, mask = cellMask(width, low);
+    const fits = (e: NumExpr): NumExpr => (width === 4 ? e : ranged(e, 0, 2 ** (8 * width) - 1));
+    if (p?.e.kind === "const") {
+      const record: ConditionRecord = { location: width === 4 ? 0 : mask, ...fixed(epdOf(p.e.value)), amount: 0, comparison: 0, type: 15, resource: 0, flags: 0, mask: width === 4 ? 0 : MASKED };
+      const r: NumExpr = { kind: "read", read: { source: "condition", record }, ...at() } as NumExpr;
+      return fits(low ? bin(">>>", r, k(8 * low)) : r);
+    }
+    const out = fresh("mem"), o = () => fresh("m");
+    if (p) pre.push(...routine(`mem.${width}.${low}`, [[bin("+", p.e, PLACE), undefined]], ([e]) => {
+      const v = o();
+      return [dec(v, k(0)), ...through(e, (h) => [set(v, h(mask, 8 * low))]), { kind: "return", value: V(v), ...at() } as Stmt];
+    }, out));
+    else pre.push(...routine(`mem.${width}`, [[address, undefined]], ([a]) => {
+      const v = o(), q = o(), r = o();
+      return [
+        dec(v, k(0)), dec(q, bin(">>>", a, k(2)), 0x3fffffff), ...(width === 4 ? [] : [dec(r, bin("&", a, k(3)), 3)]),
+        ...through(bin("+", V(q), PLACE), (h) => (width === 4 ? [set(v, h())] : byLow(ranged(V(r), 0, 3), width, (at_) => [set(v, h(cellMask(width, at_), 8 * at_))]))),
+        { kind: "return", value: V(v), ...at() } as Stmt,
+      ];
+    }, out));
+    return fits(V(out));
+  };
+  /** `memory.u32[address] = value`: the bits of the value the cell holds, the rest of its dword left as it is. */
+  const memoryWrite = (address: NumExpr, value: NumExpr, width: 1 | 2 | 4, pre: Stmt[]): void => {
+    const p = quartered(address), up = (v: NumExpr, low: number) => (low ? bin("*", v, k(2 ** (8 * low))) : v);
+    if (p) {
+      const low = p.low & (4 - width), mask = cellMask(width, low), v = up(plain(value, pre), low);
+      if (p.e.kind === "const") {
+        const to = fixed(epdOf(p.e.value)), s = poke(k(to.player), v, mask) as Extract<Stmt, { kind: "action" }>;
+        pre.push({ ...s, record: { ...s.record, unitId: to.unitId } });
+      } else pre.push(...through(bin("+", p.e, PLACE), () => [poke(k(CURRENT_PLAYER), v, mask)]));
+      return;
+    }
+    pre.push(...routine(`mem.set.${width}`, [[address, undefined], [value, undefined]], ([a, v]) => {
+      const q = fresh("m"), r = fresh("m");
+      return [
+        dec(q, bin(">>>", a, k(2)), 0x3fffffff), ...(width === 4 ? [] : [dec(r, bin("&", a, k(3)), 3)]),
+        ...through(bin("+", V(q), PLACE), () => (width === 4 ? [poke(k(CURRENT_PLAYER), v)] : byLow(ranged(V(r), 0, 3), width, (at_) => [poke(k(CURRENT_PLAYER), up(v, at_), cellMask(width, at_))]))),
+      ];
+    }));
   };
   /** `then` with the EPD of a hull's guns, for a unit that has them. */
   const withGuns = (u: Unit, then: (guns: NumExpr) => Stmt[]): Stmt[] => {
@@ -1641,7 +1755,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
       return cmp(">=", ranged(V(t), 0, 1), k(1));
     }
     // (A variable and a cell of an array, a number's or a boolean's: 0 and 1 are a boolean's own.)
-    if (o.kind === "var" || o.kind === "element" || (o.kind !== undefined && !isTextExpr(x as TextExpr) && isNumExpr(x as NumExpr))) {
+    if (o.kind === "var" || o.kind === "element" || o.kind === "ternary" || (o.kind !== undefined && !isTextExpr(x as TextExpr) && isNumExpr(x as NumExpr))) {
       const t = fresh("was"), r = rangeOf(x as NumExpr);
       pre.push(dec(t, x as NumExpr));
       return r ? ranged(V(t), r[0], r[1]) : V(t);
@@ -1724,6 +1838,18 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
         const u = unit(e.unit, pre);
         // (A map of our own keeps a unit as its EPD and its uniqueness byte: the pointer is the EPD, 0 for none.)
         return e.part === "uid" ? ranged(uidOf(u, pre), 0, 255) : u.e;
+      }
+      case "memoryRead": {
+        const e = o as unknown as Extract<NumExpr, { kind: "memoryRead" }>;
+        return memoryAt(fix(e.address, pre) as NumExpr, e.width, pre);
+      }
+      // (A byte or a word at an address that is known beside a number that is: its bits asked where they are, nothing read.)
+      case "compare": {
+        const e = o as unknown as Extract<BoolExpr, { kind: "compare" }>, r = e.left;
+        if (r.kind !== "memoryRead" || r.width === 4 || e.right.kind !== "const" || e.right.value < 0 || e.right.value >= 2 ** (8 * r.width)) break;
+        const v = memoryAt(fix(r.address, pre) as NumExpr, r.width, pre);
+        const shift = v.kind === "binary" && v.right.kind === "const" ? v.right.value : 0, bare = v.kind === "binary" ? v.left : v;
+        return bare.kind === "read" ? cmp(e.op, bare, k((e.right.value * 2 ** shift) >>> 0)) : { ...e, left: v };
       }
       case "unitAlive": return alive(held(unit((o as { unit: UnitExpr }).unit, pre), pre));
       case "unitFlag": { const e = o as unknown as Extract<BoolExpr, { kind: "unitFlag" }>; return flag(unit(e.unit, pre), e.flag, pre); }
@@ -1833,6 +1959,11 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
         return [action, ...pre, ...told];
       }
       case "unitWrite": write(s, pre); return pre;
+      case "memoryWrite": {
+        const [address, value] = inOrder([() => fix(s.address, pre), () => fix(s.value, pre)], pre) as NumExpr[];
+        memoryWrite(address, value, s.width, pre);
+        return pre;
+      }
       case "unitDo": verb(s, pre); return pre;
       case "select": select(s, pre); return pre;
       case "call": { callOf(s.call, pre); return pre; }

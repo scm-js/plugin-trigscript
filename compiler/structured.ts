@@ -60,7 +60,7 @@ import type * as TS from "typescript";
 import { ActionFlag, ActionType, ConditionFlag, PlayerGroup } from "../vendor/triggers";
 import type { ActionRecord } from "../vendor/triggers";
 import type { HoistedThunks, ProgramPlan } from "./hoist";
-import { LOOKS_FOR, atPlayer, namesCurrent, asksOnlyWho, asksWhichPlayer, ownFunction, actsInGame, looksInTable, isCurrent, asksCondition, answeredInGame, answersInGame, callIn, givesAction, isConditionType, isPlayerType, isTopShared, sharedNamed, usesShared, keepsUnit, clockCall, declarationOf, fieldAt, functionActs, givesUnit, madeUnit, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, libraryName, ON_EVENTS, scriptArrow } from "./hoist";
+import { isMemoryElement, LOOKS_FOR, atPlayer, namesCurrent, asksOnlyWho, asksWhichPlayer, ownFunction, actsInGame, looksInTable, isCurrent, asksCondition, answeredInGame, answersInGame, callIn, givesAction, isConditionType, isPlayerType, isTopShared, sharedNamed, usesShared, keepsUnit, clockCall, declarationOf, fieldAt, functionActs, givesUnit, madeUnit, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, libraryName, ON_EVENTS, scriptArrow } from "./hoist";
 import { CAST_ORDERS, ORDER_NAMES } from "./orders";
 import { TECH_NAMES } from "../vendor/gameNames";
 import { DEAF_KEYS, KEY_NAMES, keyName, parseChatPattern, type ChatPattern, type InputSource } from "./input";
@@ -71,7 +71,8 @@ import { Missing } from "./missing";
 import { RecordsGiven } from "./given";
 import { Held } from "./held";
 import { Moved, type Move } from "./moved";
-import { hasCurrent, hasTextMark, isAction, isBuilder, isChat, isCondition, isDuration, isGameFunction, isGameValue, isInput, isMouse, isPrint, isRead, isReader, isTable, isTrigger, isUnitPick, isUnitQuery, made, running, TEXTLESS, TEXTLESS_SAID, playerColor, READ_ARITY, ScriptError, textParts, type ConditionValue, type DurationValue, type GameFunctionValue, type InputValue, type ReadValue, type ScriptString, type TableValue, type UnitPickValue, type UnitQueryValue, isSelected, isSelectionCount, SELECTION_ADDRESS } from "./runtime";
+import { memoryWarning } from "./memoryWarning";
+import { hasCurrent, hasTextMark, isAction, isBuilder, isChat, isCondition, isDuration, isGameFunction, isGameValue, isInput, isMemoryCell, isMemoryCells, isMouse, isPrint, isRead, isReader, isTable, isTrigger, isUnitPick, isUnitQuery, made, running, TEXTLESS, TEXTLESS_SAID, playerColor, READ_ARITY, ScriptError, textParts, type ConditionValue, type DurationValue, type GameFunctionValue, type InputValue, type ReadValue, type ScriptString, type TableValue, type UnitPickValue, type UnitQueryValue, isSelected, isSelectionCount, SELECTION_ADDRESS } from "./runtime";
 import { cellMax, PERCENT_MOST } from "./tables";
 import { weaponWrites } from "./weapons";
 import { markViewWrites, type View } from "./views";
@@ -110,7 +111,7 @@ export interface Body {
 interface LabelFrame { name: string; loop: TS.IterationStatement; jumps: (TS.BreakStatement | TS.ContinueStatement)[]; brk?: VarDecl; cont?: VarDecl }
 
 /** The body being walked, the labels around it and what its expressions were bound to so far: what `enterBody` puts aside for `leaveBody`. */
-interface Walked { body: Body; pinned: Map<TS.Node, Binding>; madeHere: Map<TS.Node, Binding | null>; labels: LabelFrame[] }
+interface Walked { body: Body; pinned: Map<TS.Node, Binding>; pinnedMemory: Map<TS.Node, MemoryPlace>; madeHere: Map<TS.Node, Binding | null>; labels: LabelFrame[] }
 
 export function newBody(plan: ProgramPlan, sf: TS.SourceFile, values: HoistedThunks, name?: string): Body {
   return { plan, sf, values, memo: new Map(), constMemo: new Map(), ...(name ? { name } : {}) };
@@ -249,6 +250,9 @@ const WRITTEN_OUT = `The program is more than ${MAX_STATEMENTS.toLocaleString("e
 const MADE_TEXT_ACTIONS: ReadonlySet<number> = new Set([ActionType.SetMissionObjectives, ActionType.Transmission, ActionType.LeaderboardControl, ActionType.LeaderboardControlAt, ActionType.LeaderboardResources, ActionType.LeaderboardKills, ActionType.LeaderboardPoints, ActionType.LeaderboardGoalControl, ActionType.LeaderboardGoalControlAt, ActionType.LeaderboardGoalResources, ActionType.LeaderboardGoalKills, ActionType.LeaderboardGoalPoints, ActionType.LeaderboardGreed]);
 const COUNT_ACTIONS: ReadonlySet<number> = new Set([ActionType.CreateUnit, ActionType.CreateUnitWithProperties, ActionType.KillUnitAt, ActionType.RemoveUnitAt, ActionType.GiveUnits]);
 
+/** A cell of the game's memory by its address (`memory.u32[…]`). */
+interface MemoryPlace { address: NumExpr; width: 1 | 2 | 4; ident: string }
+
 /** A value the run computed for a hoisted expression (or a parameter bound to one). */
 interface Hoisted { value: unknown }
 
@@ -258,7 +262,8 @@ function describe(v: unknown): string {
   if (isTrigger(v)) return "a trigger";
   if (isDuration(v)) return "a duration";
   if (isRead(v)) return `a value the game holds (${v.ident}())`;
-  if (isTable(v)) return `a value the game holds (${v.ident})`;
+  if (isTable(v) || isMemoryCell(v)) return `a value the game holds (${v.ident})`;
+  if (isMemoryCells(v)) return `the game's memory (${v.ident})`;
   if (isUnitQuery(v)) return `the units of the game (${v.ident}())`;
   if (isUnitPick(v)) return `a unit of the game (${v.ident}())`;
   if (isInput(v)) return `what a player does in the game (${v.ident})`;
@@ -528,7 +533,9 @@ function mentions(root: unknown, kind: string): boolean {
  * A name for a row of a list that is used after the rows moved: which list, the variable that says which row it is now
  * (below zero once the row has left the list), and the record's fields as they were when it left.
  */
-interface KeptRow { of: Records; place: VarDecl; row: Instance; own: Instance; /** The uses that come after a move; undefined of what such a use hands on, whose every use does. */ uses?: ReadonlySet<TS.Node>; /** What such a use hands on: a parameter's, another name's. */ view?: Instance; /** Moved by the name it is a part of. */ also?: true; /** Made from a place known when the script is built, `rows[0]`. */ fixed?: true; /** What takes the row out of its list before such a use, or may. */ gone: ReadonlyMap<TS.Node, { move: Move; sure: boolean }>; task: unknown; /** The start() of the task, or the event, that has the name. */ at?: TS.Node; node: TS.Node }
+interface KeptRow {
+  /** It is a record in the row, handed on without it: `walk(foes[0].pos)`. */
+  part?: boolean; of: Records; place: VarDecl; row: Instance; own: Instance; /** The uses that come after a move; undefined of what such a use hands on, whose every use does. */ uses?: ReadonlySet<TS.Node>; /** What such a use hands on: a parameter's, another name's. */ view?: Instance; /** Moved by the name it is a part of. */ also?: true; /** Made from a place known when the script is built, `rows[0]`. */ fixed?: true; /** What takes the row out of its list before such a use, or may. */ gone: ReadonlyMap<TS.Node, { move: Move; sure: boolean }>; task: unknown; /** The start() of the task, or the event, that has the name. */ at?: TS.Node; node: TS.Node }
 /** Where rows move: filled in at the end with what that does to each such name of the list. */
 interface RowsMove { of: Records; block: Stmt & { kind: "block" }; make: (k: KeptRow) => Stmt[]; task: unknown; at?: TS.Node; node: TS.Node; body: Body }
 
@@ -583,7 +590,7 @@ function changedIn(stmts: Stmt[], making: string | undefined): { ids: Set<string
     const o = x as { kind?: string; array?: string; target?: string; fn?: string; body?: unknown };
     if (o.kind === "store" || o.kind === "push" || o.kind === "pop" || o.kind === "setLength" || o.kind === "declareArray") ids.add(o.array!);
     else if (o.kind === "assign" || o.kind === "assignBool" || o.kind === "assignUnit" || o.kind === "assignText") ids.add(o.target!);
-    else if (o.kind === "unitWrite" || o.kind === "unitDo" || o.kind === "action" || o.kind === "tableWrite" || o.kind === "storeText" || o.kind === "start") all = true;
+    else if (o.kind === "unitWrite" || o.kind === "unitDo" || o.kind === "action" || o.kind === "tableWrite" || o.kind === "memoryWrite" || o.kind === "storeText" || o.kind === "start") all = true;
     if (typeof o.fn === "string" && Array.isArray(o.body) && o.fn !== making) all = true;
     for (const v of Object.values(o)) if (v && typeof v === "object") look(v);
   };
@@ -1054,6 +1061,8 @@ export class Structured {
   private readonly windows = new Set<string>();
   /** The same of the unit whose field is written and given (`updateValue`). */
   private readonly pinnedUnits = new Map<TS.Node, UnitExpr>();
+  /** And a cell of the game's memory: its address, worked out once. */
+  private pinnedMemory = new Map<TS.Node, MemoryPlace>();
 
   /** Whether a field of what a call gives, `rowOf(rows, P2)!.gold`, was worked out whole as the script was built: nothing in it is asked by itself. */
   private askedWhole(e: TS.Expression): boolean {
@@ -1466,7 +1475,9 @@ export class Structured {
         if (ts.isSpreadElement(el)) { const v = sub(el.expression); if (!v || !Array.isArray(v.value)) return undefined; out.push(...(v.value as unknown[])); continue; }
         if (ts.isOmittedExpression(el)) { out.push(undefined); continue; }
         const v = sub(el);
-        if (!v) return undefined;
+        // (A list with a cell of the memory in it is the program's, which reads where the list is written. One of `deaths()` or
+        // `stats()` is known still, and read where each is used: v4-plan.md, B7, Open.)
+        if (!v || isMemoryCell(v.value)) return undefined;
         out.push(v.value);
       }
       return { value: out };
@@ -4939,7 +4950,7 @@ export class Structured {
     const k = this.keptRows.get(kept)!, part = (b: Binding): Binding | undefined => path.reduce((x: Binding | undefined, key) => (x?.kind === "record" ? x.fields.get(key) : undefined), b);
     const row = part(k.row), own = part(k.own);
     if (row?.kind !== "record" || own?.kind !== "record") return undefined;
-    this.keptRows.set(row, { ...k, row, own, also: true });
+    this.keptRows.set(row, { ...k, row, own, also: true, part: true });
     return row;
   }
 
@@ -5253,7 +5264,8 @@ export class Structured {
       const walk = (v: unknown, t: TS.Type, path: readonly string[]): void => {
         if (typeof v !== "object" || v === null || been.has(v)) return;
         const held = checker.getNonNullableType(t);
-        if (has.has(v)) { shared.set(`${path.join(".")} ${checker.typeToString(held)}`, { path, type: held }); return; }
+        // (Of a list its rows count too: `c[0][0] += 5`.)
+        if (has.has(v)) { shared.set(`${path.join(".")} ${checker.typeToString(held)}`, { path, type: held }); if (!Array.isArray(v)) return; }
         been.add(v);
         for (const [k, x] of Object.entries(v)) { const of = Array.isArray(v) ? checker.getIndexTypeOfType(held, ts.IndexKind.Number) : this.typeOfField(held, k); walk(x, of ?? type, [...path, Array.isArray(v) ? "" : k]); }
       };
@@ -6298,7 +6310,7 @@ export class Structured {
     const label = this.label(node);
     const h = this.evaluate(e), own = this.ownPlace(e, h, row.name, row.length, "cell");
     if (own !== undefined) return own && { a: row.a, index: this.scaled(own, 1, row.offset, node) };
-    if (h) {
+    if (h && !isGameValue(h.value)) {
       const x = this.asInteger(h, e);
       if (x === null) return null;
       if (x < 0 || x >= row.length) { this.noPlace(e, row.name, row.length, x, "cell"); return null; }
@@ -6680,7 +6692,7 @@ export class Structured {
       for (const x of e.elements) {
         if (ts.isSpreadElement(x) || ts.isOmittedExpression(x)) { this.c.error(x, "An array that is taken apart where it is written has its items written out: [a, b] = [b, a]."); return null; }
         const known = this.evaluate(x);
-        if (known) { items.push({ kind: "value", value: known.value }); continue; }
+        if (known && !isMemoryCell(known.value)) { items.push({ kind: "value", value: known.value }); continue; }
         const held = this.bindingOf(x);
         if (held && held.kind !== "var" && held.kind !== "cell") { items.push(held); continue; }
         if (this.isTextTyped(x)) {
@@ -6834,7 +6846,7 @@ export class Structured {
     if (!el.initializer && ts.isIdentifier(el.name) && (this.c.checker.getTypeAtLocation(el.name).flags & ts.TypeFlags.Undefined || this.c.checker.getTypeAtLocation(el.name).isUnion() && (this.c.checker.getTypeAtLocation(el.name) as TS.UnionType).types.some((t) => t.flags & ts.TypeFlags.Undefined))) return { kind: "value", value: undefined };
     if (!el.initializer) { this.c.error(el, `${what}, and ${name} has no default: it would be undefined, which does not exist when the map is played.`); return null; }
     const h = this.evaluate(el.initializer);
-    if (h) return { kind: "value", value: h.value };
+    if (h && !isMemoryCell(h.value)) return { kind: "value", value: h.value };
     const kind = this.kindOf(this.c.checker.getTypeAtLocation(el.initializer));
     if (!kind) { this.c.error(el.initializer, "A default is a number, a boolean or a unit."); return null; }
     const v = this.newVar(name, kind, this.sourceOf(el.name), kind === "number" ? this.widthOf(this.c.checker.getTypeAtLocation(el.initializer)) : {});
@@ -9007,7 +9019,8 @@ export class Structured {
     let a = b?.kind === "array" ? b.a : undefined;
     if (!a) {
       let list = this.evaluate(e.expression)?.value;
-      if (!this.askedHere(e.argumentExpression)) return undefined;
+      const known = this.evaluate(e.argumentExpression);
+      if (!this.askedHere(e.argumentExpression) && !isGameValue(known!.value)) return undefined;
       // `const price: Record<UnitType, number> = { [units.TerranMarine]: 50 }` outside the program: a list with gaps, 0 where nothing was written.
       if (list && typeof list === "object" && !Array.isArray(list) && !(list instanceof Map) && !(list instanceof Set)) {
         const keys = Object.keys(list);
@@ -9049,7 +9062,7 @@ export class Structured {
     }
     const h = this.evaluate(e.argumentExpression), own = this.ownPlace(e.argumentExpression, h, a.name, a.dynamic ? 0 : a.length, "cell");
     if (own !== undefined) return own && { a, index: own };
-    if (h) {
+    if (h && !isGameValue(h.value)) {
       const i = this.asInteger(h, e.argumentExpression);
       if (i === null) return null;
       if (!a.dynamic && (i < 0 || i >= a.length)) { this.noPlace(e.argumentExpression, a.name, a.length, i, "cell"); return null; }
@@ -9385,7 +9398,8 @@ export class Structured {
     if (isAction(v)) { this.emitAction(v.record, expr); return; }
     if (isPrint(v)) { this.emitPrint(textParts(v.text), v.to, v.position, expr); return; }
     if (isRead(v)) { this.c.error(expr, `${v.ident}() reads a value and does nothing on its own: assign it to a variable, or compare it in an if.`); return; }
-    if (isTable(v)) { this.c.error(expr, `${v.ident} reads a value and does nothing on its own: assign to it, or compare it in an if.`); return; }
+    if (isMemoryCells(v)) { this.c.error(expr, `${v.ident} is the game's memory: read or write a cell of it by its address, ${v.ident}[0x58A364].`); return; }
+    if (isTable(v) || isMemoryCell(v)) { this.c.error(expr, `${v.ident} reads a value and does nothing on its own: assign to it, or compare it in an if.`); return; }
     if (isUnitPick(v)) { this.c.error(expr, `${v.ident}() finds a unit and does nothing on its own: const u = ${v.ident}(…); if (u) u.kill();`); return; }
     if (isUnitQuery(v)) { this.c.error(expr, `${v.ident}() names units and does nothing on its own: for (const u of ${v.ident}(…)) { … }`); return; }
     if (isInput(v) || isMouse(v) || isChat(v)) { this.c.error(expr, "This asks what a player did and does nothing on its own: test it in an if, or keep it in a const."); return; }
@@ -11227,7 +11241,7 @@ export class Structured {
       return null;
     }
     if (kept.row && given && this.startedAt && !its) {
-      const list = named!.from, follows = this.keptRows.get(b), of = this.rowFrom.get(b)?.of ?? follows?.of;
+      const list = named!.from, follows = this.keptRows.get(b), of = this.rowFrom.get(b)?.of ?? (follows?.part ? undefined : follows?.of);
       const moves = this.moved.movedUnder(this.startedAt, given, ts.isElementAccessExpression(list) ? list.expression : undefined);
       const said = e && !ts.isCallExpression(e) ? name : given.getText(), part = e && this.partName(e), place = this.patternPlace(list);
       // (A name of a name that no place stands behind, one of a loop's or a pattern's, goes with nothing.)
@@ -11898,6 +11912,8 @@ export class Structured {
         if (member) { this.unitAssign(e, member, op); return; }
         const cell = this.evaluate(e.left)?.value;
         if (isTable(cell)) { this.tableAssign(e, cell, op); return; }
+        const memory = this.memoryPlace(e.left);
+        if (memory !== undefined) { if (memory) this.memoryAssign(e, memory, op); return; }
         const left = this.unwrap(e.left);
         if (ts.isPropertyAccessExpression(left) && left.name.text === "length") {
           const b = this.arrayOf(left.expression);
@@ -12078,6 +12094,13 @@ export class Structured {
     if ((ts.isPostfixUnaryExpression(e) || ts.isPrefixUnaryExpression(e)) && (e.operator === ts.SyntaxKind.PlusPlusToken || e.operator === ts.SyntaxKind.MinusMinusToken)) {
       const op = e.operator === ts.SyntaxKind.PlusPlusToken ? "+" : "-";
       const member = this.unitMember(e.operand);
+      const memory = member ? undefined : this.memoryPlace(e.operand);
+      if (memory === null) return;
+      if (memory) {
+        const at = this.memorySettled(memory, e.operand);
+        this.memoryWrite(e, at, this.mark<NumExpr>({ kind: "binary", op, left: this.memoryRead(at, e.operand), right: num(1), at: this.at(e), label: this.label(e) }, e));
+        return;
+      }
       const cell = member ? undefined : this.evaluate(e.operand)?.value;
       if (member || isTable(cell)) {
         // u.kills++, stats(units.TerranMarine).minerals--: the field read, moved by one, written back.
@@ -18616,10 +18639,11 @@ export class Structured {
    * this is in), each time with cells and instances of its own.
    */
   private enterBody(target: Body): Walked {
-    const saved = { body: this.body, pinned: this.pinned, madeHere: this.madeHere, labels: this.labels };
+    const saved = { body: this.body, pinned: this.pinned, pinnedMemory: this.pinnedMemory, madeHere: this.madeHere, labels: this.labels };
     this.labels = [];
     this.body = target;
     this.pinned = new Map();
+    this.pinnedMemory = new Map();
     this.madeHere = new Map();
     return saved;
   }
@@ -18632,7 +18656,7 @@ export class Structured {
   private readonly attempting = new Map<TS.Node, number>();
 
   private leaveBody(saved: Walked) {
-    ({ body: this.body, pinned: this.pinned, madeHere: this.madeHere, labels: this.labels } = saved);
+    ({ body: this.body, pinned: this.pinned, pinnedMemory: this.pinnedMemory, madeHere: this.madeHere, labels: this.labels } = saved);
   }
 
   private sourceOfIn(target: Body, node: TS.Node): { file: string; line: number; column: number } {
@@ -18678,6 +18702,10 @@ export class Structured {
    */
   private constOf(h: { value: unknown }, at: TS.Node): NumExpr | null {
     const v = h.value;
+    // (A cell of the game's, which is known when the script is built where it is, not for what is in it.)
+    if (isMemoryCell(v)) return this.memoryRead({ address: num(v.address), width: v.width, ident: v.ident }, at);
+    if (isRead(v)) return this.readValue(v, at as TS.Expression);
+    if (isTable(v)) return this.tableRead(v, at);
     if (typeof v === "number" && Number.isFinite(v) && !Number.isInteger(v)) return this.fixedConst(v, at);
     const n = this.asInteger(h, at);
     return n === null ? null : note(num(n), "given");
@@ -18739,9 +18767,12 @@ export class Structured {
     let ok = true;
     const right = assigns ? (e as TS.BinaryExpression).right : undefined;
     const place = this.unwrap(target);
-    let pinned = false, ofUnit: TS.Node | undefined;
+    let pinned = false, pinnedMemory = false, ofUnit: TS.Node | undefined;
     const readsCell = (x: TS.Node): boolean => !!ts.forEachChild(x, (c) => (ts.isElementAccessExpression(c) || ts.isPropertyAccessExpression(c) || readsCell(c)) || undefined);
     const body = this.collect(() => {
+      const memory = this.memoryPlace(place);
+      if (memory === null) { ok = false; return; }
+      if (memory) { this.pinnedMemory.set(place, this.memorySettled(memory, place)); pinnedMemory = true; }
       // (`ids[next++]++`, `hp[i] -= hit()`: the cell it is, once, for what is read, stored and given.)
       if ((this.does(target) || (right && this.does(right)) || readsCell(place)) && !this.pinned.has(place)) {
         const b = this.bindingOf(place);
@@ -18768,6 +18799,7 @@ export class Structured {
       this.emit({ kind: "return", value, at, label }, e);
     });
     if (pinned) this.pinned.delete(place);
+    if (pinnedMemory) this.pinnedMemory.delete(place);
     if (ofUnit) this.pinnedUnits.delete(ofUnit);
     if (!ok) return null;
     return this.mark<NumExpr>({ kind: "call", call: { name: "(update)", at, label, params: [], result: { decl: result, kind: "number" }, body } }, e);
@@ -18833,6 +18865,8 @@ export class Structured {
       const from = this.unitExpr(e.expression.expression), to = this.unitExpr(other);
       return from && to ? this.mark<NumExpr>({ kind: "unitDistance", from, to, at: this.at(e), label: this.label(e) }, e) : null;
     }
+    const memory = this.memoryPlace(expr);
+    if (memory !== undefined) return memory && this.memoryRead(memory, e);
     const h = this.evaluate(expr);
     // No function: `let f: (() => void) | undefined = undefined`; no instance (B9): `let next: Node | null = null`.
     if (h && (h.value === undefined || h.value === null) && this.noFunction(expr)) return num(0);
@@ -19694,6 +19728,56 @@ export class Structured {
     }
   }
 
+  /**
+   * `memory.u32[address]`: the address, known when the script is built or worked out in the game. Undefined for anything
+   * else; null where the address is wrong, which has been said.
+   */
+  private memoryPlace(expr: TS.Expression): MemoryPlace | null | undefined {
+    const { ts } = this, e = this.unwrap(expr), pinned = this.pinnedMemory.get(e);
+    if (pinned) return pinned;
+    if (!ts.isElementAccessExpression(e)) { const v = ts.isIdentifier(e) ? this.evaluate(e)?.value : undefined; return isMemoryCell(v) ? { address: num(v.address), width: v.width, ident: v.ident } : undefined; }
+    // (Asked by its type first: what is worked out of an expression here may have something to say of its own.)
+    if (!isMemoryElement(ts, this.c.checker, e)) return undefined;
+    const known = this.evaluate(e)?.value;
+    if (isMemoryCell(known)) return { address: num(known.address), width: known.width, ident: known.ident };
+    const cells = this.evaluate(e.expression)?.value;
+    if (!isMemoryCells(cells)) { if (known === undefined && this.evaluate(e)) return null; this.c.error(e.expression, "Which of memory.u32, memory.u16 and memory.u8 this is has to be known when the script is built: write it out, in an if for each."); return null; }
+    const address = this.num(e.argumentExpression);
+    return address && { address, width: cells.width, ident: `${cells.ident}[…]` };
+  }
+  /** One to read and then write: its address worked out once. */
+  private memorySettled(m: MemoryPlace, at: TS.Node): MemoryPlace { return { ...m, address: this.temp(m.address, at, true) }; }
+  private memoryRead(m: MemoryPlace, at: TS.Node): NumExpr {
+    this.memoryWarned(m, false, at);
+    return this.mark<NumExpr>({ kind: "memoryRead", address: m.address, width: m.width, at: this.at(at), label: this.label(at) }, at);
+  }
+  private memoryWrite(e: TS.Node, m: MemoryPlace, value: NumExpr): void {
+    this.memoryWarned(m, true, e);
+    this.emit({ kind: "memoryWrite", address: m.address, value, width: m.width, at: this.at(e), label: this.label(e) }, e);
+  }
+  /** What is known of an address that is known: that Remastered ends the game there, or takes no write, or that each computer has its own. A word on the line, and no obstacle. */
+  private memoryWarned(m: MemoryPlace, write: boolean, at: TS.Node): void {
+    if (m.address.kind !== "const") return;
+    const said = memoryWarning(m.address.value >>> 0, m.width, write);
+    if (said) this.emit({ kind: "remark", short: said.short, text: said.text, warning: true, at: this.at(at) }, at);
+  }
+  /** `memory.u32[address] = value`, `+=` and the rest. */
+  private memoryAssign(e: TS.BinaryExpression, m: MemoryPlace, op: TS.SyntaxKind): void {
+    const { ts } = this;
+    if (op === ts.SyntaxKind.EqualsToken) {
+      // (The address before the value, as JavaScript has it, where the value may change what it reads.)
+      const to = this.does(e.right) ? this.memorySettled(m, e.left) : m, value = this.num(e.right);
+      if (value) this.memoryWrite(e, to, value);
+      return;
+    }
+    const arith = compoundOp(ts, op);
+    if (!arith) { this.c.error(e, "Only = += -= *= /= %= &= |= ^= <<= >>= >>>= assign a number."); return; }
+    const to = this.memorySettled(m, e.left);
+    // (And what is there before the right side is worked out, when that does something.)
+    const read = this.memoryRead(to, e.left), now = this.does(e.right) ? this.temp(read, e.left) : read, by = this.num(e.right);
+    if (by) this.memoryWrite(e, to, this.mark<NumExpr>({ kind: "binary", op: arith, left: now, right: by, at: this.at(e), label: this.label(e) }, e));
+  }
+
   /** A cell of the game's tables as a number: `stats(units.TerranMarine).minerals`. */
   private tableRead(v: TableValue, at: TS.Node): NumExpr | null {
     if (v.field.writeOnly) {
@@ -19866,6 +19950,7 @@ export class Structured {
     if (isCondition(v)) return this.conditionOf(v, at);
     if (isRead(v)) return this.readBool(v, at);
     if (isTable(v)) { const read = this.tableRead(v, at); return read ? this.mark<BoolExpr>({ kind: "test", expr: read, at: this.at(at), label: this.label(at) }, at) : FALSE; }
+    if (isMemoryCell(v)) return this.mark<BoolExpr>({ kind: "test", expr: this.memoryRead({ address: num(v.address), width: v.width, ident: v.ident }, at), at: this.at(at), label: this.label(at) }, at);
     if (isInput(v)) return this.inputBool(v, at);
     if (isChat(v)) return this.inputBool(v.matched, at);
     if (isMouse(v)) { this.c.error(at, "mouse() is a place on the map, not a condition: compare its x or its y."); return FALSE; }

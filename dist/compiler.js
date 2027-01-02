@@ -37,9 +37,9 @@ var WEAPON_COLUMNS = [
   { name: "error", base: 6645096, width: 2 },
   { name: "icon", base: 6645632, width: 2 }
 ];
-var weaponCell = (name, index) => {
+var weaponCell = (name, index2) => {
   const c2 = WEAPON_COLUMNS.find((x) => x.name === name);
-  return { name: `weapon.${name}`, base: c2.base, stride: c2.width, index, width: c2.width };
+  return { name: `weapon.${name}`, base: c2.base, stride: c2.width, index: index2, width: c2.width };
 };
 var PROJECTILE_COLUMNS = ["flingy", "behavior", "life", "spin", "forward", "up"];
 var SPARE_WEAPONS = [118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 110, 117];
@@ -2209,6 +2209,7 @@ var UNMODELLED = {
   [ConditionType.LeastResources]: "who has the least resources"
 };
 var unmodelled = (type, then) => UNMODELLED[type] ? `The simulator does not know ${UNMODELLED[type]}: ${then}.` : void 0;
+var LAST_GROUP = 26;
 var FOREVER = 4294967295;
 var Simulation = class {
   triggers;
@@ -2244,9 +2245,12 @@ var Simulation = class {
     this.game = new World(options, this.player);
     this.game.onDeath = (u3) => this.deaths.set(u3.type * 4096 + u3.owner, (this.deaths.get(u3.type * 4096 + u3.owner) ?? 0) + 1 >>> 0);
   }
+  /** What holds the game's memory besides the deaths, when programs run beside the triggers: a Deaths of a player past the groups, which is `memory()`, is asked there. */
+  memory;
   /** A player's deaths of a unit; a group's are its players' together. Of a class (Any Unit, Men, Buildings, Factories), the units lost in fights. */
   death(player, unit) {
     if (unit >= 229 && unit <= 232) return this.game.losses(this.game.players.of(player, this.current), unit);
+    if (this.memory && player > LAST_GROUP && unit < 228) return this.memory.read(player, unit);
     let n = 0;
     for (const p of this.game.players.of(player, this.current)) n += this.deaths.get(unit * 4096 + p) ?? 0;
     return n >>> 0;
@@ -2258,16 +2262,20 @@ var Simulation = class {
   /** A Set Deaths action: set to, add or subtract, for each player the action names. */
   changeDeath(player, unit, modifier, amount) {
     const n = amount >>> 0;
+    if (this.memory && player > LAST_GROUP && unit < 228) {
+      this.memory.write(player, unit, modifier, n);
+      return;
+    }
     for (const p of this.game.players.of(player, this.current)) {
       const cur = this.deaths.get(unit * 4096 + p) ?? 0;
       this.deaths.set(unit * 4096 + p, (modifier === SetModifier.SetTo ? n : modifier === SetModifier.Add ? cur + n : Math.max(0, cur - n)) >>> 0);
     }
   }
-  text(index) {
+  text(index2) {
     const { strings: strings2 } = this.options;
-    if (!strings2 || index === 0) return void 0;
-    if (typeof strings2 === "function") return strings2(index) ?? void 0;
-    const s = strings2[index - 1];
+    if (!strings2 || index2 === 0) return void 0;
+    if (typeof strings2 === "function") return strings2(index2) ?? void 0;
+    const s = strings2[index2 - 1];
     return s && "text" in s ? s.text : void 0;
   }
   /** One frame of the game: the wait slots counted down, then a pass if one is due. True when a pass ran. */
@@ -2739,6 +2747,7 @@ var isNumExpr = (e) => {
     case "unitField":
     case "unitDistance":
     case "tableRead":
+    case "memoryRead":
     case "input":
     case "taskHandle":
       return true;
@@ -2816,6 +2825,10 @@ function declarations(body2) {
         break;
       case "tableWrite":
         init(s.value);
+        break;
+      case "memoryWrite":
+        expr(s.address);
+        expr(s.value);
         break;
       case "if":
         init(s.cond);
@@ -2977,6 +2990,9 @@ function declarations(body2) {
         break;
       case "randomInt":
         expr(e.bound);
+        break;
+      case "memoryRead":
+        expr(e.address);
         break;
       case "textLength":
         text(e.of);
@@ -3262,6 +3278,7 @@ var FLAGS = new Set(UNIT_FLAGS2);
 function typeNumbers(program, hints = []) {
   const errors = [];
   const never = /* @__PURE__ */ new Set();
+  const dwords = /* @__PURE__ */ new Set();
   const stores2 = [];
   const counted2 = /* @__PURE__ */ new WeakSet();
   let counter = null;
@@ -3381,6 +3398,7 @@ function typeNumbers(program, hints = []) {
       case "unitField":
       case "unitDistance":
       case "tableRead":
+      case "memoryRead":
       case "input":
       case "randomInt":
         return true;
@@ -3411,6 +3429,52 @@ function typeNumbers(program, hints = []) {
         return false;
     }
   };
+  const wide = (e) => {
+    switch (e.kind) {
+      case "read":
+        return true;
+      case "memoryRead":
+        return e.width === 4;
+      case "tableRead":
+        return e.cell.width === 4;
+      case "var":
+        return !decls.get(e.id)?.bits && dwords.has(e.id);
+      case "element":
+      case "pop":
+        return !arrays.get(e.array)?.bits && dwords.has(e.array);
+      case "call":
+        return !e.call.result?.decl.bits;
+      case "cast":
+        return wide(e.expr);
+      case "ternary":
+        return wide(e.whenTrue) || wide(e.whenFalse);
+      case "intrinsic":
+        return (e.name === "min" || e.name === "max") && e.args.some(wide);
+      case "binary":
+        switch (e.op) {
+          case "&":
+            return wide(e.left) && wide(e.right);
+          case "|":
+          case "^":
+            return wide(e.left) || wide(e.right);
+          case "%":
+          case ">>":
+          case "/":
+            return wide(e.left);
+          default:
+            return false;
+        }
+      default:
+        return false;
+    }
+  };
+  const cellCall = (e) => {
+    if (e.kind !== "call" || e.call.result?.decl.bits) return false;
+    const body2 = (e.call.fn ? functions2.get(e.call.fn)?.body : e.call.body)?.filter((s) => s.kind !== "remark");
+    const value = body2?.length === 1 && body2[0].kind === "return" ? body2[0].value : void 0;
+    return !!value && (value.kind === "read" || value.kind === "memoryRead" || value.kind === "tableRead" || cellCall(value));
+  };
+  const above = (e) => e.kind === "const" && nonNegative(e);
   const whole3 = (e, at, what = "This") => {
     const [value, t] = num5(e);
     if (t === "fixed") fraction(at, what, value);
@@ -3444,6 +3508,8 @@ function typeNumbers(program, hints = []) {
           return [e, "fixed"];
         }
         if (t === "fixed") fraction(e.at, `${e.to}(\u2026) reads a whole number's 32 bits; what it is given`, inner);
+        if (settled3 && e.to === "i32" && t !== "u32" && (cellCall(inner) || nonNegative(inner) && wide(inner)))
+          return [{ kind: "binary", op: "+", left: inner, right: { kind: "const", value: 0 }, at: e.at, label: `${e.to}(\u2026)` }, "i32"];
         if (settled3) return [inner, e.to];
         e.expr = inner;
         return [e, e.to];
@@ -3499,6 +3565,10 @@ function typeNumbers(program, hints = []) {
       }
       case "randomInt":
         e.bound = floor(e.bound, e.at);
+        return [e, "i32"];
+      // (An address is 32 bits, whichever way they are read: nothing stops it at 0. What is there reads as the game's tables do.)
+      case "memoryRead":
+        e.address = whole3(e.address, e.at, "An address");
         return [e, "i32"];
       case "taskHandle":
         return [e, "i32"];
@@ -3621,7 +3691,7 @@ function typeNumbers(program, hints = []) {
         if (leftU && rightU) e.unsigned = true;
         else if (leftU) e.unsigned = nonNegative(right) ? true : "left";
         else if (rightU) e.unsigned = nonNegative(left) ? true : "right";
-        else if (nonNegative(left) && nonNegative(right)) e.unsigned = true;
+        else if (nonNegative(left) && nonNegative(right) || cellCall(left) && above(right) || above(left) && cellCall(right)) e.unsigned = true;
         else if (nonNegative(left) && right.kind !== "const" && left.kind !== "const") e.unsigned = "left";
         else if (nonNegative(right) && left.kind !== "const" && right.kind !== "const") e.unsigned = "right";
         return e;
@@ -3813,6 +3883,10 @@ function typeNumbers(program, hints = []) {
       case "tableWrite":
         s.value = isTextExpr(s.value) ? text(s.value) : s.boolean ? bool(s.value) : floor(s.value, s.at);
         break;
+      case "memoryWrite":
+        s.address = whole3(s.address, s.at, "An address");
+        s.value = whole3(s.value, s.at, "What is written to memory");
+        break;
       case "if":
         s.cond = bool(s.cond);
         s.then.forEach(stmt);
@@ -3909,6 +3983,13 @@ function typeNumbers(program, hints = []) {
     changed = false;
     for (const [id, value] of stores2) if (never.has(id) && !(counted2.has(value) && !spoiled.has(id)) && !nonNegative(value)) {
       never.delete(id);
+      changed = true;
+    }
+  }
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const [id, value] of stores2) if (never.has(id) && !dwords.has(id) && wide(value)) {
+      dwords.add(id);
       changed = true;
     }
   }
@@ -4148,6 +4229,9 @@ function inputsOf(programs) {
       case "randomInt":
         expr(e.bound);
         break;
+      case "memoryRead":
+        expr(e.address);
+        break;
       case "and":
       case "or":
         e.items.forEach(expr);
@@ -4229,6 +4313,10 @@ function inputsOf(programs) {
         break;
       case "tableWrite":
         any(s.value);
+        break;
+      case "memoryWrite":
+        expr(s.address);
+        expr(s.value);
         break;
       case "centerLocation":
         expr(s.x);
@@ -4362,6 +4450,176 @@ function numberSyncSlots(program, base) {
   return count;
 }
 
+// compiler/memory.ts
+var MEMORY_GROUPS = {
+  vision: ["MemoryVision", "How the game keeps fog of war."],
+  game: ["MemoryGame", "The game as a whole."],
+  map: ["MemoryMap", "The map being played."]
+};
+var MEMORY_FIELDS = [
+  {
+    path: ["vision", "countdown"],
+    base: 5361304,
+    width: 4,
+    doc: "Frames until the game works out again what every player sees. It counts down from 100 each frame; at 0 every tile goes back to fog and every unit reveals what it sees again. Between, a tile once revealed stays revealed. Write 1 after drawing and the next frame starts from a wiped board \u2014 `fog` does this for you.",
+    remastered: "Remastered: read and written as in 1.16.1 (its own EUD emulator; its frame step is 1.16.1's line for line). Played: the S4 fog probes."
+  },
+  {
+    path: ["game", "frame"],
+    base: 5763644,
+    width: 4,
+    readonly: true,
+    doc: "Game frames since the game began: 24 a second on Fastest, the same on every player's computer.",
+    remastered: "Remastered: read allowed (its own EUD emulator). The game keeps it; a write would only confuse its own count."
+  },
+  {
+    path: ["map", "width"],
+    base: 5763540,
+    width: 2,
+    readonly: true,
+    doc: "The map's width, in tiles (a tile is 32 pixels).",
+    remastered: "Remastered: read allowed (its own EUD emulator)."
+  },
+  {
+    path: ["map", "height"],
+    base: 5763542,
+    width: 2,
+    readonly: true,
+    doc: "The map's height, in tiles (a tile is 32 pixels).",
+    remastered: "Remastered: read allowed (its own EUD emulator)."
+  }
+];
+var LOCATION_TABLE = 5823584;
+var LOCATION_BYTES = 20;
+var LOCATION_SIDES = ["left", "top", "right", "bottom"];
+function locationField(side2) {
+  return { name: side2, doc: `The location's ${side2} edge, in pixels.`, base: LOCATION_TABLE + 4 * LOCATION_SIDES.indexOf(side2), stride: LOCATION_BYTES, width: 4 };
+}
+var LOCAL_FIELDS = [
+  {
+    path: ["player", ""],
+    base: 5318276,
+    width: 4,
+    readonly: true,
+    doc: "The player sitting at this computer: 0 for Player 1, 1 for Player 2, \u2026 Every computer has its own.",
+    remastered: "Remastered: the real local player number (its own EUD emulator). Played: 0 in a game hosted alone."
+  },
+  {
+    path: ["camera", "x"],
+    base: 6456460,
+    width: 4,
+    readonly: true,
+    doc: "Where this computer's screen is on the map: the left edge, in pixels. The screen is 640 pixels wide in Classic graphics and 853 in Remastered's at 16:9.",
+    remastered: "Remastered: the real camera, read live (its own EUD emulator); a write is ignored \u2014 centerView() moves it. Played."
+  },
+  {
+    path: ["camera", "y"],
+    base: 6456488,
+    width: 4,
+    readonly: true,
+    doc: "Where this computer's screen is on the map: the top edge, in pixels.",
+    remastered: "Remastered: the real camera, read live (its own EUD emulator); a write is ignored. Played."
+  },
+  {
+    path: ["mouse", "x"],
+    base: 7134660,
+    width: 4,
+    readonly: true,
+    doc: "Where this computer's mouse is on the screen, from its left edge, in the game's pixels: 0 to 639 in Classic graphics, to 852 in Remastered's at 16:9. On the map it is local.camera.x + local.mouse.x; mouse(p) is that place, sent to every computer.",
+    remastered: "Remastered: its input record, read live; in widescreen wider than 640 (2560 screen pixels read as 853). Played."
+  },
+  {
+    path: ["mouse", "y"],
+    base: 7134664,
+    width: 4,
+    readonly: true,
+    doc: "Where this computer's mouse is on the screen, from its top edge, in the game's pixels: 0 to 479.",
+    remastered: "Remastered: its input record, read live. Played."
+  },
+  {
+    path: ["mouse", "buttons"],
+    base: 7134656,
+    width: 4,
+    readonly: true,
+    doc: `Which of this computer's mouse buttons are down now, as bits: 2 the left, 8 the right. clicked(p, "right") is the same press sent to every computer, frames later; this is where the mouse was when it went down.`,
+    remastered: "Remastered: its input record, read live (its own EUD emulator). Played."
+  },
+  {
+    path: ["card", "buttonSet"],
+    base: 6865228,
+    width: 2,
+    readonly: true,
+    doc: "Which buttons this computer's command card shows: the button set's number. One unit type, or several of one type, shows that type's own set (a Medic's is 34); units of several types show 244; 229 is the Cancel card a targeting cursor brings up.",
+    remastered: "Remastered: read allowed (its own EUD emulator), read live. Played: 34 for one Medic or several, 0 for a Marine, 244 for a Medic and a Marine, 229 while a targeting cursor is up."
+  },
+  {
+    path: ["screen", "width"],
+    base: 7139312,
+    width: 2,
+    readonly: true,
+    doc: "The width of this computer's game screen bitmap, in the game's pixels: in Remastered graphics, how wide the game is drawn, which follows the shape of the display (853 at 16:9, 640 at 4:3). Classic graphics always draws 640 wide and pillarboxes the rest, but this still reads the display's width, so it does not tell the two apart.",
+    remastered: "Remastered: read allowed (its own EUD emulator). Played: the same value in Classic and Remastered graphics on one display."
+  }
+];
+var LOCAL_MEMORY = [
+  { name: "the local player", from: 5318276, size: 4 },
+  { name: "the keys held", from: 5859864, size: 256 },
+  { name: "the camera", from: 6456460, size: 4 },
+  { name: "the camera", from: 6456488, size: 4 },
+  { name: "the selection", from: 6456504, size: 48 },
+  { name: "the mouse buttons", from: 7134656, size: 4 },
+  { name: "the mouse", from: 7134660, size: 8 },
+  { name: "the command card", from: 6865228, size: 2 },
+  { name: "the screen", from: 7139312, size: 2 }
+];
+function localMemoryAt(address) {
+  return LOCAL_MEMORY.find((m) => address >= m.from && address < m.from + m.size)?.name;
+}
+function localName(f) {
+  return f.path[1] ? `local.${f.path[0]}.${f.path[1]}` : `local.${f.path[0]}`;
+}
+function memoryTableField(f) {
+  return { name: f.path.join("."), doc: f.doc, base: f.base, stride: 0, width: f.width, ...f.readonly ? { readonly: true } : {} };
+}
+
+// compiler/memoryCells.ts
+var index;
+function cellsInDword(address) {
+  if (!index) index = everyCell();
+  return index.get(address) ?? [];
+}
+function everyCell() {
+  const out = /* @__PURE__ */ new Map();
+  const add = (cell) => {
+    const at = cell.base + cell.index * cell.stride + (cell.key ?? 0), shift = 8 * (at & 3) + (cell.width === "bit" ? cell.bit ?? 0 : 0);
+    const mask = cell.width === 4 ? 4294967295 : (cell.width === "bit" ? 1 : 2 ** (8 * cell.width) - 1) * 2 ** shift >>> 0;
+    const had = out.get(at - (at & 3));
+    if (had) had.push({ cell, shift, mask });
+    else out.set(at - (at & 3), [{ cell, shift, mask }]);
+  };
+  for (const kind of Object.keys(TABLE_FIELDS)) {
+    for (const f of TABLE_FIELDS[kind]) {
+      if (f.special) continue;
+      const one = { name: `${kind}.${f.name}`, width: f.width, ...f.bit !== void 0 ? { bit: f.bit } : {}, ...f.scale ? { scale: f.scale } : {}, ...kind === "player" ? { player: true } : {} };
+      for (let i = 0; i < TABLE_SIZE[kind]; i++) {
+        if (!f.keyed) {
+          add({ ...one, base: f.base, stride: f.stride, index: i });
+          continue;
+        }
+        const more = f.keyed.broodWar;
+        for (let k5 = 0; k5 < TABLE_SIZE[f.keyed.kind]; k5++) add({ ...one, index: i, ...more && k5 >= more.from ? { base: more.base, stride: more.stride, key: k5 - more.from } : { base: f.base, stride: f.stride, key: k5 } });
+      }
+    }
+  }
+  for (const side2 of LOCATION_SIDES) {
+    const f = locationField(side2);
+    for (let i = 0; i < 255; i++) add({ name: `location.${side2}`, base: f.base, stride: f.stride, index: i, width: 4 });
+  }
+  for (const f of MEMORY_FIELDS) add({ name: `memory.${f.path.join(".")}`, base: f.base, stride: 0, index: 0, width: f.width });
+  for (const f of LOCAL_FIELDS) add({ name: localName(f), base: f.base, stride: 0, index: 0, width: f.width });
+  return out;
+}
+
 // compiler/fogShapes.ts
 var FOG_SHAPES = [
   // 1
@@ -4391,6 +4649,11 @@ var FOG_SHAPES = [
 // compiler/simulateIr.ts
 var FOG_SIZE = 256;
 var FRAMES_PER_SECOND = 24;
+var DEATHS_AT = 5808996;
+var DEATHS_CELLS = 12 * 228;
+var isMemory = (player, unitId) => player > LAST_GROUP && unitId < 228;
+var memoryOf = (player, unitId) => (DEATHS_AT + 4 * (12 * unitId + player)) % 2 ** 32;
+var MASKED = 17235;
 var FRAMES_PER_GAME_SECOND = 16;
 var U323 = 4294967296;
 var noSuch = (what, value, then) => `The ${what} here is ${(value | 0).toLocaleString("en-US")}, and there is no such ${what} (${what === "player" ? "P1 is 0, P12 is 11, CurrentPlayer is 13" : "locations go from 1 to 255"}): ${then}.`;
@@ -4521,11 +4784,11 @@ var ProgramRun = class {
   held;
   /** The variables of the functions it calls. */
   ofFunctions;
-  constructor(sim, index, program, player, common = newCommon(), across = newCommon()) {
+  constructor(sim, index2, program, player, common = newCommon(), across = newCommon()) {
     this.held = new Set(programDeclarations(program).filter((d) => d.held).map((d) => d.id));
     this.ofFunctions = innerDeclarations(program);
     this.sim = sim;
-    this.index = index;
+    this.index = index2;
     this.program = program;
     this.player = player;
     this.common = common;
@@ -4723,10 +4986,10 @@ var ProgramRun = class {
    * Here it is said (`faults`): an index off the end is a mistake in every script that has one, but where the script asks
    * for just that beside it (`asked`, no `what`).
    */
-  *cell(array, index, at, what) {
+  *cell(array, index2, at, what) {
     const a2 = this.arrays.get(array);
     if (!a2) throw new Error(`The array ${array} is not one of the program's (line ${at.line}).`);
-    const i = yield* this.num(index);
+    const i = yield* this.num(index2);
     if (a2.decl.slice) {
       const of = this.arrays.get(a2.decl.slice.of);
       if (!of) throw new Error(`The array ${a2.decl.slice.of} is not one of the program's (line ${at.line}).`);
@@ -5023,6 +5286,8 @@ var ProgramRun = class {
       }
       case "tableRead":
         return this.sim.tableRead(e.cell, e.at, this.player) | 0;
+      case "memoryRead":
+        return this.sim.memoryRead(this.aligned((yield* this.num(e.address)) >>> 0, e.width, e.at), e.width, e.at, this.player) | 0;
       case "input":
         return this.sim.input(e.input) | 0;
       case "randomInt": {
@@ -5424,6 +5689,12 @@ var ProgramRun = class {
     }
     return "next";
   }
+  /** An address as the game takes it: of a dword or a word, the multiple of its width at or below it, which is said. */
+  aligned(address, width2, at) {
+    const over = address % width2;
+    if (over) this.sim.faults.push({ cycle: this.sim.cycle, frame: this.sim.frame, program: this.index, at, message: `0x${address.toString(16).toUpperCase()} is no multiple of ${width2}, and memory.u${8 * width2} reads and writes only at those: this is 0x${(address - over).toString(16).toUpperCase()}, as it is in the game.` });
+    return address - over;
+  }
   *stmt(s, ctx) {
     if (s.label !== "(closures)") this.step();
     this.line = s.at;
@@ -5536,6 +5807,11 @@ var ProgramRun = class {
         }
         const value = s.boolean ? (yield* this.bool(s.value)) ? 1 : 0 : yield* this.amount(s.value);
         this.sim.tableWrite(s.cell, value, s.scaled === true);
+        return "next";
+      }
+      case "memoryWrite": {
+        const address = this.aligned((yield* this.num(s.address)) >>> 0, s.width, s.at);
+        this.sim.memoryWrite(address, yield* this.num(s.value), s.width, s.own === true);
         return "next";
       }
       case "copyCells":
@@ -6040,6 +6316,10 @@ var ProgramSimulation = class {
       properties: options.properties
     });
     this.game = this.world.game;
+    this.world.memory = {
+      read: (player, unit) => this.dwordAt(memoryOf(player, unit)).value,
+      write: (player, unit, modifier, amount) => this.changeMemory(player, unit, modifier, amount)
+    };
     this.shared = options.world !== void 0;
     this.asksForText = asksForText(programs);
     if (options.world) {
@@ -6105,7 +6385,7 @@ var ProgramSimulation = class {
       case ConditionType.Never:
         return false;
       case ConditionType.Deaths: {
-        const v = this.world.death(c2.player, c2.unitId);
+        const v = this.deathsOf(c2, at, player);
         const n = c2.amount >>> 0;
         return c2.comparison === Comparison.AtLeast ? v >= n : c2.comparison === Comparison.AtMost ? v <= n : c2.comparison === Comparison.Exactly ? v === n : false;
       }
@@ -6138,7 +6418,7 @@ var ProgramSimulation = class {
   quantity(c2) {
     switch (c2.type) {
       case ConditionType.Deaths:
-        return this.world.death(c2.player, c2.unitId);
+        return this.deathsOf(c2);
       case ConditionType.ElapsedTime:
         return Math.floor((this.shared ? this.world.frame : this.cycle) / FRAMES_PER_GAME_SECOND);
       default:
@@ -6184,8 +6464,8 @@ var ProgramSimulation = class {
     for (const [player, units] of this.selections) if (units.some((u3) => !u3.alive)) this.selections.set(player, units.filter((u3) => u3.alive));
   }
   /** The unit in a slot of the selection at the computer a program reads (\`localRead\`'s), if it is still there. */
-  selectedUnit(index) {
-    const u3 = this.selections.get(this.sendingFrom ?? this.slotOf(13))?.[index];
+  selectedUnit(index2) {
+    const u3 = this.selections.get(this.sendingFrom ?? this.slotOf(13))?.[index2];
     return u3?.alive ? u3 : null;
   }
   /** A player's screen moves: its top left corner to this place on the map, in pixels (what \`local.camera\` reads). */
@@ -6313,6 +6593,14 @@ var ProgramSimulation = class {
   }
   /** The conditions a note was made for. */
   asked = /* @__PURE__ */ new Set();
+  /** The lines a note of an address was made for: one is enough of a line that goes through a table. */
+  askedMemory = /* @__PURE__ */ new Set();
+  noteMemory(address, at, player) {
+    const line = `${at.file}:${at.line}`;
+    if (this.askedMemory.has(line)) return;
+    this.askedMemory.add(line);
+    this.note(`The simulator does not know what the game keeps at 0x${address.toString(16).toUpperCase()} before a program writes it: this reads 0. Run the tests in the game to see what is there.`, at, player);
+  }
   note(message, at, player) {
     if (!this.notes.some((n) => n.message === message && n.at.file === at.file && n.at.line === at.line)) this.notes.push({ at, frame: this.frame, player, message });
   }
@@ -6324,7 +6612,9 @@ var ProgramSimulation = class {
   }
   /** A cell of the game's tables, in the script's units: what a program wrote, else the caller's answer, else 0. `at`: the program's read of it. */
   tableRead(c2, at, player = this.player) {
-    if (c2.name === "memory.game.frame") return this.frame;
+    if (c2.name === "memory.game.frame") return this.frame + this.frameShift >>> 0;
+    const own = c2.name.startsWith("local.") ? this.ownRead(c2.name) : void 0;
+    if (own !== void 0) return own;
     if (c2.name === "memory.vision.countdown") return this.countdown;
     const local = c2.name.startsWith("local.") ? this.localRead(c2.name) : void 0;
     if (local !== void 0) return local;
@@ -6408,8 +6698,16 @@ var ProgramSimulation = class {
     return rows;
   }
   /** `scaled`: the value is already what the cell stores. A cell holds what its width allows and no more. */
-  tableWrite(c2, value, scaled2, text) {
+  tableWrite(c2, value, scaled2, text, own = false) {
     if (c2.name === "memory.vision.countdown") this.countdown = value;
+    if (c2.name === "memory.game.frame") {
+      this.frameShift = value - this.frame;
+      return;
+    }
+    if (c2.name.startsWith("local.")) {
+      this.ownWrite(c2.name, value, own);
+      return;
+    }
     if (c2.name.startsWith("location.")) {
       const n = c2.index + 1, b = this.locations.get(n) ?? { left: 0, top: 0, right: 0, bottom: 0 };
       this.locations.set(n, { ...b, [c2.name.slice("location.".length)]: Math.min(value, cellMax(4)) });
@@ -6429,6 +6727,78 @@ var ProgramSimulation = class {
       }
     }
   }
+  /** The game's memory where a program wrote it and no cell the simulator knows by another name holds all of it: the dwords, by address. */
+  written = /* @__PURE__ */ new Map();
+  /** How far a program moved the game's count of frames, and what it wrote over what this computer has of its own: of the mouse, for the frame, since the game writes it again. */
+  frameShift = 0;
+  ownWritten = /* @__PURE__ */ new Map();
+  /** `own`: written under a test of a Local value or from one, so at the writing program's computer only; else every computer runs the write. */
+  ownWrite(name, value, own) {
+    for (const at of own ? [this.slotOf(13)] : Array.from({ length: 12 }, (_, i) => i)) this.ownWritten.set(`${at}:${name}`, { value, frame: this.frame, selected: this.selections.get(at) });
+  }
+  /** What was written, until the game writes it again: the mouse every frame, the command card when the selection changes. */
+  ownRead(name) {
+    const at = this.sendingFrom ?? this.slotOf(13), w = this.ownWritten.get(`${at}:${name}`);
+    if (!w || name.startsWith("local.mouse.") && w.frame !== this.frame || name.startsWith("local.card.") && w.selected !== this.selections.get(at)) return void 0;
+    return w.value;
+  }
+  /** A dword of the game's memory as far as the simulator knows it, and which of its bits those are: the deaths, the tables as `stats()` has them, the locations, what a program wrote there. */
+  dwordAt(address) {
+    const death = (address - DEATHS_AT) / 4;
+    if (death >= 0 && death < DEATHS_CELLS) return { value: this.world.death(death % 12, Math.floor(death / 12)), known: 4294967295 };
+    const held = this.written.get(address);
+    let value = held?.value ?? 0, known = held?.known ?? 0;
+    for (const { cell, shift, mask } of cellsInDword(address)) {
+      const n = this.storedIn(cell);
+      if (n === void 0) continue;
+      value = (value & ~mask | n * 2 ** shift & mask) >>> 0;
+      known = (known | mask) >>> 0;
+    }
+    return { value: value >>> 0, known };
+  }
+  /** What a cell of the tables holds, as the game stores it (not in the script's units); undefined when nobody said. */
+  storedIn(c2) {
+    if (c2.name.startsWith("local.") || c2.name.startsWith("location.") || c2.name === "memory.game.frame" || c2.name === "memory.vision.countdown") return this.tableRead(c2);
+    const stored = this.tables.get(this.cellKey(c2));
+    if (typeof stored === "number") return stored;
+    const start = stored === null ? void 0 : this.tableOf?.(c2);
+    if (typeof start === "number") return Math.max(0, Math.round(start * (c2.scale ?? 1)));
+    return c2.name.startsWith("damage.") ? this.tableRead(c2) : void 0;
+  }
+  writeDword(address, value, mask, own = false) {
+    const now = this.dwordAt(address).value, next = (now & ~mask | value & mask) >>> 0;
+    const death = (address - DEATHS_AT) / 4;
+    if (death >= 0 && death < DEATHS_CELLS) {
+      this.world.setDeath(death % 12, Math.floor(death / 12), next);
+      return;
+    }
+    const cells = cellsInDword(address);
+    if (cells.some((x) => x.cell.name.startsWith("local.camera.") || x.cell.name.startsWith("local.screen."))) return;
+    this.written.set(address, { value: next, known: ((this.written.get(address)?.known ?? 0) | mask) >>> 0 });
+    for (const x of cells) if (x.mask & mask) this.tableWrite(x.cell, ((next & x.mask) >>> 0) / 2 ** x.shift, true, void 0, own);
+  }
+  /** `memory.u32[address]`: an address that is a multiple of the width. */
+  memoryRead(address, width2, at, player = this.player) {
+    const low = address & 3, d = this.dwordAt(address - low >>> 0), mask = width2 === 4 ? 4294967295 : (2 ** (8 * width2) - 1) * 2 ** (8 * low) >>> 0;
+    if (at && (d.known & mask) >>> 0 !== mask) this.noteMemory(address, at, player);
+    return ((d.value & mask) >>> 0) / 2 ** (8 * low);
+  }
+  memoryWrite(address, value, width2, own = false) {
+    const low = address & 3, mask = width2 === 4 ? 4294967295 : (2 ** (8 * width2) - 1) * 2 ** (8 * low) >>> 0;
+    this.writeDword(address - low >>> 0, (value >>> 0) * 2 ** (8 * low) % 2 ** 32, mask, own);
+  }
+  /** A Set Deaths of a player past the groups: the dword it names set, added to or subtracted from (which stops at 0), or its bits of a mask. */
+  changeMemory(player, unitId, modifier, amount, mask = 4294967295) {
+    const address = memoryOf(player, unitId), now = (this.dwordAt(address).value & mask) >>> 0, by = amount >>> 0;
+    this.writeDword(address, modifier === SetModifier.SetTo ? by : modifier === SetModifier.Add ? now + by : Math.max(0, now - by), mask);
+  }
+  /** What a Deaths condition asks: a player's deaths, or (`memory()`, a player past the groups) the dword it names. */
+  deathsOf(c2, at, player = this.player) {
+    if (!isMemory(c2.player, c2.unitId)) return this.world.death(c2.player, c2.unitId);
+    const address = memoryOf(c2.player, c2.unitId), mask = c2.mask === MASKED ? c2.location >>> 0 : 4294967295, d = this.dwordAt(address);
+    if (at && (d.known & mask) >>> 0 !== mask) this.noteMemory(address, at, player);
+    return (d.value & mask) >>> 0;
+  }
   /** What a program did to a unit, for the log: the game's nearest action, with the unit in words. */
   unitEvent(run, type, u3, at, extra = {}) {
     const what = `unit ${u3.slot} (type ${u3.type}, P${u3.owner + 1})`;
@@ -6447,6 +6817,10 @@ var ProgramSimulation = class {
     if (a2.type === ActionType.CenterView) this.centerCamera(run.player, a2.location);
     switch (a2.type) {
       case ActionType.SetDeaths:
+        if (isMemory(a2.player, a2.unitId)) {
+          this.changeMemory(a2.player, a2.unitId, a2.modifier, a2.target, a2.mask === MASKED ? a2.location >>> 0 : void 0);
+          return [];
+        }
         this.world.changeDeath(a2.player, a2.unitId, a2.modifier, a2.target);
         return [];
       case ActionType.SetSwitch: {
@@ -6676,7 +7050,7 @@ var TestRegistry = class _TestRegistry {
     }
   }
   /** `%s`, `%d`, `%i`, `%j` and `%o` take the row's values in turn, `$name` a field of a row that is an object; a name with neither gets the row's number. */
-  static title(name, row, index) {
+  static title(name, row, index2) {
     let i = 0;
     let used = false;
     let out = name.replace(/%([sdijo%])/g, (_m, c2) => {
@@ -6691,7 +7065,7 @@ var TestRegistry = class _TestRegistry {
       used = true;
       return String(first[k5]);
     });
-    return used ? out : `${out} (${index + 1})`;
+    return used ? out : `${out} (${index2 + 1})`;
   }
   /** The functions a script imports. */
   library() {
@@ -7940,14 +8314,14 @@ function dataSetEntriesOf(names2, kind, extra = []) {
 function aiScriptEntries() {
   return AI_SCRIPT_CHOICES.map((s) => ({ value: aiScriptCode(s.id), keys: keysFor(s.name, s.id) }));
 }
-var defaultSwitchName = (index) => `Switch ${index + 1}`;
+var defaultSwitchName = (index2) => `Switch ${index2 + 1}`;
 function scriptNames(src = {}) {
   const withMap = !!(src.forceNames || src.locations || src.switchNames || src.unitCustomName || src.sounds);
   const locations = [{ value: 0, keys: ["NoLocation", "No Location"] }];
   const listed = (src.locations ?? []).slice().sort((a2, b) => a2.index - b.index);
   if (!listed.some((l) => l.index === ANYWHERE_INDEX)) listed.push({ index: ANYWHERE_INDEX, name: "Anywhere" });
-  for (const { index, name } of listed) {
-    locations.push({ value: index + 1, keys: index === ANYWHERE_INDEX ? ["Anywhere", ...keysFor(name).filter((k5) => k5 !== "Anywhere")] : keysFor(name) });
+  for (const { index: index2, name } of listed) {
+    locations.push({ value: index2 + 1, keys: index2 === ANYWHERE_INDEX ? ["Anywhere", ...keysFor(name).filter((k5) => k5 !== "Anywhere")] : keysFor(name) });
   }
   const switches = Array.from({ length: SWITCH_COUNT }, (_, i) => {
     const keys = [`Switch${i + 1}`, `Switch ${i + 1}`];
@@ -8081,138 +8455,6 @@ function tidy(s) {
 }
 function builtText(v) {
   return v instanceof Built ? String(v).split(RESTORE).join(String.fromCharCode(DEFAULT_COLOR)) : void 0;
-}
-
-// compiler/memory.ts
-var MEMORY_GROUPS = {
-  vision: ["MemoryVision", "How the game keeps fog of war."],
-  game: ["MemoryGame", "The game as a whole."],
-  map: ["MemoryMap", "The map being played."]
-};
-var MEMORY_FIELDS = [
-  {
-    path: ["vision", "countdown"],
-    base: 5361304,
-    width: 4,
-    doc: "Frames until the game works out again what every player sees. It counts down from 100 each frame; at 0 every tile goes back to fog and every unit reveals what it sees again. Between, a tile once revealed stays revealed. Write 1 after drawing and the next frame starts from a wiped board \u2014 `fog` does this for you.",
-    remastered: "Remastered: read and written as in 1.16.1 (its own EUD emulator; its frame step is 1.16.1's line for line). Played: the S4 fog probes."
-  },
-  {
-    path: ["game", "frame"],
-    base: 5763644,
-    width: 4,
-    readonly: true,
-    doc: "Game frames since the game began: 24 a second on Fastest, the same on every player's computer.",
-    remastered: "Remastered: read allowed (its own EUD emulator). The game keeps it; a write would only confuse its own count."
-  },
-  {
-    path: ["map", "width"],
-    base: 5763540,
-    width: 2,
-    readonly: true,
-    doc: "The map's width, in tiles (a tile is 32 pixels).",
-    remastered: "Remastered: read allowed (its own EUD emulator)."
-  },
-  {
-    path: ["map", "height"],
-    base: 5763542,
-    width: 2,
-    readonly: true,
-    doc: "The map's height, in tiles (a tile is 32 pixels).",
-    remastered: "Remastered: read allowed (its own EUD emulator)."
-  }
-];
-var LOCATION_TABLE = 5823584;
-var LOCATION_BYTES = 20;
-var LOCATION_SIDES = ["left", "top", "right", "bottom"];
-function locationField(side2) {
-  return { name: side2, doc: `The location's ${side2} edge, in pixels.`, base: LOCATION_TABLE + 4 * LOCATION_SIDES.indexOf(side2), stride: LOCATION_BYTES, width: 4 };
-}
-var LOCAL_FIELDS = [
-  {
-    path: ["player", ""],
-    base: 5318276,
-    width: 4,
-    readonly: true,
-    doc: "The player sitting at this computer: 0 for Player 1, 1 for Player 2, \u2026 Every computer has its own.",
-    remastered: "Remastered: the real local player number (its own EUD emulator). Played: 0 in a game hosted alone."
-  },
-  {
-    path: ["camera", "x"],
-    base: 6456460,
-    width: 4,
-    readonly: true,
-    doc: "Where this computer's screen is on the map: the left edge, in pixels. The screen is 640 pixels wide in Classic graphics and 853 in Remastered's at 16:9.",
-    remastered: "Remastered: the real camera, read live (its own EUD emulator); a write is ignored \u2014 centerView() moves it. Played."
-  },
-  {
-    path: ["camera", "y"],
-    base: 6456488,
-    width: 4,
-    readonly: true,
-    doc: "Where this computer's screen is on the map: the top edge, in pixels.",
-    remastered: "Remastered: the real camera, read live (its own EUD emulator); a write is ignored. Played."
-  },
-  {
-    path: ["mouse", "x"],
-    base: 7134660,
-    width: 4,
-    readonly: true,
-    doc: "Where this computer's mouse is on the screen, from its left edge, in the game's pixels: 0 to 639 in Classic graphics, to 852 in Remastered's at 16:9. On the map it is local.camera.x + local.mouse.x; mouse(p) is that place, sent to every computer.",
-    remastered: "Remastered: its input record, read live; in widescreen wider than 640 (2560 screen pixels read as 853). Played."
-  },
-  {
-    path: ["mouse", "y"],
-    base: 7134664,
-    width: 4,
-    readonly: true,
-    doc: "Where this computer's mouse is on the screen, from its top edge, in the game's pixels: 0 to 479.",
-    remastered: "Remastered: its input record, read live. Played."
-  },
-  {
-    path: ["mouse", "buttons"],
-    base: 7134656,
-    width: 4,
-    readonly: true,
-    doc: `Which of this computer's mouse buttons are down now, as bits: 2 the left, 8 the right. clicked(p, "right") is the same press sent to every computer, frames later; this is where the mouse was when it went down.`,
-    remastered: "Remastered: its input record, read live (its own EUD emulator). Played."
-  },
-  {
-    path: ["card", "buttonSet"],
-    base: 6865228,
-    width: 2,
-    readonly: true,
-    doc: "Which buttons this computer's command card shows: the button set's number. One unit type, or several of one type, shows that type's own set (a Medic's is 34); units of several types show 244; 229 is the Cancel card a targeting cursor brings up.",
-    remastered: "Remastered: read allowed (its own EUD emulator), read live. Played: 34 for one Medic or several, 0 for a Marine, 244 for a Medic and a Marine, 229 while a targeting cursor is up."
-  },
-  {
-    path: ["screen", "width"],
-    base: 7139312,
-    width: 2,
-    readonly: true,
-    doc: "The width of this computer's game screen bitmap, in the game's pixels: in Remastered graphics, how wide the game is drawn, which follows the shape of the display (853 at 16:9, 640 at 4:3). Classic graphics always draws 640 wide and pillarboxes the rest, but this still reads the display's width, so it does not tell the two apart.",
-    remastered: "Remastered: read allowed (its own EUD emulator). Played: the same value in Classic and Remastered graphics on one display."
-  }
-];
-var LOCAL_MEMORY = [
-  { name: "the local player", from: 5318276, size: 4 },
-  { name: "the keys held", from: 5859864, size: 256 },
-  { name: "the camera", from: 6456460, size: 4 },
-  { name: "the camera", from: 6456488, size: 4 },
-  { name: "the selection", from: 6456504, size: 48 },
-  { name: "the mouse buttons", from: 7134656, size: 4 },
-  { name: "the mouse", from: 7134660, size: 8 },
-  { name: "the command card", from: 6865228, size: 2 },
-  { name: "the screen", from: 7139312, size: 2 }
-];
-function localMemoryAt(address) {
-  return LOCAL_MEMORY.find((m) => address >= m.from && address < m.from + m.size)?.name;
-}
-function localName(f) {
-  return f.path[1] ? `local.${f.path[0]}.${f.path[1]}` : `local.${f.path[0]}`;
-}
-function memoryTableField(f) {
-  return { name: f.path.join("."), doc: f.doc, base: f.base, stride: 0, width: f.width, ...f.readonly ? { readonly: true } : {} };
 }
 
 // compiler/cover.ts
@@ -9017,13 +9259,13 @@ function seeded(seed) {
     return s / 4294967296;
   };
 }
-function fmVoice(hz, rate, ratio, index, feedback) {
+function fmVoice(hz, rate, ratio, index2, feedback) {
   const n = hz.length, out = new Float32Array(n);
   let pc = 0, pm = 0, last = 0;
   for (let i = 0; i < n; i++) {
     const m = Math.sin(2 * Math.PI * pm + feedback * last);
     last = m;
-    out[i] = Math.sin(2 * Math.PI * pc + index[i] * m);
+    out[i] = Math.sin(2 * Math.PI * pc + index2[i] * m);
     pc += hz[i] / rate;
     pm += hz[i] * ratio / rate;
     pc -= Math.floor(pc);
@@ -9267,16 +9509,16 @@ function encodeAdpcm(samples, rate) {
   const blocks = Math.max(1, Math.ceil(samples.length / per));
   const out = new Uint8Array(blocks * align);
   const at = (i) => i < samples.length ? Math.max(-32768, Math.min(32767, Math.round(samples[i] * 32767))) : 0;
-  let index = 0;
+  let index2 = 0;
   for (let b = 0; b < blocks; b++) {
     const base = b * align, first = b * per;
     let predicted = at(first);
     out[base] = predicted & 255;
     out[base + 1] = predicted >> 8 & 255;
-    out[base + 2] = index;
+    out[base + 2] = index2;
     out[base + 3] = 0;
     for (let k5 = 1; k5 < per; k5++) {
-      const step = STEPS[index];
+      const step = STEPS[index2];
       let diff = at(first + k5) - predicted, code = 0;
       if (diff < 0) {
         code = 8;
@@ -9298,7 +9540,7 @@ function encodeAdpcm(samples, rate) {
         delta += step >> 2;
       }
       predicted = Math.max(-32768, Math.min(32767, predicted + (code & 8 ? -delta : delta)));
-      index = Math.max(0, Math.min(88, index + INDEX_STEP[code]));
+      index2 = Math.max(0, Math.min(88, index2 + INDEX_STEP[code]));
       const byte = base + 4 + (k5 - 1 >> 1);
       out[byte] |= k5 - 1 & 1 ? code << 4 : code;
     }
@@ -9309,16 +9551,16 @@ function decodeAdpcm(data, rate, frames) {
   const align = blockAlign(rate), per = samplesPerBlock(align), out = new Float32Array(frames);
   for (let b = 0, n = 0; b * align < data.length && n < frames; b++) {
     const base = b * align;
-    let predicted = (data[base] | data[base + 1] << 8) << 16 >> 16, index = Math.min(88, data[base + 2]);
+    let predicted = (data[base] | data[base + 1] << 8) << 16 >> 16, index2 = Math.min(88, data[base + 2]);
     out[n++] = predicted / 32767;
     for (let k5 = 1; k5 < per && n < frames; k5++) {
-      const byte = data[base + 4 + (k5 - 1 >> 1)], code = k5 - 1 & 1 ? byte >> 4 : byte & 15, step = STEPS[index];
+      const byte = data[base + 4 + (k5 - 1 >> 1)], code = k5 - 1 & 1 ? byte >> 4 : byte & 15, step = STEPS[index2];
       let delta = step >> 3;
       if (code & 4) delta += step;
       if (code & 2) delta += step >> 1;
       if (code & 1) delta += step >> 2;
       predicted = Math.max(-32768, Math.min(32767, predicted + (code & 8 ? -delta : delta)));
-      index = Math.max(0, Math.min(88, index + INDEX_STEP[code]));
+      index2 = Math.max(0, Math.min(88, index2 + INDEX_STEP[code]));
       out[n++] = predicted / 32767;
     }
   }
@@ -10055,13 +10297,13 @@ function tone(pitch, seconds, options) {
 }
 function fm(pitch, seconds, options) {
   const { volume, rate } = optionsOf(options, "fm()"), n = length(seconds, "fm()", rate);
-  const ratio = options?.ratio ?? 1, index = options?.index ?? 2, feedback = options?.feedback ?? 0;
+  const ratio = options?.ratio ?? 1, index2 = options?.index ?? 2, feedback = options?.feedback ?? 0;
   if (!(num(ratio, "fm()'s ratio") > 0 && ratio <= 32)) throw new RangeError(`fm()'s ratio is more than 0, at most 32, not ${ratio}.`);
   if (!(num(feedback, "fm()'s feedback") >= 0 && feedback <= 2)) throw new RangeError(`fm()'s feedback is 0 to 2, not ${feedback}.`);
-  if (typeof index !== "number" && !Array.isArray(index)) throw new Error("fm()'s index is a number or [seconds, index] points.");
+  if (typeof index2 !== "number" && !Array.isArray(index2)) throw new Error("fm()'s index is a number or [seconds, index] points.");
   const p = pitchOf(pitch, "fm()");
-  return source("fm", [p, n, rate, ratio, index, feedback, volume], rate, n, 1, () => {
-    const out = fmVoice(curve(p, rate, n, true), rate, ratio, curve(index, rate, n), feedback), ramp = 5e-3 * rate;
+  return source("fm", [p, n, rate, ratio, index2, feedback, volume], rate, n, 1, () => {
+    const out = fmVoice(curve(p, rate, n, true), rate, ratio, curve(index2, rate, n), feedback), ramp = 5e-3 * rate;
     for (let i = 0; i < n; i++) out[i] *= volume * Math.min(1, i / ramp, (n - 1 - i) / ramp);
     return [out];
   });
@@ -10386,7 +10628,10 @@ var isTable = (v) => typeof v === "object" && v !== null && v.__trigscript === "
 var isInput = (v) => typeof v === "object" && v !== null && v.__trigscript === "input";
 var isMouse = (v) => typeof v === "object" && v !== null && v.__trigscript === "mouse";
 var isChat = (v) => typeof v === "object" && v !== null && v.__trigscript === "chat";
-var isGameValue = (v) => isRead(v) || isTable(v) || isUnitPick(v) || isInput(v) || isMouse(v) || isChat(v) || isSelected(v) || isSelectionCount(v);
+var hex = (n) => `0x${n.toString(16).toUpperCase()}`;
+var isMemoryCells = (v) => typeof v === "object" && v !== null && v.__trigscript === "memoryCells";
+var isMemoryCell = (v) => typeof v === "object" && v !== null && v.__trigscript === "memoryCell";
+var isGameValue = (v) => isRead(v) || isTable(v) || isMemoryCell(v) || isUnitPick(v) || isInput(v) || isMouse(v) || isChat(v) || isSelected(v) || isSelectionCount(v);
 function playerColor(v) {
   if (typeof v === "string") {
     const n = PLAYER_COLORS[v.trim().toLowerCase()];
@@ -10899,14 +11144,14 @@ function createRuntime(names2, collector, options = {}) {
       return [side2, { __trigscript: "table", cell, field, ident, valueOf: fail, toString: fail }];
     })));
   };
-  const tableValue = (kind, field, index, ident, key2) => {
+  const tableValue = (kind, field, index2, ident, key2) => {
     const broodWar = field.keyed?.broodWar;
     const row = broodWar && key2 !== void 0 && key2 >= broodWar.from ? { base: broodWar.base, stride: broodWar.stride, key: key2 - broodWar.from } : { base: field.base, stride: field.stride, key: key2 };
     const cell = {
       name: `${kind}.${field.name}`,
       base: row.base,
       stride: row.stride,
-      index,
+      index: index2,
       width: field.width,
       ...row.key !== void 0 ? { key: row.key } : {},
       ...field.bit !== void 0 ? { bit: field.bit } : {},
@@ -10922,18 +11167,18 @@ function createRuntime(names2, collector, options = {}) {
   rt.stats = (of, brand) => {
     const kind = typeof brand === "string" ? tableOfBrand(brand) : void 0;
     if (!kind) throw new ScriptError("stats() takes a unit type, a weapon, an upgrade, a technology or a player, written where the compiler can see which: stats(units.TerranMarine), stats(P3) \u2014 inside program().");
-    const index = kind === "player" ? onePlayer(of, "stats: player", 12) : integer(of, `stats: ${kind}`);
-    if (index !== PlayerGroup.CurrentPlayer && index >= TABLE_SIZE[kind]) throw new ScriptError(`stats: ${kind} ${index} is past the table (0\u2013${TABLE_SIZE[kind] - 1}).`);
-    const who = `stats(${entryName(kind, index)})`;
+    const index2 = kind === "player" ? onePlayer(of, "stats: player", 12) : integer(of, `stats: ${kind}`);
+    if (index2 !== PlayerGroup.CurrentPlayer && index2 >= TABLE_SIZE[kind]) throw new ScriptError(`stats: ${kind} ${index2} is past the table (0\u2013${TABLE_SIZE[kind] - 1}).`);
+    const who = `stats(${entryName(kind, index2)})`;
     const out = {};
     for (const field of TABLE_FIELDS[kind]) {
-      const at = kind === "unit" && !names2.dataSet && (field.name === "groundWeapon" || field.name === "airWeapon") ? TURRET[index] ?? index : index;
+      const at = kind === "unit" && !names2.dataSet && (field.name === "groundWeapon" || field.name === "airWeapon") ? TURRET[index2] ?? index2 : index2;
       if (!field.keyed) {
         out[field.name] = tableValue(kind, field, at, `${who}.${field.name}`);
         continue;
       }
       const { kind: keyKind } = field.keyed;
-      out[field.name] = Object.freeze(Array.from({ length: TABLE_SIZE[keyKind] }, (_, k5) => tableValue(kind, field, index, `${who}.${field.name}[${entryName(keyKind, k5)}]`, k5)));
+      out[field.name] = Object.freeze(Array.from({ length: TABLE_SIZE[keyKind] }, (_, k5) => tableValue(kind, field, index2, `${who}.${field.name}[${entryName(keyKind, k5)}]`, k5)));
     }
     return Object.freeze(out);
   };
@@ -10980,6 +11225,29 @@ function createRuntime(names2, collector, options = {}) {
       return [f.path[1], { __trigscript: "table", cell, field, ident, valueOf: fail, toString: fail }];
     })
   ))])));
+  Object.assign(rt.memory, Object.fromEntries([1, 2, 4].map((width2) => {
+    const ident = `memory.u${8 * width2}`;
+    const fail = () => {
+      throw new ScriptError(`${ident} is the game's memory: it is read and written by an address, ${ident}[0x58A364], inside program().`);
+    };
+    const cells = { __trigscript: "memoryCells", width: width2, ident, valueOf: fail, toString: fail };
+    return [`u${8 * width2}`, new Proxy(cells, {
+      get: (of, key2) => {
+        if (typeof key2 !== "string" || Object.hasOwn(of, key2)) return Reflect.get(of, key2);
+        const address = Number(key2), at = `${ident}[${Number.isInteger(address) ? hex(address) : key2}]`;
+        if (key2.trim() === "" || Number.isNaN(address)) return void 0;
+        if (!Number.isInteger(address) || address < 0 || address > 4294967295) throw new ScriptError(`${at}: an address is a whole number from 0 to 0xFFFFFFFF.`);
+        if (address % width2) throw new ScriptError(`${at}: ${ident} reads and writes at multiples of ${width2}, and the one below this is ${hex(address - address % width2)}. ${width2 === 4 ? "memory.u8 takes any address, memory.u16 every second one" : "memory.u8 takes any address"}.`);
+        const none = () => {
+          throw new ScriptError(`${at} is a value the game holds: it has no value when the script is built. Inside program(), assign to it, assign it to a let, or use it in the program's own arithmetic and comparisons.`);
+        };
+        return { __trigscript: "memoryCell", address, width: width2, ident: at, valueOf: none, toString: none };
+      },
+      set: (_of, key2) => {
+        throw new ScriptError(`${ident}[${String(key2)}] is written while the game runs: inside program(), program(() => { ${ident}[${String(key2)}] = 1; }).`);
+      }
+    })];
+  })));
   const localCell = (f) => {
     const field = memoryTableField(f);
     const ident = localName(f);
@@ -12114,9 +12382,9 @@ ${kw}function not(condition: Condition): Condition;
 ${kw}function condition(${CONDITION_FIELDS.map((f) => `${f}?: number`).join(", ")}): Condition;
 /** An action by raw type number and record fields, for types the editor does not know. */
 ${kw}function action(${ACTION_FIELDS.map((f) => `${f}?: number`).join(", ")}): Action;
-/** EUD: compare the 32-bit value at a memory address (1.16.1 layout; Remastered emulates it). deaths at player EPD(address). */
+/** EUD: compare the 32-bit value at a memory address (1.16.1 layout; Remastered emulates part of it). The address and the value are known when the script is built; in a program, \`memory.u32[address]\` takes an address and gives a number worked out in the game. */
 ${kw}function memory(address: number, comparison: Comparison | number, value: number): Condition;
-/** EUD: set / add to / subtract from the 32-bit value at a memory address (1.16.1 layout; Remastered emulates it). */
+/** EUD: set / add to / subtract from the 32-bit value at a memory address (1.16.1 layout; Remastered emulates part of it). The address and the value are known when the script is built; in a program, \`memory.u32[address] = value\` takes any. */
 ${kw}function setMemory(address: number, modifier: Modifier | number, value: number): Action;
 /** Preserve Trigger: the trigger runs again next cycle instead of once. */
 ${kw}function preserve(): Action;
@@ -12197,7 +12465,8 @@ function memoryTypes(kw) {
     lines.push("}");
     return lines.join("\n");
   });
-  return groups.join("\n");
+  return [...groups, `/** The game's memory by address: \`memory.u32[0x58A364]\`. */
+${kw}interface MemoryCells { [address: number]: number }`].join("\n");
 }
 function memoryNamespace(kw) {
   const lines = [
@@ -12209,6 +12478,26 @@ function memoryNamespace(kw) {
     `${kw}namespace memory {`
   ];
   for (const [group, [name, doc]] of Object.entries(MEMORY_GROUPS)) lines.push(`  /** ${doc} */`, `  export const ${group}: ${name};`);
+  for (const [name, what, holds3] of [["u32", "The four bytes", "0 \u2026 4 294 967 295"], ["u16", "The two bytes", "0 \u2026 65 535"], ["u8", "The byte", "0 \u2026 255"]]) {
+    lines.push(
+      `  /**`,
+      `   * ${what} of the game's memory at any address, which the program may work out while the map is played:`,
+      `   * \`memory.${name}[TABLE + ${name === "u32" ? "4 * " : name === "u16" ? "2 * " : ""}i] += 1;\` It holds ${holds3}; of a larger number, or one below zero, the low bits are kept.`,
+      ...name === "u32" ? [
+        `   * Compared as it is, it is never below zero. For a cell that holds a signed number, \`i32(memory.u32[address]) < 0\`; to print`,
+        `   * one from 2 147 483 648 up as it is, \`u32(memory.u32[address])\`, which else prints as the number below zero with the same bits.`
+      ] : [],
+      ...name === "u8" ? [] : [`   * The address is a multiple of ${name === "u32" ? 4 : 2}: of any other, the multiple below it.`],
+      `   *`,
+      `   * **Nothing here is checked for you.** Addresses are StarCraft 1.16.1's, which StarCraft: Remastered emulates in part:`,
+      `   * outside that part the game ends with "EUD ERROR", and a wrong value in the right place can end it too. Some of it differs`,
+      `   * from computer to computer (the camera, the mouse, the selection, the local player): what changes the game by that`,
+      `   * splits it, unless it goes through sync() first. Where the address is known when the script is built, the`,
+      `   * editor warns of both. stats(), a unit's fields and the rest of \`memory\` are the same memory with the checks.`,
+      `   */`,
+      `  export const ${name}: MemoryCells;`
+    );
+  }
   lines.push("}");
   return lines.join("\n");
 }
@@ -12696,6 +12985,8 @@ function answeredByGame(ts, checker, id, lib) {
 var READ_CALLS = /* @__PURE__ */ new Set([...READER_NAMES, ...UNIT_CALL_NAMES, ...INPUT_CALL_NAMES, "print"]);
 var isReadCall = (lib, args) => !!lib && (READ_CALLS.has(lib) || READ_ARITY.get(lib) === args);
 var GAME_CELL_ROOTS = /* @__PURE__ */ new Set(["memory", "local", "damageTable"]);
+var isMemoryType = (t) => t.symbol?.name === "MemoryCells" && !!t.symbol.declarations?.some((d) => d.getSourceFile().fileName === DECLARATIONS_FILE);
+var isMemoryElement = (ts, checker, n) => ts.isElementAccessExpression(n) && isMemoryType(checker.getTypeAtLocation(n.expression));
 var CALLBACK_METHODS = /* @__PURE__ */ new Set(["forEach", "some", "every", "find", "findIndex", "findLast", "findLastIndex", "reduce", "map", "filter", "sort"]);
 function isCallbackArgument(ts, node) {
   if (!ts.isArrowFunction(node) && !ts.isFunctionExpression(node)) return false;
@@ -13064,6 +13355,10 @@ function usesGame(ts, checker, fn, seen = /* @__PURE__ */ new Set(), beside = fa
       found = true;
       return;
     }
+    if (isMemoryElement(ts, checker, n)) {
+      found = true;
+      return;
+    }
     if (ts.isPropertyAccessExpression(n) && madeUnit(checker, checker.getTypeAtLocation(n.expression))) {
       found = true;
       return;
@@ -13371,6 +13666,10 @@ function actsInGame(ts, checker, fn, seen = /* @__PURE__ */ new Set()) {
   const look = (n) => {
     if (found) return;
     if (n !== fn && ts.isFunctionLike(n) && !isCallbackArgument(ts, n)) return;
+    if (isMemoryElement(ts, checker, n)) {
+      found = true;
+      return;
+    }
     if (ts.isExpressionStatement(n) && dropped(n.expression)) {
       found = true;
       return;
@@ -14178,6 +14477,7 @@ function planWithin(ts, checker, plan, arrow, options, forced) {
     return ts.isVariableDeclaration(v) && !!v.initializer && isBoundsCall(v.initializer);
   };
   const isGameCell = (n) => {
+    if (isMemoryElement(ts, checker, n)) return true;
     if (ts.isPropertyAccessExpression(n) && ts.isIdentifier(n.expression) && libraryName(ts, checker, n.expression) === "local") return true;
     if (ts.isPropertyAccessExpression(n) && (isBoundsCall(n.expression) || ts.isIdentifier(n.expression) && holdsBounds(n.expression))) return true;
     if (ts.isIdentifier(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && isBoundsEdge(n)) return true;
@@ -15184,10 +15484,10 @@ function planWithin(ts, checker, plan, arrow, options, forced) {
     return `${mine ? `What ${name} is` : name} was made when the script was built, and a program cannot change it while the map is played: what ${does}() does to it is done once, then, and not in the game. ${instead}`;
   };
   const hoist = (e, items) => {
-    const index = plan.hoisted.length;
+    const index2 = plan.hoisted.length;
     plan.hoisted.push(e);
-    plan.index.set(e, index);
-    items.push({ kind: "hoist", index, expr: e });
+    plan.index.set(e, index2);
+    items.push({ kind: "hoist", index: index2, expr: e });
   };
   const value = (e, items) => {
     if (!e) return;
@@ -17275,6 +17575,9 @@ function expressions(body2, visit, pick, calls) {
       case "randomInt":
         expr(e.bound);
         break;
+      case "memoryRead":
+        expr(e.address);
+        break;
       case "and":
       case "or":
         e.items.forEach(expr);
@@ -17361,6 +17664,10 @@ function expressions(body2, visit, pick, calls) {
         break;
       case "tableWrite":
         any(s.value);
+        break;
+      case "memoryWrite":
+        expr(s.address);
+        expr(s.value);
         break;
       case "if":
         expr(s.cond);
@@ -17673,7 +17980,7 @@ function remarks(body2, out) {
     const o = root;
     if (o.kind === "remark") {
       const r = o;
-      if (r.short && !out.some((h) => h.file === r.at.file && h.line === r.at.line && h.label === r.short)) out.push({ file: r.at.file, line: r.at.line, label: r.short, note: r.text });
+      if (r.short && !out.some((h) => h.file === r.at.file && h.line === r.at.line && h.label === r.short)) out.push({ file: r.at.file, line: r.at.line, label: r.short, note: r.text, ...r.warning ? { warning: true } : {} });
       return;
     }
     Object.values(o).forEach((v) => {
@@ -17690,6 +17997,7 @@ function assigned(body2, functions2, into = /* @__PURE__ */ new Set()) {
       case "unitWrite":
       case "unitDo":
       case "tableWrite":
+      case "memoryWrite":
       case "centerLocation":
       case "syncSend":
       case "select":
@@ -17841,6 +18149,10 @@ function reads(e, into = /* @__PURE__ */ new Set(), functions2, followed = /* @_
       break;
     case "randomInt":
       reads(e.bound, into, functions2, followed);
+      break;
+    case "memoryRead":
+      into.add(THE_GAME);
+      reads(e.address, into, functions2, followed);
       break;
     case "unary":
     case "cast":
@@ -18078,6 +18390,7 @@ function checkLocal(program) {
   let report = false;
   const errors = /* @__PURE__ */ new Map();
   const across = new Map([...program.arrays, ...(program.sharedVars ?? []).map((s) => s.decl)].filter((d) => d.across).map((d) => [d.id, d.name]));
+  const warnings = /* @__PURE__ */ new Map();
   const fail = (at, message) => {
     if (report) errors.set(`${at.file}:${at.line}:${at.column}:${message}`, { at, message });
   };
@@ -18411,6 +18724,14 @@ function checkLocal(program) {
       case "tableWrite":
         if (!localMemoryAt(s.cell.base)) sink("Writing the game's tables", s.value);
         return;
+      // (Writing what each computer has of its own is no change to the game. What is read there is not followed: the line was warned of.)
+      case "memoryWrite": {
+        const by2 = L ?? origin([s.address, s.value]);
+        if (by2 && report) s.own = true;
+        const o = s.address.kind === "const" && localMemoryAt(s.address.value >>> 0) ? null : by2;
+        if (o && report) warnings.set(`${s.at.file}:${s.at.line}`, { file: s.at.file, line: s.at.line, label: "may split the game", warning: true, note: `This write to the game's memory goes by ${o}, which only this computer knows, so each player's computer may write something else. That is fine for what is only shown; if the game itself goes by what is written here, it splits. To be sure, send the value to every computer first: const v = await sync(P1, \u2026).` });
+        return;
+      }
       case "remark":
         return;
     }
@@ -18432,7 +18753,7 @@ function checkLocal(program) {
   }
   report = true;
   run();
-  return { errors: [...errors.values()], locals: [...locals.keys()] };
+  return { errors: [...errors.values()], locals: [...locals.keys()], warnings: [...warnings.values()] };
 }
 var LEFT_EARLY = {
   loop: "a break or continue under that test leaves this loop on some computers and not others, so all of it goes on differently",
@@ -18504,6 +18825,7 @@ var STMT_KINDS = /* @__PURE__ */ new Set([
   "unitWrite",
   "unitDo",
   "tableWrite",
+  "memoryWrite",
   "copyCells",
   "if",
   "while",
@@ -18789,6 +19111,9 @@ function rangeNumbers(program) {
         return [0, 65535];
       case "tableRead":
         return ANY;
+      case "memoryRead":
+        num5(e.address, facts);
+        return e.width === 4 ? ANY : [0, 2 ** (8 * e.width) - 1];
       case "input":
         return ANY;
       case "ternary":
@@ -19136,6 +19461,10 @@ function rangeNumbers(program) {
         if (isTextExpr(s.value)) text(s.value, facts);
         else if (s.boolean) bool(s.value, facts);
         else num5(s.value, facts);
+        return;
+      case "memoryWrite":
+        num5(s.address, facts);
+        num5(s.value, facts);
         return;
       case "if": {
         if (holdsCall(s.cond, callCache)) forget2(facts);
@@ -20205,7 +20534,7 @@ function unlowered(s, decls, arrays) {
       case "action": {
         if (gameAction(t)) return void 0;
         if (t.record.type === WAIT_ACTION) return "the action Wait (in a program it holds only its own trigger and takes the player's wait from Transmissions: a program waits with sleep())";
-        if (t.record.type === SET_DEATHS_ACTION && t.record.player > LAST_GROUP) return "a write of memory (setMemory())";
+        if (t.record.type === SET_DEATHS_ACTION && t.record.player > LAST_GROUP2) return "a write of memory (setMemory())";
         const name = `the action ${actionDef(t.record.type)?.name ?? t.record.type}`;
         return t.variables?.length ? `${name}, its fields from values` : t.text ? `${name}, its text the program's` : name;
       }
@@ -20286,7 +20615,7 @@ function unlowered(s, decls, arrays) {
 var UNIT_READS = /* @__PURE__ */ new Set(["unitField", "unitDistance", "unitFlag", "unitAlive", "unitSame", "unitPart", "textLength", "textIndexOf", "textCode", "textCompare", "textTest", "textSlice", "textPad", "textRepeat", "textTernary", "textCall"]);
 var TEXT_METHODS = /* @__PURE__ */ new Set(["toUpperCase", "toLowerCase", "toLocaleUpperCase", "toLocaleLowerCase", "trim", "trimStart", "trimEnd", "replace", "replaceAll", "split", "join", "at", "charAt", "concat", "parseInt", "Number"]);
 var SET_DEATHS_ACTION = 45;
-var LAST_GROUP = 26;
+var LAST_GROUP2 = 26;
 var WAIT_ACTION = 4;
 var TRANSMISSION_ACTION = 7;
 var SWITCH_CONDITION = 11;
@@ -20315,7 +20644,7 @@ var gameRead = (r) => r.source === "condition";
 function tableOf(rec, owner) {
   const masked = rec.type === DEATHS_TYPE && rec.mask === MASKED_MARK;
   const mask = masked ? u(rec.location) : U324 - 1;
-  if (rec.type === DEATHS_TYPE && rec.player > LAST_GROUP && rec.unitId < 228) return { at: u(DEATHS_TABLE + 4 * (rec.unitId * 12 + rec.player)), mask };
+  if (rec.type === DEATHS_TYPE && rec.player > LAST_GROUP2 && rec.unitId < 228) return { at: u(DEATHS_TABLE + 4 * (rec.unitId * 12 + rec.player)), mask };
   const p = rec.player === CURRENT_PLAYER2 ? owner : rec.player <= 11 ? rec.player : void 0;
   if (p === void 0 || masked && rec.type !== DEATHS_TYPE) return void 0;
   if ((rec.type === DEATHS_TYPE || rec.type === KILL_TYPE) && rec.unitId < 228) return { at: (rec.type === DEATHS_TYPE ? DEATHS_TABLE : KILLS_TABLE) + 4 * (rec.unitId * 12 + p), mask };
@@ -20398,7 +20727,7 @@ function gameConds(r, when) {
   if (r.comparison === 1) return n === U324 - 1 ? "false" : [gameCond({ ...r, comparison: 0, amount: n + 1 })];
   return null;
 }
-var STATEMENT_KINDS = /* @__PURE__ */ new Set(["declare", "assignText", "storeText", "releaseText", "textLoop", "assign", "declareArray", "store", "push", "setLength", "assignBool", "assignUnit", "unitLoop", "unitWrite", "unitDo", "tableWrite", "copyCells", "if", "while", "do", "for", "unrolled", "switch", "break", "continue", "return", "sleep", "parallel", "start", "cancel", "action", "syncSend", "select", "centerLocation", "print", "buildText", "block", "try", "throw", "uncaught", "remark", "watch"]);
+var STATEMENT_KINDS = /* @__PURE__ */ new Set(["declare", "assignText", "storeText", "releaseText", "textLoop", "assign", "declareArray", "store", "push", "setLength", "assignBool", "assignUnit", "unitLoop", "unitWrite", "unitDo", "tableWrite", "memoryWrite", "copyCells", "if", "while", "do", "for", "unrolled", "switch", "break", "continue", "return", "sleep", "parallel", "start", "cancel", "action", "syncSend", "select", "centerLocation", "print", "buildText", "block", "try", "throw", "uncaught", "remark", "watch"]);
 var Scope = class {
   /** Every variable a taken statement reads or writes, and those it declares. */
   read = /* @__PURE__ */ new Set();
@@ -20747,17 +21076,17 @@ var Scope = class {
    */
   cellAt(array, at) {
     const a2 = this.arrays.get(array);
-    const index = linear(at);
-    if (!a2 || !index || !index.terms.every((t) => this.ok(t.id)) || !nativeArray(a2)) return null;
+    const index2 = linear(at);
+    if (!a2 || !index2 || !index2.terms.every((t) => this.ok(t.id)) || !nativeArray(a2)) return null;
     const r = at.range;
     const safe = !!r && r[0] >= 0 && r[1] < a2.length;
     if (a2.slice) {
       const of = this.arrays.get(a2.slice.of);
       if (!of || !nativeArray(of) || of.slice || !this.ok(a2.slice.offset)) return null;
-      return { array: of, index: merged(index.c, [...index.terms, { id: a2.slice.offset, k: 1 }]), ...of.values && readInPlace(of.values) ? {} : { jump: true }, guard: index, limit: a2.length, ...safe ? { safe } : {} };
+      return { array: of, index: merged(index2.c, [...index2.terms, { id: a2.slice.offset, k: 1 }]), ...of.values && readInPlace(of.values) ? {} : { jump: true }, guard: index2, limit: a2.length, ...safe ? { safe } : {} };
     }
-    if (a2.values && readInPlace(a2.values)) return { array: a2, index };
-    return { array: a2, index, jump: true, ...safe ? { safe } : {} };
+    if (a2.values && readInPlace(a2.values)) return { array: a2, index: index2 };
+    return { array: a2, index: index2, jump: true, ...safe ? { safe } : {} };
   }
   /**
    * A statement the emitter does not take: why, in the script's words, noted against it — what in it the emitter never
@@ -21257,10 +21586,10 @@ var Emitter = class {
     this.region(t.array);
     const op = when ? e.op : INVERSE[e.op], k5 = u(e.right.value);
     if (op === "!=" && k5 !== 0) return null;
-    const index = this.pin(t.index, "cx");
+    const index2 = this.pin(t.index, "cx");
     const one = (compare4, value) => {
       const c2 = { dword: { element: t.array.id }, compare: compare4, value };
-      this.condPlayers.set(c2, { id: index, scale: VARRAY_STRIDE_EPD, add: 0, base: t.array.id, ...t.guard ? {} : { most: Math.max(1, t.array.length) - 1 } });
+      this.condPlayers.set(c2, { id: index2, scale: VARRAY_STRIDE_EPD, add: 0, base: t.array.id, ...t.guard ? {} : { most: Math.max(1, t.array.length) - 1 } });
       return [c2];
     };
     switch (op) {
@@ -21587,17 +21916,17 @@ var Emitter = class {
     if (t.jump) return this.readCell(target, t, at);
     const stride = 1;
     this.arrays.set(t.array.id, stride);
-    const index = `${this.key}.i${this.n++}`;
-    this.own.add(index);
-    this.write(index, t.index, false);
+    const index2 = `${this.key}.i${this.n++}`;
+    this.own.add(index2);
+    this.write(index2, t.index, false);
     this.write(target, { c: 0, terms: [] }, false);
     const bits = t.array.values.reduce((m, v) => (m | v >>> 0) >>> 0, 0);
-    const inside2 = [{ dword: this.home(index, 0), compare: "atMost", value: t.array.values.length - 1 }];
+    const inside2 = [{ dword: this.home(index2, 0), compare: "atMost", value: t.array.values.length - 1 }];
     if (t.guard && !t.safe) inside2.unshift({ dword: this.home(this.alone(t.guard, "cg"), 0), compare: "atMost", value: t.limit - 1 });
     for (let j = 0; j < 32; j++) {
       if (!(bits >>> j & 1)) continue;
       const cell = { dword: { element: t.array.id }, compare: "atLeast", value: 1, mask: u(2 ** j) };
-      this.condPlayers.set(cell, { id: index, scale: stride, add: 0, base: t.array.id });
+      this.condPlayers.set(cell, { id: index2, scale: stride, add: 0, base: t.array.id });
       this.push({ conds: [...inside2.map((c2) => ({ ...c2 })), cell], items: [{ bump: { target, add: u(2 ** j) } }], at });
     }
     this.open().items.push({ copy: target, ...this.at ? { at: this.at } : {} });
@@ -21744,9 +22073,9 @@ var Emitter = class {
     const table2 = tableOf(rec, this.scope.owner);
     if (table2 !== void 0) {
       const out = `${key2}.o`, d = { game: table2.at }, whole3 = table2.mask === U324 - 1;
-      const index = rec.type === DEATHS_TYPE && table2.at >= DEATHS_TABLE && table2.at < DEATHS_TABLE + 4 * 12 * 228 ? (table2.at - DEATHS_TABLE) / 4 : -1;
-      const byRecord = index >= 12 && index <= LAST_GROUP;
-      const cond = (compare4, value, mask) => byRecord ? { dword: { game: 0 }, compare: compare4, value, game: { ...rec, player: index % 12, unitId: Math.floor(index / 12), comparison: compare4 === "atLeast" ? 0 : 1, amount: value, location: mask ?? 0, mask: mask === void 0 ? 0 : MASKED_MARK } } : { dword: d, compare: compare4, value, ...mask === void 0 ? {} : { mask } };
+      const index2 = rec.type === DEATHS_TYPE && table2.at >= DEATHS_TABLE && table2.at < DEATHS_TABLE + 4 * 12 * 228 ? (table2.at - DEATHS_TABLE) / 4 : -1;
+      const byRecord = index2 >= 12 && index2 <= LAST_GROUP2;
+      const cond = (compare4, value, mask) => byRecord ? { dword: { game: 0 }, compare: compare4, value, game: { ...rec, player: index2 % 12, unitId: Math.floor(index2 / 12), comparison: compare4 === "atLeast" ? 0 : 1, amount: value, location: mask ?? 0, mask: mask === void 0 ? 0 : MASKED_MARK } } : { dword: d, compare: compare4, value, ...mask === void 0 ? {} : { mask } };
       this.push({ conds: [], items: [{ act: { dword: { temp: out }, modifier: "set", value: 0 } }], at });
       const bits2 = Array.from({ length: 32 }, (_, b) => 31 - b).filter((b) => table2.mask & 2 ** b);
       const lo = bits2[bits2.length - 1], cuts = [8, 16, 24].map((g) => lo + g).filter((c2) => c2 <= bits2[0]);
@@ -23512,19 +23841,19 @@ var Emitter = class {
   readCell(target, t, at) {
     const a2 = t.array;
     this.region(a2);
-    const index = this.pin(t.index, "ci");
+    const index2 = this.pin(t.index, "ci");
     const temp = `${this.key}.ct${this.n++}`, after2 = this.label("cget"), out = this.label("cout"), jump = this.label("cjmp");
     if (!t.safe) {
-      const guard = t.guard ? this.alone(t.guard, "cg") : index;
+      const guard = t.guard ? this.alone(t.guard, "cg") : index2;
       this.jump({ kind: "compare", op: ">=", left: { kind: "var", id: guard }, right: { kind: "const", value: t.limit ?? a2.length }, unsigned: true, at, label: "" }, true, out, at);
     }
     const most = t.guard ? {} : { most: Math.max(1, a2.length) - 1 };
     const point = { dword: { element: a2.id }, modifier: "set", value: { epd: { temp } } };
     const back = { dword: { element: a2.id }, modifier: "set", value: { label: after2 } };
-    this.actPlaces.set(point, { dest: { id: index, scale: VARRAY_STRIDE_EPD, add: -1, base: a2.id, ...most } });
-    this.actPlaces.set(back, { dest: { id: index, scale: VARRAY_STRIDE_EPD, add: -86, base: a2.id, ...most } });
+    this.actPlaces.set(point, { dest: { id: index2, scale: VARRAY_STRIDE_EPD, add: -1, base: a2.id, ...most } });
+    this.actPlaces.set(back, { dest: { id: index2, scale: VARRAY_STRIDE_EPD, add: -86, base: a2.id, ...most } });
     this.push({ label: jump, conds: [], items: [{ act: { dword: { temp }, modifier: "set", value: 0 } }, { act: point }, { act: back }], next: after2, keep: true, at });
-    this.jumpReads.set(jump, { id: index, scale: 72, add: 0, base: `addr:${a2.id}`, ...most });
+    this.jumpReads.set(jump, { id: index2, scale: 72, add: 0, base: `addr:${a2.id}`, ...most });
     if (!t.safe) {
       this.land(out);
       this.push({ conds: [], items: [{ act: { dword: { temp }, modifier: "set", value: 0 } }], next: after2, at });
@@ -23562,7 +23891,7 @@ var Emitter = class {
   store(st) {
     const stride = VARRAY_STRIDE_EPD;
     this.region(st.array);
-    const index = this.pin(st.index, "si");
+    const index2 = this.pin(st.index, "si");
     const most = st.guard ? {} : { most: Math.max(1, st.array.length) - 1 };
     const same3 = (a2, b) => u(a2.c) === u(b.c) && a2.terms.length === b.terms.length && a2.terms.every((t) => b.terms.some((x) => x.id === t.id && u(x.k) === u(t.k)));
     const self = st.reads.find((r) => r.table?.jump && !r.table.guard && r.table.array.id === st.array.id && same3(r.table.index, st.index));
@@ -23579,12 +23908,12 @@ var Emitter = class {
       }
       const from2 = by ? this.pin({ c: 0, terms: [{ id: by.id, k: 1 }] }, "sv") : null;
       const act2 = { dword: { element: st.array.id }, modifier: "add", value: from2 ? 0 : rest.c };
-      this.actPlaces.set(act2, { dest: { id: index, scale: stride, add: 0, base: st.array.id, ...most }, ...from2 ? { value: { id: from2, scale: by.k, add: rest.c } } : {} });
+      this.actPlaces.set(act2, { dest: { id: index2, scale: stride, add: 0, base: st.array.id, ...most }, ...from2 ? { value: { id: from2, scale: by.k, add: rest.c } } : {} });
       if (st.safe) {
         this.push({ conds: [], items: [{ act: act2 }] });
         return;
       }
-      const g = st.guard ? this.alone(st.guard, "sg") : index;
+      const g = st.guard ? this.alone(st.guard, "sg") : index2;
       this.push({ conds: [{ dword: this.home(g, 0), compare: "atMost", value: (st.limit ?? st.array.length) - 1 }], items: [{ act: act2 }] });
       return;
     }
@@ -23603,12 +23932,12 @@ var Emitter = class {
       plus2 = value.c;
     } else if (value.terms.length) from = this.pin(value, "sv");
     const act = { dword: { element: st.array.id }, modifier: "set", value: from ? 0 : value.c };
-    this.actPlaces.set(act, { dest: { id: index, scale: stride, add: 0, base: st.array.id, ...most }, ...from ? { value: { id: from, scale: 1, add: plus2 } } : {} });
+    this.actPlaces.set(act, { dest: { id: index2, scale: stride, add: 0, base: st.array.id, ...most }, ...from ? { value: { id: from, scale: 1, add: plus2 } } : {} });
     if (st.safe) {
       this.push({ conds: [], items: [{ act }] });
       return;
     }
-    const guard = st.guard ? this.alone(st.guard, "sg") : index;
+    const guard = st.guard ? this.alone(st.guard, "sg") : index2;
     this.push({ conds: [{ dword: this.home(guard, 0), compare: "atMost", value: (st.limit ?? st.array.length) - 1 }], items: [{ act }] });
   }
   // ── the writes, once every place is known ──
@@ -23640,21 +23969,21 @@ var Emitter = class {
       }
     }
     const strong = (nodes) => {
-      const index = /* @__PURE__ */ new Map(), low = /* @__PURE__ */ new Map(), stack = [], on = /* @__PURE__ */ new Set(), out2 = [];
+      const index2 = /* @__PURE__ */ new Map(), low = /* @__PURE__ */ new Map(), stack = [], on = /* @__PURE__ */ new Set(), out2 = [];
       let n = 0;
       const connect = (v) => {
-        index.set(v, n);
+        index2.set(v, n);
         low.set(v, n++);
         stack.push(v);
         on.add(v);
         for (const w of readers.get(v) ?? []) {
           if (!nodes.has(w)) continue;
-          if (!index.has(w)) {
+          if (!index2.has(w)) {
             connect(w);
             low.set(v, Math.min(low.get(v), low.get(w)));
-          } else if (on.has(w)) low.set(v, Math.min(low.get(v), index.get(w)));
+          } else if (on.has(w)) low.set(v, Math.min(low.get(v), index2.get(w)));
         }
-        if (low.get(v) === index.get(v)) {
+        if (low.get(v) === index2.get(v)) {
           const part = [];
           for (let w = stack.pop(); ; w = stack.pop()) {
             on.delete(w);
@@ -23664,7 +23993,7 @@ var Emitter = class {
           out2.push(part);
         }
       };
-      for (const v of nodes) if (!index.has(v)) connect(v);
+      for (const v of nodes) if (!index2.has(v)) connect(v);
       return out2;
     };
     const weight = /* @__PURE__ */ new Map();
@@ -24679,9 +25008,9 @@ var Rewriter = class {
     }
   }
   /** An index as it is, or — read ahead of what decides whether it is read — without its range, so that it is tested. */
-  unsure(index) {
-    if (!this.early || !("range" in index)) return index;
-    const { range: _, ...rest } = index;
+  unsure(index2) {
+    if (!this.early || !("range" in index2)) return index2;
+    const { range: _, ...rest } = index2;
     return rest;
   }
   /** `e` with every `?:`, abs, min and max in it computed first into a variable of the emitter's own. */
@@ -24722,10 +25051,10 @@ var Rewriter = class {
         return { kind: "var", id: t };
       }
       case "element": {
-        const index = this.flat(e.index, pre, where);
-        if (linear(index)) return { ...e, index: this.unsure(index) };
+        const index2 = this.flat(e.index, pre, where);
+        if (linear(index2)) return { ...e, index: this.unsure(index2) };
         const t = this.temp();
-        pre.push(...this.set(t, index, where));
+        pre.push(...this.set(t, index2, where));
         return { ...e, index: { kind: "var", id: t } };
       }
       case "call": {
@@ -24898,8 +25227,8 @@ var Rewriter = class {
   }
   /** Where a cell of the game's tables is (`TableCell`): a player's table at the current player is the owner's row. */
   cellAddress(c2) {
-    const index = c2.player && c2.index === CURRENT_PLAYER2 ? this.owner ?? 0 : c2.index;
-    return c2.base + (c2.key ?? 0) + index * c2.stride;
+    const index2 = c2.player && c2.index === CURRENT_PLAYER2 ? this.owner ?? 0 : c2.index;
+    return c2.base + (c2.key ?? 0) + index2 * c2.stride;
   }
   /**
    * A cell of the game's tables read into `target` (a map of our own; the Python side's `table_read`): its bits of the
@@ -25120,7 +25449,7 @@ var Rewriter = class {
     const low = Math.min(0, ...values6), high = Math.max(0, ...values6);
     const [a2, d] = [this.temp(), this.temp()];
     const v = (id, range) => ({ kind: "var", id, range });
-    const read = (index) => ({ kind: "element", array: table2, index, at: where.at, range: [low, high] });
+    const read = (index2) => ({ kind: "element", array: table2, index: index2, at: where.at, range: [low, high] });
     const part = (by) => ({
       kind: "binary",
       op: ">>>",
@@ -25237,9 +25566,9 @@ var Rewriter = class {
     const [el2, k5, op] = c2.left.kind === "element" && c2.right.kind === "const" ? [c2.left, c2.right.value, c2.op] : c2.right.kind === "element" && c2.left.kind === "const" ? [c2.right, c2.left.value, FLIP[c2.op]] : [null, 0, c2.op];
     if (!el2 || !inRegion(this.arrays, el2.array)) return null;
     const a2 = this.arrays.get(el2.array);
-    const index = this.flat(el2.index, pre, where), r = index.range;
-    const shape = side(index);
-    const at = shape && "mask" in shape && shape.mask !== void 0 ? this.sum(index, pre, where) : this.side(index, pre, where), cell = { ...el2, index: at };
+    const index2 = this.flat(el2.index, pre, where), r = index2.range;
+    const shape = side(index2);
+    const at = shape && "mask" in shape && shape.mask !== void 0 ? this.sum(index2, pre, where) : this.side(index2, pre, where), cell = { ...el2, index: at };
     const raw = (o, v) => ({ kind: "compare", op: o, left: cell, right: { kind: "const", value: u(v) }, unsigned: true, ...where });
     const all = (items) => items.length === 0 ? { kind: "const", value: true } : items.length === 1 ? items[0] : { kind: "and", items };
     const between2 = (lo, hi) => all([...u(lo) > 0 ? [raw(">=", lo)] : [], ...u(hi) < MAX2 ? [raw("<=", hi)] : []]);
@@ -25371,15 +25700,15 @@ var Rewriter = class {
       case "store": {
         const pre = [];
         if (isTest(s.value)) {
-          let index2 = plain2(s.index) ? s.index : this.sum(this.flat(s.index, pre, where), pre, where);
+          let index3 = plain2(s.index) ? s.index : this.sum(this.flat(s.index, pre, where), pre, where);
           const mark2 = pre.length, t = this.temp();
           const value2 = this.cond(s.value, pre, where);
           pre.push({ kind: "assignBool", target: t, value: value2, ...where });
-          index2 = this.before(index2, pre, mark2, where);
-          return [...pre, { ...s, index: index2, value: { kind: "var", id: t } }];
+          index3 = this.before(index3, pre, mark2, where);
+          return [...pre, { ...s, index: index3, value: { kind: "var", id: t } }];
         }
         const value = s.value;
-        let index = plain2(s.index) ? s.index : this.sum(this.flat(s.index, pre, where), pre, where);
+        let index2 = plain2(s.index) ? s.index : this.sum(this.flat(s.index, pre, where), pre, where);
         const mark = pre.length;
         let stored = value;
         const ofCells = !!linear(value, (x) => x.kind === "element" && !!linear(x.index) ? "@cell" : null);
@@ -25388,8 +25717,8 @@ var Rewriter = class {
           pre.push(...this.set(t, value, where));
           stored = { kind: "var", id: t };
         } else if (value.kind === "element" && !linear(value.index)) stored = this.flat(value, pre, where);
-        index = this.before(index, pre, mark, where);
-        return pre.length ? [...pre, { ...s, index, value: stored }] : [s];
+        index2 = this.before(index2, pre, mark, where);
+        return pre.length ? [...pre, { ...s, index: index2, value: stored }] : [s];
       }
       case "call": {
         const pre = [];
@@ -25735,7 +26064,7 @@ var AWAY = 8;
 var WORKED = /* @__PURE__ */ new Set(["binary", "unary", "intrinsic"]);
 var OF_ITS_OWN = /* @__PURE__ */ new Set(["randomInt", "length", "unitDistance", "textLength", "textIndexOf", "taskHandle"]);
 var isNode = (x) => !!x && typeof x === "object";
-var counts = (index) => index.kind === "var" && /^\((?:index|entry) of /.test(index.id);
+var counts = (index2) => index2.kind === "var" && /^\((?:index|entry) of /.test(index2.id);
 function namesOf(program, n) {
   const lists = new Map(program.arrays.map((a2) => [a2.id, a2])), of = (id) => id.includes("#shared") ? id : `${n}:${id}`;
   return {
@@ -25746,9 +26075,9 @@ function namesOf(program, n) {
       for (let i = 0; a2?.slice && i < 8; i++) a2 = lists.get(a2.slice.of) ?? a2;
       return a2?.through ? "(rows)" : of(a2?.id ?? id);
     },
-    within(id, index) {
+    within(id, index2) {
       const a2 = lists.get(id);
-      return counts(index) || !!a2 && !a2.dynamic && !a2.through && !a2.slice && index.kind === "const" && index.value >= 0 && index.value < a2.length && !(a2.values && !a2.values[index.value]);
+      return counts(index2) || !!a2 && !a2.dynamic && !a2.through && !a2.slice && index2.kind === "const" && index2.value >= 0 && index2.value < a2.length && !(a2.values && !a2.values[index2.value]);
     }
   };
 }
@@ -25922,10 +26251,10 @@ var TextPool = class {
   finish() {
     if (this.done) return this.done.map(wholeText);
     const all = [.../* @__PURE__ */ new Set([...this.refs.map((r) => r.text), ...this.tables.flatMap((t) => t.texts.filter((x) => x !== null))])].sort(compareTexts2);
-    const index = new Map(all.map((t, i) => [t, i]));
-    for (const r of this.refs) r.node.value = index.get(r.text);
+    const index2 = new Map(all.map((t, i) => [t, i]));
+    for (const r of this.refs) r.node.value = index2.get(r.text);
     for (const t of this.tables) t.texts.forEach((x, i) => {
-      if (x !== null) t.values[i] = index.get(x);
+      if (x !== null) t.values[i] = index2.get(x);
     });
     return (this.done = all).map(wholeText);
   }
@@ -26116,8 +26445,8 @@ function knownTexts(program, pool, base) {
     for (const v of Object.values(o)) if (v && typeof v === "object") collect(v);
   };
   collect([program.body, program.functions ?? []]);
-  const listTexts = (a2, index) => {
-    const at = index.kind === "const" ? [index.value, index.value] : index.range;
+  const listTexts = (a2, index2) => {
+    const at = index2.kind === "const" ? [index2.value, index2.value] : index2.range;
     const inside2 = !!at && at[0] >= 0 && at[1] < (a2.values?.length ?? 0);
     if (!inside2) pool.id(none);
     return [...new Set(inside2 ? a2.texts.map(known0) : [...a2.texts.map(known0), none])];
@@ -26183,8 +26512,8 @@ function knownTexts(program, pool, base) {
           arrays.push(decl);
           arrayById.set(id, decl);
         }
-        const index = num5(t.index);
-        return { expr: { kind: "element", array: id, index, at: t.at }, texts: listTexts(a2, t.index), list: { index, results: a2.values.map((v) => known0(a2.texts[v])) } };
+        const index2 = num5(t.index);
+        return { expr: { kind: "element", array: id, index: index2, at: t.at }, texts: listTexts(a2, t.index), list: { index: index2, results: a2.values.map((v) => known0(a2.texts[v])) } };
       }
       case "textSlice": {
         const of = choice(t.of);
@@ -26263,12 +26592,12 @@ function knownTexts(program, pool, base) {
     const held = { kind: "intrinsic", name: "max", args: [k2(lo), { kind: "intrinsic", name: "min", args: [{ kind: "var", id: v }, k2(hi)], at, label: "" }], at, label: "" };
     return cells(results2, { kind: "binary", op: "-", left: held, right: k2(lo), at, label: "" }, at);
   };
-  const cells = (results2, index, at) => {
+  const cells = (results2, index2, at) => {
     const id = fresh("table");
     const values6 = results2.map((r) => typeof r === "number" ? r : 0);
     if (results2.some((r) => typeof r === "string")) pool.table(values6, results2.map((r) => typeof r === "string" ? r : null));
     arrays.push({ id, name: id, kind: "number", length: values6.length, shared: true, values: values6, at });
-    return { expr: { kind: "element", array: id, index, at }, results: results2, index };
+    return { expr: { kind: "element", array: id, index: index2, at }, results: results2, index: index2 };
   };
   const made3 = (of, nums, f, at) => {
     const t = table2([of], nums.map((x) => x ? num5(x) : void 0), f, at);
@@ -26872,8 +27201,8 @@ function knownTexts(program, pool, base) {
     for (const v of Object.values(o)) if (v && typeof v === "object") findTextArrays(v);
   };
   findTextArrays([program.body, program.functions ?? []]);
-  const element = (array, index) => ({ kind: "element", array, index, at: here });
-  const store = (array, index, value) => ({ kind: "store", array, index, value, at: here, label: "" });
+  const element = (array, index2) => ({ kind: "element", array, index: index2, at: here });
+  const store = (array, index2, value) => ({ kind: "store", array, index: index2, value, at: here, label: "" });
   const cellOf = (t) => {
     const a2 = textArrays.get(t.addr);
     if (!a2) return null;
@@ -28050,16 +28379,16 @@ var DISPLAY_TEXT = 9;
 var MISSION_OBJECTIVES = 12;
 var TRANSMISSION = 7;
 var LABELS = /* @__PURE__ */ new Set([17, 18, 19, 20, 21, 33, 34, 35, 36, 37, 40]);
-var STMT_KINDS2 = /* @__PURE__ */ new Set(["action", "assign", "assignBool", "assignText", "assignUnit", "block", "break", "buildText", "call", "cancel", "centerLocation", "continue", "copyCells", "declare", "declareArray", "do", "for", "if", "parallel", "pop", "print", "push", "releaseText", "remark", "return", "select", "setLength", "sleep", "start", "store", "storeText", "switch", "syncSend", "tableWrite", "textLoop", "throw", "try", "uncaught", "unitDo", "unitLoop", "unitWrite", "unrolled", "watch", "while"]);
+var STMT_KINDS2 = /* @__PURE__ */ new Set(["action", "assign", "assignBool", "assignText", "assignUnit", "block", "break", "buildText", "call", "cancel", "centerLocation", "continue", "copyCells", "declare", "declareArray", "do", "for", "if", "parallel", "pop", "print", "push", "releaseText", "remark", "return", "select", "setLength", "sleep", "start", "store", "storeText", "switch", "syncSend", "memoryWrite", "tableWrite", "textLoop", "throw", "try", "uncaught", "unitDo", "unitLoop", "unitWrite", "unrolled", "watch", "while"]);
 var NOT_VALUES = /* @__PURE__ */ new Set(["at", "decl", "was", "result", "record", "range", "saves", "body", "then", "else", "catch", "update", "before", "handler", "iterations", "branches"]);
 var BOOL_KINDS = /* @__PURE__ */ new Set(["cond", "test", "compare", "and", "or", "not", "random", "running", "unitAlive", "unitSame", "unitFlag", "edge", "textCompare", "textTest"]);
-var NUM_KINDS = /* @__PURE__ */ new Set(["const", "var", "element", "pop", "ternary", "call", "unitPart", "length", "unary", "cast", "binary", "read", "randomInt", "unitField", "unitDistance", "tableRead", "input", "intrinsic", "textLength", "textIndexOf", "textCode", "taskHandle"]);
+var NUM_KINDS = /* @__PURE__ */ new Set(["const", "var", "element", "pop", "ternary", "call", "unitPart", "length", "unary", "cast", "binary", "read", "randomInt", "unitField", "unitDistance", "tableRead", "memoryRead", "input", "intrinsic", "textLength", "textIndexOf", "textCode", "taskHandle"]);
 var isExpr = (o) => !!o.kind && (NUM_KINDS.has(o.kind) || BOOL_KINDS.has(o.kind) || isTextExpr(o) || UNIT_KINDS.has(o.kind));
 var UNIT_KINDS = /* @__PURE__ */ new Set(["unitNull", "unitVar", "pick", "unitAt", "selected", "unitOrderTarget", "unitMoveTarget"]);
 var CELL_READS = /* @__PURE__ */ new Set(["element", "length", "pop", "textAt", "textOf"]);
 var CELL_WRITES = /* @__PURE__ */ new Set(["pop", "push", "store", "setLength", "declareArray", "storeText", "releaseText"]);
-var GAME_READS = new Set(["cond", "read", "running", "taskHandle", "tableRead", "input", "unitAlive", "unitSame", "unitFlag", "unitField", "unitDistance", "unitPart", "unitLoop", ...UNIT_KINDS].filter((x) => x !== "unitNull" && x !== "unitVar"));
-var GAME_WRITES = /* @__PURE__ */ new Set(["action", "centerLocation", "tableWrite", "copyCells", "unitWrite", "unitDo", "select", "syncSend", "start", "cancel", "sleep", "parallel", "uncaught"]);
+var GAME_READS = new Set(["cond", "read", "running", "taskHandle", "tableRead", "memoryRead", "input", "unitAlive", "unitSame", "unitFlag", "unitField", "unitDistance", "unitPart", "unitLoop", ...UNIT_KINDS].filter((x) => x !== "unitNull" && x !== "unitVar"));
+var GAME_WRITES = /* @__PURE__ */ new Set(["action", "centerLocation", "tableWrite", "memoryWrite", "copyCells", "unitWrite", "unitDo", "select", "syncSend", "start", "cancel", "sleep", "parallel", "uncaught"]);
 var holds = (x, kinds) => {
   if (Array.isArray(x)) return x.some((y) => holds(y, kinds));
   if (!x || typeof x !== "object") return false;
@@ -28141,8 +28470,8 @@ function onFlat(program) {
     if (!w) return o;
     const size2 = w.slice.length ? V(w.slice.length) : k3(w.length);
     if (o.kind === "length") return size2;
-    const at = o.at ?? program.at, index = { kind: "binary", op: "+", left: V(w.slice.offset), right: o.index, at, label: "" }, known = o.index.kind === "const" && !w.slice.length && o.index.value >= 0 && o.index.value < w.length;
-    const cell = { ...o, array: w.slice.of, index };
+    const at = o.at ?? program.at, index2 = { kind: "binary", op: "+", left: V(w.slice.offset), right: o.index, at, label: "" }, known = o.index.kind === "const" && !w.slice.length && o.index.value >= 0 && o.index.value < w.length;
+    const cell = { ...o, array: w.slice.of, index: index2 };
     if (known) return cell;
     const inside2 = { kind: "compare", op: "<", left: o.index, right: size2, unsigned: true, at, label: "" };
     if (o.kind === "store") return { kind: "if", cond: inside2, then: [cell], at, label: o.label ?? "" };
@@ -28393,7 +28722,7 @@ function growingArrays(given, cells = HEAP_CELLS) {
     }
   };
   const extra = /* @__PURE__ */ new Map();
-  const outer = (array, index) => ({ kind: "element", array, index: V(index), at: here });
+  const outer = (array, index2) => ({ kind: "element", array, index: V(index2), at: here });
   const load = (h) => {
     const t = h.through;
     return walk([set(h.p, outer(t.ptr, t.index)), set(h.n, outer(t.len, t.index)), set(h.r, outer(t.room, t.index)), set(h.k, outer(t.k, t.index)), set(h.e, bin("+", V(h.p), V(h.n)))]);
@@ -28500,10 +28829,10 @@ function growingArrays(given, cells = HEAP_CELLS) {
         case "length":
           return V(h.n);
         case "element": {
-          const index = o.index;
-          const sure = index.kind === "var" ? inside2(h, index.id) : void 0;
-          const at2 = sure ? cellAt(h, index.id) : void 0;
-          const got = sure === "inside" ? cell(at2) : sure ? cell({ kind: "ternary", cond: { kind: "var", id: sure }, whenTrue: at2, whenFalse: { kind: "ternary", cond: cmp2("<", index, V(h.n)), whenTrue: at2, whenFalse: k3(0), at: here, label: "" }, at: here, label: "" }) : callExpr(hot && !cold ? getter(h) : reader(h), [rewriteNum(index)]);
+          const index2 = o.index;
+          const sure = index2.kind === "var" ? inside2(h, index2.id) : void 0;
+          const at2 = sure ? cellAt(h, index2.id) : void 0;
+          const got = sure === "inside" ? cell(at2) : sure ? cell({ kind: "ternary", cond: { kind: "var", id: sure }, whenTrue: at2, whenFalse: { kind: "ternary", cond: cmp2("<", index2, V(h.n)), whenTrue: at2, whenFalse: k3(0), at: here, label: "" }, at: here, label: "" }) : callExpr(hot && !cold ? getter(h) : reader(h), [rewriteNum(index2)]);
           return h.decl.kind === "boolean" ? asBool(got) : got;
         }
         case "pop": {
@@ -28604,26 +28933,26 @@ function growingArrays(given, cells = HEAP_CELLS) {
     for (const v of Object.values(o)) if (v && typeof v === "object") findTemps(v);
   };
   findTemps([program.body, program.functions ?? []]);
-  const inside2 = (h, index) => {
+  const inside2 = (h, index2) => {
     for (let j = loops.length - 1; j >= 0; j--) {
       const l = loops[j];
-      if (l.index !== index) continue;
+      if (l.index !== index2) continue;
       if (l.array === h.decl.id) return "inside";
       return l.others.get(h.decl.id);
     }
     return void 0;
   };
-  const cellAt = (h, index) => {
+  const cellAt = (h, index2) => {
     for (let j = loops.length - 1; j >= 0; j--) {
       const l = loops[j];
-      if (l.index !== index) continue;
+      if (l.index !== index2) continue;
       const q = l.at.get(h.decl.id);
       if (q) return V(q);
       break;
     }
-    return bin("+", V(h.p), V(index));
+    return bin("+", V(h.p), V(index2));
   };
-  const leaves2 = (body3, arrays2, index) => {
+  const leaves2 = (body3, arrays2, index2) => {
     let ok = true;
     const look = (x) => {
       if (!ok || !x || typeof x !== "object") return;
@@ -28641,11 +28970,11 @@ function growingArrays(given, cells = HEAP_CELLS) {
         ok = false;
         return;
       }
-      if (kind === "store" && arrays2.has(o.array) && !(o.index.kind === "var" && o.index.id === index)) {
+      if (kind === "store" && arrays2.has(o.array) && !(o.index.kind === "var" && o.index.id === index2)) {
         ok = false;
         return;
       }
-      if (kind === "assign" && o.target === index || kind === "declare" && o.decl.id === index) {
+      if (kind === "assign" && o.target === index2 || kind === "declare" && o.decl.id === index2) {
         ok = false;
         return;
       }
@@ -28654,7 +28983,7 @@ function growingArrays(given, cells = HEAP_CELLS) {
     look(body3);
     return ok;
   };
-  const atIndex = (body3, index) => {
+  const atIndex = (body3, index2) => {
     const out = /* @__PURE__ */ new Set();
     const look = (x) => {
       if (!x || typeof x !== "object") return;
@@ -28665,7 +28994,7 @@ function growingArrays(given, cells = HEAP_CELLS) {
       const o = x;
       if ((o.kind === "element" || o.kind === "store") && typeof o.array === "string" && handles.has(o.array) && !handles.get(o.array).through) {
         const i = o.index;
-        if (i.kind === "var" && i.id === index) out.add(o.array);
+        if (i.kind === "var" && i.id === index2) out.add(o.array);
       }
       for (const v of Object.values(o)) if (v && typeof v === "object") look(v);
     };
@@ -28677,24 +29006,24 @@ function growingArrays(given, cells = HEAP_CELLS) {
     if (!c2 || c2.kind !== "compare" || c2.op !== "<" || c2.unsigned !== true || c2.left.kind !== "var" || c2.right.kind !== "length") return void 0;
     const h = handles.get(c2.right.array);
     if (!h || h.through) return void 0;
-    const index = c2.left.id;
-    const used = atIndex(s.body, index);
+    const index2 = c2.left.id;
+    const used = atIndex(s.body, index2);
     used.delete(h.decl.id);
-    if (!leaves2(s.body, /* @__PURE__ */ new Set([h.decl.id, ...used]), index)) return void 0;
+    if (!leaves2(s.body, /* @__PURE__ */ new Set([h.decl.id, ...used]), index2)) return void 0;
     const was = here;
     here = s.at ?? here;
     try {
-      const u3 = s.update.length === 1 && s.update[0].kind === "assign" && s.update[0].target === index ? s.update[0].value : void 0;
-      const step = u3?.kind === "binary" && u3.op === "+" && u3.left.kind === "var" && u3.left.id === index && u3.right.kind === "const" ? u3.right.value : void 0;
+      const u3 = s.update.length === 1 && s.update[0].kind === "assign" && s.update[0].target === index2 ? s.update[0].value : void 0;
+      const step = u3?.kind === "binary" && u3.op === "+" && u3.left.kind === "var" && u3.left.id === index2 && u3.right.kind === "const" ? u3.right.value : void 0;
       const version = (sure, own2 = false) => {
-        const i = own2 ? `${index}@fast${made3++}` : index;
-        const loop2 = own2 ? renamed(s, index, i) : s;
-        const at = /* @__PURE__ */ new Map(), beside = own2 ? [dec(i, V(index))] : [], moves2 = [];
+        const i = own2 ? `${index2}@fast${made3++}` : index2;
+        const loop2 = own2 ? renamed(s, index2, i) : s;
+        const at = /* @__PURE__ */ new Map(), beside = own2 ? [dec(i, V(index2))] : [], moves2 = [];
         if (step !== void 0) for (const id of sure) {
           const q = `${id}@at${made3++}`;
           at.set(id, q);
           extra.set(q, H);
-          beside.push(set(q, bin("+", V(handles.get(id).p), V(index))));
+          beside.push(set(q, bin("+", V(handles.get(id).p), V(index2))));
           moves2.push(add(q, step));
         }
         loops.push({ index: i, array: h.decl.id, others: new Map(sure.filter((id) => id !== h.decl.id).map((id) => [id, "inside"])), at });
@@ -28704,10 +29033,10 @@ function growingArrays(given, cells = HEAP_CELLS) {
           const body3 = walk(loop2.body);
           const q = at.get(h.decl.id);
           if (own2 && q && !mentions2(body3, i)) {
-            const back2 = temps.has(index) ? [] : [set(index, bin("-", V(q), V(h.p)))];
+            const back2 = temps.has(index2) ? [] : [set(index2, bin("-", V(q), V(h.p)))];
             return [...beside, { ...loop2, cond: cmp2("<", V(q), V(h.e)), update: moves2, body: body3 }, ...back2];
           }
-          const back = own2 && !temps.has(index) ? [set(index, V(i))] : [];
+          const back = own2 && !temps.has(index2) ? [set(index2, V(i))] : [];
           return [...beside, { ...loop2, cond: walk(loop2.cond), update: [...walk(loop2.update), ...moves2], body: body3 }, ...back];
         } finally {
           hot = wasHot;
@@ -28842,7 +29171,7 @@ function growingArrays(given, cells = HEAP_CELLS) {
   return { ...program, arrays, body: [...start, ...body2], functions: [...fns, ...functions2] };
 }
 var LOOPS2 = /* @__PURE__ */ new Set(["while", "do", "for", "unitLoop", "textLoop", "unrolled"]);
-var STMT_KINDS3 = /* @__PURE__ */ new Set(["action", "assign", "assignBool", "assignText", "assignUnit", "block", "break", "buildText", "call", "cancel", "centerLocation", "continue", "copyCells", "declare", "declareArray", "do", "for", "if", "parallel", "pop", "print", "push", "releaseText", "remark", "return", "select", "setLength", "sleep", "start", "store", "storeText", "switch", "syncSend", "tableWrite", "textLoop", "throw", "try", "uncaught", "unitDo", "unitLoop", "unitWrite", "unrolled", "watch", "while"]);
+var STMT_KINDS3 = /* @__PURE__ */ new Set(["action", "assign", "assignBool", "assignText", "assignUnit", "block", "break", "buildText", "call", "cancel", "centerLocation", "continue", "copyCells", "declare", "declareArray", "do", "for", "if", "parallel", "pop", "print", "push", "releaseText", "remark", "return", "select", "setLength", "sleep", "start", "store", "storeText", "switch", "syncSend", "memoryWrite", "tableWrite", "textLoop", "throw", "try", "uncaught", "unitDo", "unitLoop", "unitWrite", "unrolled", "watch", "while"]);
 function heldVariables(program) {
   const held = /* @__PURE__ */ new Map();
   const find = (x) => {
@@ -28975,7 +29304,7 @@ var STATUS = 220 >> 2;
 var UID_DWORD = 164 >> 2;
 var SET_DEATHS = 45;
 var SET_TO = 7;
-var MASKED = 17235;
+var MASKED2 = 17235;
 var CREATE_WITH_PROPERTIES = 11;
 var GIVE_UNITS = 48;
 var NEUTRAL = 11;
@@ -29144,17 +29473,17 @@ function inputValues(program, plan, passes) {
   const when = (cond, then, otherwise = []) => [{ kind: "if", cond, then, ...otherwise.length ? { else: otherwise } : {}, ...at() }];
   const loop = (body3) => ({ kind: "while", cond: void 0, body: body3, ...at() });
   const brk = () => ({ kind: "break", ...at() });
-  const element = (array, index) => ({ kind: "element", array, index, at: here });
-  const store = (array, index, value) => ({ kind: "store", array, index, value, ...at() });
+  const element = (array, index2) => ({ kind: "element", array, index: index2, at: here });
+  const store = (array, index2, value) => ({ kind: "store", array, index: index2, value, ...at() });
   const peek = (at_, mask = 4294967295, shift = 0) => {
     const whole3 = mask >>> 0 === 4294967295;
-    const record = { location: whole3 ? 0 : mask >>> 0, player: 0, amount: 0, unitId: 0, comparison: 0, type: 15, resource: 0, flags: 0, mask: whole3 ? 0 : MASKED };
+    const record = { location: whole3 ? 0 : mask >>> 0, player: 0, amount: 0, unitId: 0, comparison: 0, type: 15, resource: 0, flags: 0, mask: whole3 ? 0 : MASKED2 };
     const r = { kind: "read", read: { source: "condition", record, epd: at_ }, ...at() };
     return shift ? bin(">>>", r, k5(shift)) : r;
   };
   const poke = (at_, value, mask = 4294967295) => {
     const whole3 = mask >>> 0 === 4294967295;
-    const record = { location: whole3 ? 0 : mask >>> 0, text: 0, wav: 0, time: 0, player: 0, target: value.kind === "const" ? value.value >>> 0 : 0, unitId: 0, type: SET_DEATHS, modifier: SET_TO, flags: 0, padding: 0, mask: whole3 ? 0 : MASKED };
+    const record = { location: whole3 ? 0 : mask >>> 0, text: 0, wav: 0, time: 0, player: 0, target: value.kind === "const" ? value.value >>> 0 : 0, unitId: 0, type: SET_DEATHS, modifier: SET_TO, flags: 0, padding: 0, mask: whole3 ? 0 : MASKED2 };
     const variables = [{ field: "player", bits: 32, name: "at", expr: at_ }, ...value.kind === "const" ? [] : [{ field: "target", bits: 32, name: "n", expr: value }]];
     return { kind: "action", record, variables, ...at() };
   };
@@ -29185,10 +29514,10 @@ function inputValues(program, plan, passes) {
       case "sync":
         return cell(SYNC, p, s.slot * SLOTS);
       case "chat": {
-        const index = plan.chats.findIndex((c2) => c2.pattern === s.pattern);
-        if (index < 0) throw new Error(`the input plan has no pattern ${JSON.stringify(s.pattern)}`);
-        if (s.capture === null) return ranged(cell(CHAT_FLAG, p, index * SLOTS), 0, 1);
-        return cell(CAPTURES, p, captureAt(index, s.capture));
+        const index2 = plan.chats.findIndex((c2) => c2.pattern === s.pattern);
+        if (index2 < 0) throw new Error(`the input plan has no pattern ${JSON.stringify(s.pattern)}`);
+        if (s.capture === null) return ranged(cell(CHAT_FLAG, p, index2 * SLOTS), 0, 1);
+        return cell(CAPTURES, p, captureAt(index2, s.capture));
       }
     }
   };
@@ -29258,12 +29587,12 @@ function inputValues(program, plan, passes) {
       out.push(dec(p, bin("-", peek(k5(FIRST_UNIT + NEUTRAL), 4294967292, 2), k5(DEATHS3 / 4)), 1073741823, "routed"));
       for (let i = 0; i < n; i++) {
         const slot = ringBase(h, Math.floor(i / plan.ring)) + i % plan.ring;
-        const index = fresh("ix"), uid = fresh("uid");
+        const index2 = fresh("ix"), uid = fresh("uid");
         out.push(
           store(CARRIERS, k5(slot), V3(p)),
-          dec(index, div(bin("-", V3(p), k5(UNIT_TABLE_EPD2)), STRIDE / 4), 1699, "routed"),
+          dec(index2, div(bin("-", V3(p), k5(UNIT_TABLE_EPD2)), STRIDE / 4), 1699, "routed"),
           dec(uid, peek(bin("+", V3(p), k5(UID_DWORD)), 65280, 8), 255, "routed"),
-          store(TAGS, k5(slot), bin("+", bin("+", V3(index), k5(1)), bin("*", V3(uid), k5(2048)))),
+          store(TAGS, k5(slot), bin("+", bin("+", V3(index2), k5(1)), bin("*", V3(uid), k5(2048)))),
           poke(bin("+", V3(p), k5(OWNER_DWORD)), k5(h), 255),
           poke(bin("+", V3(p), k5(STATUS)), k5(10485760), 10485760),
           poke(bin("+", V3(p), k5(ORDER_TARGET)), k5(0))
@@ -29300,7 +29629,7 @@ function inputValues(program, plan, passes) {
     const matched = fresh("m");
     out.push(dec(matched, k5(0), 1));
     const lineByte = (at2) => ranged(element(LINE, at2), 0, 255);
-    plan.chats.forEach((c2, index) => {
+    plan.chats.forEach((c2, index2) => {
       const body3 = [];
       let pos = 0;
       const posVar = () => {
@@ -29369,7 +29698,7 @@ function inputValues(program, plan, passes) {
         body3.push(...when(cmp2("==", V3(found), k5(0)), [brk()]));
       }
       body3.push(...when(cmp2("!=", typeof pos === "number" ? k5(pos) : V3(pos), V3(LINE_LENGTH)), [brk()]));
-      body3.push(set(TYPED, k5(index + 1)));
+      body3.push(set(TYPED, k5(index2 + 1)));
       values6.forEach((v, i) => body3.push(store(TYPED_VALUES, k5(i), V3(v))));
       body3.push(set(matched, k5(1)), brk());
       out.push(...when(cmp2("==", V3(matched), k5(0)), [loop(body3)]));
@@ -29609,16 +29938,16 @@ function inputValues(program, plan, passes) {
         restore.push(dec(n, k5(0), 12));
         const tags = [];
         for (let i = 0; i < 12; i++) {
-          const ptr = fresh("sp"), tag = fresh("stag"), index = fresh("six"), uid = fresh("suid");
+          const ptr = fresh("sp"), tag = fresh("stag"), index2 = fresh("six"), uid = fresh("suid");
           tags.push(tag);
           restore.push(dec(tag, k5(0), 65535, "routed"));
           restore.push(...when(cmp2("==", V3(n), k5(i)), [
             dec(ptr, peek(k5(SELECTION + i), 4294967292, 2), 1073741823, "routed"),
             ...when(cmp2(">=", V3(ptr), k5(UNIT_TABLE / 4)), [
               set(ptr, bin("-", V3(ptr), k5(DEATHS3 / 4))),
-              dec(index, div(bin("-", V3(ptr), k5(UNIT_TABLE_EPD2)), STRIDE / 4), 1699, "routed"),
+              dec(index2, div(bin("-", V3(ptr), k5(UNIT_TABLE_EPD2)), STRIDE / 4), 1699, "routed"),
               dec(uid, peek(bin("+", V3(ptr), k5(UID_DWORD)), 65280, 8), 255, "routed"),
-              set(tag, bin("+", bin("+", V3(index), k5(1)), bin("*", V3(uid), k5(2048)))),
+              set(tag, bin("+", bin("+", V3(index2), k5(1)), bin("*", V3(uid), k5(2048)))),
               set(n, k5(i + 1))
             ])
           ]));
@@ -29738,7 +30067,7 @@ var ORDERS = { move: 0, patrol: 1, attack: 2 };
 var SET_DEATHS2 = 45;
 var ORDER_ACTION = 46;
 var SET_TO2 = 7;
-var MASKED2 = 17235;
+var MASKED3 = 17235;
 var CURRENT_PLAYER5 = 13;
 var ME_ID = "@u.me";
 var UNIT_END = "@unit.end";
@@ -29783,6 +30112,48 @@ var BURNT_A_FRAME = 20;
 var FIRST_BUILDING = 106;
 var EVENT_CAP2 = 512;
 var KILLS_SEEN = "@ev.kills";
+var KILLS_AT = 5798052;
+var ONE_ON = 52;
+var LOWEST_TABLE = 4194304;
+var epdOf2 = (quarter) => (quarter & 1073741823) - DEATHS4 / 4 >>> 0;
+function baseOf(e, by = 1) {
+  if (e.kind === "const") return { from: (e.value | 0) * by, down: false };
+  if (e.kind === "cast") return baseOf(e.expr, by);
+  if (e.kind === "binary" && (e.op === "+" || e.op === "-")) {
+    const a2 = baseOf(e.left, by), b = baseOf(e.right, e.op === "+" ? by : -by);
+    return { from: a2.from + b.from, down: a2.down || b.down };
+  }
+  if (e.kind === "binary" && e.op === "*" && e.right.kind === "const") return baseOf(e.left, by * (e.right.value | 0));
+  if (e.kind === "binary" && e.op === "*" && e.left.kind === "const") return baseOf(e.right, by * (e.left.value | 0));
+  if (e.kind === "binary" && e.op === "<<" && e.right.kind === "const") return baseOf(e.left, by * 2 ** (e.right.value & 31));
+  return { from: 0, down: by < 0 };
+}
+function namesKills(e) {
+  if (e.kind === "const") return e.value >= KILLS_AT && e.value < KILLS_AT + 48 * COUNTED_TYPES;
+  if (e.kind === "cast") return namesKills(e.expr);
+  return e.kind === "binary" && (e.op === "+" || e.op === "-") && (namesKills(e.left) || e.op === "+" && namesKills(e.right));
+}
+function quartered(e) {
+  const four = (left, n) => ({ e: n === 1 ? left : { ...e, kind: "binary", op: "*", left, right: { kind: "const", value: n }, range: void 0 }, low: 0 });
+  if (e.kind === "const") {
+    const v = e.value | 0;
+    return { e: { kind: "const", value: v >> 2 >>> 0 }, low: v & 3 };
+  }
+  if (e.kind === "cast") return quartered(e.expr);
+  if (e.kind !== "binary") return null;
+  if (e.op === "*") {
+    const [x, by] = e.right.kind === "const" ? [e.left, e.right.value] : e.left.kind === "const" ? [e.right, e.left.value] : [e.left, 1];
+    return by > 0 && by % 4 === 0 ? four(x, by / 4) : null;
+  }
+  if (e.op === "<<") return e.right.kind === "const" && e.right.value >= 2 && e.right.value < 31 ? four(e.left, 2 ** (e.right.value - 2)) : null;
+  if (e.op !== "+" && e.op !== "-") return null;
+  const a2 = quartered(e.left), b = quartered(e.right);
+  if (!a2 || !b) return null;
+  const low = e.op === "+" ? a2.low + b.low : a2.low - b.low, over = Math.floor(low / 4);
+  const plus2 = (x, n) => n === 0 ? x : x.kind === "const" ? { kind: "const", value: x.value + n >>> 0 } : { kind: "binary", op: "+", left: x, right: { kind: "const", value: n >>> 0 }, at: e.at, label: e.label };
+  const sum = a2.e.kind === "const" && b.e.kind === "const" ? { kind: "const", value: (e.op === "+" ? a2.e.value + b.e.value : a2.e.value - b.e.value) >>> 0 } : { kind: "binary", op: e.op, left: a2.e, right: b.e, at: e.at, label: e.label };
+  return { e: plus2(sum, over), low: low - 4 * over };
+}
 var KILL_COUNTS = epd2(5798052);
 var COUNTED_TYPES = 228;
 function killCountsWritten(...parts2) {
@@ -29798,6 +30169,15 @@ function killCountsWritten(...parts2) {
       const to = a2.player + 12 * (a2.unitId ?? 0) >>> 0, cell = to - KILL_COUNTS >>> 0;
       if (cell < 12 * COUNTED_TYPES) out.add(Math.floor(cell / 12));
       else if (to === CURRENT2) for (let t = 0; t < COUNTED_TYPES; t++) out.add(t);
+    }
+    const w = x;
+    if (w.kind === "memoryWrite") {
+      const p = quartered(w.address), at = p && p.e.kind === "const" ? epdOf2(p.e.value) : void 0;
+      const cell = at === void 0 ? void 0 : at - KILL_COUNTS >>> 0, { from, down } = baseOf(w.address);
+      if (cell !== void 0 ? cell < 12 * COUNTED_TYPES : from < LOWEST_TABLE || namesKills(w.address) || from >= KILLS_AT - ONE_ON && from < KILLS_AT + 48 * COUNTED_TYPES + (down ? ONE_ON : 0)) {
+        if (cell !== void 0) out.add(Math.floor(cell / 12));
+        else for (let t = 0; t < COUNTED_TYPES; t++) out.add(t);
+      }
     }
     for (const v of Object.values(x)) if (v && typeof v === "object") look(v);
   };
@@ -29850,6 +30230,7 @@ function hasUnits(x) {
   const o = x;
   if (typeof o.kind === "string" && (o.kind.startsWith("unit") || o.kind === "assignUnit" || o.kind === "select" || o.kind === "selected")) return true;
   if (o.kind === "action" && (o.made !== void 0 || o.reread)) return true;
+  if (o.kind === "memoryRead" || o.kind === "memoryWrite") return true;
   if (o.kind === "pick" && typeof o.by === "string") return true;
   if (o.decl && o.decl.kind === "unit") return true;
   return Object.values(o).some((v) => v && typeof v === "object" && hasUnits(v));
@@ -29867,7 +30248,7 @@ function mayKill(x) {
   if (Array.isArray(x)) return x.some(mayKill);
   if (!x || typeof x !== "object") return false;
   const o = x;
-  if (o.kind === "unitDo" || o.kind === "unitWrite" || o.kind === "action" || o.kind === "call" || o.kind === "select") return true;
+  if (o.kind === "unitDo" || o.kind === "unitWrite" || o.kind === "memoryWrite" || o.kind === "action" || o.kind === "call" || o.kind === "select") return true;
   return Object.values(o).some((v) => v && typeof v === "object" && mayKill(v));
 }
 var CALLS = /* @__PURE__ */ new Set(["call", "textCall", "pop"]);
@@ -29908,13 +30289,13 @@ function unitValues(program, events, carrier) {
   const brk = () => ({ kind: "break", ...at() });
   const peek = (at_, mask = 4294967295, shift = 0) => {
     const whole3 = mask >>> 0 === 4294967295;
-    const record = { location: whole3 ? 0 : mask >>> 0, player: 0, amount: 0, unitId: 0, comparison: 0, type: 15, resource: 0, flags: 0, mask: whole3 ? 0 : MASKED2 };
+    const record = { location: whole3 ? 0 : mask >>> 0, player: 0, amount: 0, unitId: 0, comparison: 0, type: 15, resource: 0, flags: 0, mask: whole3 ? 0 : MASKED3 };
     const r = { kind: "read", read: { source: "condition", record, epd: at_ }, ...at() };
     return shift ? bin(">>>", r, k4(shift)) : r;
   };
   const poke = (at_, value, mask = 4294967295) => {
     const whole3 = mask >>> 0 === 4294967295;
-    const record = { location: whole3 ? 0 : mask >>> 0, text: 0, wav: 0, time: 0, player: 0, target: value.kind === "const" ? value.value >>> 0 : 0, unitId: 0, type: SET_DEATHS2, modifier: SET_TO2, flags: 0, padding: 0, mask: whole3 ? 0 : MASKED2 };
+    const record = { location: whole3 ? 0 : mask >>> 0, text: 0, wav: 0, time: 0, player: 0, target: value.kind === "const" ? value.value >>> 0 : 0, unitId: 0, type: SET_DEATHS2, modifier: SET_TO2, flags: 0, padding: 0, mask: whole3 ? 0 : MASKED3 };
     const variables = [{ field: "player", bits: 32, name: "at", expr: at_ }, ...value.kind === "const" ? [] : [{ field: "target", bits: 32, name: "n", expr: value }]];
     return { kind: "action", record, variables, ...at() };
   };
@@ -29939,9 +30320,60 @@ function unitValues(program, events, carrier) {
     let f = routines.get(id);
     if (!f) {
       const params = given.map(([, top], i) => num5(`${id}.${i}`, top, "routed"));
-      routines.set(id, f = { id, name: id, params, at: here, body: body3(params.map((p, i) => ranged(V2(p.id), 0, given[i][1]))), ...into ? { result: { decl: num5(`${id}.r`), kind: "number" } } : {} });
+      routines.set(id, f = { id, name: id, params, at: here, body: body3(params.map((p, i) => {
+        const top = given[i][1];
+        return top === void 0 ? V2(p.id) : ranged(V2(p.id), 0, top);
+      })), ...into ? { result: { decl: num5(`${id}.r`), kind: "number" } } : {} });
     }
     return [{ kind: "call", call: { fn: id, name: id, params: given.map(([init], i) => ({ decl: f.params[i], init, label: "" })), ...into ? { result: { decl: num5(into), kind: "number" } } : {}, body: [], ...at() }, ...at() }];
+  };
+  const cellMask = (width2, low) => width2 === 4 ? 4294967295 : (2 ** (8 * width2) - 1) * 2 ** (8 * low) >>> 0;
+  const fixed = (epd_) => epd_ >= 12 && epd_ <= 26 ? { player: epd_ % 12, unitId: Math.floor(epd_ / 12) } : { player: epd_, unitId: 0 };
+  const PLACE = k4(-(DEATHS4 / 4) >>> 0);
+  const byLow = (r, width2, inner) => width2 === 2 ? when(cmp2(">=", r, k4(2)), inner(2), inner(0)) : when(cmp2(">=", r, k4(2)), when(cmp2("==", r, k4(3)), inner(3), inner(2)), when(cmp2("==", r, k4(1)), inner(1), inner(0)));
+  const memoryAt = (address, width2, pre) => {
+    const p = quartered(address), low = p ? p.low & 4 - width2 : 0, mask = cellMask(width2, low);
+    const fits2 = (e) => width2 === 4 ? e : ranged(e, 0, 2 ** (8 * width2) - 1);
+    if (p?.e.kind === "const") {
+      const record = { location: width2 === 4 ? 0 : mask, ...fixed(epdOf2(p.e.value)), amount: 0, comparison: 0, type: 15, resource: 0, flags: 0, mask: width2 === 4 ? 0 : MASKED3 };
+      const r = { kind: "read", read: { source: "condition", record }, ...at() };
+      return fits2(low ? bin(">>>", r, k4(8 * low)) : r);
+    }
+    const out = fresh("mem"), o = () => fresh("m");
+    if (p) pre.push(...routine(`mem.${width2}.${low}`, [[bin("+", p.e, PLACE), void 0]], ([e]) => {
+      const v = o();
+      return [dec(v, k4(0)), ...through2(e, (h) => [set(v, h(mask, 8 * low))]), { kind: "return", value: V2(v), ...at() }];
+    }, out));
+    else pre.push(...routine(`mem.${width2}`, [[address, void 0]], ([a2]) => {
+      const v = o(), q = o(), r = o();
+      return [
+        dec(v, k4(0)),
+        dec(q, bin(">>>", a2, k4(2)), 1073741823),
+        ...width2 === 4 ? [] : [dec(r, bin("&", a2, k4(3)), 3)],
+        ...through2(bin("+", V2(q), PLACE), (h) => width2 === 4 ? [set(v, h())] : byLow(ranged(V2(r), 0, 3), width2, (at_) => [set(v, h(cellMask(width2, at_), 8 * at_))])),
+        { kind: "return", value: V2(v), ...at() }
+      ];
+    }, out));
+    return fits2(V2(out));
+  };
+  const memoryWrite = (address, value, width2, pre) => {
+    const p = quartered(address), up = (v, low) => low ? bin("*", v, k4(2 ** (8 * low))) : v;
+    if (p) {
+      const low = p.low & 4 - width2, mask = cellMask(width2, low), v = up(plain2(value, pre), low);
+      if (p.e.kind === "const") {
+        const to = fixed(epdOf2(p.e.value)), s = poke(k4(to.player), v, mask);
+        pre.push({ ...s, record: { ...s.record, unitId: to.unitId } });
+      } else pre.push(...through2(bin("+", p.e, PLACE), () => [poke(k4(CURRENT_PLAYER5), v, mask)]));
+      return;
+    }
+    pre.push(...routine(`mem.set.${width2}`, [[address, void 0], [value, void 0]], ([a2, v]) => {
+      const q = fresh("m"), r = fresh("m");
+      return [
+        dec(q, bin(">>>", a2, k4(2)), 1073741823),
+        ...width2 === 4 ? [] : [dec(r, bin("&", a2, k4(3)), 3)],
+        ...through2(bin("+", V2(q), PLACE), () => width2 === 4 ? [poke(k4(CURRENT_PLAYER5), v)] : byLow(ranged(V2(r), 0, 3), width2, (at_) => [poke(k4(CURRENT_PLAYER5), up(v, at_), cellMask(width2, at_))]))
+      ];
+    }));
   };
   const withGuns = (u3, then) => {
     if (u3.type !== void 0 && !HULLS.includes(u3.type)) return [];
@@ -30133,8 +30565,8 @@ function unitValues(program, events, carrier) {
     ];
   };
   const back = () => poke(k4(CURRENT2), owner !== void 0 ? ME : k4(0));
-  const store = (array, index, value) => ({ kind: "store", array, index, value, ...at() });
-  const element = (array, index) => ({ kind: "element", array, index, ...at() });
+  const store = (array, index2, value) => ({ kind: "store", array, index: index2, value, ...at() });
+  const element = (array, index2) => ({ kind: "element", array, index: index2, ...at() });
   const eventLoop = (s) => {
     const source2 = s.source;
     const list = { created: MADE2, died: GONE, killed: GONE, ordered: TURNED, morphed: CHANGED, attacked: HIT }[source2];
@@ -31000,7 +31432,7 @@ function unitValues(program, events, carrier) {
       pre.push(dec(t, asOne(x), 1));
       return cmp2(">=", ranged(V2(t), 0, 1), k4(1));
     }
-    if (o.kind === "var" || o.kind === "element" || o.kind !== void 0 && !isTextExpr(x) && isNumExpr(x)) {
+    if (o.kind === "var" || o.kind === "element" || o.kind === "ternary" || o.kind !== void 0 && !isTextExpr(x) && isNumExpr(x)) {
       const t = fresh("was"), r = rangeOf2(x);
       pre.push(dec(t, x));
       return r ? ranged(V2(t), r[0], r[1]) : V2(t);
@@ -31082,6 +31514,18 @@ function unitValues(program, events, carrier) {
         const e = o;
         const u3 = unit(e.unit, pre);
         return e.part === "uid" ? ranged(uidOf(u3, pre), 0, 255) : u3.e;
+      }
+      case "memoryRead": {
+        const e = o;
+        return memoryAt(fix(e.address, pre), e.width, pre);
+      }
+      // (A byte or a word at an address that is known beside a number that is: its bits asked where they are, nothing read.)
+      case "compare": {
+        const e = o, r = e.left;
+        if (r.kind !== "memoryRead" || r.width === 4 || e.right.kind !== "const" || e.right.value < 0 || e.right.value >= 2 ** (8 * r.width)) break;
+        const v = memoryAt(fix(r.address, pre), r.width, pre);
+        const shift = v.kind === "binary" && v.right.kind === "const" ? v.right.value : 0, bare2 = v.kind === "binary" ? v.left : v;
+        return bare2.kind === "read" ? cmp2(e.op, bare2, k4(e.right.value * 2 ** shift >>> 0)) : { ...e, left: v };
       }
       case "unitAlive":
         return alive(held(unit(o.unit, pre), pre));
@@ -31199,6 +31643,11 @@ function unitValues(program, events, carrier) {
       case "unitWrite":
         write(s, pre);
         return pre;
+      case "memoryWrite": {
+        const [address, value] = inOrder([() => fix(s.address, pre), () => fix(s.value, pre)], pre);
+        memoryWrite(address, value, s.width, pre);
+        return pre;
+      }
       case "unitDo":
         verb(s, pre);
         return pre;
@@ -31518,8 +31967,8 @@ function mentions3(root, kind) {
   if (o.kind === kind) return true;
   return Object.values(o).some((v) => !!v && typeof v === "object" && mentions3(v, kind));
 }
-var ACTS2 = /* @__PURE__ */ new Set(["action", "unitWrite", "unitDo", "tableWrite", "copyCells", "centerLocation", "syncSend", "select", "print", "buildText", "sleep", "start", "cancel", "throw", "parallel"]);
-var LOOKS = /* @__PURE__ */ new Set(["read", "tableRead", "cond", "edge", "unitField", "unitAlive", "unitFlag", "unitDistance", "unitOrderTarget", "unitMoveTarget", "pick", "running", "built"]);
+var ACTS2 = /* @__PURE__ */ new Set(["action", "unitWrite", "unitDo", "tableWrite", "memoryWrite", "copyCells", "centerLocation", "syncSend", "select", "print", "buildText", "sleep", "start", "cancel", "throw", "parallel"]);
+var LOOKS = /* @__PURE__ */ new Set(["read", "tableRead", "memoryRead", "cond", "edge", "unitField", "unitAlive", "unitFlag", "unitDistance", "unitOrderTarget", "unitMoveTarget", "pick", "running", "built"]);
 var ARRAY_WRITES = /* @__PURE__ */ new Set(["store", "push", "pop", "setLength", "declareArray"]);
 var THE_GAME2 = "(the game)";
 function touches(root, effects2) {
@@ -31574,7 +32023,7 @@ function cycles(functions2) {
     });
     edges.set(f.id, to);
   }
-  const index = /* @__PURE__ */ new Map();
+  const index2 = /* @__PURE__ */ new Map();
   const low = /* @__PURE__ */ new Map();
   const stack = [];
   const on = /* @__PURE__ */ new Set();
@@ -31582,10 +32031,10 @@ function cycles(functions2) {
   let next = 0;
   let components = 0;
   for (const root of ids) {
-    if (index.has(root)) continue;
+    if (index2.has(root)) continue;
     const work = [];
     const enter = (id) => {
-      index.set(id, next);
+      index2.set(id, next);
       low.set(id, next);
       next++;
       stack.push(id);
@@ -31597,14 +32046,14 @@ function cycles(functions2) {
       const w = work[work.length - 1];
       if (w.i < w.out.length) {
         const to = w.out[w.i++];
-        if (!index.has(to)) enter(to);
-        else if (on.has(to)) low.set(w.id, Math.min(low.get(w.id), index.get(to)));
+        if (!index2.has(to)) enter(to);
+        else if (on.has(to)) low.set(w.id, Math.min(low.get(w.id), index2.get(to)));
         continue;
       }
       work.pop();
       const parent = work[work.length - 1];
       if (parent) low.set(parent.id, Math.min(low.get(parent.id), low.get(w.id)));
-      if (low.get(w.id) !== index.get(w.id)) continue;
+      if (low.get(w.id) !== index2.get(w.id)) continue;
       const members = [];
       for (; ; ) {
         const id = stack.pop();
@@ -31861,6 +32310,8 @@ function settleRecursion(program) {
           return { ...e, index: one(e.index, "number") };
         case "randomInt":
           return { ...e, bound: one(e.bound, "number") };
+        case "memoryRead":
+          return { ...e, address: one(e.address, "number") };
         case "unitField":
         case "unitPart":
           return { ...e, unit: one(e.unit, "unit") };
@@ -31987,6 +32438,10 @@ function settleRecursion(program) {
               v.expr = done[i];
             });
             if (s.text) s.text = done[done.length - 1];
+            break;
+          }
+          case "memoryWrite": {
+            [s.address, s.value] = operands([s.address, s.value].map((e) => ({ e, kind: "number" })), pre, w);
             break;
           }
           case "syncSend": {
@@ -34891,8 +35346,235 @@ var Moved = class {
   }
 };
 
+// compiler/generated/verdicts.ts
+var VERDICTS = { "between": [{ "from": 2097152, "runs": [0, 28672, 0, 2191568, 4, 0, 34884, 4, 0, 4068, 4, 0, 984, 4, 0, 169580, 8, 0, 61688, 4, 0, 164720, 4, 0, 2624, 4, 0, 40328, 4, 0, 67844, 8, 0, 90300, 4, 0, 15500, 8, 0, 103168, 4, 0, 12228, 4, 0, 104904, 4, 0, 212, 4, 0, 44120, 4, 0, 1412, 4, 0, 5048, 12, 0, 54452, 260, 2, 4512, 4, 0, 17520, 28, 0, 388, 8, 0, 4, 8, 0, 124, 76, 2, 420, 160, 0, 4560, 52, 0, 1500, 4268, 0, 132, 320, 0, 1808, 724, 0, 4, 8852, 0, 4, 7656, 0, 1072, 96, 0, 324, 24, 0, 4, 24, 0, 1624, 72, 0, 156, 176, 0, 4, 60, 0, 148, 24, 0, 3528, 256, 0, 3612, 4, 0, 1112, 28, 2, 0, 4, 0, 8, 4, 0, 4, 4, 2, 44, 3996, 2, 5180, 19980, 2, 28, 1e3, 0, 40968, 4, 0, 260, 3996, 2] }, { "from": 5756776, "runs": [5120, 4, 0, 4, 4, 0, 876, 436, 2, 32, 4, 2, 32, 4, 2, 20, 96e3, 0, 8, 144, 0, 400, 48, 0, 0, 12, 3, 0, 196, 0, 1776, 48, 2, 0, 8, 0, 352, 8192, 0, 36, 4, 0, 12, 4, 0, 13032, 1024, 0, 156, 260, 0, 24, 4, 0, 4, 4, 0] }, { "from": 6456296, "runs": [8, 4, 2, 4, 64, 2, 0, 4, 0, 0, 4, 2, 4, 4, 0, 0, 4, 2, 8, 8, 0, 20, 4, 2, 24, 4, 2, 4, 4, 0, 0, 4, 2, 12, 8, 2, 8, 432, 2, 5672, 256, 0] }, { "from": 6552872, "runs": [264, 8, 0, 160, 4, 0, 100, 4, 0, 52, 828, 0, 4, 656, 0, 8, 800, 0, 744, 4, 2, 0, 2840, 0, 40, 4, 0] }, { "from": 6599392, "runs": [0, 8, 0] }, { "from": 6610600, "runs": [20, 4, 0, 4120, 8, 0, 6848, 4, 0, 12, 4, 0, 16076, 512, 0, 32, 4, 0, 3136, 4, 0, 24, 444, 0, 4, 124, 0, 4, 252, 0, 4, 124, 0, 4, 380, 0, 28, 440, 0, 112, 440, 0, 352, 972, 0, 4, 260, 0, 4, 4364, 0, 4, 260, 0, 4, 268, 0, 4, 4360, 0, 29048, 228, 0, 4, 684, 0, 4, 684, 0, 4, 1140, 0, 4, 228, 0, 4, 684, 0, 4, 6364, 0, 4, 6116, 0, 4, 892, 0, 4, 4484, 0, 4, 956, 0, 4, 764, 0, 4, 960, 0, 0, 388, 2, 4, 520, 0, 0, 388, 2, 4, 388, 2, 4, 1028, 0, 0, 4, 2, 0, 4, 0, 4, 520, 0, 0, 3996, 2, 4, 1e3, 0, 0, 3996, 2, 4, 3996, 2, 4, 2e3, 0, 0, 3996, 2, 4, 3996, 2, 4, 1e3, 0, 0, 3996, 2, 4, 1e3, 0, 0, 3996, 2, 4, 4748, 0, 0, 4, 2, 0, 244, 0, 296, 4, 0, 616, 27200, 2, 82620, 4, 0, 20, 4, 0, 5236, 76, 0, 144, 4, 0, 12, 8, 0, 4, 4, 0, 4, 28, 0, 4, 4, 0, 12, 4, 0, 0, 4, 2, 192468, 1824, 0, 6816, 6804, 2, 43508, 212, 0, 4, 836, 0, 4, 420, 0, 4, 212, 0, 4, 1052, 0, 4, 564, 0, 4, 276, 0, 744, 48, 0, 1564, 4, 0, 4, 11268, 0, 4, 516, 0, 20, 12, 0, 520, 4, 2, 0, 32, 0, 8, 192, 0, 608, 2076, 0, 1204, 1208, 2, 6764, 4, 0, 12, 4, 2, 8, 636, 2, 84, 60, 2, 36, 4, 2, 18380, 4, 2, 56, 4, 2, 616, 4, 2, 312, 4, 2, 4, 4, 2, 168, 4, 2, 1224, 24, 2, 31828, 2432, 0, 0, 68e3, 2, 0, 1216, 0, 0, 68e3, 2, 0, 1216, 0, 0, 68e3, 2, 0, 1216, 0, 0, 68e3, 2, 0, 1216, 0, 0, 68e3, 2, 0, 1216, 0, 0, 68e3, 2, 0, 1216, 0, 0, 68e3, 2, 0, 1216, 0, 0, 68e3, 2, 0, 1216, 0, 0, 68e3, 2, 0, 1472, 0, 0, 68e3, 2, 0, 736, 0, 0, 68e3, 2, 0, 736, 0, 0, 68e3, 2, 0, 736, 0, 0, 68e3, 2, 0, 736, 0, 0, 68e3, 2, 0, 736, 0, 0, 68e3, 2, 0, 736, 0, 0, 68e3, 2, 0, 736, 0, 0, 68e3, 2, 0, 736, 0, 0, 68e3, 2, 0, 736, 0, 0, 68e3, 2, 0, 736, 0, 0, 68e3, 2, 0, 796, 0, 4, 796, 0, 4, 68e3, 2, 0, 796, 0, 4, 68e3, 2, 0, 796, 0, 4, 68e3, 2, 0, 796, 0, 4, 68e3, 2, 0, 796, 0, 4, 68e3, 2, 0, 796, 0, 4, 68e3, 2, 0, 796, 0, 4, 68e3, 2, 0, 440, 0, 8, 440, 0, 8, 68e3, 2, 0, 440, 0, 8, 68e3, 2, 0, 440, 0, 8, 68e3, 2, 0, 440, 0, 8, 68e3, 2, 0, 440, 0, 8, 68e3, 2, 0, 440, 0, 8, 68e3, 2, 0, 440, 0, 8, 68e3, 2, 0, 440, 0, 8, 68e3, 2, 0, 440, 0, 8, 68e3, 2, 0, 440, 0, 8, 68e3, 2, 0, 440, 0, 8, 68e3, 2, 0, 440, 0, 8, 68e3, 2, 0, 184, 0, 8, 184, 0, 8, 68e3, 2, 0, 184, 0, 8, 68e3, 2, 0, 184, 0, 8, 68e3, 2, 0, 184, 0, 8, 68e3, 2, 0, 184, 0, 8, 68e3, 2, 0, 184, 0, 8, 68e3, 2, 0, 184, 0, 8, 68e3, 2, 0, 184, 0, 8, 68e3, 2, 0, 184, 0, 8, 68e3, 2, 0, 184, 0, 8, 68e3, 2, 0, 4, 0, 12, 544, 0, 0, 68e3, 2, 0, 272, 0, 0, 68e3, 2, 0, 272, 0, 0, 68e3, 2, 0, 272, 0, 0, 68e3, 2, 0, 272, 0, 0, 68e3, 2, 0, 4, 0, 12, 4, 0, 12, 4, 0, 12, 4, 0, 12, 4, 0, 12, 4257792, 2, 0, 48, 0, 0, 4828, 2, 337521260, 12, 0, 14444, 1024, 2, 66823368, 4, 0, 181132, 128, 0, 3564, 260, 0, 307616, 4, 0, 4, 306904, 0, 8, 48716, 0, 4, 51208, 0, 8, 4, 0, 12, 5e3, 0, 8, 5e3, 0, 8, 68e3, 2, 0, 5e3, 0, 8, 68e3, 2, 0, 5e3, 0, 8, 68e3, 2, 0, 5e3, 0, 8, 68e3, 2, 0, 5e3, 0, 8, 68e3, 2, 0, 5e3, 0, 8, 68e3, 2, 0, 5e3, 0, 8, 68e3, 2, 0, 5e3, 0, 8, 68e3, 2, 0, 4, 0, 12, 4, 0, 12, 207876, 0, 12, 29244, 0, 4, 137656, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 8, 2, 0, 2400, 0, 8, 265072, 0, 0, 8, 2, 0, 316, 0, 12, 80464, 0, 0, 8, 2, 0, 316, 0, 12, 112368, 0, 0, 8, 2, 0, 316, 0, 12, 53156, 0, 12, 592, 0, 0, 8, 2, 0, 316, 0] }], "pools": [{ "base": 5436776, "stride": 64, "count": 5e3, "runs": [0, 64, 2] }, { "base": 5885096, "stride": 336, "count": 1700, "runs": [0, 40, 0, 0, 4, 2, 0, 72, 0, 8, 12, 0, 4, 36, 0, 16, 29, 0, 0, 1, 2, 0, 18, 0, 8, 8, 0, 4, 4, 0, 8, 32, 0, 28, 4, 0] }, { "base": 6462872, "stride": 36, "count": 2500, "runs": [0, 8, 0, 0, 8, 2, 0, 4, 0, 0, 16, 2] }, { "base": 6559392, "stride": 20, "count": 2e3, "runs": [0, 20, 2] }, { "base": 6599400, "stride": 112, "count": 100, "runs": [0, 112, 2] }] };
+
+// compiler/allowlist.ts
+var TABLES = [
+  { name: "unit table", base: 5885096, stride: 336, count: 1700 },
+  { name: "deaths table", base: 5808996, stride: 4, count: 12 * 228 }
+];
+
+// compiler/eudError.ts
+var hex2 = (n) => `0x${n.toString(16)}`;
+var UNIT_TABLE3 = { base: 5885096, stride: 336, count: 1700 };
+var UNIT_FIELDS = [
+  [0, 4, "previous unit"],
+  [4, 4, "next unit"],
+  [8, 4, "hit points"],
+  [12, 4, "sprite"],
+  [16, 4, "move target position"],
+  [20, 4, "move target unit"],
+  [24, 4, "next waypoint"],
+  [28, 4, "next target waypoint"],
+  [32, 1, "movement flags"],
+  [33, 1, "facing direction"],
+  [34, 1, "turn radius"],
+  [35, 1, "velocity direction"],
+  [36, 2, "flingy"],
+  [38, 1, "unknown 0x26"],
+  [39, 1, "movement type"],
+  [40, 2, "x"],
+  [42, 2, "y"],
+  [44, 4, "halt x"],
+  [48, 4, "halt y"],
+  [52, 4, "top speed"],
+  [56, 4, "speed 1"],
+  [60, 4, "speed 2"],
+  [64, 4, "current speed"],
+  [68, 2, "acceleration"],
+  [70, 1, "direction 2"],
+  [71, 1, "velocity direction 2"],
+  [72, 4, "unknown 0x48"],
+  [76, 1, "owner"],
+  [77, 1, "order"],
+  [78, 1, "order state"],
+  [79, 1, "order signal"],
+  [80, 2, "order unit type"],
+  [82, 2, "unknown 0x52"],
+  [84, 1, "order timer"],
+  [85, 1, "ground weapon cooldown"],
+  [86, 1, "air weapon cooldown"],
+  [87, 1, "spell cooldown"],
+  [88, 4, "order target position"],
+  [92, 4, "order target unit"],
+  [96, 4, "shields"],
+  [100, 2, "unit type"],
+  [102, 2, "unknown 0x66"],
+  [104, 4, "previous unit of its player"],
+  [108, 4, "next unit of its player"],
+  [112, 4, "subunit"],
+  [116, 4, "order queue head"],
+  [120, 4, "order queue tail"],
+  [124, 4, "auto target unit"],
+  [128, 4, "connected unit"],
+  [132, 1, "order queue count"],
+  [133, 1, "order queue timer"],
+  [134, 1, "unknown 0x86"],
+  [135, 1, "attack notify timer"],
+  [136, 2, "previous unit type"],
+  [138, 1, "last event timer"],
+  [139, 1, "last event colour"],
+  [140, 2, "unused 0x8c"],
+  [142, 1, "rank increase"],
+  [143, 1, "kills"],
+  [144, 1, "last attacking player"],
+  [145, 1, "secondary order timer"],
+  [146, 1, "AI action flag"],
+  [147, 1, "user action flags"],
+  [148, 2, "button set"],
+  [150, 1, "cloaked"],
+  [151, 1, "movement state"],
+  [152, 10, "build queue"],
+  [162, 2, "energy"],
+  [164, 1, "build queue slot"],
+  [165, 1, "unique id"],
+  [166, 1, "secondary order"],
+  [167, 1, "building overlay state"],
+  [168, 2, "hit point gain"],
+  [170, 2, "shield gain"],
+  [172, 2, "remaining build time"],
+  [174, 2, "previous hit points"],
+  [176, 16, "loaded units"],
+  [192, 16, "what its type keeps (mines, interceptors, nuke\u2026)"],
+  [208, 12, "what a building keeps (resources, \u2026)"],
+  [220, 4, "status flags"],
+  [224, 1, "resource type"],
+  [225, 1, "wireframe randomiser"],
+  [226, 1, "secondary order state"],
+  [227, 1, "recent order timer"],
+  [228, 4, "visibility"],
+  [232, 4, "secondary order position"],
+  [236, 4, "unit being built"],
+  [240, 4, "previous burrowed unit"],
+  [244, 4, "next burrowed unit"],
+  [248, 8, "rally point"],
+  [256, 4, "path"],
+  [260, 1, "pathing collision interval"],
+  [261, 1, "pathing flags"],
+  [262, 1, "unused 0x106"],
+  [263, 1, "being healed"],
+  [264, 8, "contour bounds"],
+  [272, 2, "remove timer"],
+  [274, 2, "defensive matrix hit points"],
+  [276, 1, "defensive matrix timer"],
+  [277, 1, "stim timer"],
+  [278, 1, "ensnare timer"],
+  [279, 1, "lockdown timer"],
+  [280, 1, "irradiate timer"],
+  [281, 1, "stasis timer"],
+  [282, 1, "plague timer"],
+  [283, 1, "storm timer"],
+  [284, 4, "irradiated by"],
+  [288, 1, "irradiating player"],
+  [289, 1, "parasites"],
+  [290, 1, "cycle counter"],
+  [291, 1, "blind"],
+  [292, 1, "maelstrom timer"],
+  [293, 1, "unused 0x125"],
+  [294, 1, "acid spore count"],
+  [295, 9, "acid spore timers"],
+  [304, 2, "3\xD73 attack sequence"],
+  [306, 2, "unused 0x132"],
+  [308, 4, "computer player's data"],
+  [312, 2, "air strength"],
+  [314, 2, "ground strength"],
+  [316, 16, "unit finder bounds"],
+  [332, 4, "repulse"]
+];
+function unitFieldAt(offset) {
+  const f = UNIT_FIELDS.find(([at, n]) => offset >= at && offset < at + n);
+  return f ? offset === f[0] ? f[2] : `${f[2]} (+${offset - f[0]})` : `+${hex2(offset)}`;
+}
+var TABLES2 = [
+  { name: "deaths", base: 5808996, stride: 4, count: 12 * 228, row: (i) => `of unit type ${Math.floor(i / 12)} for P${i % 12 + 1}` },
+  { name: "kills", base: 5798052, stride: 4, count: 12 * 228, row: (i) => `of unit type ${Math.floor(i / 12)} for P${i % 12 + 1}` },
+  { name: "minerals", base: 5763312, stride: 4, count: 12, row: (i) => `of P${i + 1}` },
+  { name: "gas", base: 5763360, stride: 4, count: 12, row: (i) => `of P${i + 1}` },
+  { name: "switches", base: 5823552, stride: 4, count: 8, row: (i) => `${32 * i + 1} to ${32 * i + 32}` },
+  { name: "locations", base: 5823584, stride: 20, count: 255, row: (i) => `location ${i + 1}` },
+  { name: "text lines", base: 6556512, stride: 218, count: 13, row: (i) => `line ${i + 1}` },
+  { name: "keys of the local machine", base: 5859864, stride: 1, count: 256 },
+  { name: "mouse buttons of the local machine", base: 7134656, stride: 4, count: 1 },
+  { name: "mouse position of the local machine", base: 7134660, stride: 8, count: 1 },
+  { name: "current player", base: 6621616, stride: 4, count: 1 }
+];
+function placeOfAddress(address, list) {
+  const u3 = address - UNIT_TABLE3.base;
+  if (u3 >= 0 && u3 < UNIT_TABLE3.stride * UNIT_TABLE3.count) {
+    const at = u3 % UNIT_TABLE3.stride;
+    return `the unit table: slot ${Math.floor(u3 / UNIT_TABLE3.stride)} of ${UNIT_TABLE3.count.toLocaleString("en")}, ${unitFieldAt(at)} (+${hex2(at)})`;
+  }
+  for (const t of TABLES2) {
+    const off = address - t.base;
+    if (off < 0 || off >= t.stride * t.count) continue;
+    const i = Math.floor(off / t.stride), within = off % t.stride;
+    return `${t.name}${t.row ? `, ${t.row(i)}` : ""}${t.stride > 4 && within ? ` (+${within})` : ""}`;
+  }
+  const cell = MEMORY_FIELDS.find((f) => address >= f.base && address < f.base + f.width);
+  if (cell) return `memory.${cell.path.join(".")}`;
+  for (const [kind, fields] of Object.entries(TABLE_FIELDS)) {
+    for (const f of fields) {
+      const width2 = f.width === "bit" ? 4 : f.width, off = address - f.base;
+      if (off < 0 || off % f.stride >= width2) continue;
+      const i = Math.floor(off / f.stride);
+      if (i < (f.keyed ? 12 : TABLE_SIZE_OF[kind])) return `stats(): the ${kind} table's ${f.name}, entry ${i}`;
+    }
+    for (const f of fields) {
+      const rows = f.keyed?.broodWar, off = rows ? address - rows.base : -1;
+      if (rows && off >= 0 && off < 12 * rows.stride) return `stats(): the ${kind} table's ${f.name}, entry ${Math.floor(off / rows.stride)}`;
+    }
+  }
+  const named2 = list?.entries.find((e) => !/^0x[0-9a-f]+$/i.test(e.name) && covers(e, address));
+  return named2 ? named2.name : "no table TrigScript knows";
+}
+var TABLE_SIZE_OF = { unit: 228, weapon: 130, upgrade: 61, tech: 44, player: 12, damage: 5 };
+function covers(e, byte) {
+  const off = byte - e.base;
+  if (off < 0) return false;
+  if (!e.stride) return off < e.width;
+  return off % e.stride < e.width && Math.floor(off / e.stride) < (e.count ?? 1);
+}
+
+// compiler/memoryWarning.ts
+var KINDS2 = ["allowed", "ends", "ignored", "unknown"];
+var MAPS_OWN = 419430400;
+function inRuns(runs, from, byte) {
+  let at = from;
+  for (let i = 0; i < runs.length; i += 3) {
+    at += runs[i];
+    if (byte < at) return void 0;
+    at += runs[i + 1];
+    if (byte < at) return runs[i + 2];
+  }
+  return void 0;
+}
+function addressVerdict(byte, write) {
+  const pool = VERDICTS.pools.find((p) => byte >= p.base && byte < p.base + p.stride * p.count);
+  const between2 = pool ? void 0 : VERDICTS.between.filter((b) => byte >= b.from).at(-1);
+  const v = pool ? inRuns(pool.runs, pool.base, pool.base + (byte - pool.base) % pool.stride) : between2 && inRuns(between2.runs, between2.from, byte);
+  return v === void 0 ? "ends" : KINDS2[write ? v & 3 : v >> 2];
+}
+var GRAVE = ["allowed", "unknown", "ignored", "ends"];
+function memoryWarning(address, width2, write) {
+  if (address >= MAPS_OWN) return void 0;
+  const at = `0x${address.toString(16).toUpperCase()}`, place = placeOfAddress(address), there = place === "no table TrigScript knows" ? at : `${at} (${place})`;
+  let worst = "allowed";
+  for (let i = 0; i < width2; i++) {
+    const v = addressVerdict(address + i, write);
+    if (GRAVE.indexOf(v) > GRAVE.indexOf(worst)) worst = v;
+  }
+  const does = write ? "writes" : "reads";
+  if (worst === "ends") return { short: "ends the game", text: `This ${does} ${there}, which StarCraft: Remastered does not emulate: the game ends there with an EUD error.` };
+  if (worst === "ignored") return { short: "no effect", text: `This writes ${there}, where StarCraft: Remastered takes no write: nothing happens.` };
+  const local = localMemoryAt(address);
+  if (local && !write) return { short: "this computer's own", text: `This reads ${there}: ${local}, which each player's computer has its own of. Show it as you like; if the game itself goes by it, the game splits, unless it is sent to every computer first: const v = await sync(P1, \u2026).` };
+  if (worst === "unknown") return { short: "not seen in Remastered", text: `This ${does} ${there}, and nobody has checked what StarCraft: Remastered does with that: try it in the game.` };
+  return void 0;
+}
+
 // compiler/views.ts
-var GAME_READS2 = /* @__PURE__ */ new Set(["input", "randomInt", "random", "read", "tableRead", "unitField", "unitDistance", "cond", "edge", "running", "unitAlive", "unitFlag", "pick", "pop"]);
+var GAME_READS2 = /* @__PURE__ */ new Set(["input", "randomInt", "random", "read", "tableRead", "memoryRead", "unitField", "unitDistance", "cond", "edge", "running", "unitAlive", "unitFlag", "pick", "pop"]);
 var LISTS2 = ["body", "then", "else", "update"];
 function rootOf2(arrays, id) {
   let a2 = arrays.get(id);
@@ -35223,7 +35905,7 @@ var CLOSURE_CAP = 1024;
 var QUEUED3 = 1 << 24;
 var num3 = (value) => ({ kind: "const", value });
 var ref = (v) => ({ kind: "var", id: v.id });
-var el = (a2, index, at) => ({ kind: "element", array: a2.id, index, at });
+var el = (a2, index2, at) => ({ kind: "element", array: a2.id, index: index2, at });
 var plus = (left, right, at, label) => ({ kind: "binary", op: "+", left, right, at, label });
 var minus = (left, right, at, label) => ({ kind: "binary", op: "-", left, right, at, label });
 var cmp = (op, left, right, at, label) => ({ kind: "compare", op, left, right, at, label });
@@ -35800,7 +36482,7 @@ function countReferences(program, functions2, pool, m, fresh) {
   ], at, label }];
   return problems;
 }
-var STMT_KINDS4 = /* @__PURE__ */ new Set(["declare", "assignText", "storeText", "releaseText", "textLoop", "assign", "declareArray", "store", "push", "setLength", "assignBool", "assignUnit", "unitLoop", "unitWrite", "unitDo", "tableWrite", "copyCells", "if", "while", "do", "for", "unrolled", "switch", "break", "continue", "return", "sleep", "parallel", "start", "cancel", "action", "syncSend", "select", "centerLocation", "print", "buildText", "block", "try", "throw", "uncaught", "remark"]);
+var STMT_KINDS4 = /* @__PURE__ */ new Set(["declare", "assignText", "storeText", "releaseText", "textLoop", "assign", "declareArray", "store", "push", "setLength", "assignBool", "assignUnit", "unitLoop", "unitWrite", "unitDo", "tableWrite", "memoryWrite", "copyCells", "if", "while", "do", "for", "unrolled", "switch", "break", "continue", "return", "sleep", "parallel", "start", "cancel", "action", "syncSend", "select", "centerLocation", "print", "buildText", "block", "try", "throw", "uncaught", "remark"]);
 function isStmtKind(kind) {
   return STMT_KINDS4.has(kind);
 }
@@ -35914,7 +36596,8 @@ function describe2(v) {
   if (isTrigger(v)) return "a trigger";
   if (isDuration(v)) return "a duration";
   if (isRead(v)) return `a value the game holds (${v.ident}())`;
-  if (isTable(v)) return `a value the game holds (${v.ident})`;
+  if (isTable(v) || isMemoryCell(v)) return `a value the game holds (${v.ident})`;
+  if (isMemoryCells(v)) return `the game's memory (${v.ident})`;
   if (isUnitQuery(v)) return `the units of the game (${v.ident}())`;
   if (isUnitPick(v)) return `a unit of the game (${v.ident}())`;
   if (isInput(v)) return `what a player does in the game (${v.ident})`;
@@ -36087,7 +36770,7 @@ function changedIn(stmts, making) {
     const o = x;
     if (o.kind === "store" || o.kind === "push" || o.kind === "pop" || o.kind === "setLength" || o.kind === "declareArray") ids.add(o.array);
     else if (o.kind === "assign" || o.kind === "assignBool" || o.kind === "assignUnit" || o.kind === "assignText") ids.add(o.target);
-    else if (o.kind === "unitWrite" || o.kind === "unitDo" || o.kind === "action" || o.kind === "tableWrite" || o.kind === "storeText" || o.kind === "start") all = true;
+    else if (o.kind === "unitWrite" || o.kind === "unitDo" || o.kind === "action" || o.kind === "tableWrite" || o.kind === "memoryWrite" || o.kind === "storeText" || o.kind === "start") all = true;
     if (typeof o.fn === "string" && Array.isArray(o.body) && o.fn !== making) all = true;
     for (const v of Object.values(o)) if (v && typeof v === "object") look(v);
   };
@@ -36408,16 +37091,16 @@ var Structured = class _Structured {
   }
   emit(s, node) {
     const column = s.kind === "store" ? s.array : s.kind === "storeText" ? s.addr : void 0;
-    const index = s.kind === "store" || s.kind === "storeText" ? s.index : void 0;
-    if (column && index && index.kind !== "const" && !(index.kind === "var" && this.freshRows.has(index.id)) && this.objectsTable?.columns.has(column) && (s.kind === "store" || s.kind === "storeText")) {
-      this.out.push(this.mark({ kind: "if", cond: { kind: "compare", op: "!=", left: index, right: num4(0), at: s.at, label: s.label }, then: [this.mark(s, node)], at: s.at, label: s.label }, node));
+    const index2 = s.kind === "store" || s.kind === "storeText" ? s.index : void 0;
+    if (column && index2 && index2.kind !== "const" && !(index2.kind === "var" && this.freshRows.has(index2.id)) && this.objectsTable?.columns.has(column) && (s.kind === "store" || s.kind === "storeText")) {
+      this.out.push(this.mark({ kind: "if", cond: { kind: "compare", op: "!=", left: index2, right: num4(0), at: s.at, label: s.label }, then: [this.mark(s, node)], at: s.at, label: s.label }, node));
       return s;
     }
     this.out.push(this.mark(s, node));
     const has = s.kind === "store" && this.gaps.size ? this.gaps.get(s.array) : void 0;
     if (has && typeof has !== "function" && s.kind === "store") {
-      const [index2, again] = this.twice(s.index, node);
-      s.index = index2;
+      const [index3, again] = this.twice(s.index, node);
+      s.index = index3;
       this.out.push(this.mark({ kind: "store", array: has.id, index: again, value: TRUE, at: s.at, label: s.label }, node));
     }
     return s;
@@ -36515,6 +37198,8 @@ var Structured = class _Structured {
   windows = /* @__PURE__ */ new Set();
   /** The same of the unit whose field is written and given (`updateValue`). */
   pinnedUnits = /* @__PURE__ */ new Map();
+  /** And a cell of the game's memory: its address, worked out once. */
+  pinnedMemory = /* @__PURE__ */ new Map();
   /** Whether a field of what a call gives, `rowOf(rows, P2)!.gold`, was worked out whole as the script was built: nothing in it is asked by itself. */
   askedWhole(e) {
     const { ts } = this;
@@ -36587,11 +37272,11 @@ var Structured = class _Structured {
       if (obj?.kind === "texts") {
         const at = this.evaluate(e.argumentExpression);
         const own = this.ownPlace(e.argumentExpression, at, obj.rows.name, this.fixedLength(obj.rows), "cell");
-        const index2 = own !== void 0 ? own : at ? (() => {
+        const index3 = own !== void 0 ? own : at ? (() => {
           const i = this.asInteger(at, e.argumentExpression);
           return i === null ? null : num4(i);
         })() : this.num(e.argumentExpression);
-        return index2 ? this.textAtIndex(obj, index2) : void 0;
+        return index3 ? this.textAtIndex(obj, index3) : void 0;
       }
       if (obj?.kind === "grid") return this.partOf(obj, e.argumentExpression, e);
       if (obj?.kind === "lists") {
@@ -36604,12 +37289,12 @@ var Structured = class _Structured {
           this.noPlace(e.argumentExpression, obj.name, obj.ptr.length, i, "row");
           return void 0;
         }
-        const index2 = i !== null ? num4(i) : this.num(e.argumentExpression);
-        return index2 ? { kind: "inner", lists: obj, index: index2 } : void 0;
+        const index3 = i !== null ? num4(i) : this.num(e.argumentExpression);
+        return index3 ? { kind: "inner", lists: obj, index: index3 } : void 0;
       }
       if (obj?.kind !== "records") return void 0;
-      const index = this.rowIndex(obj, e.argumentExpression);
-      return index ? this.rowOf(obj, index) : void 0;
+      const index2 = this.rowIndex(obj, e.argumentExpression);
+      return index2 ? this.rowOf(obj, index2) : void 0;
     }
     return void 0;
   }
@@ -36929,7 +37614,7 @@ var Structured = class _Structured {
           continue;
         }
         const v = sub(el2);
-        if (!v) return void 0;
+        if (!v || isMemoryCell(v.value)) return void 0;
         out.push(v.value);
       }
       return { value: out };
@@ -37385,7 +38070,7 @@ var Structured = class _Structured {
     if (!a2) return v;
     const has = this.gapsOf(a2);
     if (!has && isFixedSize(a2) && v.index.kind === "const") return v;
-    const [index, again] = this.twice(v.index, e), cond = this.isPlace(a2, index, again, e);
+    const [index2, again] = this.twice(v.index, e), cond = this.isPlace(a2, index2, again, e);
     return this.mark({ kind: "ternary", cond, whenTrue: note({ ...v, index: again }, has ? "set" : noted(v) === "bare" ? "bare" : "in"), whenFalse: note(num4(-1), "none"), at, label }, e);
   }
   /** Which cells of an array were set, where it is one with gaps. */
@@ -37395,9 +38080,9 @@ var Structured = class _Structured {
     return has;
   }
   /** Whether an array has something at a place, read as `index` first and as `again` from then on: the place is one of its, and was set. */
-  isPlace(a2, index, again, e) {
+  isPlace(a2, index2, again, e) {
     const at = this.at(e), label = this.label(e), has = this.gapsOf(a2), below = (left, right) => ({ kind: "compare", op: "<", left, right, unsigned: true, at, label });
-    return has ? { kind: "and", items: [...index.kind === "const" && index.value >= 0 && index.value < a2.length ? [] : [below(index, num4(a2.length))], { kind: "element", array: has.id, index: again, at }] } : isFixedSize(a2) ? below(index, num4(a2.length)) : index.kind === "const" ? below(index, { kind: "length", array: a2.id, at }) : { kind: "and", items: [{ kind: "compare", op: ">=", left: index, right: num4(0), at, label }, below(again, { kind: "length", array: a2.id, at })] };
+    return has ? { kind: "and", items: [...index2.kind === "const" && index2.value >= 0 && index2.value < a2.length ? [] : [below(index2, num4(a2.length))], { kind: "element", array: has.id, index: again, at }] } : isFixedSize(a2) ? below(index2, num4(a2.length)) : index2.kind === "const" ? below(index2, { kind: "length", array: a2.id, at }) : { kind: "and", items: [{ kind: "compare", op: ">=", left: index2, right: num4(0), at, label }, below(again, { kind: "length", array: a2.id, at })] };
   }
   /** `xs.at(i)`, `xs.pop()`, `xs.shift()` of numbers, or the number `instead` gives where the list has none. Undefined for anything else. */
   takenOr(left, instead, e) {
@@ -37613,8 +38298,8 @@ var Structured = class _Structured {
     if (kind !== "location" && kind !== "unit") return numbers && !ts.isCallExpression(this.unwrap(e)) && checker.getTypeAtLocation(e).flags & ts.TypeFlags.NumberLike ? ` Write the line once for each value it may be, each in an if: if (${written2} === 1) \u2026` : "";
     const one = kind === "location" ? free("at", "place") : free("type", "kind");
     if (ts.isElementAccessExpression(e) && this.evaluate(e.expression)) {
-      const index = e.argumentExpression.getText(), n = free("n", "count");
-      return ` Go through the list with a counter, with ${one} in the place of ${written2}: let ${n} = 0; for (const ${one} of ${e.expression.getText()}) { if (${n} === ${index}) \u2026; ${n}++; }`;
+      const index2 = e.argumentExpression.getText(), n = free("n", "count");
+      return ` Go through the list with a counter, with ${one} in the place of ${written2}: let ${n} = 0; for (const ${one} of ${e.expression.getText()}) { if (${n} === ${index2}) \u2026; ${n}++; }`;
     }
     return ` Write the line once for each ${kind === "location" ? "location" : "unit type"} it may be, each in an if: if (${written2} === ${kind === "location" ? "locations" : "units"}.\u2026) \u2026`;
   }
@@ -39148,13 +39833,13 @@ var Structured = class _Structured {
         }
         const of = held && held.kind !== "value" ? held : !this.evaluate(init) || this.givenRows(init.expression, d) ? this.recordTable(init.expression) : void 0;
         if (of?.kind === "records") {
-          const index = this.rowIndex(of, init.argumentExpression);
-          if (!index) continue;
+          const index2 = this.rowIndex(of, init.argumentExpression);
+          if (!index2) continue;
           if (!(list.flags & ts.NodeFlags.Const) && this.assigns(this.body.plan.body, d)) {
-            this.scope.bind(d, this.rowVariable(d, of, index, init.expression));
+            this.scope.bind(d, this.rowVariable(d, of, index2, init.expression));
             continue;
           }
-          const kept3 = this.rowKept(d, of, index, init.expression), place = kept3 ? this.rowFrom.get(kept3).index : this.temp(index, d, true), row = kept3 ?? this.rowOf(of, place), truth = this.rowTruth(of, place, d);
+          const kept3 = this.rowKept(d, of, index2, init.expression), place = kept3 ? this.rowFrom.get(kept3).index : this.temp(index2, d, true), row = kept3 ?? this.rowOf(of, place), truth = this.rowTruth(of, place, d);
           if (truth && row.kind === "record") row.truth = truth;
           this.rowPlaces.set(row, { of, place });
           this.scope.bind(d, row);
@@ -39289,8 +39974,8 @@ var Structured = class _Structured {
     if (of?.kind !== "records" || of.table || this.bindingOf(b.expression) !== of) return void 0;
     const cond = this.bool(e.condition), first = this.rowIndex(of, a2.argumentExpression), second = first && this.rowIndex(of, b.argumentExpression);
     if (!first || !second) return void 0;
-    const index = { kind: "ternary", cond, whenTrue: first, whenFalse: second, at: this.at(e), label: this.label(e) };
-    const kept3 = this.rowKept(d, of, index, a2.expression), place = kept3 ? this.rowFrom.get(kept3).index : this.temp(index, d, true), row = kept3 ?? this.rowOf(of, place);
+    const index2 = { kind: "ternary", cond, whenTrue: first, whenFalse: second, at: this.at(e), label: this.label(e) };
+    const kept3 = this.rowKept(d, of, index2, a2.expression), place = kept3 ? this.rowFrom.get(kept3).index : this.temp(index2, d, true), row = kept3 ?? this.rowOf(of, place);
     this.rowPlaces.set(row, { of, place });
     return row;
   }
@@ -39425,9 +40110,9 @@ var Structured = class _Structured {
     return all;
   }
   /** `let cur = waves[0]; … cur = waves[i]`: which row it is is a variable, and giving it another row of the array sets that. */
-  rowVariable(d, of, index, list) {
+  rowVariable(d, of, index2, list) {
     const place = this.newVar(`${d.name.getText()} (row of ${of.name})`, "number", this.sourceOf(d.name));
-    this.emit({ kind: "declare", decl: place, init: index, at: this.at(d), label: this.label(d) }, d);
+    this.emit({ kind: "declare", decl: place, init: index2, at: this.at(d), label: this.label(d) }, d);
     const row = this.rowKept(d, of, varRef(place), list, { place }) ?? this.rowOf(of, varRef(place)), truth = this.rowTruth(of, varRef(place), d);
     if (truth && row.kind === "record") row.truth = truth;
     this.rowVars.set(row, { of, place });
@@ -39564,12 +40249,12 @@ var Structured = class _Structured {
       return;
     }
     if (ts.isElementAccessExpression(e)) {
-      const of = this.bindingOf(e.expression), index = of?.kind === "records" ? this.rowIndex(of, e.argumentExpression) : null;
-      if (of?.kind !== "records" || !index) {
-        if (index !== null || of?.kind !== "records") this.c.error(e, "A record is given a record: one written out ({ x: 1, y: 2 }), or one of a list's.");
+      const of = this.bindingOf(e.expression), index2 = of?.kind === "records" ? this.rowIndex(of, e.argumentExpression) : null;
+      if (of?.kind !== "records" || !index2) {
+        if (index2 !== null || of?.kind !== "records") this.c.error(e, "A record is given a record: one written out ({ x: 1, y: 2 }), or one of a list's.");
         return;
       }
-      const place = this.temp(index, node, true), is = this.isRowOf(of, place, node);
+      const place = this.temp(index2, node, true), is = this.isRowOf(of, place, node);
       there(is);
       this.emit({ kind: "if", cond: boolRef(target.truth), then: this.rowInto(target, this.rowOf(of, place), node), at, label }, node);
       return;
@@ -39654,8 +40339,8 @@ var Structured = class _Structured {
     return squad;
   }
   /** `squad[i]` as a unit: the three numbers at i. An index that is more than a constant or a variable is worked out once. */
-  unitAtIndex(of, index, at) {
-    const i = this.temp(index, at);
+  unitAtIndex(of, index2, at) {
+    const i = this.temp(index2, at);
     const cell = (a2) => ({ kind: "element", array: a2.id, index: i, at: this.at(at) });
     return this.mark({ kind: "unitAt", ptr: cell(of.ptr), epd: cell(of.epd), uid: cell(of.uid), at: this.at(at) }, at);
   }
@@ -39904,18 +40589,18 @@ var Structured = class _Structured {
       return f.kind === "record" ? this.ownedTexts(of, f.shape, `${key2} `) : [];
     });
   }
-  textCells(of, key2, index) {
+  textCells(of, key2, index2) {
     const [addr, block, chars2] = TEXT_PARTS.map((part) => of.fields.get(`${key2} ${part}`));
-    return { kind: "textAt", addr, block, chars: chars2, index };
+    return { kind: "textAt", addr, block, chars: chars2, index: index2 };
   }
   /** Whether a row owns blocks of the heap — arrays that grow, texts — which it gives back when it goes, and which a copy of it has to have its own of. */
   owns(of) {
     return this.ownedLists(of).length + this.ownedTexts(of).length > 0;
   }
   /** The row at `index` gives back the blocks of the arrays and the texts it holds. */
-  releaseRow(of, index, node) {
+  releaseRow(of, index2, node) {
     if (!this.owns(of)) return;
-    const i = this.temp(index, node);
+    const i = this.temp(index2, node);
     for (const l of this.ownedLists(of)) this.emit({ kind: "declareArray", array: this.innerOf(l, i, node).id, init: [], at: this.at(node), label: this.label(node) }, node);
     for (const t of this.ownedTexts(of)) this.emit({ kind: "releaseText", block: t.block.id, index: i, at: this.at(node), label: this.label(node) }, node);
   }
@@ -40021,9 +40706,9 @@ var Structured = class _Structured {
     if (reads2) return this.copiedRow(of, made3, shape, cls);
     const claims = cls.members.some((m) => ts.isPropertyDeclaration(m) && m.exclamationToken);
     const out = { cells: new Map(this.columnsOf(shape).map(({ key: key2, kind }) => [key2, kind !== "number" ? FALSE : shape.get(key2)?.kind === "number" && !claims ? note(num4(0), "given") : note(num4(0), "none")])), fill: [] };
-    out.fill.push((records, index) => {
-      const self = this.rowOf(records, index);
-      this.onRow.set(self, { of: records, index, shape });
+    out.fill.push((records, index2) => {
+      const self = this.rowOf(records, index2);
+      this.onRow.set(self, { of: records, index: index2, shape });
       return this.construct(cls, made3.arguments ?? [], self, made3, `${of.name}[\u2026]`);
     });
     return out;
@@ -40166,10 +40851,10 @@ var Structured = class _Structured {
             this.emit({ kind: "declare", decl: held, init: this.textAtCells(from, where), at: this.at(where), label: this.label(where) }, where);
           });
         }
-        out.fill.push((of, index) => {
+        out.fill.push((of, index2) => {
           let value;
           if (held) {
-            this.storeTextAt(this.textCells(of, key2, index), { kind: "textVar", id: held.id }, where);
+            this.storeTextAt(this.textCells(of, key2, index2), { kind: "textVar", id: held.id }, where);
             this.emit({ kind: "assignText", target: held.id, value: { kind: "text", text: "" }, at: this.at(where), label: this.label(where) }, where);
             return true;
           }
@@ -40187,7 +40872,7 @@ var Structured = class _Structured {
             if (!("expr" in src)) this.c.error(where, `${name}: ${field} is a text.`);
             return false;
           }
-          this.storeTextAt(this.textCells(of, key2, index), value, where);
+          this.storeTextAt(this.textCells(of, key2, index2), value, where);
           return true;
         });
         return true;
@@ -40218,8 +40903,8 @@ var Structured = class _Structured {
           else (out.ahead ??= []).push(keep);
         }
         if ("binding" in src ? src.binding.kind === "inner" && readsCells(src.binding.index) : "expr" in src && this.placedByLength(src.expr)) out.reads = true;
-        out.fill.push((of, index) => {
-          const into = () => this.innerOf(this.listsAt(of, key2, f), index, where);
+        out.fill.push((of, index2) => {
+          const into = () => this.innerOf(this.listsAt(of, key2, f), index2, where);
           if (kept3) {
             this.copyCells(into(), kept3, where);
             if (copied) this.emit({ kind: "declareArray", array: kept3.id, init: [], at: this.at(where), label: this.label(where) }, where);
@@ -40271,8 +40956,8 @@ var Structured = class _Structured {
           const aside = (a2) => a2.through ? this.copyAside(a2, field, where) : a2;
           kept3 = { ptr: aside(b.ptr), epd: aside(b.epd), uid: aside(b.uid) };
         });
-        out.fill.push((of, index) => {
-          const i = this.temp(index, where, true);
+        out.fill.push((of, index2) => {
+          const i = this.temp(index2, where, true);
           const inners = () => UNIT_PARTS.map((part) => [this.innerOf(this.listsAt(of, `${key2} ${part}`, { of: "number", width: { unsigned: true } }), i, where), part]);
           if ("value" in src) {
             if (Array.isArray(src.value) && src.value.length === 0) return true;
@@ -40403,8 +41088,8 @@ var Structured = class _Structured {
     if (this.evaluate(e.argumentExpression)) return void 0;
     const records = this.recordTable(e.expression);
     if (records) {
-      const index2 = this.rowIndex(records, e.argumentExpression);
-      return index2 ? this.rowOf(records, index2) : void 0;
+      const index3 = this.rowIndex(records, e.argumentExpression);
+      return index3 ? this.rowOf(records, index3) : void 0;
     }
     const list = this.evaluate(e.expression)?.value;
     if (list && typeof list === "object" && !Array.isArray(list) && !isGameValue(list) && !isBuilder(list)) {
@@ -40419,8 +41104,8 @@ var Structured = class _Structured {
       if (typeof made3 === "string") throw new ValueError(e, made3);
       this.columnLists.set(list, column = made3);
     }
-    const index = this.num(e.argumentExpression);
-    return index ? column(index) : void 0;
+    const index2 = this.num(e.argumentExpression);
+    return index2 ? column(index2) : void 0;
   }
   /** A list of records the script has, as the array of records a program reads: a table a field. */
   recordTable(expr) {
@@ -40451,7 +41136,7 @@ var Structured = class _Structured {
       if (typeof column === "string") not.set(field, column);
       else columns.set(field, column);
     }
-    return (index) => ({ kind: "record", fields: new Map([...columns].map(([field, column]) => [field, column(index)])), ...not.size ? { not } : {} });
+    return (index2) => ({ kind: "record", fields: new Map([...columns].map(([field, column]) => [field, column(index2)])), ...not.size ? { not } : {} });
   }
   /**
    * One column of a table the script has, by what is in it: numbers, booleans, texts, records of those, lists of numbers
@@ -40470,23 +41155,23 @@ var Structured = class _Structured {
     const some = (cell) => {
       if (whole3) return cell;
       const has = table2("there", "boolean", there.map(Number));
-      return (index) => ({ kind: "maybe", value: cell(index), there: { kind: "cell", a: has, index } });
+      return (index2) => ({ kind: "maybe", value: cell(index2), there: { kind: "cell", a: has, index: index2 } });
     };
     if (present.every((v) => typeof v === "boolean")) {
       const a2 = table2("", "boolean", column.map((v) => v ? 1 : 0));
-      return some((index) => ({ kind: "cell", a: a2, index }));
+      return some((index2) => ({ kind: "cell", a: a2, index: index2 }));
     }
     if (present.every((v) => typeof v === "number")) {
       const cells = this.tableCells(name, column.map((v) => v ?? 0));
       if (typeof cells === "string") return cells;
       const a2 = table2("", "number", cells.values, cells.fixed ? { fixed: true } : {});
-      return some((index) => ({ kind: "cell", a: a2, index }));
+      return some((index2) => ({ kind: "cell", a: a2, index: index2 }));
     }
     if (present.every((v) => typeof v === "string")) {
       const texts = column.map((v) => v ?? "");
       if (texts.some((t) => hasTextMark(t))) return `A text in ${name} has name() or color() in it, which the game fills in when it is shown: such a text is written where it is used, not looked up.`;
       const a2 = table2("", "number", texts.map((_, i) => i), { texts });
-      return some((index) => ({ kind: "textOf", a: a2, index }));
+      return some((index2) => ({ kind: "textOf", a: a2, index: index2 }));
     }
     const varies = `${name} is not the same kind of thing in every record, so a program cannot look it up by a variable: choose with a switch, or an if.`;
     if (present.every((v) => typeof v === "function")) return `${name} is a function, and which one a call runs is settled when the script is built: choose with a switch on the record's place, or walk the table with for\u2026of, where each record is known.`;
@@ -40501,7 +41186,7 @@ var Structured = class _Structured {
       if (typeof flat2 === "string") return flat2;
       const a2 = table2("", kind, flat2.values, flat2.fixed ? { fixed: true } : {});
       const uses = even ? void 0 : table2("length", "number", rows.map((r) => r.length));
-      const again = (index) => ({ kind: "row", name, a: a2, offset: this.scaled(index, width2, null, at), length: width2, ...uses ? { uses: { kind: "element", array: uses.id, index, at: where } } : {}, of: { index, again } });
+      const again = (index2) => ({ kind: "row", name, a: a2, offset: this.scaled(index2, width2, null, at), length: width2, ...uses ? { uses: { kind: "element", array: uses.id, index: index2, at: where } } : {}, of: { index: index2, again } });
       return again;
     }
     if (present.every(isRow)) {
@@ -40600,7 +41285,7 @@ var Structured = class _Structured {
    * leaves the list leaves its fields in variables of the name's own, which is what it reads from then on
    * (`eitherRow`). Undefined, and nothing done, for a name that is not used so.
    */
-  rowKept(d, of, index, list, given = {}, at_) {
+  rowKept(d, of, index2, list, given = {}, at_) {
     if (of.table || !of.fields.size) return void 0;
     const uses = this.moved.uses(d, list, at_);
     if (!uses.length || of.cls && !uses.every(({ use }) => this.plainField(use)) && this.rowByReference(of.cls)) return void 0;
@@ -40614,7 +41299,7 @@ var Structured = class _Structured {
       else this.emit({ kind: "declare", decl, init, at, label }, d);
     };
     const place = given.place ?? this.newVar(`(row of ${of.name})`, "number", at, { temp: true });
-    if (!given.place) declare(place, index);
+    if (!given.place) declare(place, index2);
     const again = !at_ && this.insideItself(d), asks = again ? uses.map(({ use }) => this.fieldsAsked(use)) : [];
     const spare = (full) => again && !asks.some((x) => `${name}${x}.`.startsWith(`${full}.`) || `${full}.`.startsWith(`${name}${x}.`));
     const own = (shape, prefix) => new Map([...shape].flatMap(([key2, f]) => {
@@ -40645,7 +41330,7 @@ var Structured = class _Structured {
     this.keptRows.set(row, { of, place, row, own: { kind: "record", fields: own(this.rowShape(of), name), ...of.cls ? { cls: of.cls } : {} }, uses: new Set(uses.map((u3) => u3.use)), gone: new Map(uses.flatMap(({ use, all }) => {
       const out = [...all].map((move) => ({ move, sure: !move.later && this.takesOutRow(move, d) })), by = out.find((x) => x.sure) ?? out.find((x) => this.mayTakeOut(x.move, d));
       return by ? [[use, by]] : [];
-    })), task: this.taskNow(), node: d, ...index.kind === "const" ? { fixed: true } : {} });
+    })), task: this.taskNow(), node: d, ...index2.kind === "const" ? { fixed: true } : {} });
     return row;
   }
   /** Whether a name is made in a function that calls itself. */
@@ -40936,33 +41621,33 @@ var Structured = class _Structured {
     const row = side2(k5.row), own = side2(k5.own);
     return row && own ? join2(k5.there, row, own) : null;
   }
-  rowOf(of, index) {
-    if (of.table) return of.table(index);
-    const row = this.rowBinding(of, index);
-    this.rowFrom.set(row, { of, index });
+  rowOf(of, index2) {
+    if (of.table) return of.table(index2);
+    const row = this.rowBinding(of, index2);
+    this.rowFrom.set(row, { of, index: index2 });
     return row;
   }
-  rowBinding(of, index) {
-    const place = (key2) => ({ a: of.fields.get(key2), index });
+  rowBinding(of, index2) {
+    const place = (key2) => ({ a: of.fields.get(key2), index: index2 });
     const build = (shape, prefix) => new Map([...shape].map(([name, f]) => {
       const key2 = prefix + name;
       switch (f.kind) {
         case "unit":
           return [name, { kind: "unitAt", ptr: place(`${key2} ptr`), epd: place(`${key2} epd`), uid: place(`${key2} uid`) }];
         case "list":
-          return [name, { kind: "inner", lists: this.listsAt(of, key2, f), index }];
+          return [name, { kind: "inner", lists: this.listsAt(of, key2, f), index: index2 }];
         case "text":
-          return [name, this.textCells(of, key2, index)];
+          return [name, this.textCells(of, key2, index2)];
         case "squad": {
           const [ptr, epd4, uid] = UNIT_PARTS.map((part) => this.listsAt(of, `${key2} ${part}`, { of: "number", width: { unsigned: true } }));
-          return [name, { kind: "innerUnits", name: `${of.name}[\u2026].${key2.replace(/ /g, ".")}`, ptr, epd: epd4, uid, index }];
+          return [name, { kind: "innerUnits", name: `${of.name}[\u2026].${key2.replace(/ /g, ".")}`, ptr, epd: epd4, uid, index: index2 }];
         }
         case "record":
           return [name, { kind: "record", fields: build(f.shape, `${key2} `), ...f.cls ? { cls: f.cls } : {}, ...f.typeArgs ? { typeArgs: f.typeArgs } : {} }];
         case "maybe":
-          return [name, { kind: "maybe", value: { kind: "cell", a: of.fields.get(key2), index }, there: { kind: "cell", a: of.fields.get(`${key2} there`), index } }];
+          return [name, { kind: "maybe", value: { kind: "cell", a: of.fields.get(key2), index: index2 }, there: { kind: "cell", a: of.fields.get(`${key2} there`), index: index2 } }];
         default:
-          return [name, { kind: "cell", a: of.fields.get(key2), index }];
+          return [name, { kind: "cell", a: of.fields.get(key2), index: index2 }];
       }
     }));
     return { kind: "record", fields: build(this.rowShape(of), ""), ...of.cls ? { cls: of.cls } : {} };
@@ -41288,11 +41973,11 @@ var Structured = class _Structured {
     }
     const shape = this.rowShape(of);
     const place = this.rowIndex(of, left.argumentExpression);
-    const index = place && this.placeIndex(place, e, literal, true);
+    const index2 = place && this.placeIndex(place, e, literal, true);
     const taken = ts.isElementAccessExpression(literal) ? this.rowIndex(of, literal.argumentExpression) : void 0, second = taken && this.temp(taken, e, true);
     const row = ts.isNewExpression(literal) ? this.newRow(of, literal, shape, of) : this.rowValues(of.name, literal, shape);
-    if (!row || !index) return;
-    const i = this.temp(index, e, (row.fill.length > 0 || this.owns(of)) && !(index.kind === "var" && this.isTemp(index.id)));
+    if (!row || !index2) return;
+    const i = this.temp(index2, e, (row.fill.length > 0 || this.owns(of)) && !(index2.kind === "var" && this.isTemp(index2.id)));
     const texts = new Set(this.ownedTexts(of).flatMap((t) => [t.addr, t.block, t.chars]));
     const cells = [...of.fields].filter(([, a2]) => !texts.has(a2)).map(([key2, a2]) => [a2, row.cells.get(key2)]);
     const held = cells.slice(this.owns(of) ? 0 : 1).some(([, v]) => readsCells(v)) ? cells.map(([a2, v]) => [a2, this.heldCell(v, e, a2)]) : cells;
@@ -41504,18 +42189,18 @@ var Structured = class _Structured {
     const start = (entries) => {
       const seen = /* @__PURE__ */ new Set();
       for (const [k5, v] of entries) {
-        const index = this.keyConstant(keyed, typeof k5 === "string" && /^\d+$/.test(k5) ? Number(k5) : k5, init);
-        if (index === null) continue;
+        const index2 = this.keyConstant(keyed, typeof k5 === "string" && /^\d+$/.test(k5) ? Number(k5) : k5, init);
+        if (index2 === null) continue;
         if (values6) {
           const value = values6.kind === "boolean" ? typeof v === "boolean" ? { kind: "const", value: v } : null : this.constOf({ value: v }, init);
           if (!value) {
             if (values6.kind === "boolean") this.c.error(init, `Expected true or false, got ${describe2(v)}.`);
             continue;
           }
-          this.emit({ kind: "store", array: values6.id, index: num4(index), value, at: atIr, label }, at);
+          this.emit({ kind: "store", array: values6.id, index: num4(index2), value, at: atIr, label }, at);
         }
-        if (present) this.emit({ kind: "store", array: present.id, index: num4(index), value: TRUE, at: atIr, label }, at);
-        seen.add(index);
+        if (present) this.emit({ kind: "store", array: present.id, index: num4(index2), value: TRUE, at: atIr, label }, at);
+        seen.add(index2);
       }
       if (size2 && seen.size) this.emit({ kind: "assign", target: size2.id, value: num4(seen.size), at: atIr, label }, at);
     };
@@ -41537,9 +42222,9 @@ var Structured = class _Structured {
           this.c.error(p, `${name}'s keys are ids of the game, written [units.TerranMarine]: 50.`);
           continue;
         }
-        const index = this.keyIndex(keyed, p.name.expression);
+        const index2 = this.keyIndex(keyed, p.name.expression);
         const value = values6.kind === "number" ? this.num(p.initializer) : this.boolValue(p.initializer);
-        if (index && value) this.emit({ kind: "store", array: values6.id, index, value, at: this.at(p), label: this.label(p) }, p);
+        if (index2 && value) this.emit({ kind: "store", array: values6.id, index: index2, value, at: this.at(p), label: this.label(p) }, p);
       }
       return keyed;
     }
@@ -41777,16 +42462,16 @@ var Structured = class _Structured {
     };
     if (b.as === "record") return wrong(`${b.name} is read and written by its keys: ${b.name}[key].`);
     if (b.present?.values && method !== "get" && method !== "has") return wrong(`${b.name} was made when the script was built and is only read in a program; make it inside the program to change it.`);
-    const cell = (a2, index) => ({ kind: "element", array: a2.id, index, at });
+    const cell = (a2, index2) => ({ kind: "element", array: a2.id, index: index2, at });
     const key2 = () => {
       if (e.arguments.length < 1) {
         this.c.error(e, `${method}() takes a key.`);
         return null;
       }
-      const index = this.keyIndex(b, e.arguments[0]);
-      if (!index || index.kind === "const" || index.kind === "var" || as !== "statement") return index;
+      const index2 = this.keyIndex(b, e.arguments[0]);
+      if (!index2 || index2.kind === "const" || index2.kind === "var" || as !== "statement") return index2;
       const t = this.newVar(`(key of ${b.name})`, "number", at, { temp: true });
-      this.emit({ kind: "declare", decl: t, init: index, at, label }, e);
+      this.emit({ kind: "declare", decl: t, init: index2, at, label }, e);
       return varRef(t);
     };
     const present = b.present;
@@ -41795,36 +42480,36 @@ var Structured = class _Structured {
     switch (method) {
       case "has": {
         if (as !== "boolean") return wrong(`${b.name}.has(\u2026) is true or false.`);
-        const index = key2();
-        return index ? this.mark(cell(present, index), e) : null;
+        const index2 = key2();
+        return index2 ? this.mark(cell(present, index2), e) : null;
       }
       case "get": {
         if (b.as !== "map" || !b.values) return wrong("A Set has has(), add() and delete().");
         if (as === "statement") return wrong(`${b.name}.get(\u2026) is a value: use it or store it.`);
         if (as === "number" !== (b.values.kind === "number")) return wrong(`${b.name} holds ${b.values.kind}s.`);
-        const index = key2();
-        return index ? this.mark(cell(b.values, index), e) : null;
+        const index2 = key2();
+        return index2 ? this.mark(cell(b.values, index2), e) : null;
       }
       case "set":
       case "add": {
         if (method === "set" !== (b.as === "map")) return wrong(b.as === "map" ? "A Map takes set(key, value)." : "A Set takes add(key).");
         if (as !== "statement") return wrong(`${b.name}.${method}(\u2026) stands on its own.`);
         if (e.arguments.length !== (b.as === "map" ? 2 : 1)) return wrong(b.as === "map" ? "set() takes a key and a value." : "add() takes a key.");
-        const index = key2();
-        if (!index) return null;
+        const index2 = key2();
+        if (!index2) return null;
         const value = b.values ? b.values.kind === "number" ? this.num(e.arguments[1]) : this.boolValue(e.arguments[1]) : null;
         if (b.values && !value) return null;
-        if (b.values) this.emit({ kind: "store", array: b.values.id, index, value, at, label }, e);
-        this.emit({ kind: "if", cond: { kind: "not", expr: cell(present, index) }, then: [bump("+"), { kind: "store", array: present.id, index, value: TRUE, at, label }], at, label }, e);
+        if (b.values) this.emit({ kind: "store", array: b.values.id, index: index2, value, at, label }, e);
+        this.emit({ kind: "if", cond: { kind: "not", expr: cell(present, index2) }, then: [bump("+"), { kind: "store", array: present.id, index: index2, value: TRUE, at, label }], at, label }, e);
         return true;
       }
       case "delete": {
         if (as !== "statement") return wrong(`${b.name}.delete(\u2026) stands on its own; ask has() first for whether it was there.`);
-        const index = key2();
-        if (!index) return null;
-        const then = [bump("-"), { kind: "store", array: present.id, index, value: FALSE, at, label }];
-        if (b.values) then.push({ kind: "store", array: b.values.id, index, value: b.values.kind === "number" ? note(num4(0), "none") : FALSE, at, label });
-        this.emit({ kind: "if", cond: cell(present, index), then, at, label }, e);
+        const index2 = key2();
+        if (!index2) return null;
+        const then = [bump("-"), { kind: "store", array: present.id, index: index2, value: FALSE, at, label }];
+        if (b.values) then.push({ kind: "store", array: b.values.id, index: index2, value: b.values.kind === "number" ? note(num4(0), "none") : FALSE, at, label });
+        this.emit({ kind: "if", cond: cell(present, index2), then, at, label }, e);
         return true;
       }
       case "clear": {
@@ -42018,20 +42703,20 @@ var Structured = class _Structured {
   }
   /* ── Arrays of arrays of a fixed shape ── */
   /** `index * by + plus`, with what the script knows worked out. */
-  scaled(index, by, plus2, node) {
+  scaled(index2, by, plus2, node) {
     const at = this.at(node);
     const label = this.label(node);
-    if (index.kind === "const" && (!plus2 || plus2.kind === "const")) return num4(index.value * by + (plus2 ? plus2.value : 0));
-    const times = by === 1 ? index : index.kind === "const" ? num4(index.value * by) : { kind: "binary", op: "*", left: index, right: num4(by), at, label };
+    if (index2.kind === "const" && (!plus2 || plus2.kind === "const")) return num4(index2.value * by + (plus2 ? plus2.value : 0));
+    const times = by === 1 ? index2 : index2.kind === "const" ? num4(index2.value * by) : { kind: "binary", op: "*", left: index2, right: num4(by), at, label };
     if (!plus2 || plus2.kind === "const" && plus2.value === 0) return times;
     return { kind: "binary", op: "+", left: plus2, right: times, at, label };
   }
   /** `grid[i]`: a row of it — or, of a deeper one, the grid inside. A constant past a known end is an error, as it is for an array. */
   partOf(grid, e, node) {
     const h = this.evaluate(e);
-    let index;
+    let index2;
     const own = this.ownPlace(e, h, grid.name, grid.dims[0], "row");
-    if (own !== void 0) index = own;
+    if (own !== void 0) index2 = own;
     else if (h) {
       const i = this.asInteger(h, e);
       if (i === null) return void 0;
@@ -42039,14 +42724,14 @@ var Structured = class _Structured {
         this.noPlace(e, grid.name, grid.dims[0], i, "row");
         return void 0;
       }
-      index = num4(i);
-    } else index = this.num(e);
-    return index ? this.partAt(grid, index, node) : void 0;
+      index2 = num4(i);
+    } else index2 = this.num(e);
+    return index2 ? this.partAt(grid, index2, node) : void 0;
   }
-  partAt(grid, index, node) {
+  partAt(grid, index2, node) {
     const stride = grid.dims.slice(1).reduce((n, d) => n * d, 1);
-    const offset = this.scaled(index, stride, grid.offset, node);
-    const name = `${grid.name}[${index.kind === "const" ? index.value : "\u2026"}]`;
+    const offset = this.scaled(index2, stride, grid.offset, node);
+    const name = `${grid.name}[${index2.kind === "const" ? index2.value : "\u2026"}]`;
     return grid.dims.length === 2 ? { kind: "row", name, a: grid.a, offset, length: grid.dims[1] } : { kind: "grid", name, a: grid.a, dims: grid.dims.slice(1), offset };
   }
   /**
@@ -42058,7 +42743,7 @@ var Structured = class _Structured {
     const label = this.label(node);
     const h = this.evaluate(e), own = this.ownPlace(e, h, row.name, row.length, "cell");
     if (own !== void 0) return own && { a: row.a, index: this.scaled(own, 1, row.offset, node) };
-    if (h) {
+    if (h && !isGameValue(h.value)) {
       const x2 = this.asInteger(h, e);
       if (x2 === null) return null;
       if (x2 < 0 || x2 >= row.length) {
@@ -42292,10 +42977,10 @@ var Structured = class _Structured {
    * `buckets[i]` as the growing array it is: reached through cell i of the four. Where `i` stands now is taken into a
    * variable of its own, so what is made here stays that row whatever happens to `i` after.
    */
-  innerOf(l, index, node, name) {
+  innerOf(l, index2, node, name) {
     const at = this.at(node);
     const i = this.newVar(`(row of ${l.name})`, "number", at, { temp: true });
-    this.emit({ kind: "declare", decl: i, init: index, at, label: this.label(node) }, node);
+    this.emit({ kind: "declare", decl: i, init: index2, at, label: this.label(node) }, node);
     return this.innerAt(l, i, node, name);
   }
   /**
@@ -42536,7 +43221,7 @@ var Structured = class _Structured {
           return null;
         }
         const known = this.evaluate(x);
-        if (known) {
+        if (known && !isMemoryCell(known.value)) {
           items.push({ kind: "value", value: known.value });
           continue;
         }
@@ -42712,7 +43397,7 @@ var Structured = class _Structured {
       return null;
     }
     const h = this.evaluate(el2.initializer);
-    if (h) return { kind: "value", value: h.value };
+    if (h && !isMemoryCell(h.value)) return { kind: "value", value: h.value };
     const kind = this.kindOf(this.c.checker.getTypeAtLocation(el2.initializer));
     if (!kind) {
       this.c.error(el2.initializer, "A default is a number, a boolean or a unit.");
@@ -42726,10 +43411,10 @@ var Structured = class _Structured {
   atOnePlace(of, e, params) {
     if (this.keptRows.has(of)) return of;
     const places = /* @__PURE__ */ new Map();
-    const once = (index) => {
-      if (!params) return this.temp(index, e, true);
+    const once = (index2) => {
+      if (!params) return this.temp(index2, e, true);
       const v = this.newVar("(index)", "number", this.at(e), { temp: true });
-      params.push({ decl: v, init: index, label: this.label(e) });
+      params.push({ decl: v, init: index2, label: this.label(e) });
       return varRef(v);
     };
     const settle2 = (b) => {
@@ -42749,10 +43434,10 @@ var Structured = class _Structured {
         return b.of ? { ...b.of.again(places.get(from2)), name: b.name } : { ...b, offset: places.get(from2) };
       }
       if (b.kind === "unitAt" || !("index" in b) || !b.index) return b;
-      const index = b.index;
-      if (index.kind === "const" || index.kind === "var" && this.temps.has(index.id)) return b;
-      if (!places.has(index)) places.set(index, once(index));
-      return { ...b, index: places.get(index) };
+      const index2 = b.index;
+      if (index2.kind === "const" || index2.kind === "var" && this.temps.has(index2.id)) return b;
+      if (!places.has(index2)) places.set(index2, once(index2));
+      return { ...b, index: places.get(index2) };
     };
     const out = settle2(of), from = this.rowFrom.get(of);
     if (from && out !== of) this.rowFrom.set(out, { of: from.of, index: places.get(from.index) ?? from.index });
@@ -43199,8 +43884,8 @@ var Structured = class _Structured {
     };
     let ok = true;
     const body2 = this.collect(() => {
-      this.loopOf(over, e, `(item of ${name})`, (item, index) => {
-        const is = same3(item, item.kind === "value" ? item.value : void 0), place = method === "includes" ? TRUE : this.valueOf(index, "number", e);
+      this.loopOf(over, e, `(item of ${name})`, (item, index2) => {
+        const is = same3(item, item.kind === "value" ? item.value : void 0), place = method === "includes" ? TRUE : this.valueOf(index2, "number", e);
         if (!is || !place) {
           ok = false;
           return;
@@ -43353,8 +44038,8 @@ var Structured = class _Structured {
       const a2 = this.newArray(name ?? "(keys)", "number", 0, this.sourceOf(where)), at = this.at(e), label = this.label(e);
       a2.dynamic = true;
       this.emit({ kind: "declareArray", array: a2.id, init: [], at, label }, where);
-      this.loopOf(over, e, "(item)", (_, index) => {
-        if (index?.kind === "var") this.emit({ kind: "push", array: a2.id, value: varRef(index.v), at, label }, e);
+      this.loopOf(over, e, "(item)", (_, index2) => {
+        if (index2?.kind === "var") this.emit({ kind: "push", array: a2.id, value: varRef(index2.v), at, label }, e);
       });
       return { kind: "array", a: a2 };
     }
@@ -43835,8 +44520,8 @@ var Structured = class _Structured {
     return Object.values(o).some((v) => !!v && typeof v === "object" && this.shortens(v, array, seen));
   }
   /** What `turn` is handed, as the arguments of the function: the item, its place where there is one, the list where it is the program's. */
-  handed(over, item, index) {
-    return [item, ...index ? [index, ...over.kind === "values" || over.kind === "query" ? [] : [over]] : []];
+  handed(over, item, index2) {
+    return [item, ...index2 ? [index2, ...over.kind === "values" || over.kind === "query" ? [] : [over]] : []];
   }
   /**
    * A method that takes a function and gives a value — `some`, `every`, `findIndex`, `find`, `reduce` — as a function of
@@ -43870,8 +44555,8 @@ var Structured = class _Structured {
         kind = "boolean";
         const some = method === "some";
         body2 = this.collect(() => {
-          this.loopOver(over, e, (item, index) => {
-            const p = this.predicate(fn, method, this.handed(over, item, index), e);
+          this.loopOver(over, e, (item, index2) => {
+            const p = this.predicate(fn, method, this.handed(over, item, index2), e);
             if (!p) {
               ok = false;
               return;
@@ -43888,13 +44573,13 @@ var Structured = class _Structured {
         if (over.kind === "query") return wrong("The units of the game come in no order, so none has a place; find() gives the unit.");
         kind = "number";
         body2 = this.collect(() => {
-          this.loopOver(over, e, (item, index) => {
-            const p = this.predicate(fn, method, this.handed(over, item, index), e);
+          this.loopOver(over, e, (item, index2) => {
+            const p = this.predicate(fn, method, this.handed(over, item, index2), e);
             if (!p) {
               ok = false;
               return;
             }
-            this.emit({ kind: "if", cond: p, then: ret(this.valueOf(index, "number", e)), at, label }, e);
+            this.emit({ kind: "if", cond: p, then: ret(this.valueOf(index2, "number", e)), at, label }, e);
           }, method === "findLastIndex");
           this.out.push(...ret(num4(-1)));
         });
@@ -43917,8 +44602,8 @@ var Structured = class _Structured {
         }
         kind = holds3;
         body2 = this.collect(() => {
-          this.loopOver(over, e, (item, index) => {
-            const p = this.predicate(fn, method, this.handed(over, item, index), e);
+          this.loopOver(over, e, (item, index2) => {
+            const p = this.predicate(fn, method, this.handed(over, item, index2), e);
             if (!p) {
               ok = false;
               return;
@@ -43940,14 +44625,14 @@ var Structured = class _Structured {
         const acc = this.newVar(`(${name} so far)`, as, at, { temp: true, ...as === "number" ? this.widthOf(this.c.checker.getTypeAtLocation(e)) : {} });
         body2 = this.collect(() => {
           this.emit({ kind: "declare", decl: acc, init: start, at, label }, e);
-          this.loopOver(over, e, (item, index) => {
-            const call2 = this.callback(fn, method, [{ kind: "var", v: acc }, ...this.handed(over, item, index)], as, e);
+          this.loopOver(over, e, (item, index2) => {
+            const call2 = this.callback(fn, method, [{ kind: "var", v: acc }, ...this.handed(over, item, index2)], as, e);
             if (!call2) {
               ok = false;
               return;
             }
             const given = as === "number" ? { kind: "assign", target: acc.id, value: this.mark({ kind: "call", call: call2 }, e), at, label } : void 0;
-            if (given && first && index?.kind === "var") this.emit({ kind: "if", cond: { kind: "compare", op: ">", left: varRef(index.v), right: num4(0), at, label }, then: [given], at, label }, e);
+            if (given && first && index2?.kind === "var") this.emit({ kind: "if", cond: { kind: "compare", op: ">", left: varRef(index2.v), right: num4(0), at, label }, then: [given], at, label }, e);
             else if (given) this.emit(given, e);
             else this.emit({ kind: "assignBool", target: acc.id, value: this.mark({ kind: "call", call: call2 }, e), at, label }, e);
           });
@@ -43969,8 +44654,8 @@ var Structured = class _Structured {
       this.c.error(e.arguments[1], "forEach() takes the function alone; there is no this in a program.");
       return;
     }
-    this.loopOver(over, e, (item, index) => {
-      const call = this.callback(e.arguments[0], "forEach", this.handed(over, item, index), "void", e);
+    this.loopOver(over, e, (item, index2) => {
+      const call = this.callback(e.arguments[0], "forEach", this.handed(over, item, index2), "void", e);
       if (call) this.emit({ kind: "call", call, at: call.at, label: call.label }, e);
     });
   }
@@ -44010,7 +44695,7 @@ var Structured = class _Structured {
       this.notConstant(list, `What ${method}() runs over`);
       return null;
     }
-    const each2 = (turn) => texts ? this.textsLoop(texts, e, (item, i) => turn([item, { kind: "var", v: i }, texts], item, { kind: "var", v: i })) : call ? this.loopOver(over, call, (item, index) => turn(this.handed(over, item, index), item, index)) : this.loopOf(over, e, `(item of ${this.overName(over)})`, (item, index) => turn(this.handed(over, item, index), item, index));
+    const each2 = (turn) => texts ? this.textsLoop(texts, e, (item, i) => turn([item, { kind: "var", v: i }, texts], item, { kind: "var", v: i })) : call ? this.loopOver(over, call, (item, index2) => turn(this.handed(over, item, index2), item, index2)) : this.loopOf(over, e, `(item of ${this.overName(over)})`, (item, index2) => turn(this.handed(over, item, index2), item, index2));
     const putText = (to, t) => {
       const held = this.newVar("(pushed)", "text", at, { temp: true, text: "made" });
       this.emit({ kind: "declare", decl: held, init: t, at, label }, e);
@@ -44091,7 +44776,7 @@ var Structured = class _Structured {
       const a2 = this.newArray(given, kind, fixed ?? 0, source2, kind === "number" && returns ? this.widthOf(returns) : {});
       if (fixed === null) a2.dynamic = true;
       this.emit({ kind: "declareArray", array: a2.id, ...fixed === null ? { init: [] } : { fill: kind === "number" ? num4(0) : FALSE }, at, label }, e);
-      each2((bound, _item, index) => {
+      each2((bound, _item, index2) => {
         const does = this.callback(args[0], "map", bound, kind, call);
         if (!does) {
           ok = false;
@@ -44099,7 +44784,7 @@ var Structured = class _Structured {
         }
         const value = this.mark({ kind: "call", call: does }, e);
         if (fixed === null) this.emit({ kind: "push", array: a2.id, value, at, label }, e);
-        else this.emit({ kind: "store", array: a2.id, index: this.valueOf(index, "number", e), value, at, label }, e);
+        else this.emit({ kind: "store", array: a2.id, index: this.valueOf(index2, "number", e), value, at, label }, e);
       });
       return ok ? { kind: "array", a: a2 } : null;
     }
@@ -44146,8 +44831,8 @@ var Structured = class _Structured {
       }
       made3 = { kind: "array", a: grow(given, { kind: kinds.has("number") ? "number" : "boolean" }) };
     }
-    each2((bound, item, index) => {
-      const m = this.irAt(e), place = index?.kind === "var" ? varRef(index.v) : num4(0);
+    each2((bound, item, index2) => {
+      const m = this.irAt(e), place = index2?.kind === "var" ? varRef(index2.v) : num4(0);
       const p = call ? this.predicate(args[0], "filter", bound, call) : !within ? TRUE : m.and(m.cmp(">=", place, within.start), ...within.end ? [m.cmp("<", place, within.end)] : []);
       if (!p) {
         ok = false;
@@ -44161,22 +44846,22 @@ var Structured = class _Structured {
             return;
           }
           for (const [a2, part] of this.unitArrays(made3)) this.emit({ kind: "push", array: a2.id, value: { kind: "unitPart", unit, part, at }, at, label }, e);
-        } else if (made3.kind === "records" && made3.kept && index?.kind === "var") {
-          this.emit({ kind: "push", array: made3.kept.places.id, value: over.kind === "records" && over.kept ? { kind: "element", array: over.kept.places.id, index: varRef(index.v), at } : varRef(index.v), at, label }, e);
-        } else if (made3.kind === "records" && over.kind === "records" && index?.kind === "var") {
+        } else if (made3.kind === "records" && made3.kept && index2?.kind === "var") {
+          this.emit({ kind: "push", array: made3.kept.places.id, value: over.kind === "records" && over.kept ? { kind: "element", array: over.kept.places.id, index: varRef(index2.v), at } : varRef(index2.v), at, label }, e);
+        } else if (made3.kind === "records" && over.kind === "records" && index2?.kind === "var") {
           const owned = this.ownedLists(made3);
           const place2 = this.owns(made3) ? this.newVar(`(row of ${made3.name})`, "number", at, { temp: true }) : void 0;
           if (place2) this.emit({ kind: "declare", decl: place2, init: { kind: "length", array: [...made3.fields.values()][0].id, at }, at, label }, e);
-          for (const [field, a2] of made3.fields) this.emit({ kind: "push", array: a2.id, value: { kind: "element", array: over.fields.get(field).id, index: varRef(index.v), at }, at, label }, e);
+          for (const [field, a2] of made3.fields) this.emit({ kind: "push", array: a2.id, value: { kind: "element", array: over.fields.get(field).id, index: varRef(index2.v), at }, at, label }, e);
           const theirs = this.ownedLists(over);
           owned.forEach((l, k5) => {
             for (const a2 of this.handlesOf(l)) this.emit({ kind: "store", array: a2.id, index: varRef(place2), value: num4(0), at, label }, e);
-            this.copyCells(this.innerAt(l, place2, e), this.innerOf(theirs[k5], varRef(index.v), e), e);
+            this.copyCells(this.innerAt(l, place2, e), this.innerOf(theirs[k5], varRef(index2.v), e), e);
           });
           const texts2 = this.ownedTexts(over);
           this.ownedTexts(made3).forEach((t, k5) => {
             for (const a2 of [t.addr, t.block, t.chars]) this.emit({ kind: "store", array: a2.id, index: varRef(place2), value: num4(0), at, label }, e);
-            this.storeTextAt({ ...t, index: varRef(place2) }, this.textAtCells({ ...texts2[k5], index: varRef(index.v) }, e), e);
+            this.storeTextAt({ ...t, index: varRef(place2) }, this.textAtCells({ ...texts2[k5], index: varRef(index2.v) }, e), e);
           });
         } else if (made3.kind === "array") {
           const value = this.valueOf(item, made3.a.kind, e);
@@ -44473,8 +45158,8 @@ var Structured = class _Structured {
     return [...given, ...calls.every((c2) => this.whenBuilt(c2)) ? [] : this.moved.after(from, home.body), ...calls.flatMap((c2) => this.regionsAfter(c2, seen))];
   }
   /** The row of a turn: of what a filter() kept, which one it is looked up once. */
-  turnRow(over, index, e) {
-    return over.kept ? this.rowOf(over.kept.of, this.temp({ kind: "element", array: over.kept.places.id, index, at: this.at(e) }, e, true)) : this.rowOf(over, index);
+  turnRow(over, index2, e) {
+    return over.kept ? this.rowOf(over.kept.of, this.temp({ kind: "element", array: over.kept.places.id, index: index2, at: this.at(e) }, e, true)) : this.rowOf(over, index2);
   }
   /**
    * `for (const f of foes.filter(…)) f.hp -= 5`: in JavaScript what filter() gives are the records themselves. Where a
@@ -44664,13 +45349,13 @@ var Structured = class _Structured {
       const flat2 = this.newArray(given, over.a.kind, 0, source2, { ...over.a.bits ? { bits: over.a.bits } : {}, ...over.a.unsigned ? { unsigned: true } : {} });
       flat2.dynamic = true;
       this.emit({ kind: "declareArray", array: flat2.id, init: [], at, label }, e);
-      this.loopOver(over, e, (item, index) => {
-        const p = this.predicate(e.arguments[0], "filter", this.handed(over, item, index), e);
-        if (!p || index?.kind !== "var") {
+      this.loopOver(over, e, (item, index2) => {
+        const p = this.predicate(e.arguments[0], "filter", this.handed(over, item, index2), e);
+        if (!p || index2?.kind !== "var") {
           ok = false;
           return;
         }
-        const keep = Array.from({ length: w }, (_, k5) => ({ kind: "push", array: flat2.id, value: note({ kind: "element", array: over.a.id, index: this.scaled(varRef(index.v), w, num4(k5), e), at }, "in"), at, label }));
+        const keep = Array.from({ length: w }, (_, k5) => ({ kind: "push", array: flat2.id, value: note({ kind: "element", array: over.a.id, index: this.scaled(varRef(index2.v), w, num4(k5), e), at }, "in"), at, label }));
         this.emit({ kind: "if", cond: p, then: keep, at, label }, e);
       });
       return ok ? { kind: "grid", name: given, a: flat2, dims: [0, w], offset: null } : null;
@@ -44683,8 +45368,8 @@ var Structured = class _Structured {
     const made3 = { kind: "lists", name: given, ptr: make("block"), len: make("length"), room: make("room"), k: make("size"), of: over.of, ...over.bits ? { bits: over.bits } : {}, ...over.unsigned ? { unsigned: true } : {} };
     this.releaseRows(made3, num4(0), e);
     for (const a2 of this.handlesOf(made3)) this.emit({ kind: "declareArray", array: a2.id, init: [], at, label }, e);
-    this.loopOver(over, e, (item, index) => {
-      const p = this.predicate(e.arguments[0], "filter", this.handed(over, item, index), e);
+    this.loopOver(over, e, (item, index2) => {
+      const p = this.predicate(e.arguments[0], "filter", this.handed(over, item, index2), e);
       if (!p || item.kind !== "array") {
         ok = false;
         return;
@@ -44706,17 +45391,17 @@ var Structured = class _Structured {
     return this.arraysOf(list).map((a2) => ({ kind: "store", array: a2.id, index: to, value: note({ kind: "element", array: a2.id, index: from, at }, "in"), at, label }));
   }
   /** A row taken out into temporaries — what a sort holds in its hand, what a swap needs — with what puts it back at a place. */
-  heldRow(list, index, e) {
+  heldRow(list, index2, e) {
     const at = this.at(e);
     const label = this.label(e);
     if (list.kind === "units") {
       const v = this.newVar(`(held of ${list.name})`, "unit", at, { temp: true });
-      this.emit({ kind: "declare", decl: v, init: this.unitAtIndex(list, index, e), at, label }, e);
+      this.emit({ kind: "declare", decl: v, init: this.unitAtIndex(list, index2, e), at, label }, e);
       return { binding: { kind: "var", v }, put: (to) => this.unitArrays(list).map(([a2, part]) => ({ kind: "store", array: a2.id, index: to, value: { kind: "unitPart", unit: unitRef(v), part, at }, at, label })) };
     }
     const hold2 = (a2) => {
       const v = this.newVar(`(held of ${a2.name})`, a2.kind, at, { temp: true, ...a2.bits ? { bits: a2.bits } : {}, ...a2.unsigned ? { unsigned: true } : {} });
-      this.emit({ kind: "declare", decl: v, init: note({ kind: "element", array: a2.id, index, at }, "in"), at, label }, e);
+      this.emit({ kind: "declare", decl: v, init: note({ kind: "element", array: a2.id, index: index2, at }, "in"), at, label }, e);
       return v;
     };
     if (list.kind === "records" && this.owns(list)) {
@@ -44725,7 +45410,7 @@ var Structured = class _Structured {
       this.emit({ kind: "declare", decl: place, init: { kind: "length", array: columns[0].id, at }, at, label }, e);
       for (const a2 of columns) {
         a2.dynamic = true;
-        this.emit({ kind: "push", array: a2.id, value: note({ kind: "element", array: a2.id, index, at }, "in"), at, label }, e);
+        this.emit({ kind: "push", array: a2.id, value: note({ kind: "element", array: a2.id, index: index2, at }, "in"), at, label }, e);
       }
       return { binding: this.rowOf(list, varRef(place)), put: (to) => [...columns.map((a2) => ({ kind: "store", array: a2.id, index: to, value: note({ kind: "element", array: a2.id, index: varRef(place), at }, "in"), at, label })), ...columns.map((a2) => ({ kind: "pop", array: a2.id, at, label }))] };
     }
@@ -44898,18 +45583,18 @@ var Structured = class _Structured {
    * cell), and before the value is (`right`), which may change what the index reads. A bare variable is left to the
    * `store` itself, which settles its own index first; `several`: more than one store goes there, so it is copied.
    */
-  placeIndex(index, at, right, several = false) {
-    const own = index.kind === "const" || index.kind === "var" && this.isTemp(index.id);
-    return !own && (isOnce(index) || right && this.does(right)) ? this.temp(index, at, several) : index;
+  placeIndex(index2, at, right, several = false) {
+    const own = index2.kind === "const" || index2.kind === "var" && this.isTemp(index2.id);
+    return !own && (isOnce(index2) || right && this.does(right)) ? this.temp(index2, at, several) : index2;
   }
   /** `placeIndex`, of what a name is bound to: a field of a row, which may be several cells. */
   placed(b, at, right) {
     const once = /* @__PURE__ */ new Map();
     const settle2 = (p, several) => {
       if (!("index" in p)) return p;
-      const index = p.index;
-      if (!once.has(index)) once.set(index, this.placeIndex(index, at, right, several));
-      return { ...p, index: once.get(index) };
+      const index2 = p.index;
+      if (!once.has(index2)) once.set(index2, this.placeIndex(index2, at, right, several));
+      return { ...p, index: once.get(index2) };
     };
     if (b?.kind === "textAt" || b?.kind === "textOf") return settle2(b, false);
     if (b?.kind === "unitAt") return { ...b, ptr: settle2(b.ptr, true), epd: settle2(b.epd, true), uid: settle2(b.uid, true) };
@@ -44928,8 +45613,8 @@ var Structured = class _Structured {
       this.c.error(e.left, `${a2.name} was computed when the script was built and is only read in a program; declare it with let inside the program to write to it.`);
       return;
     }
-    const index = this.placeIndex(el2.index, e.left, e.right);
-    const emit = (value) => this.emit({ kind: "store", array: a2.id, index, value, at: this.at(e), label: this.label(e) }, e);
+    const index2 = this.placeIndex(el2.index, e.left, e.right);
+    const emit = (value) => this.emit({ kind: "store", array: a2.id, index: index2, value, at: this.at(e), label: this.label(e) }, e);
     if (a2.kind === "boolean") {
       if (op !== ts.SyntaxKind.EqualsToken) {
         this.c.error(e, "Booleans take = only.");
@@ -44949,7 +45634,7 @@ var Structured = class _Structured {
       this.c.error(e, "Only = += -= *= /= %= &= |= ^= <<= >>= >>>= assign a number.");
       return;
     }
-    emit(this.mark({ kind: "binary", op: arith, left: { kind: "element", array: a2.id, index, at: this.at(e) }, right: rhs, at: this.at(e), label: this.label(e) }, e));
+    emit(this.mark({ kind: "binary", op: arith, left: { kind: "element", array: a2.id, index: index2, at: this.at(e) }, right: rhs, at: this.at(e), label: this.label(e) }, e));
   }
   /**
    * `let hp = [0, 0, 0]`, `let lives: u8[] = new Array(12).fill(3)`, `let seen = [a, b, false]`: an array of the
@@ -45159,13 +45844,14 @@ var Structured = class _Structured {
         this.c.error(e, `${b.name} is read with ${b.as === "map" ? "get(key)" : "has(key)"}, as a ${b.as === "map" ? "Map" : "Set"} is.`);
         return null;
       }
-      const index2 = this.keyIndex(b, e.argumentExpression);
-      return index2 ? { a: b.values, index: index2 } : null;
+      const index3 = this.keyIndex(b, e.argumentExpression);
+      return index3 ? { a: b.values, index: index3 } : null;
     }
     let a2 = b?.kind === "array" ? b.a : void 0;
     if (!a2) {
       let list = this.evaluate(e.expression)?.value;
-      if (this.evaluate(e.argumentExpression)) return void 0;
+      const known = this.evaluate(e.argumentExpression);
+      if (known && !isGameValue(known.value)) return void 0;
       if (list && typeof list === "object" && !Array.isArray(list) && !(list instanceof Map) && !(list instanceof Set)) {
         const keys = Object.keys(list);
         if (keys.length === 0 || !keys.every((k5) => /^\d+$/.test(k5))) return void 0;
@@ -45212,7 +45898,7 @@ var Structured = class _Structured {
     }
     const h = this.evaluate(e.argumentExpression), own = this.ownPlace(e.argumentExpression, h, a2.name, a2.dynamic ? 0 : a2.length, "cell");
     if (own !== void 0) return own && { a: a2, index: own };
-    if (h) {
+    if (h && !isGameValue(h.value)) {
       const i = this.asInteger(h, e.argumentExpression);
       if (i === null) return null;
       if (!a2.dynamic && (i < 0 || i >= a2.length)) {
@@ -45221,8 +45907,8 @@ var Structured = class _Structured {
       }
       return { a: a2, index: num4(i) };
     }
-    const index = !a2.dynamic && a2.length <= CURRENT_PLAYER6 ? this.playerPlace(e.argumentExpression) : this.num(e.argumentExpression);
-    return index ? { a: a2, index } : null;
+    const index2 = !a2.dynamic && a2.length <= CURRENT_PLAYER6 ? this.playerPlace(e.argumentExpression) : this.num(e.argumentExpression);
+    return index2 ? { a: a2, index: index2 } : null;
   }
   /** `let p = { lives: 3, alive: true, pos: { x: 0, y: 0 } }`: a variable per field, the record a binding over them. */
   declareRecord(name, literal, type, at) {
@@ -45574,7 +46260,11 @@ var Structured = class _Structured {
       this.c.error(expr, `${v.ident}() reads a value and does nothing on its own: assign it to a variable, or compare it in an if.`);
       return;
     }
-    if (isTable(v)) {
+    if (isMemoryCells(v)) {
+      this.c.error(expr, `${v.ident} is the game's memory: read or write a cell of it by its address, ${v.ident}[0x58A364].`);
+      return;
+    }
+    if (isTable(v) || isMemoryCell(v)) {
       this.c.error(expr, `${v.ident} reads a value and does nothing on its own: assign to it, or compare it in an if.`);
       return;
     }
@@ -45792,14 +46482,14 @@ var Structured = class _Structured {
     return v;
   }
   /** A number where a text's characters are counted from: inside 0 … the text's length, a place below zero counted from the end when `fromEnd`. */
-  placeIn(of, index, fromEnd, at) {
+  placeIn(of, index2, fromEnd, at) {
     const length2 = this.mark({ kind: "textLength", of, at: this.at(at), label: this.label(at) }, at);
-    if (index.kind === "const") {
-      if (index.value >= 0) return index;
+    if (index2.kind === "const") {
+      if (index2.value >= 0) return index2;
       if (!fromEnd) return num4(0);
-      return this.mark({ kind: "intrinsic", name: "max", args: [this.mark({ kind: "binary", op: "+", left: length2, right: index, at: this.at(at), label: this.label(at) }, at), num4(0)], at: this.at(at), label: this.label(at) }, at);
+      return this.mark({ kind: "intrinsic", name: "max", args: [this.mark({ kind: "binary", op: "+", left: length2, right: index2, at: this.at(at), label: this.label(at) }, at), num4(0)], at: this.at(at), label: this.label(at) }, at);
     }
-    const [first, i] = this.twice(index, at);
+    const [first, i] = this.twice(index2, at);
     const inside2 = (x) => this.mark({ kind: "intrinsic", name: "max", args: [x, num4(0)], at: this.at(at), label: this.label(at) }, at);
     if (!fromEnd) return inside2(first);
     const back = this.mark({ kind: "intrinsic", name: "max", args: [this.mark({ kind: "binary", op: "+", left: length2, right: i, at: this.at(at), label: this.label(at) }, at), num4(0)], at: this.at(at), label: this.label(at) }, at);
@@ -45960,9 +46650,9 @@ var Structured = class _Structured {
     return { kind: "textVar", id: v.id };
   }
   /** The one character at a place, or nothing past either end: `s[i]`, `s.charAt(i)`, `s.at(i)`. */
-  characterAt(of, source2, index, fromEnd, at) {
-    return this.fromText(of, source2, [index], at, (held) => {
-      const given = this.num(index);
+  characterAt(of, source2, index2, fromEnd, at) {
+    return this.fromText(of, source2, [index2], at, (held) => {
+      const given = this.num(index2);
       if (!given) return null;
       const one = this.ts.isCallExpression(at) && !fromEnd ? {} : { one: true }, nothing = { kind: "text", text: one.one ? NO_TEXT : "" };
       if (!fromEnd && given.kind === "const" && given.value < 0) return nothing;
@@ -46111,7 +46801,7 @@ var Structured = class _Structured {
       ret: (value) => ({ kind: "return", ...value ? { value } : {}, at, label }),
       brk: () => ({ kind: "break", at, label }),
       len: (of) => ({ kind: "textLength", of, at, label }),
-      code: (of, index) => ({ kind: "textCode", of, index, at, label }),
+      code: (of, index2) => ({ kind: "textCode", of, index: index2, at, label }),
       find: (of, find, from) => ({ kind: "textIndexOf", of, find, ...from ? { from } : {}, at, label }),
       slice: (of, start, end) => ({ kind: "textSlice", of, start, ...end ? { end } : {}, at, label }),
       join: (...parts2) => ({ kind: "template", parts: parts2.map((t) => ({ kind: "value", text: t })), at, label }),
@@ -46473,11 +47163,11 @@ var Structured = class _Structured {
           return null;
         }
         const table2 = this.textTable(list.value, e.expression);
-        const index2 = table2 ? this.num(e.argumentExpression) : null;
-        return table2 && index2 ? this.mark({ kind: "textOf", array: table2.id, index: index2, at: this.at(e) }, e) : null;
+        const index3 = table2 ? this.num(e.argumentExpression) : null;
+        return table2 && index3 ? this.mark({ kind: "textOf", array: table2.id, index: index3, at: this.at(e) }, e) : null;
       }
-      const keyed = this.keyedText(e), index = keyed && this.playerPlace(keyed.key);
-      if (keyed) return index ? this.mark({ kind: "textOf", array: keyed.table.id, index, at: this.at(e) }, e) : null;
+      const keyed = this.keyedText(e), index2 = keyed && this.playerPlace(keyed.key);
+      if (keyed) return index2 ? this.mark({ kind: "textOf", array: keyed.table.id, index: index2, at: this.at(e) }, e) : null;
       if (this.isTextTyped(e.expression)) {
         const of = this.text(e.expression);
         return of ? this.characterAt(of, e.expression, e.argumentExpression, false, e) : null;
@@ -46569,9 +47259,9 @@ var Structured = class _Structured {
       });
       if (!instead2) return null;
       if (!before2.length) {
-        const index2 = this.rowIndex(named2.of, named2.at);
-        if (!index2) return null;
-        const [first, again] = this.twice(index2, row);
+        const index3 = this.rowIndex(named2.of, named2.at);
+        if (!index3) return null;
+        const [first, again] = this.twice(index3, row);
         this.pinned.set(row, this.rowOf(named2.of, again));
         let text2;
         try {
@@ -46599,17 +47289,17 @@ var Structured = class _Structured {
     }
     const keyed = this.keyedText(left);
     if (keyed) {
-      const index2 = this.playerPlace(keyed.key);
-      if (!index2) return null;
-      const [first, again] = this.twice(index2, e), whenFalse = other();
+      const index3 = this.playerPlace(keyed.key);
+      if (!index3) return null;
+      const [first, again] = this.twice(index3, e), whenFalse = other();
       return whenFalse && this.mark({ kind: "textTernary", cond: this.isPlace(keyed.table, first, again, e), whenTrue: this.mark({ kind: "textOf", array: keyed.table.id, index: again, at: where.at }, left), whenFalse, ...where }, e);
     }
     const called = ts.isCallExpression(left) && ts.isPropertyAccessExpression(left.expression) ? { on: left.expression.expression, method: left.expression.name.text, args: left.arguments } : void 0;
     const fromEnd = called?.method === "at" && called.args.length === 1;
-    const [source2, index] = fromEnd ? [called.on, called.args[0]] : ts.isElementAccessExpression(left) ? [left.expression, left.argumentExpression] : [];
-    if (source2 && index) {
+    const [source2, index2] = fromEnd ? [called.on, called.args[0]] : ts.isElementAccessExpression(left) ? [left.expression, left.argumentExpression] : [];
+    if (source2 && index2) {
       const chosen = (length2, one) => {
-        const i0 = this.num(index);
+        const i0 = this.num(index2);
         if (!i0) return null;
         const [i1, i] = this.twice(i0, e);
         const [first, place] = !fromEnd ? [i1, i] : this.twice(this.mark({ kind: "ternary", cond: { kind: "compare", op: "<", left: i1, right: num4(0), ...where }, whenTrue: this.mark({ kind: "binary", op: "+", left: length2, right: i, ...where }, e), whenFalse: i, ...where }, e), e);
@@ -46619,7 +47309,7 @@ var Structured = class _Structured {
       };
       if (this.isTextTyped(source2)) {
         const text2 = this.text(source2);
-        return text2 && this.fromText(text2, source2, [index], e, (of) => chosen(
+        return text2 && this.fromText(text2, source2, [index2], e, (of) => chosen(
           this.mark({ kind: "textLength", of, ...where }, e),
           (place) => this.mark({ kind: "textSlice", of, start: place, end: this.mark({ kind: "binary", op: "+", left: place, right: num4(1), ...where }, e), ...where }, e)
         ));
@@ -46636,7 +47326,7 @@ var Structured = class _Structured {
           const list = cut ? this.splitTexts(cut, "(split)", e) : listed;
           return list && chosen({ kind: "length", array: [...list.rows.fields.values()][0].id, at: where.at }, (place) => this.textAtCells(this.textAtIndex(list, place), e));
         };
-        return cut || this.does(index) ? this.kept(e, pick) : pick();
+        return cut || this.does(index2) ? this.kept(e, pick) : pick();
       }
     }
     const popped = called && /^(pop|shift)$/.test(called.method) && !called.args.length ? this.bindingOf(called.on) : void 0;
@@ -46749,8 +47439,8 @@ var Structured = class _Structured {
       this.c.error(e, `${method}() takes the character's place.`);
       return null;
     }
-    const index = this.num(e.arguments[0]);
-    return index ? this.mark({ kind: "textCode", of, index, at: this.at(e), label: this.label(e) }, e) : null;
+    const index2 = this.num(e.arguments[0]);
+    return index2 ? this.mark({ kind: "textCode", of, index: index2, at: this.at(e), label: this.label(e) }, e) : null;
   }
   /** A condition over texts: two compared, `startsWith` / `endsWith` / `includes`, a text tested as one (it is not empty). Undefined when the expression is none of those. */
   textCondition(e) {
@@ -48323,6 +49013,11 @@ var Structured = class _Structured {
           this.tableAssign(e, cell, op);
           return;
         }
+        const memory = this.memoryPlace(e.left);
+        if (memory !== void 0) {
+          if (memory) this.memoryAssign(e, memory, op);
+          return;
+        }
         const left = this.unwrap(e.left);
         if (ts.isPropertyAccessExpression(left) && left.name.text === "length") {
           const b = this.arrayOf(left.expression);
@@ -48422,11 +49117,11 @@ var Structured = class _Structured {
               return;
             }
             const at = this.evaluate(left.argumentExpression);
-            const index = at ? (() => {
+            const index2 = at ? (() => {
               const i2 = this.asInteger(at, left.argumentExpression);
               return i2 === null ? null : num4(i2);
             })() : this.num(left.argumentExpression);
-            const i = index && this.temp(this.placeIndex(index, e, e.right, true), e);
+            const i = index2 && this.temp(this.placeIndex(index2, e, e.right, true), e);
             const found = this.unitExpr(e.right);
             if (!found || !i) return;
             const unit = this.unitTemp(found, e.right);
@@ -48584,6 +49279,13 @@ var Structured = class _Structured {
     if ((ts.isPostfixUnaryExpression(e) || ts.isPrefixUnaryExpression(e)) && (e.operator === ts.SyntaxKind.PlusPlusToken || e.operator === ts.SyntaxKind.MinusMinusToken)) {
       const op = e.operator === ts.SyntaxKind.PlusPlusToken ? "+" : "-";
       const member = this.unitMember(e.operand);
+      const memory = member ? void 0 : this.memoryPlace(e.operand);
+      if (memory === null) return;
+      if (memory) {
+        const at = this.memorySettled(memory, e.operand);
+        this.memoryWrite(e, at, this.mark({ kind: "binary", op, left: this.memoryRead(at, e.operand), right: num4(1), at: this.at(e), label: this.label(e) }, e));
+        return;
+      }
       const cell = member ? void 0 : this.evaluate(e.operand)?.value;
       if (member || isTable(cell)) {
         if (member && worksOnce(member.unit)) member.unit = this.unitTemp(member.unit, e.operand);
@@ -48608,9 +49310,9 @@ var Structured = class _Structured {
           this.c.error(e, `${el2.a.name} was computed when the script was built and is only read in a program; declare it with let inside the program to write to it.`);
           return;
         }
-        const index = this.placeIndex(el2.index, e.operand);
-        const now = { kind: "element", array: el2.a.id, index, at: this.at(e) };
-        this.emit({ kind: "store", array: el2.a.id, index, value: this.mark({ kind: "binary", op, left: now, right: num4(1), at: this.at(e), label: this.label(e) }, e), at: this.at(e), label: this.label(e) }, e);
+        const index2 = this.placeIndex(el2.index, e.operand);
+        const now = { kind: "element", array: el2.a.id, index: index2, at: this.at(e) };
+        this.emit({ kind: "store", array: el2.a.id, index: index2, value: this.mark({ kind: "binary", op, left: now, right: num4(1), at: this.at(e), label: this.label(e) }, e), at: this.at(e), label: this.label(e) }, e);
         return;
       }
       const maybe = this.placed(this.bindingOf(e.operand), e.operand);
@@ -49268,16 +49970,16 @@ var Structured = class _Structured {
     if (ts.isObjectBindingPattern(pattern) || !ts.isCallExpression(call) || !ts.isPropertyAccessExpression(call.expression) || call.expression.name.text !== (ts.isIdentifier(pattern) ? "keys" : "entries") || call.arguments.length || this.evaluate(s.expression)) return false;
     const type = this.c.checker.getTypeAtLocation(call.expression.expression);
     if (!this.c.checker.isArrayType(type) && !this.c.checker.isTupleType(type)) return false;
-    const scope = new Scope2(this.scope), turn = (item, index) => {
+    const scope = new Scope2(this.scope), turn = (item, index2) => {
       const outer = this.scope;
       this.scope = scope;
       try {
-        if (!index) return;
+        if (!index2) return;
         if (ts.isIdentifier(pattern)) {
-          const v = this.newVar(pattern.text, "number", this.sourceOf(pattern)), place = index.kind === "var" ? varRef(index.v) : num4(0);
+          const v = this.newVar(pattern.text, "number", this.sourceOf(pattern)), place = index2.kind === "var" ? varRef(index2.v) : num4(0);
           this.emit({ kind: "declare", decl: v, init: place, at: this.at(s), label: this.label(s) }, s);
           scope.bind(decl, { kind: "var", v });
-        } else if (!this.bindPattern(pattern, s, [index, item], scope)) return;
+        } else if (!this.bindPattern(pattern, s, [index2, item], scope)) return;
         this.block([s.statement], { fn: ctx.fn, canBreak: true, canContinue: true }, new Scope2(scope));
       } finally {
         this.scope = outer;
@@ -49676,8 +50378,8 @@ var Structured = class _Structured {
     return texts;
   }
   /** `names[i]` as the text kept there. */
-  textAtIndex(of, index) {
-    return this.textCells(of.rows, TEXT_FIELD, index);
+  textAtIndex(of, index2) {
+    return this.textCells(of.rows, TEXT_FIELD, index2);
   }
   /**
    * `names.sort()`: in the order of the texts' characters, as JavaScript sorts texts (by their UTF-16 code units — "B"
@@ -50326,9 +51028,9 @@ var Structured = class _Structured {
       if (b.written === "no") b.written = "maybe";
       b.shown = null;
     }
-    this.loopOver(over, e, (item, index) => {
+    this.loopOver(over, e, (item, index2) => {
       const scope = new Scope2(fn.closure);
-      const handed = this.handed(over, item, index);
+      const handed = this.handed(over, item, index2);
       fn.parameters.forEach((p, i) => {
         if (handed[i]) scope.bind(p, handed[i]);
       });
@@ -51197,9 +51899,9 @@ var Structured = class _Structured {
    * The fields of a function's parameter its body reads — `u.x`, `const { type } = u` — or null when the parameter is used
    * some other way (handed on whole), and then every field is wanted.
    */
-  fieldsRead(fn, index) {
+  fieldsRead(fn, index2) {
     const { ts } = this;
-    const p = fn.parameters[index];
+    const p = fn.parameters[index2];
     if (!p) return /* @__PURE__ */ new Set();
     const out = /* @__PURE__ */ new Set();
     if (ts.isObjectBindingPattern(p.name)) {
@@ -51504,10 +52206,10 @@ var Structured = class _Structured {
     h.fns[which] = fn;
     const bin = (op, left, right) => ({ kind: "binary", op, left, right, at, label });
     const cmp2 = (op, left, right) => ({ kind: "compare", op, left, right, at, label });
-    const cell = (a2, index) => ({ kind: "element", array: a2.id, index, at });
+    const cell = (a2, index2) => ({ kind: "element", array: a2.id, index: index2, at });
     const set = (v, value) => ({ kind: "assign", target: v.id, value, at, label });
     const let_ = (v, init) => ({ kind: "declare", decl: v, init, at, label });
-    const store = (a2, index, value) => ({ kind: "store", array: a2.id, index, value, at, label });
+    const store = (a2, index2, value) => ({ kind: "store", array: a2.id, index: index2, value, at, label });
     const push = (a2, value) => ({ kind: "push", array: a2.id, value, at, label });
     const when = (cond, then, otherwise) => ({ kind: "if", cond, then, ...otherwise ? { else: otherwise } : {}, at, label });
     const give = (value) => ({ kind: "return", ...value ? { value } : {}, at, label });
@@ -52188,13 +52890,13 @@ var Structured = class _Structured {
     const place = this.newVar(`${name} (row of ${of.name})`, "number", this.at(at));
     this.emit(b.declare(place, from), e);
     let ok = true;
-    this.loopOver(over, e, (item, index) => {
+    this.loopOver(over, e, (item, index2) => {
       const body2 = this.collect(() => {
         const own = b.num("(so far)"), sofar = this.rowOf(of, varRef(own));
         this.emit(b.declare(own, varRef(place)), e);
         this.rowVars.set(sofar, { of, place: own });
         this.givesRowOf = of;
-        const call = this.callback(fn, "reduce", [sofar, ...this.handed(over, item, index)], "number", e);
+        const call = this.callback(fn, "reduce", [sofar, ...this.handed(over, item, index2)], "number", e);
         this.givesRowOf = void 0;
         if (!call) {
           ok = false;
@@ -52202,8 +52904,8 @@ var Structured = class _Structured {
         }
         this.emit(b.set(place, this.mark({ kind: "call", call }, e)), e);
       });
-      if (first || index?.kind !== "var") this.out.push(...body2);
-      else this.out.push(b.when(b.cmp(">", b.ref(index.v), b.n(0)), body2));
+      if (first || index2?.kind !== "var") this.out.push(...body2);
+      else this.out.push(b.when(b.cmp(">", b.ref(index2.v), b.n(0)), body2));
     });
     if (!ok) return null;
     const row = (this.ts.isVariableDeclaration(at) ? this.rowKept(at, of, varRef(place), e.expression.expression, { place }) : void 0) ?? this.rowOf(of, varRef(place));
@@ -52213,11 +52915,11 @@ var Structured = class _Structured {
   /** `xs.find(…)` of an array of records or instances: the row at the place found (row 0 when none is, never read then), with whether one was. */
   foundRow(e, over, name, at) {
     const method = e.expression.name.text === "findLast" ? "findLastIndex" : "findIndex";
-    const index = this.searchCall(e, over, method, "number");
-    if (!index) return null;
+    const index2 = this.searchCall(e, over, method, "number");
+    if (!index2) return null;
     const where = this.at(at), label = this.label(at);
     const found = this.newVar(`${name} (place found)`, "number", where, { temp: true });
-    this.emit({ kind: "declare", decl: found, init: index, at: where, label }, at);
+    this.emit({ kind: "declare", decl: found, init: index2, at: where, label }, at);
     const truth = this.newVar(`${name} (found)`, "boolean", this.sourceOf(at));
     this.emit({ kind: "declare", decl: truth, init: { kind: "compare", op: ">=", left: varRef(found), right: num4(0), at: where, label }, at: where, label }, at);
     const place = this.newVar(`${name} (row of ${over.name})`, "number", where);
@@ -53436,9 +54138,9 @@ var Structured = class _Structured {
   }
   /** `rows[i]` as a condition: whether there is such a row. */
   isRow({ of, at }, e) {
-    const index = this.rowIndex(of, at);
-    if (!index) return null;
-    const [first, again] = this.twice(index, e);
+    const index2 = this.rowIndex(of, at);
+    if (!index2) return null;
+    const [first, again] = this.twice(index2, e);
     return this.isPlace([...of.fields.values()][0], first, again, e);
   }
   /** A call that gives a row of a list of records, or nothing: `rows.find(…)`, `rows.at(i)`, `rows.pop()`, `rows.shift()`, and `rows.filter(…)[0]`, which is what find() gives. */
@@ -53619,9 +54321,9 @@ var Structured = class _Structured {
         this.pinned.delete(row);
       }
     }
-    const { of, at } = this.rowNamed(row), index = this.rowIndex(of, at);
-    if (!index) return null;
-    const place = this.temp(index, row, true), there = this.newVar("(there)", "boolean", this.at(row), { temp: true });
+    const { of, at } = this.rowNamed(row), index2 = this.rowIndex(of, at);
+    if (!index2) return null;
+    const place = this.temp(index2, row, true), there = this.newVar("(there)", "boolean", this.at(row), { temp: true });
     this.emit({ kind: "declare", decl: there, init: this.isRowOf(of, place, row), at: this.at(row), label: this.label(row) }, row);
     this.pinned.set(row, this.rowOf(of, place));
     try {
@@ -53642,7 +54344,7 @@ var Structured = class _Structured {
    */
   lookedUp(e, kind) {
     const { ts } = this, at = this.at(e), label = this.label(e);
-    const cell = (a2, index) => note({ kind: "element", array: a2.id, index, at, asked: true }, "in");
+    const cell = (a2, index2) => note({ kind: "element", array: a2.id, index: index2, at, asked: true }, "in");
     if (ts.isElementAccessExpression(e)) {
       if (this.isTextTyped(e.expression) || this.bindingOf(e)) return void 0;
       const row = this.bindingOf(e.expression);
@@ -53907,8 +54609,8 @@ var Structured = class _Structured {
     }
     const kind = b.value.kind === "var" ? b.value.v.kind : b.value.kind === "cell" ? b.value.a.kind : "number";
     if (b.value.kind === "cell" && b.there.kind === "cell" && (isOnce(b.value.index) || this.does(e.right))) {
-      const index = this.temp(b.value.index, e, true);
-      b = { kind: "maybe", value: { ...b.value, index }, there: { ...b.there, index } };
+      const index2 = this.temp(b.value.index, e, true);
+      b = { kind: "maybe", value: { ...b.value, index: index2 }, there: { ...b.there, index: index2 } };
     }
     const put = (into, value2) => {
       if (into.kind === "var") this.emit(into.v.kind === "boolean" ? { kind: "assignBool", target: into.v.id, value: value2, at, label } : { kind: "assign", target: into.v.id, value: value2, at, label }, e);
@@ -54208,14 +54910,14 @@ var Structured = class _Structured {
       this.scopeEnv.set(scope, env);
       pool.envVars.add(env.id);
     }
-    const index = varRef(env);
+    const index2 = varRef(env);
     const { cell, into } = (() => {
-      const one = this.boxCell(scope, v, index, pool, label);
+      const one = this.boxCell(scope, v, index2, pool, label);
       if (!maybe) return one;
-      const there = this.boxCell(scope, maybe[1], index, pool, label);
+      const there = this.boxCell(scope, maybe[1], index2, pool, label);
       return { cell: { home: scope, at: (i) => ({ kind: "maybe", value: one.cell.at(i), there: there.cell.at(i) }), copy: (to, from) => [...one.cell.copy(to, from), ...there.cell.copy(to, from)] }, into: [...one.into, ...there.into] };
     })();
-    const placeholder = cell.at(index);
+    const placeholder = cell.at(index2);
     this.boxedCells.set(placeholder, cell);
     const cells = this.scopeCells.get(scope) ?? [];
     cells.push(cell);
@@ -54229,7 +54931,7 @@ var Structured = class _Structured {
     return placeholder;
   }
   /** The cells one variable is kept in, a cell for each environment, and the store that puts it there. */
-  boxCell(scope, v, index, pool, label) {
+  boxCell(scope, v, index2, pool, label) {
     const at = v.at, named2 = `${v.name} (kept)`;
     let cell;
     let into;
@@ -54238,7 +54940,7 @@ var Structured = class _Structured {
       if (v.kind === "number") pool.cells.push(a2);
       const read = (i) => ({ kind: "element", array: a2.id, index: i, at });
       cell = { home: scope, at: (i) => ({ kind: "cell", a: a2, index: i }), copy: (to, from) => [{ kind: "store", array: a2.id, index: to, value: read(from), at, label }] };
-      into = [{ kind: "store", array: a2.id, index, value: refOf(v), at, label }];
+      into = [{ kind: "store", array: a2.id, index: index2, value: refOf(v), at, label }];
     } else if (v.kind === "unit") {
       const [ptr, epd4, uid] = UNIT_PARTS.map((part) => this.newArray(`${named2} ${part}`, "number", CLOSURE_CAP, at));
       const parts2 = [[ptr, "ptr"], [epd4, "epd"], [uid, "uid"]];
@@ -54247,13 +54949,13 @@ var Structured = class _Structured {
         at: (i) => ({ kind: "unitAt", ptr: { a: ptr, index: i }, epd: { a: epd4, index: i }, uid: { a: uid, index: i } }),
         copy: (to, from) => parts2.map(([a2]) => ({ kind: "store", array: a2.id, index: to, value: { kind: "element", array: a2.id, index: from, at }, at, label }))
       };
-      into = parts2.map(([a2, part]) => ({ kind: "store", array: a2.id, index, value: { kind: "unitPart", unit: unitRef(v), part, at }, at, label }));
+      into = parts2.map(([a2, part]) => ({ kind: "store", array: a2.id, index: index2, value: { kind: "unitPart", unit: unitRef(v), part, at }, at, label }));
     } else {
       const [addr, block, chars2] = TEXT_PARTS.map((part) => this.newArray(`${named2} ${part}`, "number", CLOSURE_CAP, at));
       pool.texts.push({ addr, block, chars: chars2 });
       const textAt = (i) => ({ kind: "textAt", addr: addr.id, block: block.id, chars: chars2.id, index: i, at });
       cell = { home: scope, at: (i) => ({ kind: "textAt", addr, block, chars: chars2, index: i }), copy: (to, from) => [{ kind: "storeText", addr: addr.id, block: block.id, chars: chars2.id, index: to, value: textAt(from), at, label }] };
-      into = [{ kind: "storeText", addr: addr.id, block: block.id, chars: chars2.id, index, value: { kind: "textVar", id: v.id }, at, label }];
+      into = [{ kind: "storeText", addr: addr.id, block: block.id, chars: chars2.id, index: index2, value: { kind: "textVar", id: v.id }, at, label }];
     }
     return { cell, into };
   }
@@ -54322,13 +55024,13 @@ var Structured = class _Structured {
   resolveBoxed(b, from) {
     const cell = this.boxedCells.get(b);
     if (!cell) return b;
-    const index = this.envRefAt(cell.home, from);
-    if (!index) {
+    const index2 = this.envRefAt(cell.home, from);
+    if (!index2) {
       this.envUnreachable = true;
       return b;
     }
-    if (index.kind === "var" && index.id === this.scopeEnv.get(cell.home).id) return b;
-    return cell.at(index);
+    if (index2.kind === "var" && index2.id === this.scopeEnv.get(cell.home).id) return b;
+    return cell.at(index2);
   }
   /** A scope made inside a kept function's body whose code was written outside it (a function inlined there): it reaches environments through the kept function's. */
   scopeCreated(scope) {
@@ -55730,10 +56432,11 @@ var Structured = class _Structured {
    * this is in), each time with cells and instances of its own.
    */
   enterBody(target) {
-    const saved = { body: this.body, pinned: this.pinned, madeHere: this.madeHere, labels: this.labels };
+    const saved = { body: this.body, pinned: this.pinned, pinnedMemory: this.pinnedMemory, madeHere: this.madeHere, labels: this.labels };
     this.labels = [];
     this.body = target;
     this.pinned = /* @__PURE__ */ new Map();
+    this.pinnedMemory = /* @__PURE__ */ new Map();
     this.madeHere = /* @__PURE__ */ new Map();
     return saved;
   }
@@ -55744,7 +56447,7 @@ var Structured = class _Structured {
   /** How many attempts at making a function one that is called are open, inside one another. */
   attempting = /* @__PURE__ */ new Map();
   leaveBody(saved) {
-    ({ body: this.body, pinned: this.pinned, madeHere: this.madeHere, labels: this.labels } = saved);
+    ({ body: this.body, pinned: this.pinned, pinnedMemory: this.pinnedMemory, madeHere: this.madeHere, labels: this.labels } = saved);
   }
   sourceOfIn(target, node) {
     const p = target.sf.getLineAndCharacterOfPosition(node.getStart(target.sf));
@@ -55798,6 +56501,9 @@ var Structured = class _Structured {
    */
   constOf(h, at) {
     const v = h.value;
+    if (isMemoryCell(v)) return this.memoryRead({ address: num4(v.address), width: v.width, ident: v.ident }, at);
+    if (isRead(v)) return this.readValue(v, at);
+    if (isTable(v)) return this.tableRead(v, at);
     if (typeof v === "number" && Number.isFinite(v) && !Number.isInteger(v)) return this.fixedConst(v, at);
     const n = this.asInteger(h, at);
     return n === null ? null : note(num4(n), "given");
@@ -55859,9 +56565,18 @@ var Structured = class _Structured {
     let ok = true;
     const right = assigns ? e.right : void 0;
     const place = this.unwrap(target);
-    let pinned = false, ofUnit;
+    let pinned = false, pinnedMemory = false, ofUnit;
     const readsCell2 = (x) => !!ts.forEachChild(x, (c2) => ts.isElementAccessExpression(c2) || ts.isPropertyAccessExpression(c2) || readsCell2(c2) || void 0);
     const body2 = this.collect(() => {
+      const memory = this.memoryPlace(place);
+      if (memory === null) {
+        ok = false;
+        return;
+      }
+      if (memory) {
+        this.pinnedMemory.set(place, this.memorySettled(memory, place));
+        pinnedMemory = true;
+      }
       if ((this.does(target) || right && this.does(right) || readsCell2(place)) && !this.pinned.has(place)) {
         const b = this.bindingOf(place);
         const cell = b?.kind === "cell" ? b : !b && ts.isElementAccessExpression(place) ? this.elementOf(place) : void 0;
@@ -55895,6 +56610,7 @@ var Structured = class _Structured {
       this.emit({ kind: "return", value, at, label }, e);
     });
     if (pinned) this.pinned.delete(place);
+    if (pinnedMemory) this.pinnedMemory.delete(place);
     if (ofUnit) this.pinnedUnits.delete(ofUnit);
     if (!ok) return null;
     return this.mark({ kind: "call", call: { name: "(update)", at, label, params: [], result: { decl: result, kind: "number" }, body: body2 } }, e);
@@ -55971,6 +56687,8 @@ var Structured = class _Structured {
       const from = this.unitExpr(e.expression.expression), to = this.unitExpr(other);
       return from && to ? this.mark({ kind: "unitDistance", from, to, at: this.at(e), label: this.label(e) }, e) : null;
     }
+    const memory = this.memoryPlace(expr);
+    if (memory !== void 0) return memory && this.memoryRead(memory, e);
     const h = this.evaluate(expr);
     if (h && (h.value === void 0 || h.value === null) && this.noFunction(expr)) return num4(0);
     if (!h) {
@@ -56180,11 +56898,11 @@ var Structured = class _Structured {
       if (table2?.kind === "keyed" && table2.present && ts.isCallExpression(left) && left.arguments.length === 1) {
         const key2 = this.keyIndex(table2, left.arguments[0]);
         if (!key2) return null;
-        const at = this.at(e), [index, again] = this.twice(key2, e);
+        const at = this.at(e), [index2, again] = this.twice(key2, e);
         const got = table2.values?.kind === "number" ? note(this.mark({ kind: "element", array: table2.values.id, index: again, at }, left), "set") : this.num(left);
         const other = this.num(e.right);
         if (!got || !other) return null;
-        return this.mark({ kind: "ternary", cond: { kind: "element", array: table2.present.id, index, at }, whenTrue: got, whenFalse: other, at, label: this.label(e) }, e);
+        return this.mark({ kind: "ternary", cond: { kind: "element", array: table2.present.id, index: index2, at }, whenTrue: got, whenFalse: other, at, label: this.label(e) }, e);
       }
       return this.orOther(e, "number");
     }
@@ -56665,11 +57383,11 @@ var Structured = class _Structured {
       const of = this.arrayOf(e.expression);
       if (of?.kind === "units") {
         const h2 = this.evaluate(e.argumentExpression);
-        const index = h2 ? (() => {
+        const index2 = h2 ? (() => {
           const i = this.asInteger(h2, e.argumentExpression);
           return i === null ? null : num4(i);
         })() : this.num(e.argumentExpression);
-        return index ? this.unitAtIndex(of, index, e) : null;
+        return index2 ? this.unitAtIndex(of, index2, e) : null;
       }
     }
     if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && e.expression.name.text === "pop" && e.arguments.length === 0) {
@@ -56993,6 +57711,64 @@ var Structured = class _Structured {
         this.c.error(e.expression, `A unit has no ${m.name}().`);
     }
   }
+  /**
+   * `memory.u32[address]`: the address, known when the script is built or worked out in the game. Undefined for anything
+   * else; null where the address is wrong, which has been said.
+   */
+  memoryPlace(expr) {
+    const { ts } = this, e = this.unwrap(expr), pinned = this.pinnedMemory.get(e);
+    if (pinned) return pinned;
+    if (!ts.isElementAccessExpression(e)) {
+      const v = ts.isIdentifier(e) ? this.evaluate(e)?.value : void 0;
+      return isMemoryCell(v) ? { address: num4(v.address), width: v.width, ident: v.ident } : void 0;
+    }
+    if (!isMemoryElement(ts, this.c.checker, e)) return void 0;
+    const known = this.evaluate(e)?.value;
+    if (isMemoryCell(known)) return { address: num4(known.address), width: known.width, ident: known.ident };
+    const cells = this.evaluate(e.expression)?.value;
+    if (!isMemoryCells(cells)) {
+      if (known === void 0 && this.evaluate(e)) return null;
+      this.c.error(e.expression, "Which of memory.u32, memory.u16 and memory.u8 this is has to be known when the script is built: write it out, in an if for each.");
+      return null;
+    }
+    const address = this.num(e.argumentExpression);
+    return address && { address, width: cells.width, ident: `${cells.ident}[\u2026]` };
+  }
+  /** One to read and then write: its address worked out once. */
+  memorySettled(m, at) {
+    return { ...m, address: this.temp(m.address, at, true) };
+  }
+  memoryRead(m, at) {
+    this.memoryWarned(m, false, at);
+    return this.mark({ kind: "memoryRead", address: m.address, width: m.width, at: this.at(at), label: this.label(at) }, at);
+  }
+  memoryWrite(e, m, value) {
+    this.memoryWarned(m, true, e);
+    this.emit({ kind: "memoryWrite", address: m.address, value, width: m.width, at: this.at(e), label: this.label(e) }, e);
+  }
+  /** What is known of an address that is known: that Remastered ends the game there, or takes no write, or that each computer has its own. A word on the line, and no obstacle. */
+  memoryWarned(m, write, at) {
+    if (m.address.kind !== "const") return;
+    const said = memoryWarning(m.address.value >>> 0, m.width, write);
+    if (said) this.emit({ kind: "remark", short: said.short, text: said.text, warning: true, at: this.at(at) }, at);
+  }
+  /** `memory.u32[address] = value`, `+=` and the rest. */
+  memoryAssign(e, m, op) {
+    const { ts } = this;
+    if (op === ts.SyntaxKind.EqualsToken) {
+      const to2 = this.does(e.right) ? this.memorySettled(m, e.left) : m, value = this.num(e.right);
+      if (value) this.memoryWrite(e, to2, value);
+      return;
+    }
+    const arith = compoundOp(ts, op);
+    if (!arith) {
+      this.c.error(e, "Only = += -= *= /= %= &= |= ^= <<= >>= >>>= assign a number.");
+      return;
+    }
+    const to = this.memorySettled(m, e.left);
+    const read = this.memoryRead(to, e.left), now = this.does(e.right) ? this.temp(read, e.left) : read, by = this.num(e.right);
+    if (by) this.memoryWrite(e, to, this.mark({ kind: "binary", op: arith, left: now, right: by, at: this.at(e), label: this.label(e) }, e));
+  }
   /** A cell of the game's tables as a number: `stats(units.TerranMarine).minerals`. */
   tableRead(v, at) {
     if (v.field.writeOnly) {
@@ -57201,6 +57977,7 @@ var Structured = class _Structured {
       const read = this.tableRead(v, at);
       return read ? this.mark({ kind: "test", expr: read, at: this.at(at), label: this.label(at) }, at) : FALSE;
     }
+    if (isMemoryCell(v)) return this.mark({ kind: "test", expr: this.memoryRead({ address: num4(v.address), width: v.width, ident: v.ident }, at), at: this.at(at), label: this.label(at) }, at);
     if (isInput(v)) return this.inputBool(v, at);
     if (isChat(v)) return this.inputBool(v.matched, at);
     if (isMouse(v)) {
@@ -57708,9 +58485,9 @@ var Structured = class _Structured {
       }
       const gap = (op === "==" || op === "!=") && !(this.keyedText(this.unwrap(e.left)) && this.keyedText(this.unwrap(e.right))) ? [e.left, e.right].find((x) => this.keyedText(this.unwrap(x))) : void 0;
       if (gap) {
-        const of = this.keyedText(this.unwrap(gap)), index = this.playerPlace(of.key), other = index && this.text(gap === e.left ? e.right : e.left);
-        if (!index || !other) return FALSE;
-        const [first, again] = this.twice(index, e), read = (at) => this.mark({ kind: "textOf", array: of.table.id, index: at, at: this.at(e) }, e);
+        const of = this.keyedText(this.unwrap(gap)), index2 = this.playerPlace(of.key), other = index2 && this.text(gap === e.left ? e.right : e.left);
+        if (!index2 || !other) return FALSE;
+        const [first, again] = this.twice(index2, e), read = (at) => this.mark({ kind: "textOf", array: of.table.id, index: at, at: this.at(e) }, e);
         const same3 = { kind: "and", items: [this.mark({ kind: "textCompare", op: "==", left: this.askedText(read(first)), right: other, at: this.at(e), label: this.label(e) }, e), this.givenText(read(again), e)] };
         return op === "==" ? same3 : { kind: "not", expr: same3 };
       }
@@ -58242,7 +59019,11 @@ function compileScript(ts, files, names2, options) {
       if (said.has(key2)) diagnostics.splice(i, 1);
       else said.add(key2);
     }
-    return { triggers: [], sources: [], strings: [], sounds: [], variables: [], programs: [], buildTime: [], hints: [], refs, ir: [], input: null, tests: null, ...extra, diagnostics, ok: diagnostics.length === 0 };
+    const warned = /* @__PURE__ */ new Set(), hints2 = (extra.hints ?? []).filter((h) => {
+      const key2 = `${h.file}:${h.line}:${h.label}`;
+      return !h.warning || !warned.has(key2) && !!warned.add(key2);
+    });
+    return { triggers: [], sources: [], strings: [], sounds: [], variables: [], programs: [], buildTime: [], refs, ir: [], input: null, tests: null, ...extra, hints: hints2, diagnostics, ok: diagnostics.length === 0 };
   };
   const refs = [];
   const scripts = /* @__PURE__ */ new Map();
@@ -58667,10 +59448,10 @@ function compileScript(ts, files, names2, options) {
       if (emitted2.envVars) for (const f of emitted2.program.functions ?? []) {
         if (f.recursive && declarations(f.body).some((d) => emitted2.envVars.has(d.id))) diagnostics.push({ file: f.at.file, line: f.at.line, column: f.at.column, endLine: f.at.line, endColumn: f.at.column + 1, message: `${f.name} calls itself, and a function kept as a value uses one of its variables: that is not supported yet. Keep the variable in the program, or hand it to the kept function as an argument.`, source: "compiler" });
       }
-      const index = programs.length;
+      const index2 = programs.length;
       ir.push(emitted2.program);
       programs.push({ ...emitted2.program.name ? { name: emitted2.program.name } : {}, owner, owners, perPlayer: entry2.options.perPlayer, ...always2 ? { always: always2 } : {}, source: at });
-      for (const d of inSource(emitted2.program)) if (!d.temp) variables.push({ name: d.name, kind: d.kind, program: index, shared: d.shared, ...d.across ? { across: true } : {}, at: d.at, ...d.bits ? { bits: d.bits } : {}, ...d.unsigned ? { unsigned: true } : {}, ...d.fixed ? { fixed: true } : {} });
+      for (const d of inSource(emitted2.program)) if (!d.temp) variables.push({ name: d.name, kind: d.kind, program: index2, shared: d.shared, ...d.across ? { across: true } : {}, at: d.at, ...d.bits ? { bits: d.bits } : {}, ...d.unsigned ? { unsigned: true } : {}, ...d.fixed ? { fixed: true } : {} });
       const check = checkProgram(emitted2.program);
       const local = checkLocal(emitted2.program);
       const recursion = settleRecursion(emitted2.program);
@@ -58679,7 +59460,7 @@ function compileScript(ts, files, names2, options) {
         if ("endless" in d && faulty.has(`${d.at.file}:${d.at.line}`)) continue;
         diagnostics.push({ file: d.at.file, line: d.at.line, column: d.at.column, endLine: d.at.line, endColumn: d.at.column + 1, message: d.message, source: "compiler" });
       }
-      hints.push(...check.hints, ...currentPlayerHints(ts, checker, body2.plan.body, entry2.options.perPlayer));
+      hints.push(...check.hints, ...local.warnings, ...currentPlayerHints(ts, checker, body2.plan.body, entry2.options.perPlayer));
     });
   }
   const told = /* @__PURE__ */ new Set();
@@ -59203,14 +59984,14 @@ function fixUnits(s) {
   s.set("UNIT", unit);
   return [`${changed} placed unit${changed === 1 ? "" : "s"} with a figure's flag at odds with the figure: made to agree (UNIT)`];
 }
-var TABLES = [
+var TABLES3 = [
   ["UNIx", 228, [4, 2, 1, 2, 2, 2, 2], 0],
   ["UPGx", 61, [2, 2, 2, 2, 2, 2], 1],
   ["TECx", 44, [2, 2, 2, 2], 0]
 ];
 function fixSettings(s) {
   const lines = [];
-  for (const [name, count, settings, pad] of TABLES) {
+  for (const [name, count, settings, pad] of TABLES3) {
     const had = s.get(name);
     if (!had) continue;
     const data = had.slice();
@@ -59267,7 +60048,7 @@ var STRINGS = 421086152;
 var DEATHS5 = 5808996;
 var CURRENT_PLAYER7 = 6621616;
 var TRIGGER_WAIT = 6621600;
-var MASKED3 = 17235;
+var MASKED4 = 17235;
 var NODE = TRIGGER_BYTES;
 var COMPARE = { atLeast: 0, atMost: 1, exactly: 10 };
 var MODIFIER2 = { set: 7, add: 8, subtract: 9 };
@@ -59667,7 +60448,7 @@ function layout(input) {
       w32(o + 8, c2.value);
       dv.setUint8(pad + o + 14 - base, COMPARE[c2.compare]);
       dv.setUint8(pad + o + 15 - base, 15);
-      if (c2.mask !== void 0) dv.setUint16(pad + o + 18 - base, MASKED3, true);
+      if (c2.mask !== void 0) dv.setUint16(pad + o + 18 - base, MASKED4, true);
     });
     acts2.forEach(({ a: a2, player, number }, k5) => {
       const o = n + 328 + 32 * k5;
@@ -59710,7 +60491,7 @@ function layout(input) {
       dv.setUint8(pad + o + 26 - base, 45);
       dv.setUint8(pad + o + 27 - base, MODIFIER2[a2.modifier]);
       dv.setUint8(pad + o + 28 - base, 20);
-      if (a2.mask !== void 0) dv.setUint16(pad + o + 30 - base, MASKED3, true);
+      if (a2.mask !== void 0) dv.setUint16(pad + o + 30 - base, MASKED4, true);
     });
     w32(n + 2376, t.flags ?? (t.off ? TRIGGER_OFF : TRIGGER_ON));
   });
@@ -59753,7 +60534,7 @@ function startUp(players, entry) {
       dv.setUint32(o + 8, u2(c2.value), true);
       dv.setUint8(o + 14, c2.compare);
       dv.setUint8(o + 15, 15);
-      if (c2.mask !== void 0) dv.setUint16(o + 18, MASKED3, true);
+      if (c2.mask !== void 0) dv.setUint16(o + 18, MASKED4, true);
     });
     acts2.forEach((a2, k5) => {
       const o = 320 + 32 * k5;
@@ -59926,10 +60707,10 @@ function buildOwnMap(input) {
   const templateAt = /* @__PURE__ */ new Map();
   for (const t of graphs.flatMap((g) => g.templates ?? [])) {
     if (t.at !== void 0 || t.data) continue;
-    const index = templates.get(t.id);
-    const at = STRINGS + written2.offsets[index - 1] + 3 & ~3;
+    const index2 = templates.get(t.id);
+    const at = STRINGS + written2.offsets[index2 - 1] + 3 & ~3;
     strings2.set(t.bytes, at - STRINGS);
-    offsets.setUint32(4 * index, at - STRINGS, true);
+    offsets.setUint32(4 * index2, at - STRINGS, true);
     templateAt.set(t.id, at);
   }
   const own = layout({

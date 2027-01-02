@@ -740,7 +740,9 @@ function createWorkspace(svc: ScriptService, options: OpenOptions, mode: Workspa
     const notice = first ? svc.dataSetNotice("programs") : null;
     return first && notice ? [{ file: first.source.file, line: first.source.line, message: notice, source: "build" }] : [];
   };
-  const allWarnings = (): ScriptWarning[] => [...warningsOf(tests, t), ...ownWarnings(), ...dataSetWarnings()];
+  /** What the compile found that may go wrong in the game and stops nothing: a memory address Remastered does not take. */
+  const memoryWarnings = (): ScriptWarning[] => (result?.hints ?? []).filter((h) => h.warning).map((h) => ({ file: h.file, line: h.line, message: h.note, source: "build" }));
+  const allWarnings = (): ScriptWarning[] => [...warningsOf(tests, t), ...ownWarnings(), ...dataSetWarnings(), ...memoryWarnings()];
 
   const renderProblems = () => {
     // A failing test and an only left in are warnings: said here, and no obstacle to a build unless the map's settings make one of them.
