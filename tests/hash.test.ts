@@ -19,8 +19,8 @@ const run = (body: string, before = "", frames = 1, heapCells?: number) => { con
 const messages = (body: string, before = "") => raw(body, before).diagnostics.map((d) => d.message);
 const shown = (sim: ReturnType<typeof run>) => sim.events.map((e) => e.text);
 
-/** What JavaScript itself says of the same lines: the body is run as it is, `print` collecting. */
-const js = (body: string): string[] => { const out: string[] = []; new Function("print", ts.transpile(body))((t: string) => out.push(t)); return out; };
+/** What JavaScript itself says of the same lines: the body is run as it is, `print` collecting, but an empty text, for which the game shows no line. */
+const js = (body: string): string[] => { const out: string[] = []; new Function("print", ts.transpile(body))((t: string) => { if (t) out.push(t); }); return out; };
 const same = (body: string) => { const sim = run(body); expect(sim.faults).toEqual([]); expect(shown(sim)).toEqual(js(body)); };
 
 describe("a Map over any number", () => {

@@ -158,6 +158,19 @@ describe("a made text at the centre of the screen", () => {
   });
 });
 
+describe("an empty text", () => {
+  const marked = (body: string) => compileScript(ts, { "main.ts": `program(() => { const H: boolean = false; let n = 2, t = ""; ${body} });` }, NAMES, { lib: LIB, own: OWN }).hints.filter((h) => h.label === "shows nothing").length;
+  it("shows no line, written out or made, as in the game; at the centre it clears the line", () => {
+    const r = played("let n = 2, t = \"ab\"; n += 1; print(\"a\"); print(\"\"); print(``); t = t.slice(n); print(t); print(n > 5 ? \"x\" : \"\"); print(`${t}${n > 5 ? \"x\" : \"\"}`); print(\" \"); print(\"b\"); print(t, { position: \"center\" });");
+    expect(r.printed).toEqual(["a", " ", "b"]);
+    expect(r.sim).toEqual(["a", " ", "b", ""]);
+  });
+  it("is said on the line where it is written out, and only there", () => {
+    for (const body of ["print(\"\");", "print(``);", "print(\"\", { to: P2 });", "if (n > 1) print(\"\");"]) expect([body, marked(body)]).toEqual([body, 1]);
+    for (const body of ["print(\" \");", "print(H ? \"x\" : \"\");", "print(n > 5 ? \"x\" : \"\");", "print(t);", "print(`${t}`);", "print(\"\", { position: \"center\" });"]) expect([body, marked(body)]).toEqual([body, 0]);
+  });
+});
+
 describe("a record with a text in it", () => {
   it("is copied and chosen whole, its text known when built", () => {
     const p = played(`let k = 3; k++; let q = { a: 0, s: "q" }; let r = { a: 1, s: "b" };

@@ -79,6 +79,9 @@ export const made = { n: 0 };
  * Whether a player is the one the program runs for, while something is worked out for a program (`isSelf`; it throws where that differs
  * from one run to another); none while the script itself runs. `asked`: how often it had to be known.
  */
+/** Whether a table has something of CurrentPlayer's, by the 13: a Record the key, a list a cell written by it (`L[CurrentPlayer] = 5`), with nothing in one before. The fourteenth cell of a longer list, or of a text, is no player's. */
+export const hasCurrent = (of: object | string): boolean => typeof of !== "string" && Object.hasOwn(of, PlayerGroup.CurrentPlayer) && !(Array.isArray(of) && Object.keys(of).slice(0, PlayerGroup.CurrentPlayer + 1).every((k, i) => k === String(i)));
+
 export const running: { isSelf?: (player: number) => boolean; asked: number } = { asked: 0 };
 export const isPrint = (v: unknown): v is PrintValue => typeof v === "object" && v !== null && (v as PrintValue).__trigscript === "print";
 
@@ -815,7 +818,12 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
     if (how === "==" && ((x ?? null) === null || (of ?? null) === null)) return (x ?? null) === (of ?? null);
     if (how === "is" || how === "==") return x === PlayerGroup.CurrentPlayer ? him(x, [of], strict) === of : him(of, [x], strict) === x;
     if (how === "case") return him(x, of as unknown[], strict);
-    if (how === "[]") return of === null || of === undefined ? (of as unknown as Record<string, unknown>)[x as number] : (of as Record<string, unknown>)[him(x, Object.keys(of as object).map(Number), strict) as number];
+    // (`PRICE[p]`, `START[p]`, `START.at(p)`)
+    if (how === "[]" || how === "[]=" || how === "at" || how === "charAt") {
+      const keys = of === null || of === undefined ? [] : Object.keys(of as object).map(Number), own = keys.includes(PlayerGroup.CurrentPlayer) && hasCurrent(of as object | string);
+      const place = how === "[]=" && (own || !keys.includes(PlayerGroup.CurrentPlayer)) ? x : him(x, own ? keys : keys.filter((k) => k !== PlayerGroup.CurrentPlayer), strict);
+      return how === "[]=" ? place : how === "[]" ? (of as Record<string, unknown>)[place as number] : (of as { [m: string]: (x: unknown) => unknown })[how](place);
+    }
     const list = of as { [m: string]: (x: unknown) => unknown } & Iterable<unknown>;
     return list[how](him(x, list instanceof Map ? [...list.keys()] : [...list], strict));
   };

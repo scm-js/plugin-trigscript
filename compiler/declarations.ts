@@ -223,9 +223,9 @@ ${kw}interface Unit {
   /** Send the unit somewhere, as the Order action does, this unit alone. */
   order(order: "move" | "patrol" | "attack", target: Location): void;
   /**
-   * Hand the unit to another player. The game's own count of a player's units, which countUnits() and command() ask when
-   * they are given no location, does not change with it, and is one too few once the unit dies: after a give(), count with a
-   * location, countUnits(P2, units.TerranMarine, locations.Anywhere).
+   * Hand the unit to another player. The game's own counts go with it, as with giveUnits(): what countUnits() and command()
+   * say with no location, and the supply. The score stays as it is. What a transport, a Bunker or a Carrier has inside stays
+   * with its old player: give those units too.
    */
   give(player: Player): void;
   /**
@@ -426,14 +426,16 @@ ${kw}function once(condition: Condition | boolean): boolean;
  * It starts as the game starts, at a value known when the script is built; a loop around the declaration does not
  * put it back. Programs run in the order they are written, each one's players in slot order: a write is seen at once by
  * what runs later in the frame, and by what ran before it on the next frame. A shared list has a fixed number of places:
- * \`shared([0, 0, 0])\`, and no push(). For a fraction or a player say so:
- * \`let speed: fixed = shared(1.5)\`, \`let turn: Player = shared(P1)\`.
+ * \`shared([0, 0, 0])\`, and no push(). For a fraction say so:
+ * \`let speed: fixed = shared(1.5)\`. Started with a player it holds a player: \`let turn = shared(P1)\`.
  * In a test: \`sim.program("waves").score\`, of any program that uses it.
  */
-${kw}function shared(initial: number): number;
+${kw}function shared<T extends number>(initial: T): SharedAs<T>;
 ${kw}function shared(initial: boolean): boolean;
-${kw}function shared(initial: number[]): number[];
+${kw}function shared<T extends number>(initial: T[]): SharedAs<T>[];
 ${kw}function shared(initial: boolean[]): boolean[];
+/** What a shared() value is from its start on: a player stays one, and any other number is a number. */
+${kw}type SharedAs<T> = "__kind" extends keyof T ? (T extends { readonly __kind?: infer K } ? ("player" extends K ? Player : number) : number) : number;
 /** The value kept within low … high: Math.min(Math.max(value, low), high). Works on variables inside program() and on numbers outside. */
 ${kw}function clamp(value: number, low: number, high: number): number;
 /** The same 32 bits read as a u32: u32(-1) is 4 294 967 295. Costs nothing in a program; \`x >>> 0\` says the same. */

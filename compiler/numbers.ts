@@ -68,6 +68,12 @@ export function fixedRaw(value: number): number {
   return Math.round(value * FIXED_ONE) | 0;
 }
 
+/** Whether a fixed number's raw cell stands for a number of a few decimals that it does not hold as it is: 0.7, not 0.25. */
+function inexact(raw: number): boolean {
+  const of = asRatio(raw);
+  return !!of && !Number.isInteger((of.num / of.den) * FIXED_ONE);
+}
+
 /** What a shared variable or a cell of a shared list starts as (`Program.sharedVars`, `ArrayDecl.start`), as the 32 bits its cell holds. */
 export function startCell(decl: Pick<VarDecl, "fixed" | "bits">, start: number | boolean): number {
   if (decl.bits) return Math.min(Math.max(Number(start), 0), 2 ** decl.bits - 1);
@@ -105,6 +111,10 @@ export function typeNumbers(program: Program, hints: LineHint[] = []): ProgramDi
   let settled = false;
   /** Whether a pass found another variable or array fixed: the passes before the last go on until one finds none. */
   let grew = false;
+  /** The fixed variables and arrays that are given a number like 0.7, which their cells hold a little off: themselves, or by way of one that is. */
+  const off = new Set<string>(program.arrays.filter((a) => a.fixed && (a.values?.some(inexact) || a.start?.some((v) => inexact(fixedRaw(Number(v)))))).map((a) => a.id));
+  for (const { decl, start } of program.sharedVars ?? []) if (decl.fixed && inexact(fixedRaw(Number(start)))) off.add(decl.id);
+  const heldOff = (e: NumExpr): boolean => (e.kind === "const" ? !!e.fixed && inexact(e.value) : e.kind === "ternary" ? heldOff(e.whenTrue) || heldOff(e.whenFalse) : off.has(e.kind === "var" ? e.id : e.kind === "element" ? e.array : ""));
   /** Where each variable or array found fixed was first stored a fraction: what an error about it as a whole number points at. */
   const madeFixed = new Map<string, At>();
   const decls = new Map<string, VarDecl>(programDeclarations(program).map((d) => [d.id, d]));
@@ -204,6 +214,15 @@ export function typeNumbers(program: Program, hints: LineHint[] = []): ProgramDi
   const quotient = (e: NumExpr): e is Extract<NumExpr, { kind: "binary" }> => e.kind === "binary" && e.op === "/" && kinds.has(e.left) && kinds.get(e.left) !== "fixed" && kinds.get(e.right) !== "fixed" && e.left.kind !== "const";
   const lost = (at: At, note: string) => {
     if (settled && at.line && !hints.some((h) => h.file === at.file && h.line === at.line && h.label === "whole division")) hints.push({ file: at.file, line: at.line, label: "whole division", note });
+  };
+
+  /** `Math.floor(n * rate)` with the rate in a variable or a list: worked out as a fixed number, where a constant is worked out whole (`exactly`). */
+  const mayBeOff = (how: Rounding, e: NumExpr, at: At) => {
+    if (e.kind !== "binary" || e.op !== "*" || !at.line) return;
+    const rate = [[e.left, e.right], [e.right, e.left]].find(([a, b]) => kinds.get(a) === "fixed" && kinds.get(b) !== "fixed" && heldOff(a))?.[0];
+    if (!rate || hints.some((h) => h.file === at.file && h.line === at.line && h.label === "can be one off")) return;
+    const name = (rate.kind === "var" ? decls.get(rate.id) : rate.kind === "element" ? arrays.get(rate.array) : undefined)?.name ?? "The rate";
+    hints.push({ file: at.file, line: at.line, label: "can be one off", note: `${name} is given a number like 0.7, which a program holds a little too small or too large, so what Math.${how}() gives here can be one off: Math.floor(10 * 0.7) is 6. A product past 32,767 is another number altogether. Give the rate in percent and divide last: Math.${how}(n * percent / 100).` });
   };
 
   /** A table this pass adds to the program, once: the same cells for the game and the simulator. */
@@ -353,6 +372,7 @@ export function typeNumbers(program: Program, hints: LineHint[] = []): ProgramDi
             {
               const exact = settled ? exactly(e.name, e.args[0], e.spare, e.at, e.label) : undefined;
               if (exact) return exact;
+              if (settled) mayBeOff(e.name, e.args[0], e.at);
             }
             // Of a whole number, nothing to do.
             if (types[0] !== "fixed") return [settled ? e.args[0] : e, types[0]];
@@ -473,6 +493,7 @@ export function typeNumbers(program: Program, hints: LineHint[] = []): ProgramDi
     }
     if (decl?.fixed) {
       if (t === "u32") mixedFixed(at, `Storing a u32 into ${decl.name}, a fixed number,`);
+      if (!settled && !off.has(decl.id) && heldOff(out)) { off.add(decl.id); grew = true; }
       return asFixed(out, t, at);
     }
     // A constant that the variable's type cannot hold would read as another number altogether: better said than stored.

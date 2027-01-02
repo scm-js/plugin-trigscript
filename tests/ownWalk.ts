@@ -101,7 +101,7 @@ export function walkBuiltMap(chk: Uint8Array, players: number[], entries: number
           if (byte(o + 28) & 2) continue;
           if (kind === 0) break;
           done++;
-          if (kind === 9) { printed.push({ frame, text: stringAt(rd(o + 4)) }); continue; }
+          if (kind === 9) { const text = stringAt(rd(o + 4)); if (text) printed.push({ frame, text }); continue; } // (the game shows no line for an empty text)
           if (kind === 13) {
             const [addr, bit] = switchAt(rd(o + 20)), modifier = byte(o + 27);
             const on = modifier === 4 ? true : modifier === 5 ? false : modifier === 6 ? (rd(addr) & bit) === 0 : modifier === 11 ? Math.random() < 0.5 : null;

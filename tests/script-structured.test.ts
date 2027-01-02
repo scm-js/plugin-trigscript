@@ -178,6 +178,11 @@ describe("structured: loops and branches", () => {
     expect(messagesOf(program("let n = 0; while (true) { n++; if (n > 3) { sleep(frames(1)); } else { sleep(seconds(1)); } }"))).toEqual([]);
     // A loop that leaves, or whose condition the body moves, is fine.
     expect(messagesOf(program("while (true) { break; }"))).toEqual([]);
+    // … unless what it asks before it leaves is the same each time round.
+    const vain = expect.stringMatching(/^Nothing in this loop changes what it asks before it breaks/);
+    for (const body of ["let n = 0; if (random(2) === 1) n = 1; while (true) { if (n === 1) break; }", "let n = 0; if (random(2) === 1) n = 1; let k = 0; while (true) { k++; if (n === 1) { k = 0; break; } }", "while (true) { if (minerals(P1) >= 50) break; }"]) expect([body, messagesOf(program(body))]).toEqual([body, [vain]]);
+    for (const body of ["let n = 0; while (true) { n++; if (n === 9) break; }", "let n = 0; if (random(2) === 1) n = 1; while (true) { if (n === 1) break; sleep(frames(1)); }", "while (true) { if (random(4) === 2) break; }", "while (random(4) !== 2) {}", "let n = 0; if (random(2) === 1) n = 1; while (true) { if (n === 1) break; else break; }",
+      "let n = 0; if (random(2) === 1) n = 1; while (true) { if (n === 1) break; n = 1; }", "const step = () => { k++; }; let k = 0; while (true) { step(); if (k > 3) break; }"]) expect([body, messagesOf(program(body))]).toEqual([body, []]);
     expect(messagesOf(program("let n = 0; while (n < 3) { n++; }"))).toEqual([]);
     // The interpreter has a guard of its own for what the check cannot see.
     const sneaky = okProgram("let n = 0; let m = 0; while (n < 3) { m++; if (m > 100000000) n++; }");

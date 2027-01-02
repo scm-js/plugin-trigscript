@@ -60,7 +60,7 @@ import type * as TS from "typescript";
 import { ActionFlag, ActionType, ConditionFlag, PlayerGroup } from "../vendor/triggers";
 import type { ActionRecord } from "../vendor/triggers";
 import type { HoistedThunks, ProgramPlan } from "./hoist";
-import { LOOKS_FOR, namesCurrent, asksOnlyWho, asksWhichPlayer, ownFunction, actsInGame, looksInTable, isCurrent, asksCondition, answeredInGame, answersInGame, callIn, givesAction, isConditionType, isPlayerType, isTopShared, sharedNamed, usesShared, keepsUnit, clockCall, declarationOf, fieldAt, functionActs, givesUnit, madeUnit, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, libraryName, ON_EVENTS, scriptArrow } from "./hoist";
+import { LOOKS_FOR, atPlayer, namesCurrent, asksOnlyWho, asksWhichPlayer, ownFunction, actsInGame, looksInTable, isCurrent, asksCondition, answeredInGame, answersInGame, callIn, givesAction, isConditionType, isPlayerType, isTopShared, sharedNamed, usesShared, keepsUnit, clockCall, declarationOf, fieldAt, functionActs, givesUnit, madeUnit, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, libraryName, ON_EVENTS, scriptArrow } from "./hoist";
 import { CAST_ORDERS, ORDER_NAMES } from "./orders";
 import { TECH_NAMES } from "../vendor/gameNames";
 import { DEAF_KEYS, KEY_NAMES, keyName, parseChatPattern, type ChatPattern, type InputSource } from "./input";
@@ -71,7 +71,7 @@ import { Missing } from "./missing";
 import { RecordsGiven } from "./given";
 import { Held } from "./held";
 import { Moved, type Move } from "./moved";
-import { hasTextMark, isAction, isBuilder, isChat, isCondition, isDuration, isGameFunction, isGameValue, isInput, isMouse, isPrint, isRead, isReader, isTable, isTrigger, isUnitPick, isUnitQuery, made, running, TEXTLESS, TEXTLESS_SAID, playerColor, READ_ARITY, ScriptError, textParts, type ConditionValue, type DurationValue, type GameFunctionValue, type InputValue, type ReadValue, type ScriptString, type TableValue, type UnitPickValue, type UnitQueryValue, isSelected, isSelectionCount, SELECTION_ADDRESS } from "./runtime";
+import { hasCurrent, hasTextMark, isAction, isBuilder, isChat, isCondition, isDuration, isGameFunction, isGameValue, isInput, isMouse, isPrint, isRead, isReader, isTable, isTrigger, isUnitPick, isUnitQuery, made, running, TEXTLESS, TEXTLESS_SAID, playerColor, READ_ARITY, ScriptError, textParts, type ConditionValue, type DurationValue, type GameFunctionValue, type InputValue, type ReadValue, type ScriptString, type TableValue, type UnitPickValue, type UnitQueryValue, isSelected, isSelectionCount, SELECTION_ADDRESS } from "./runtime";
 import { cellMax, PERCENT_MOST } from "./tables";
 import { weaponWrites } from "./weapons";
 import { markViewWrites, type View } from "./views";
@@ -1126,7 +1126,7 @@ export class Structured {
       if (obj?.kind === "texts") {
         const at = this.evaluate(e.argumentExpression);
         const own = this.ownPlace(e.argumentExpression, at, obj.rows.name, this.fixedLength(obj.rows), "cell");
-        const index = own !== undefined ? own : at ? (() => { const i = this.asInteger(at, e.argumentExpression); return i === null ? null : num(i); })() : this.num(e.argumentExpression);
+        const index = own !== undefined ? own : at ? (() => { const i = this.asInteger(at, e.argumentExpression); return i === null ? null : num(i); })() : this.playerPlace(e.argumentExpression);
         return index ? this.textAtIndex(obj, index) : undefined;
       }
       if (obj?.kind === "grid") return this.partOf(obj, e.argumentExpression, e);
@@ -1137,7 +1137,7 @@ export class Structured {
         const i = h ? this.asInteger(h, e.argumentExpression) : null;
         if (h && i === null) return undefined;
         if (i !== null && (i < 0 || (!obj.ptr.dynamic && i >= obj.ptr.length))) { this.noPlace(e.argumentExpression, obj.name, obj.ptr.length, i, "row"); return undefined; }
-        const index = i !== null ? num(i) : this.num(e.argumentExpression);
+        const index = i !== null ? num(i) : this.playerPlace(e.argumentExpression);
         return index ? { kind: "inner", lists: obj, index } : undefined;
       }
       if (obj?.kind !== "records") return undefined;
@@ -1370,8 +1370,8 @@ export class Structured {
       const key = sub(e.argumentExpression);
       if (!obj || !key || obj.value === null || obj.value === undefined || inGame(key.value)) return undefined;
       if (typeof obj.value === "string" && hasTextMark(obj.value)) return undefined;
-      // (`PRICE[CurrentPlayer]` of a Record the script has: the player the program runs for, as a Map has it.)
-      if (this.isCurrent(e.argumentExpression, key) && isRow(obj.value) && !Array.isArray(obj.value) && !Object.hasOwn(obj.value, CURRENT_PLAYER)) {
+      // (`PRICE[CurrentPlayer]` of a Record or a list the script has: the player the program runs for, as a Map has it.)
+      if (this.isCurrent(e.argumentExpression, key) && (Array.isArray(obj.value) || typeof obj.value === "string" || isRow(obj.value)) && !hasCurrent(obj.value)) {
         const all = this.selves();
         if (all.length > 1) { for (const p of all) this.unsettled.add(p); return undefined; }
         return { value: readField(obj.value, String(all[0])) };
@@ -1411,7 +1411,7 @@ export class Structured {
       const own = args.includes(CURRENT_PLAYER) && e.arguments.some((x) => this.isCurrent(x)) ? ownFunction(ts, this.c.checker, e) : undefined;
       if (own && asksWhichPlayer(ts, this.c.checker, own.body) && !this.asksHim(e)) { this.whichPlayer.add(e); return undefined; }
       // (`TEAM.includes(p)`, where p is CurrentPlayer: whether the player the program runs for is in it.)
-      if (looksInTable(ts, this.c.checker, e) && this.askedHere(e.arguments[0])) return this.knownLookup(e, self);
+      if ((looksInTable(ts, this.c.checker, e) || (atPlayer(ts, this.c.checker, e) && !hasCurrent(self as unknown[] | string) && !(typeof self === "string" && hasTextMark(self)))) && this.askedHere(e.arguments[0])) return this.knownLookup(e, self);
       // A text's method over name() or color() — on one, or given one — is the game's too.
       if (typeof self === "string" && [self, ...args].some((a) => typeof a === "string" && hasTextMark(a))) return undefined;
       // stats(x): a table's index is a plain number when the script runs; its type says which table.
@@ -1602,17 +1602,18 @@ export class Structured {
     }
   }
 
-  /**
-   * Whether an expression is a player by its type, as it is written: `i as Player` is one and `p as number` is none. By the type it was
-   * declared with where TypeScript has nothing left of it (`let boss: Player | null = null`, set in a callback).
-   */
-  private isPlayerTyped(e: TS.Expression): boolean {
-    const { ts } = this, { checker } = this.c, x = this.unwrap(e);
-    if (isPlayerType(ts, checker, checker.getTypeAtLocation(e))) return true;
-    const type = checker.getTypeAtLocation(x);
-    if (!(type.flags & (ts.TypeFlags.Never | ts.TypeFlags.Null | ts.TypeFlags.Undefined)) || !(ts.isIdentifier(x) || ts.isPropertyAccessExpression(x))) return false;
+  /** The type a variable or a field was declared with, where TypeScript has nothing left of it (`let boss: Player | null = null`, set in a callback). */
+  private declaredType(e: TS.Expression): TS.Type | undefined {
+    const { ts } = this, { checker } = this.c, x = this.unwrap(e), type = checker.getTypeAtLocation(x);
+    if (!(type.flags & (ts.TypeFlags.Never | ts.TypeFlags.Null | ts.TypeFlags.Undefined)) || !(ts.isIdentifier(x) || ts.isPropertyAccessExpression(x))) return undefined;
     const symbol = checker.getSymbolAtLocation(ts.isIdentifier(x) ? x : x.name);
-    return !!symbol && isPlayerType(ts, checker, checker.getTypeOfSymbol(symbol));
+    return symbol && checker.getTypeOfSymbol(symbol);
+  }
+
+  /** Whether an expression is a player by its type, as it is written: `i as Player` is one and `p as number` is none. */
+  private isPlayerTyped(e: TS.Expression): boolean {
+    const { ts } = this, { checker } = this.c, declared = isPlayerType(ts, checker, checker.getTypeAtLocation(e)) ? undefined : this.declaredType(e);
+    return declared ? isPlayerType(ts, checker, declared) : isPlayerType(ts, checker, checker.getTypeAtLocation(e));
   }
 
   /** Whether what a pattern names is a player. */
@@ -1639,12 +1640,12 @@ export class Structured {
    * several nothing is known, but the line is built for each of them where it has to be (`inTurn`).
    */
   private knownLookup(e: TS.CallExpression, of: unknown): Hoisted | undefined {
-    if (e.arguments.length !== 1 || !(Array.isArray(of) || of instanceof Map || of instanceof Set)) return undefined;
+    if (e.arguments.length !== 1 || !(Array.isArray(of) || typeof of === "string" || of instanceof Map || of instanceof Set)) return undefined;
     const all = this.selves(), method = (e.expression as TS.PropertyAccessExpression).name.text;
     if (all.length > 1) { for (const p of all) this.unsettled.add(p); return undefined; }
     // (CurrentPlayer in the table is that player too.)
-    const self = all[0], list = Array.isArray(of) ? of.map((v) => (v === CURRENT_PLAYER ? self : v)) : of;
-    const key = !Array.isArray(list) && list.has(CURRENT_PLAYER) ? CURRENT_PLAYER : self;
+    const self = all[0], list = Array.isArray(of) && LOOKS_FOR.has(method) ? of.map((v) => (v === CURRENT_PLAYER ? self : v)) : of;
+    const key = typeof list !== "string" && !Array.isArray(list) && list.has(CURRENT_PLAYER) ? CURRENT_PLAYER : self;
     return { value: (list as unknown as Record<string, (v: number) => unknown>)[method](key) };
   }
 
@@ -1928,7 +1929,7 @@ export class Structured {
     // `xs.at(i) ?? 0`: the other value for a place past either end.
     const atOf = taken === "at" ? this.bindingOf(left.expression.expression) : undefined;
     if (atOf?.kind === "array" && atOf.a.kind === "number" && left.arguments.length === 1) {
-      const i = this.num(left.arguments[0]);
+      const i = this.playerPlace(left.arguments[0]);
       const other = instead();
       if (!i || !other) return null;
       const at = this.at(e), label = this.label(e);
@@ -1951,15 +1952,14 @@ export class Structured {
   private shortPlaces = 0;
 
   /**
-   * `lives[CurrentPlayer]` of a list of the program's with no cell 13: the cell of the player the program runs for. Undefined
-   * for any other place, 13 of a longer list too; null, with a sentence, when the list has no cell for one of the players. `h`: what the
-   * place was worked out to be; `length`: how many the list has, 0 where that is not known when the script is built.
+   * `lives[CurrentPlayer]` of a list of the program's: the cell of the player the program runs for. Undefined for any other
+   * place; null, with a sentence, when the list has no cell for one of the players. `h`: what the place was worked out to be;
+   * `length`: how many the list has, 0 where that is not known when the script is built.
    */
   private ownPlace(e: TS.Expression, h: Hoisted | undefined, name: string, length: number, what: "cell" | "row" | "record"): NumExpr | null | undefined {
-    if (!length || length > CURRENT_PLAYER) return undefined;
     this.asksOf(e);
     if (!h || !this.isCurrent(e, h)) return undefined;
-    const all = this.players(), past = all.find((p) => p >= length);
+    const all = this.players(), past = length ? all.find((p) => p >= length) : undefined;
     if (past === undefined) return this.self(e);
     const has = `${name} has ${length} ${what}${length === 1 ? "" : "s"}`;
     this.shortPlaces++;
@@ -3760,7 +3760,7 @@ export class Structured {
     const method = (e.expression as TS.PropertyAccessExpression).name.text, name = this.ts.isVariableDeclaration(d) ? d.name.getText() : "(row)", b = this.irAt(d);
     const length: NumExpr = { kind: "length", array: [...over.fields.values()][0].id, at: b.at };
     if (e.arguments.length !== (method === "at" ? 1 : 0)) { this.c.error(e, method === "at" ? "at() takes a place: rows.at(-1) is the last one." : `${method}() takes nothing.`); return null; }
-    const asked = method === "at" ? this.num(e.arguments[0]) : undefined;
+    const asked = method === "at" ? this.playerPlace(e.arguments[0]) : undefined;
     if (asked === null) return null;
     const i = asked && this.temp(asked, d, true), last = b.sub(length, b.n(1));
     const at = !i ? (method === "pop" ? last : b.n(0)) : i.kind === "const" ? (i.value < 0 ? b.add(length, i) : i) : { kind: "ternary" as const, cond: b.cmp("<", i, b.n(0)), whenTrue: b.add(length, i), whenFalse: i, at: b.at, label: b.label };
@@ -4566,7 +4566,7 @@ export class Structured {
    * list of numbers, booleans or texts, which a program looks up as they are, only one with holes (`undefined`, null).
    */
   private tableAt(e: TS.ElementAccessExpression): Binding | undefined {
-    if (this.evaluate(e.argumentExpression)) return undefined;
+    if (!this.askedHere(e.argumentExpression)) return undefined;
     const records = this.recordTable(e.expression);
     if (records) { const index = this.rowIndex(records, e.argumentExpression); return index ? this.rowOf(records, index) : undefined; }
     const list = this.evaluate(e.expression)?.value;
@@ -4582,7 +4582,7 @@ export class Structured {
       if (typeof made === "string") throw new ValueError(e, made);
       this.columnLists.set(list, column = made);
     }
-    const index = this.num(e.argumentExpression);
+    const index = this.playerPlace(e.argumentExpression);
     return index ? column(index) : undefined;
   }
 
@@ -4729,7 +4729,7 @@ export class Structured {
     const h = this.evaluate(e);
     const own = this.ownPlace(e, h, of.name, this.fixedLength(of), "record");
     if (own !== undefined) return own;
-    if (!h) return this.fixedLength(of) && this.fixedLength(of) <= CURRENT_PLAYER ? this.playerPlace(e) : this.num(e);
+    if (!h) return this.playerPlace(e);
     const i = this.asInteger(h, e);
     if (i === null) return null;
     const first = [...of.fields.values()][0];
@@ -6025,7 +6025,7 @@ export class Structured {
         if (e.arguments.length !== 1) return wrong("at() takes one index; a negative index counts from the end.");
         if (as === "statement") return wrong(`${a.name}.at(…) is a value: use it or store it.`);
         if ((as === "number") !== (a.kind === "number")) return wrong(`${a.name} holds ${a.kind}s.`);
-        const i = this.num(e.arguments[0]);
+        const i = this.playerPlace(e.arguments[0]);
         if (!i) return null;
         return this.mark<NumExpr | BoolExpr>({ kind: "element", array: a.id, index: this.fromEnd(i, { kind: "length", array: a.id, at }, e), at, ...none }, e);
       }
@@ -6093,7 +6093,7 @@ export class Structured {
       if (i === null) return undefined;
       if (i < 0 || (grid.dims[0] > 0 && i >= grid.dims[0])) { this.noPlace(e, grid.name, grid.dims[0], i, "row"); return undefined; }
       index = num(i);
-    } else index = this.num(e);
+    } else index = this.playerPlace(e);
     return index ? this.partAt(grid, index, node) : undefined;
   }
 
@@ -6119,7 +6119,7 @@ export class Structured {
       if (x < 0 || x >= row.length) { this.noPlace(e, row.name, row.length, x, "cell"); return null; }
       return { a: row.a, index: this.scaled(num(x), 1, row.offset, node) };
     }
-    const given = this.num(e);
+    const given = this.playerPlace(e);
     if (!given) return null;
     // (`t[i][next()]`: the row first, as it is before the column's value is worked out.)
     if (isOnce(given) && row.offset.kind !== "const") row = { ...row, offset: this.temp(row.offset, node, true) };
@@ -8811,7 +8811,7 @@ export class Structured {
     let a = b?.kind === "array" ? b.a : undefined;
     if (!a) {
       let list = this.evaluate(e.expression)?.value;
-      if (this.evaluate(e.argumentExpression)) return undefined;
+      if (!this.askedHere(e.argumentExpression)) return undefined;
       // `const price: Record<UnitType, number> = { [units.TerranMarine]: 50 }` outside the program: a list with gaps, 0 where nothing was written.
       if (list && typeof list === "object" && !Array.isArray(list) && !(list instanceof Map) && !(list instanceof Set)) {
         const keys = Object.keys(list);
@@ -8859,7 +8859,7 @@ export class Structured {
       if (!a.dynamic && (i < 0 || i >= a.length)) { this.noPlace(e.argumentExpression, a.name, a.length, i, "cell"); return null; }
       return { a, index: num(i) };
     }
-    const index = !a.dynamic && a.length <= CURRENT_PLAYER ? this.playerPlace(e.argumentExpression) : this.num(e.argumentExpression);
+    const index = this.playerPlace(e.argumentExpression);
     return index ? { a, index } : null;
   }
 
@@ -9222,6 +9222,9 @@ export class Structured {
   }
 
   private emitPrint(parts: TextPart[], to: number, position: "chat" | "center", at: TS.Node) {
+    const call = this.unwrap(at as TS.Expression), text = this.ts.isCallExpression(call) && call.arguments.length ? this.unwrap(call.arguments[0]) : undefined;
+    // (Written out only: a text that comes out empty is often meant to show nothing.)
+    if (position === "chat" && text && this.ts.isStringLiteralLike(text) && !text.text) this.emit({ kind: "remark", short: "shows nothing", text: `The game shows no line for an empty text. Write print(" ") for an empty line.`, at: this.at(at) }, at);
     if (!parts.length) return;
     if (parts.some((p) => p.kind === "text" && p.text.includes(TEXTLESS))) { this.c.error(at, TEXTLESS_SAID); return; }
     this.emit({ kind: "print", parts: mergeText(parts), to, position, at: this.at(at), label: this.label(at) }, at);
@@ -9558,7 +9561,7 @@ export class Structured {
   /** The one character at a place, or nothing past either end: `s[i]`, `s.charAt(i)`, `s.at(i)`. */
   private characterAt(of: TextExpr, source: TS.Expression, index: TS.Expression, fromEnd: boolean, at: TS.Node): TextExpr | null {
     return this.fromText(of, source, [index], at, (held) => {
-      const given = this.num(index);
+      const given = this.playerPlace(index);
       if (!given) return null;
       // A place below zero that is not counted from the end is past the start: nothing.
       // (`charAt` gives the empty text there, the others none.)
@@ -9986,7 +9989,7 @@ export class Structured {
       if (of?.kind === "texts" && e.expression.name.text === "at") {
         if (e.arguments.length !== 1) { this.c.error(e, "at() takes one index; a negative index counts from the end."); return null; }
         return this.kept(e, () => {
-          const i = this.num(e.arguments[0]);
+          const i = this.playerPlace(e.arguments[0]);
           const t = i && this.textAtCells(this.textAtIndex(of, this.temp(this.fromEnd(i, { kind: "length", array: [...of.rows.fields.values()][0].id, at: this.at(e) }, e), e)), e); return t && this.askedText(t);
         });
       }
@@ -10041,7 +10044,7 @@ export class Structured {
       if (list && Array.isArray(list.value)) {
         if (!list.value.every((v) => typeof v === "string")) { this.c.error(e.expression, "A list a program looks a text up in holds texts only."); return null; }
         const table = this.textTable(list.value, e.expression);
-        const index = table ? this.num(e.argumentExpression) : null;
+        const index = table ? this.playerPlace(e.argumentExpression) : null;
         return table && index ? this.mark<TextExpr>({ kind: "textOf", array: table.id, index, at: this.at(e) }, e) : null;
       }
       const keyed = this.keyedText(e), index = keyed && this.playerPlace(keyed.key);
@@ -10158,7 +10161,7 @@ export class Structured {
     const [source, index] = fromEnd ? [called.on, called.args[0]] : ts.isElementAccessExpression(left) ? [left.expression, left.argumentExpression] : [];
     if (source && index) {
       const chosen = (length: NumExpr, one: (place: NumExpr) => TextExpr): TextExpr | null => {
-        const i0 = this.num(index);
+        const i0 = this.playerPlace(index);
         if (!i0) return null;
         const [i1, i] = this.twice(i0, e);
         const [first, place] = !fromEnd ? [i1, i] : this.twice(this.mark<NumExpr>({ kind: "ternary", cond: { kind: "compare", op: "<", left: i1, right: num(0), ...where }, whenTrue: this.mark<NumExpr>({ kind: "binary", op: "+", left: length, right: i, ...where }, e), whenFalse: i, ...where }, e), e);
@@ -12627,7 +12630,7 @@ export class Structured {
    * otherwise the default. Undefined where the value is taken as it is: it is always there, or 0 for nothing is no case's either.
    */
   private numberNone(s: TS.SwitchStatement, named: boolean): { value: NumExpr; is: number } | null | undefined {
-    const { ts } = this, x = s.expression, type = this.c.checker.getTypeAtLocation(x), known = this.evaluate(x);
+    const { ts } = this, x = s.expression, type = this.declaredType(x) ?? this.c.checker.getTypeAtLocation(x), known = this.evaluate(x);
     const none = !!known && (known.value === undefined || known.value === null);
     if (!none && (known || !this.missing.may(x) || !(named || this.maybeKind(type) || this.maybeOf(x)))) return undefined;
     if (!none && this.maybeKind(type) !== "number" && this.kindOf(type) !== "number") return undefined;
@@ -14314,6 +14317,7 @@ export class Structured {
 
   /** A key as the number it is found by, and — of a table keyed by units — the unit's three numbers to keep beside it. */
   private hashKey(h: Hash, expr: TS.Expression): { key: NumExpr; unit?: UnitExpr } | null {
+    if (this.isCurrent(expr)) this.emit({ kind: "remark", short: "CurrentPlayer is 13", text: `CurrentPlayer is 13 as a number, not the player's own, and that is the key ${h.name} is given here. A list finds the player's own cell: const gold = [0, 0, 0, 0, 0, 0, 0, 0], and gold[CurrentPlayer].`, at: this.at(expr) }, expr);
     if (!h.units) { const key = this.num(expr); return key ? { key } : null; }
     const found = this.unitExpr(expr);
     if (!found) return null;
@@ -16468,7 +16472,7 @@ export class Structured {
       if (method === "at" && e.arguments.length === 1) {
         const list = this.listOf(of);
         if (list?.kind !== "array" || list.a.kind !== kind) return undefined;
-        const i = this.num(e.arguments[0]);
+        const i = this.playerPlace(e.arguments[0]);
         if (!i) return null;
         const place = this.temp(this.fromEnd(i, { kind: "length", array: list.a.id, at }, e), e);
         return { value: cell(list.a, place), there: this.isPlace(list.a, place, place, e) };

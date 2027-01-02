@@ -1785,7 +1785,8 @@ class Emitter {
         const end = this.label("swend"), at = s.at;
         const labels = s.cases.map(() => this.label("case"));
         s.cases.forEach((c, i) => {
-          if (c.value !== null) this.jump({ kind: "compare", op: "==", left: s.value, right: { kind: "const", value: c.value }, at, label: s.label }, true, labels[i], at);
+          // (NaN is no number's: `case undefined` of a value that is always there.)
+          if (c.value !== null && !Number.isNaN(c.value)) this.jump({ kind: "compare", op: "==", left: s.value, right: { kind: "const", value: c.value }, at, label: s.label }, true, labels[i], at);
         });
         const fallback = s.cases.findIndex((c) => c.value === null);
         this.goto(fallback >= 0 ? labels[fallback] : end);

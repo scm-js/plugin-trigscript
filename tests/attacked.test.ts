@@ -792,6 +792,27 @@ describe("a Goliath, a Siege Tank and their guns", () => {
     }
   });
 
+  it("given away, the game's counts of it go with it, of its type, its class and its supply: the finished ones' too when it is, and nothing for the guns or a hallucination", () => {
+    const OVERLORD = 42, MEN = 0x08, set = (g: Units, at: number, type: number, v: number) => g.memory.set(at + (type & ~3), (g.memory.get(at + (type & ~3)) ?? 0) | (v << (8 * (type & 3))));
+    const of = (g: Units, p: number) => ({ all: [MARINE, GOLIATH, TURRET, OVERLORD, ZEALOT].map((t) => g.game.read(0x582324 + 48 * t + 4 * p)), done: [MARINE, GOLIATH, OVERLORD].map((t) => g.game.read(0x584de4 + 48 * t + 4 * p)), men: [g.game.read(0x581de4 + 4 * p), g.game.read(0x581e14 + 4 * p)], terran: g.game.read(0x582204 + 4 * p), overlords: g.game.read(0x582144 + 4 * p) });
+    const setUp = (g: Units) => {
+      armed(g, GOLIATH, TURRET, 1); const m = g.make(MARINE, 1, 40), egg = g.make(OVERLORD, 1, 200), z = g.make(ZEALOT, 1, 100);
+      for (const [type, group, uses, gives] of [[MARINE, 0x02 | MEN, 2, 0], [GOLIATH, 0x02 | MEN, 4, 0], [OVERLORD, 0x01 | MEN, 0, 16], [ZEALOT, 0x04 | MEN, 4, 0]]) { set(g, 0x6637a0, type, group); set(g, 0x663ce8, type, uses); set(g, 0x6646c8, type, gives); }
+      g.memory.set(0x664080 + 4 * TURRET, 0x10); g.field(0, 0xdc, 32, 1); g.field(m, 0xdc, 32, 1); g.field(egg, 0xdc, 32, 0); g.field(z, 0xdc, 32, 0x40000001);
+      for (const [type, n] of [[MARINE, 1], [GOLIATH, 1], [OVERLORD, 1]]) g.memory.set(0x582324 + 48 * type + 4, n);
+      for (const type of [MARINE, GOLIATH]) g.memory.set(0x584de4 + 48 * type + 4, 1);
+      g.memory.set(0x581de4 + 4, 3); g.memory.set(0x581e14 + 4, 2); g.memory.set(0x582204 + 4, 6);
+    };
+    const none = { all: [0, 0, 0, 0, 0], done: [0, 0, 0], men: [0, 0], terran: 0, overlords: 0 }, full = { all: [1, 1, 0, 1, 0], done: [1, 1, 0], men: [3, 2], terran: 6, overlords: 0 };
+    for (const [body, to] of [["for (const u of unitsOf(P2)) u.give(P3);", 2], ["for (const u of unitsOf(P2)) { u.give(P1); u.give(P3); u.give(P3); }", 2], ["for (const u of unitsOf(P2)) u.give(P2);", 1], ["for (const u of unitsOf(P2)) u.give(P12);", 11], ["for (const u of unitsOf(P2)) { u.give(P3); u.give(P2); }", 1]] as const) {
+      const { units } = played(`program(async () => { await sleep(frames(2)); ${body} });`, 6, setUp, () => {}, () => {});
+      expect([body, ...[0, 1, 2, 11].map((p) => of(units, p))]).toEqual([body, ...[0, 1, 2, 11].map((p) => (p === to ? full : none))]);
+    }
+    // (Finished, the Overlord is counted as one, with the supply it gives.)
+    const { units } = played("program(async () => { await sleep(frames(2)); for (const u of unitsOf(P2)) u.give(P3); });", 6, (g) => { setUp(g); g.field(3, 0xdc, 32, 1); g.memory.set(0x584de4 + 48 * OVERLORD + 4, 1); g.memory.set(0x581e14 + 4, 3); g.memory.set(0x582144 + 4, 16); }, () => {}, () => {});
+    expect([of(units, 1), of(units, 2)]).toEqual([none, { ...full, done: [1, 1, 1], men: [3, 3], overlords: 16 }]);
+  });
+
   it("a unit whose guns are written to by hand keeps its hull as it was, and a cooldown read is the guns'", () => {
     const { lines, units } = played(`program(async () => { await sleep(frames(2)); const g = first({ type: units.GoliathTurret }); if (g) { g.lockdown = 9; g.give(P3); }
       const u = first({ type: units.TerranGoliath }); if (u) print(\`\${u.cooldown}\`); for (const m of unitsOf(P2)) print(\`\${m.cooldown}\`); });`, 5, (g) => { both(g); g.field(1, 0x55, 8, 17); g.field(3, 0x55, 8, 3); }, () => {}, () => {});
@@ -815,8 +836,8 @@ describe("a Goliath, a Siege Tank and their guns", () => {
     const bytes = (body: string) => { const out = buildOwnMap({ chk: CHK, compiled: compile(`program(async () => { let n = 0; while (true) { const u = first({ owner: P2 }); if (u) { n++; ${body} } await nextFrame(); } });`) }); if (isRefused(out)) throw new Error(out.refused); return out.stats.payloadBytes; };
     const many = (what: (i: number) => string) => Array.from({ length: 20 }, (_, i) => `if (n == ${i}) ${what(i)};`).join(" ");
     const none = bytes("");
-    // (Written out at each place they came to 2,500,000 and 270,000 more. In 4.8.0, which left the guns behind, a give was 56,000.)
-    expect(bytes(many((i) => `u.give(P${1 + (i % 4)})`)) - none).toBeLessThan(400_000);
+    // (Written out at each place they came to 2,500,000 and 270,000 more. In 4.8.0, which left the guns behind, a give was 56,000. The game's counts that go with the unit are 80,000, once.)
+    expect(bytes(many((i) => `u.give(P${1 + (i % 4)})`)) - none).toBeLessThan(450_000);
     expect(bytes(many(() => "u.stop()")) - none).toBeLessThan(200_000);
     const { units } = played(`program(async () => { await sleep(frames(2)); const tank = first({ type: units.TerranSiegeTankTankMode }), m = first({ type: units.TerranMarine }); if (tank) tank.give(P3); if (m) m.give(P1); await nextFrame(); if (tank) { tank.give(P1); tank.stop(); } first({ owner: P2 })?.give(P8); });`, 8, both, () => {}, () => {});
     expect([0, 1, 2, 3, 4].map((n) => units.field(n, 0x4c, 8))).toEqual([7, 7, 0, 0, 0]);
