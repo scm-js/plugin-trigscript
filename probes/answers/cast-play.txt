@@ -1,6 +1,8 @@
 TrigScript cast: six stops in one map
 =====================================
 
+Played in Remastered 2027-01-02, answered from the recording: every line says "works", at all six stops. No stop was run twice.
+
 The map: trigscript-cast-play.scx, beside this file ("TrigScript cast" in the lobby). In Remastered, play it alone, game type
 Use Map Settings: you are Player 1, leave the computer as Player 2. Speed Fastest, sound on, a wide window if you can: the text
 is on the left, the units are on the right.
@@ -24,58 +26,59 @@ What the screen says:
   unclear  yellow. A unit could not be made, so nothing was tried. Press R.
 
 If the game ends by itself ("EUD ERROR", or any message): write down its code, all of it, and the stop:
-  ->
+  -> it does not end.
 Then start the map again and press N about once a second until you are past that stop. A stop does nothing in its first two
 seconds. If the map does not load at all, or ends before its first page, say so and stop there.
 
 STOP 1: the 16 spells you have seen (about 20 seconds)
 Four at a time, four times. You saw all of them in December, cast in another way.
 1a. Does it say "16 of 16 work" at the end? If not, which say FAILED?
-  ->
+  -> 16 of 16 work.
 1b. Any spell without its picture or its sound?
-  ->
+  -> none seen on the recording; its sound was not gone through spell by spell.
 
 STOP 2: 8 spells Remastered has not seen (about 20 seconds)
 First, from left to right: Parasite, Yamato Gun, Consume, Optical Flare. Then Scanner Sweep (your Comsat Station casts it,
 outside the view), Spider Mines, Infestation, Healing.
 2a. Any line that says FAILED, with its numbers:
-  ->
+  -> none. Parasite 75, Yamato Gun 259 hit points and 150, Consume 52 gained, Optical Flare 75, Scanner Sweep 50, 1 mine,
+     1 building, 30 points healed.
 2b. Does the Battlecruiser charge, and does the shot fly to the building?
-  ->
+  -> yes: it charges for about two seconds, and the building takes the shot.
 2c. Does the Queen go into the Command Center and come out again? Is the building infested, and yours?
-  ->
+  -> yes: she goes in, the building is infested and red, and about a second later she is above it again.
 2d. Any other spell without its picture or its sound?
-  ->
+  -> none seen.
 
 STOP 3: spells of another unit's (about 7 seconds)
 From left to right: a Medic casts a Psionic Storm, a Ghost a Dark Swarm, a Dark Templar the Yamato Gun, a Battlecruiser Recall.
 3a. Any line that says FAILED, with its numbers:
-  ->
+  -> none. 69 hit points, 1 swarm, 259 hit points, 84 pixels moved.
 3b. Do the four units look right while they cast, and after it? Nothing torn, no wrong picture, none gone?
-  ->
+  -> yes. The Dark Templar fades as it cloaks, as it always does, and is whole after the shot.
 
 STOP 4: far off, and out of sight (about 12 seconds)
 A Science Vessel and a Dark Archon set off to the right. After a few seconds the view goes on to their two targets.
 4a. Any line that says FAILED, with its numbers:
-  ->
+  -> none. They went 668 and 670 pixels.
 4b. Does the Marine-sized unit (a Medic) get the shield, and does the Dropship change to your colour?
-  ->
+  -> yes, both.
 
 STOP 5: asked every frame (about 12 seconds)
 A Templar casts two storms, a Vulture lays three mines, an Arbiter casts Stasis Field as soon as it is made and then flies off, a
 Medic heals a Marine, casts Restoration on him and then walks up. The last two lines are the ones we are least sure of.
 5a. Any line that says FAILED, with its numbers:
-  ->
+  -> none. 2 storms, 3 mines; the Arbiter flies 148 pixels, the Medic walks 80.
 5b. Two storms, one after the other, and no more?
-  ->
+  -> yes: 69 and 125 hit points, 2 paid.
 
 STOP 6: units that cast nothing (about 12 seconds)
 A Marine, a Goliath, an Overlord and a Templar without energy are told to cast all the time. None can. They should go on with what
 they do: two shoot, one flies, one walks.
 6a. Any line that says FAILED, with its numbers:
-  ->
+  -> none. Told 144 times each: Marine 9 shots, Goliath 10 shots, then 120 pixels each; Overlord 116, Templar 410.
 6b. Look at the pictures of the Marine and the Goliath: are they whole all the time? No other picture in their place, no flicker?
-  ->
+  -> whole all the time in the pictures looked at, two a second. An Overlord flies in front of the Goliath for a while.
 
 Anything else that looked wrong, anywhere:
-  ->
+  -> nothing.

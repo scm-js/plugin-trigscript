@@ -8497,7 +8497,7 @@ cells are filled at the top; a player put into an instance by a method (`t.setOw
 
 ## Every spell from a script (2027-01-02)
 
-*Status: built on `cast`, run in the lifted 1.16.1 game, not played in Remastered.* `u.cast(tech, target)`, `u.cast(tech, x, y)` and `u.cast(tech, location)`: the 25 technologies that are cast at something, by any unit that has a cast animation.
+*Status: built, run in the lifted 1.16.1 game, and played in Remastered 2027-01-02, all six stops right.* `u.cast(tech, target)`, `u.cast(tech, x, y)` and `u.cast(tech, location)`: the 25 technologies that are cast at something, by any unit that has a cast animation.
 
 - *What it writes* (`castAt` in `backend/units.ts`, the table in `orders.ts`): the spell's order with its state at 0, the place (`+0x58`) and the target (`+0x5C`, 0 for a place), as a player's command leaves them. Research is asked nowhere in the order, so nothing
   need be researched; range and what the spell takes are asked in it, and stay the game's. A point is brought inside the map. Scanner Sweep takes no unit, so its place is written; Spider Mines hang at a unit, so a unit is an error.
@@ -8523,9 +8523,10 @@ targets; a point 9,000 pixels outside the map; a burrowed and a loaded caster, a
 frame it is asked for (0.005 to 0.007 ms in Remastered's time).
 
 **Open:**
-- *Not played in Remastered:* the 16 spells of `probes/game-powers.tsx` were (2026-12-28), by the same order, place and target. Not played: the Yamato Gun, Consume, Parasite, Optical Flare, Infestation, Healing, Spider Mines, Scanner Sweep; the way written for a far target; the Arbiter as it
-  is made; the caster freed. `probes/cast-play.tsx` is the map for all of it but the last, with its questions in `probes/answers/cast-play.txt`. The Arbiter's line there, and the Medic's whose heal ends, are the ones to look at first:
-  they stand on a status bit cleared (`+0xDC`, `0x1000`), and of that field Remastered is known to take some bits (invincible, hallucinated) and to do nothing with others (the cloak's two).
+- *Played in Remastered* (2027-01-02, recording 06.34.44): `probes/cast-play.tsx`, its sheet `probes/answers/cast-play.txt`. All 25 technologies but Restoration's effect, which is seen only as paid: the 16 of 2026-12-28 again, now by
+  `cast()`, and the Yamato Gun, Consume, Parasite, Optical Flare, Infestation, Healing, Spider Mines and Scanner Sweep for the first time; four spells by units that do not have them; two far targets out of sight; a cast asked for every frame; the
+  Arbiter as it is made and the Medic as her heal ends, so the status bit (`+0xDC`, `0x1000`) is cleared there (Remastered's own memory code, run from the dump, says so too); four units that cast nothing. The pictures stay whole.
+  *Not played:* a caster freed after its cast was cut short, and a caster held by Stasis Field or Lockdown that is given a far target.
 - *What is no spell at something* has no word of its own yet: Siege Mode, Burrowing and the cloaks (the game sets a bit beside the order, and the way back is refused to a player who has not researched them), Lurker Aspect, the two merges, a nuclear strike. Stim Packs are written out.
 - *A Vulture's mines* (`+0xC0`) cannot be read or given in a program but by `memory`.
 - *A target the spell does not take* ends the cast unpaid, and with it the order the caster had: `ghost.cast(techs.Lockdown, marine)` every frame, and the Ghost shoots less (95 points in 300 frames for 127). To leave it alone as one without the energy is, the routine
