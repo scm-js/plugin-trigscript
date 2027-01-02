@@ -45,8 +45,8 @@ const COUNTED = [units.ZergZergling, units.ZergHydralisk, MARINE, TANK, GOLIATH,
 // The game's tables: units by type and player, 48 bytes a type, with the unfinished ones and without; supply in use, in
 // halves, 144 bytes a race. Read as they are, a count that went below 0 is a number past four thousand million.
 const ALL = 0x582324, FINISHED = 0x584de4, PROVIDED = 0x582144, IN_USE = 0x582174, CLASSES = 0x581de4;
-// A unit's record: the next one, its player, its order and the order's state, the unit the order is aimed at, its type.
-const FIRST_UNIT = 0x628430, NEXT = 0x04, OWNER = 0x4c, ORDER = 0x4d, STATE = 0x4e, AIMED_AT = 0x5c, TYPE = 0x64;
+// A unit's record: the next one, its player, its order and the order's state, the unit the order is aimed at, its type, a hull's gun.
+const FIRST_UNIT = 0x628430, NEXT = 0x04, OWNER = 0x4c, ORDER = 0x4d, STATE = 0x4e, AIMED_AT = 0x5c, TYPE = 0x64, GUN = 0x70;
 
 const TITLES = ["units of all three races", "room for one more Marine", "guns, and who sits inside", "given units die"];
 
@@ -98,6 +98,8 @@ program(async () => {
   let men = 0, buildings = 0;
   let isWaitingForM = false, isAstray = false, presses = 0, trained = 0, supplied = 0, trainedLast = 0;
   const before = [0, 0, 0], after = [0, 0, 0];
+  /** Whose the guns of his Tank and his Goliath are, 3 for Player 3. */
+  const guns = [0, 0];
   /** The largest number in the game's tables for these types and the supply, when all should be gone. */
   let largest = 0;
   let isLoaded = true;
@@ -134,17 +136,18 @@ program(async () => {
       {begun && at == 3 && <>
         <line>{done == 0 ? "Two Marines go into the Bunker. All shoot, yours." : "Tank, Goliath and Bunker are Player 3's now."}</line>
         {!isLoaded && <line color="red">The Marines did not get into the Bunker. Press R.</line>}
-        {done > 0 && <line>Tank: {before[0]} hits yours{done > 1 ? `, then ${after[0]} of Player 3's  ${verdict(shown[0])}` : ""}</line>}
-        {done > 0 && <line>Goliath: {before[1]} hits yours{done > 1 ? `, then ${after[1]} of Player 3's  ${verdict(shown[1])}` : ""}</line>}
+        {done > 0 && <line>Tank: {before[0]} hits yours{done > 1 ? `, then ${after[0]} of Player 3's, the gun Player ${guns[0]}'s  ${verdict(shown[0])}` : ""}</line>}
+        {done > 0 && <line>Goliath: {before[1]} hits yours{done > 1 ? `, then ${after[1]} of Player 3's, the gun Player ${guns[1]}'s  ${verdict(shown[1])}` : ""}</line>}
         {done > 0 && <line>Marines inside: {before[2]} hits yours{done > 1 ? `, then ${after[2]}, still yours  ${verdict(shown[2])}` : ""}</line>}
         {done > 1 && <line>Yours, expect 2 (the Marines): the game {yours[0]}, loop {walked[0]}, supply {yourT[0]}</line>}
         {done > 1 && <line>Player 3's, expect 3: the game {his[0]}, loop {hisWalked[0]}, supply {hisT[0]}  {verdict(shown[3])}</line>}
         {done > 2 && <line>Bunker gone, 2 Marines out, yours: the game {yours[1]}, loop {walked[1]}  {verdict(shown[4])}</line>}
       </>}
       {begun && at == 4 && <>
+        {done == 0 && <line>8 units of Player 3's become yours, and are killed.</line>}
         {done > 0 && <line>8 given to you: the game {yours[0]}, loop {walked[0]}, supply {yourZ[0]} {yourT[0]} {yourP[0]}  {verdict(shown[0])}</line>}
         {done > 1 && <line>Killed: the game {yours[1]}, loop {walked[1]}, supply {yourZ[1]} {yourT[1]} {yourP[1]}  {verdict(shown[1])}</line>}
-        {done > 2 && <line>8 given to Player 3, removed: the game {his[2]}, loop {hisWalked[2]}, supply {hisZ[2]} {hisT[2]} {hisP[2]}  {verdict(shown[2])}</line>}
+        {done > 2 && <line>8 given to Player 3, removed: yours {yours[2]}, his {his[2]}, supply {hisZ[2]} {hisT[2]} {hisP[2]}  {verdict(shown[2])}</line>}
         {done > 2 && <line>{isLoaded ? "Two Marines of yours in a Dropship of Player 3's" : "\x06The Marines did not get into the Dropship. Press R."}</line>}
         {done > 3 && <line>Shot down: yours {yours[3]}, his {his[3]}, supply {yourT[3]} and {hisT[3]}  {verdict(shown[3])}</line>}
         {done > 3 && <line>The largest number left in the game's tables, expect 0: {largest}  {verdict(shown[4])}</line>}
@@ -237,15 +240,20 @@ program(async () => {
 
   /* ── 2: supply that matters ── */
 
-  /** Waits for M, or for a click on the button that was taken up, and then two seconds: a Marine takes his supply when he is begun. Gives how many were. */
+  /**
+   * Waits for M, or for a click on the button that was taken up, and then two seconds: a Marine takes his supply when he is begun. Gives how many were.
+   * There is ore for one Marine, and only while it waits: M pressed early, or more than once, trains no other.
+   */
   async function askForM(): Promise<number> {
     const had = supply(P1, "used");
     presses = 0;
     isAstray = false;
+    setResources(P1, "set", 50, "ore");
     isWaitingForM = true;
     while (presses == 0 && supply(P1, "used") == had) await wait(1);
     for (let i = 0; i < 48 && supply(P1, "used") == had; i++) await wait(1);
     isWaitingForM = false;
+    setResources(P1, "set", 0, "ore");
     return supply(P1, "used") - had;
   }
 
@@ -253,7 +261,7 @@ program(async () => {
     const x = 1504, y = 608;
     show(x, y);
     stats(MARINE).buildTime = 2;
-    setResources(P1, "set", 1000, "ore");
+    setResources(P1, "set", 0, "ore");
     make(P1, WATCHER, x + 150, y + 130);
     const own = make(P1, DEPOT, x - 250, y - 20);
     const barracks = make(P1, BARRACKS, x - 90, y - 20);
@@ -291,14 +299,21 @@ program(async () => {
 
   /* ── 3: guns, and who sits inside ── */
 
-  let laneX = 0, laneY = 0, whose: Player = P1;
+  let laneX = 0, laneY = 0, areGiven = false;
   const hits = [0, 0, 0];
   on.attacked((u, amount, by) => {
     if (laneX == 0 || u.y < laneY - 16) return;
-    const lane = Math.floor((u.x - laneX) / 256);
-    if (lane < 0 || lane > 2) return;
-    // (The Marines in the Bunker stay yours, the other two are his once they are given.)
-    if (by == (lane == 2 ? P1 : whose)) hits[lane] += 1;
+    if (!areGiven) {
+      // All yours: each shoots at the target below it.
+      const lane = Math.floor((u.x - laneX) / 256);
+      if (lane >= 0 && lane <= 2 && by == P1) hits[lane] += 1;
+    } else if (by == P1) hits[2] += 1;
+    else if (by == P3) {
+      // His Tank and his Goliath choose among the three targets, as a computer's units do, and may take the same one. What a hit
+      // takes tells them apart: 15 the Tank's, 12 the Goliath's, 27 both in one frame.
+      if (amount >= 14) hits[0] += 1;
+      if (amount < 14 || amount > 24) hits[1] += 1;
+    }
   });
 
   /** Your Marines sent into a transport or a Bunker of yours, as a right click on it does. True once both sit inside. */
@@ -327,7 +342,17 @@ program(async () => {
     return false;
   }
 
-  async function guns() {
+  /** The player a gun belongs to, as he is numbered on the screen; 0 when Player 3 has no such hull. A gun is a unit of its own, and one left to you would shoot on while you see the target. */
+  function gunOf(type: UnitType): number {
+    let u = memory.u32[FIRST_UNIT], whose = 0;
+    for (let i = 0; i < 1700 && u != 0 && whose == 0; i++) {
+      if (memory.u16[u + TYPE] == type && memory.u8[u + OWNER] == P3) whose = memory.u8[memory.u32[u + GUN] + OWNER] + 1;
+      u = memory.u32[u + NEXT];
+    }
+    return whose;
+  }
+
+  async function shootOn() {
     const x = 2304, y = 608;
     show(x, y);
     stats(TARGET).maxHp = TOUGH; stats(TARGET).armor = 0; stats(TARGET).speed = 0; stats(TARGET).groundWeapon = weapons.None; stats(TARGET).airWeapon = weapons.None;
@@ -342,7 +367,7 @@ program(async () => {
     make(P1, TANK, x - 256, y - 110);
     make(P1, GOLIATH, x, y - 100);
     for (let i = 0; i < 3; i++) make(P2, TARGET, x - 256 + 256 * i, y + 40);
-    whose = P1;
+    areGiven = false;
     laneX = x - 384; laneY = y + 40;
     for (let i = 0; i < 3; i++) hits[i] = 0;
     await wait(130);
@@ -353,10 +378,11 @@ program(async () => {
     done = 1;
     // (What was in the air is through.)
     await wait(8);
-    whose = P3;
+    areGiven = true;
     for (let i = 0; i < 3; i++) hits[i] = 0;
     await wait(130);
-    for (let i = 0; i < 3; i++) { after[i] = hits[i]; shown[i] = before[i] > 0 && after[i] > 0 ? 1 : 2; }
+    guns[0] = gunOf(TANK); guns[1] = gunOf(GOLIATH);
+    for (let i = 0; i < 3; i++) { after[i] = hits[i]; shown[i] = before[i] > 0 && after[i] > 0 && (i == 2 || guns[i] == 3) ? 1 : 2; }
     shown[3] = keep(0, 2, 0, 2, 0, 3, 0, 4, 0) ? 1 : 2;
     done = 2;
     await wait(48);
@@ -439,7 +465,7 @@ program(async () => {
     }
     if (at == 1) await thereAndBack();
     else if (at == 2) await room();
-    else if (at == 3) await guns();
+    else if (at == 3) await shootOn();
     else if (at == 4) await deaths();
     // What it found stays on the screen until a key is pressed.
     while (true) await wait(1);
@@ -589,4 +615,28 @@ test("M pressed with another unit selected is not taken for the Barracks' answer
   sim.press("M").frames(80);
   expect(sim.printed().some((line) => line.includes("The Barracks is not selected."))).toBe(true);
   expect(sim.program("tour").done).toBe(0);
+});
+test("M pressed all the time trains one Marine, and stop 2 says works", (sim) => {
+  const g = gameOf(sim);
+  if (!g) return;
+  sim.frames(20).press("N").frames(12).press("N").frames(80);
+  for (let i = 0; i < 90 && (sim.program("tour").done as number) < 3; i++) {
+    click(g, addressOf(sim.units({ owner: P1, type: BARRACKS })[0]));
+    train(g);
+    sim.press("M").frames(5);
+  }
+  expect((sim.program("tour").shown as number[]).join("")).toBe("11100");
+  expect(sim.count(P1, MARINE)).toBe(9);
+});
+// Player 3's Tank shoots at the Goliath's target in about two of five: the line has to say works all the same.
+test("stop 3 ten times over: works, whichever target Player 3's guns take", (sim) => {
+  if (!gameOf(sim)) return;
+  sim.frames(20).press("N").frames(12).press("N").frames(12).press("N").frames(12);
+  const shown: string[] = [];
+  for (let n = 0; n < 10; n++) {
+    sim.press("R").frames(3 + (7 * n) % 11);
+    for (let i = 0; i < 900 && !(sim.program("tour").begun && (sim.program("tour").done as number) >= 3); i++) sim.frames(1);
+    shown.push((sim.program("tour").shown as number[]).join(""));
+  }
+  expect(shown.join()).toBe(Array.from({ length: 10 }, () => "11111").join());
 });

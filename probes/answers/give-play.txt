@@ -21,11 +21,12 @@ What the screen says:
   FAILED   red. They are not. Leave it on the screen for a few seconds, for the recording.
   "Top right must be: ..."  yellow. What the game's own supply has to show at that moment, one number for each race that has a
            Depot, an Overlord or a Pylon. It may take a quarter of a second to follow.
+  "supply 3 7 5"  three numbers are always Zerg, Terran, Protoss, in that order.
 
 If the game ends by itself ("EUD ERROR", or any message): write down its code, all of it, and the stop:
   ->
 Then start the map again and press N about once a second until you are past that stop. A stop does nothing in its first two
-seconds.
+seconds. If the map does not load at all, or ends before its first page, say so and stop there.
 
 STOP 1: units of all three races (about 12 seconds)
 14 units of yours. After four seconds all go to Player 3, after four more they come back. The Depot, the Overlord and the Pylon
@@ -36,8 +37,9 @@ stay yours. They change colour each time.
   ->
 
 STOP 2: room for one more Marine (about 15 seconds, and your three presses)
-A Barracks is selected for you. Press M each time a line says "Press M now". Use the key, not the mouse. If you have clicked
-something else, click the Barracks first.
+A Barracks is selected for you. Press M each time a line says "Press M now". It waits for you, take your time. Use the key, not the
+mouse. If you have clicked something else, click the Barracks first. There is ore for one Marine only, and only while the line says
+"Press M now", so a second M, or one too early, does no harm ("Not enough minerals").
 2a. The first M: 8 of 8. Does the game say "Not enough supplies", and is no Marine trained?
   ->
 2b. Then Player 3's Depot, Overlord and Pylon become yours. Does the top right go to 8/16, with two more supplies, 0/8 each?
@@ -53,13 +55,15 @@ something else, click the Barracks first.
 STOP 3: guns, and who sits inside (about 20 seconds)
 Two Marines walk into the Bunker. Then a Siege Tank, a Goliath and the Bunker shoot at three targets. After five seconds all three
 go to Player 3. The Marines inside stay yours. At the end the Bunker is destroyed.
-In the old game: 4, 6 and 14 hits of yours, then 3, 6 and 14. A few more or less is fine. You have no Depot here, so the top right
-shows no supply.
+In the old game: about 4, 6 and 16 hits of yours, then 3, 6 and 17. They differ a little each time. Player 3's Tank and Goliath may
+roll forward, and may both shoot at the same target: a computer's units choose for themselves. You have no Depot here, so the top
+right shows no supply.
 3a. Any line that says FAILED, with its numbers:
   ->
-3b. After the change, do all three go on shooting, and does any turret stand still or keep your colour?
+3b. After the change, do all three go on shooting? Does a turret stand still, or keep your colour?
   ->
-3c. When the Bunker is gone: two Marines, in your colour? Can you select them and send them somewhere?
+3c. When the last line says "Done": are there two Marines in your colour? Click one and send it somewhere, before you press N. Does
+    it go?
   ->
 
 STOP 4: given units die (about 25 seconds)
