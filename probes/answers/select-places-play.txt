@@ -1,0 +1,40 @@
+TrigScript select places: one of your Marines dies after the script chose a unit
+================================================================================
+
+Not played yet.
+
+The map: trigscript-select-places-play.scx, beside this file ("TrigScript select places" in the lobby). In Remastered, play it alone,
+game type Use Map Settings, as Player 1, and leave the computers in. About three minutes.
+
+What it is for: you drag three Marines, the script chooses a Ghost for you, and then one of the three Marines dies. In TrigScript 4.9.0
+that can end the game. It is mended, and has run only on this computer, in the old game (1.16.1). Here it has to hold in Remastered.
+
+What to do: start the recording, press N. Then do what the yellow line at the top says. While it says "Wait" or "Hands off", do nothing.
+A right click goes to the ground far to the left. Drag the box round the Marines only, not round the Ghost on the right. The map waits
+20 seconds for each thing you do, then it goes on. R begins a round again, B goes one back. Leave the game when it says "Done".
+
+What to look at: the panel at the bottom, and only when the yellow line says "LOOK at the panel". The white line under it says what the
+panel has to show then.
+
+What to send: the recording of the whole screen. The grey line at the bottom is for that, you need not read it.
+
+If the game ends by itself ("EUD ERROR", or any message, or it just closes): write down the message and the round. Rounds 3 to 6 are
+where it could. Then stop there and send the recording.
+  ->
+
+1. Drag the twelve Marines. The script chooses one of them. Right-click: "it walks". Then click one that still stands, right-click:
+   "clicked walks". Did the panel show one Marine after the drag?
+  ->
+2. Drag the three, the Ghost is chosen. Click the Ghost. It dies: "panel empty". Then a Marine: "clicked walks". Was the panel empty?
+  ->
+3. Drag the three, the Ghost is chosen. One Marine dies. Is the Ghost still in the panel? Right-click: "it walks". Then a Marine:
+   "clicked walks".
+  ->
+4. The same, and another Marine vanishes. The Ghost still in the panel? "it walks, clicked walks":
+  ->
+5. The same, and the third one vanishes. The Ghost still in the panel? "it walks, clicked walks":
+  ->
+6. The same, and all three go, one after the other, two seconds apart. The Ghost in the panel all that time? "it walks":
+  ->
+Anything in red, or a health bar or a green circle that looked wrong:
+  ->
