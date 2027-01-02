@@ -1753,7 +1753,10 @@ class Emitter {
         // (Everything the loop may write: a boolean set from a test, what a call in it writes, all the way down.)
         // (Not in a loop that sleeps: while it sleeps, a task or a branch may write anything it reads.)
         const sleeps = holdsKind(s.body, "sleep") || (s.kind === "for" && holdsKind(s.update, "sleep"));
-        const { once, every } = !s.cond ? { once: null, every: null } : sleeps ? { once: null, every: s.cond } : split(s.cond, writes({ kind: "block", body: [...s.body, ...(s.kind === "for" ? s.update : [])], at: s.at }, this.scope.functions));
+        const written = s.cond && !sleeps ? writes({ kind: "block", body: [...s.body, ...(s.kind === "for" ? s.update : [])], at: s.at }, this.scope.functions) : new Set<string>();
+        // (`while (t.running) t.cancel();`: which task has each slot is a variable of ours.)
+        if (written.has(TASKS)) for (const slot of [...this.scope.slots.values()].flat()) written.add(slot.handle);
+        const { once, every } = !s.cond ? { once: null, every: null } : sleeps ? { once: null, every: s.cond } : split(s.cond, written);
         if (once) this.jump(once, false, exit, s.at);
         this.land(head);
         if (every) this.jump(every, false, exit, s.at);
@@ -4848,6 +4851,9 @@ export function liveAfterCalls(body: Stmt[], fn = "", lent = new Map<string, Set
   return out;
 }
 
+/** What stands in `writes()` for "starts or cancels a task": an id no variable has. */
+const TASKS = "(the tasks)";
+
 /**
  * Every variable a statement may write: what it sets or declares, a call's result and parameters, and what the
  * functions it calls write, all the way down.
@@ -4859,6 +4865,7 @@ function writes(s: unknown, functions: Map<string, FuncDecl>): Set<string> {
     if (Array.isArray(x)) { x.forEach(walk); return; }
     const o = x as Record<string, unknown>;
     if (typeof o.target === "string") out.add(o.target);
+    if (o.kind === "start" || o.kind === "cancel") out.add(TASKS);
     const d = o.decl as VarDecl | undefined;
     if (d && typeof d === "object" && typeof d.id === "string") out.add(d.id);
     if (o.was && typeof o.was === "object") out.add((o.was as VarDecl).id);
