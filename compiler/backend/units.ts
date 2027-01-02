@@ -24,7 +24,8 @@ import { CAST_ORDERS, GATHER_ORDERS, GATHER_WORKERS, STOP_ORDER } from "../order
 import { UNIT_DIMENSIONS } from "../tables";
 import { TURRET } from "../weapons";
 import { STATEMENT_KINDS } from "./emit";
-import { MOUSE_CELLS, SELECT_AGAIN } from "./input";
+import { MOUSE_CELLS } from "./input";
+import { selection } from "./selection";
 
 /** The deaths table: what a condition's or an action's player field 0 is, an EPD a dword after it. */
 const DEATHS = 0x58a364;
@@ -300,36 +301,20 @@ export function eventSources(x: unknown, out = new Set<EventSource>()): Set<Even
   for (const v of Object.values(o)) if (v && typeof v === "object") eventSources(v, out);
   return out;
 }
-/**
- * The units `select()` put in this computer's selection, one pair of cells for each it can take: the EPD of its record (0
- * for none) and its uniqueness byte. The same in every program, and different on every computer.
- */
-const CHOSEN = Array.from({ length: 12 }, (_, i) => ({ e: `@unit.sel.e${i}`, k: `@unit.sel.k${i}` }));
-/** The most units a `select()` of these programs takes, 0 where there is none. */
-export function selectMost(x: unknown): number {
-  if (!x || typeof x !== "object") return 0;
-  const o = x as { kind?: string; units?: unknown };
-  let most = o.kind === "select" && Array.isArray(o.units) ? Math.min(o.units.length, 12) : 0;
-  for (const v of Object.values(o)) if (v && typeof v === "object") most = Math.max(most, selectMost(v));
-  return most;
+/** Whether these programs have a `select()`. */
+export function hasSelect(x: unknown): boolean {
+  if (!x || typeof x !== "object") return false;
+  return (x as { kind?: string }).kind === "select" || Object.values(x).some((v) => v && typeof v === "object" && hasSelect(v));
 }
-export const UNIT_GLOBALS: readonly VarDecl[] = [{ id: UNIT_END, name: "(units)", kind: "number", shared: true, routed: true, global: true, at: { file: "", line: 0, column: 0 } }, ...CHOSEN.flatMap(({ e, k }) => [[e, UNIT_MOST], [k, 255]] as const).map(([id, top]): VarDecl => ({ id, name: "(selected)", kind: "number", shared: true, routed: true, global: true, top, at: { file: "", line: 0, column: 0 } }))];
+export const UNIT_GLOBALS: readonly VarDecl[] = [{ id: UNIT_END, name: "(units)", kind: "number", shared: true, routed: true, global: true, at: { file: "", line: 0, column: 0 } }];
 /**
  * Each player's list of units: its first unit (a pointer a player, 0 for none), and a unit's place in its owner's list —
  * the unit before it and the one after it (pointers). A pointer read with its two low bits left out is its EPD plus the
  * deaths table's (`DEATHS / 4`); a unit's is at least the unit table's.
  */
 const FIRST_UNIT = epd(0x6283f8), PREV_UNIT = 0x68 >> 2, NEXT_UNIT = 0x6c >> 2, POINTER = 0xfffffffc, IN_TABLE = 0x59cca8 / 4;
-/**
- * `select()` (the Python side's): this computer's player (0x512684); its selection, twelve unit pointers (0x6284B8); the
- * flag Remastered's panel refresh tests (0x59723C); the panel's own copy of the selection, which that refresh makes
- * (0x597208); the game's queue of commands to send (0x654880), how much of it is
- * used (0x654AA0) and how much it holds (0x57F0D8).
- */
-const LOCAL = epd(0x512684), SELECTION = epd(0x6284b8), PANEL = epd(0x59723c), SHOWN = epd(0x597208), QUEUE = epd(0x654880), QUEUED = epd(0x654aa0), QUEUE_MOST = epd(0x57f0d8);
-const SELECT_COMMAND = 0x09, SELECTION_MOST = 12;
-/** A sprite's flags, three dwords into it, and the one the game sets on a unit the player selects (bit 3 of the byte at 0x0E). */
-const SPRITE_FLAGS = 0x0c >> 2, SELECTED_MARK = 0x80000;
+/** This computer's player (0x512684). What `select()` reads and writes besides is in `selection.ts`. */
+const LOCAL = epd(0x512684), SELECTION_MOST = 12;
 /** Kill Unit of Player 12's units of type 228, which no unit is: after it the game counts again (`emit.ts`'s `FORGET_COUNTS`). */
 const FORGET_COUNTS: ActionRecord = { location: 0, text: 0, wav: 0, time: 0, player: 11, target: 0, unitId: 228, type: 22, modifier: 0, flags: 0x10, padding: 0, mask: 0 };
 
@@ -376,6 +361,15 @@ function rereading<T>(x: T): T {
   return (o.kind === "action" && o.record && TOLD.has(o.record.type) ? { ...out, reread: true } : out) as T;
 }
 
+/** The program with `local.selectionCount` as one thing of this pass's: in a map with a `select()` it is not the slots counted. */
+function countingSelected<T>(x: T): T {
+  if (Array.isArray(x)) return x.map(countingSelected) as T;
+  if (!x || typeof x !== "object") return x;
+  const o = x as { kind?: string; selected?: boolean; at?: At };
+  if (o.kind === "binary" && o.selected) return { kind: "unitsSelected", at: o.at, label: "" } as T;
+  return Object.fromEntries(Object.entries(o).map(([key, v]) => [key, v && typeof v === "object" ? countingSelected(v) : v])) as T;
+}
+
 /** Whether a statement list may kill or remove a unit of the game: a verb, a write, an action, a call. */
 function mayKill(x: unknown): boolean {
   if (Array.isArray(x)) return x.some(mayKill);
@@ -407,19 +401,21 @@ function isStmtList(x: unknown): x is Stmt[] {
 /**
  * `events`: the sources the map's programs' events loop over, and whether this program lays out the map's one events
  * pass (`Program.pass`) — the first program that has any, or the first of all in a map with on.attacked(). `written`: `killCountsWritten`.
- * `chosen`: `selectMost` of the map's programs; `lets`: whether this program lays out what keeps the selection right after a `select()`.
+ * `selects`: whether the map has a `select()`; `lets`, `ends`: whether this program lays out the start and the end of a frame's part of it
+ * (`selection.ts`), and `early`: whether there are triggers ahead of the programs, which the start has to be ahead of.
  */
 /**
  * `carrier`: the type of the input's carrier units (`input.ts`), which a walk of the table passes over — a hidden
  * unit of Player 12's with a human's owner byte, which no script means.
  */
-export function unitValues(program: Program, events?: { sources: Set<EventSource>; pass: boolean; written?: ReadonlySet<number>; chosen?: number; lets?: boolean }, carrier?: number): Program {
+export function unitValues(program: Program, events?: { sources: Set<EventSource>; pass: boolean; written?: ReadonlySet<number>; selects?: boolean; lets?: boolean; early?: boolean; ends?: boolean }, carrier?: number): Program {
   if (events?.sources.has("attacked")) program = rereading(program);
-  if (!hasUnits(program) && !events?.pass && !events?.lets) return program;
+  const selects = !!events?.selects;
+  if (selects) program = countingSelected(program);
+  if (!hasUnits(program) && !events?.pass && !events?.lets && !events?.ends) return program;
   let here: At = program.at;
   let made = 0;
   const fresh = (what: string) => `@u.${what}${made++}`;
-  const chosen = events?.chosen ?? 0;
   const owner = !program.perPlayer && program.owners.length <= 1 && program.owner >= 0 && program.owner < 8 ? program.owner : undefined;
 
   // ── the IR's own pieces ──
@@ -1593,124 +1589,19 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     pre.push(...when(alive(u), body));
   };
 
-  /**
-   * `select(player, units)`: on that player's own computer, the selection becomes the units still there — up to twelve,
-   * the rest of its slots emptied (see `reselected`), the panel told — and a Select command of their tags (place + 1, uniqueness byte
-   * shifted up 11) is queued to every computer, so the player's orders go to them everywhere; nothing on any other.
-   */
+  /** What this computer has selected, in a map with a `select()` (`selection.ts`): the one thing that writes it. */
+  const picked = selection({
+    k, V, bin, cmp, all, any, ranged, dec, set, when, brk, peek, poke, through, store: (...a) => store(...a), element: (...a) => element(...a), routine, fresh, at,
+    alive: (e, kept) => alive({ e, k: kept, none: true, killed: true }),
+  });
+  /** `select(player, units)`: on that player's own computer, the units still there are what is selected; nothing on any other. */
   const select = (s: Extract<Stmt, { kind: "select" }>, pre: Stmt[]): void => {
     if (s.player !== CURRENT_PLAYER && (s.player < 0 || s.player > 11)) throw new Leave();
     const who = playerOf(s.player, pre);
     const us = s.units.slice(0, SELECTION_MOST).map((x) => held(unit(x, pre), pre)).filter((u) => !isNone(u));
     const ks = us.map((u) => uidOf(u, pre));
-    const N = fresh("n"), M = fresh("m"), L = fresh("len"), body: Stmt[] = [dec(N, k(0), SELECTION_MOST), dec(M, k(0), SELECTION_MOST)];
-    const n = ranged(V(N), 0, SELECTION_MOST), m = ranged(V(M), 0, SELECTION_MOST);
-    const ptrOf = (e: NumExpr): NumExpr => bin("+", bin("*", e, k(4)), k(DEATHS));
-    for (const u of us) body.push(...when(alive(u), [poke(bin("+", k(SELECTION), n), ptrOf(u.e)), set(N, bin("+", V(N), k(1)))]));
-    /** A byte into the queue, `at` bytes into it. */
-    const putByte = (at: NumExpr, value: NumExpr): Stmt[] => {
-      const w = fresh("qw"), b = fresh("qb");
-      const into = bin("+", k(QUEUE), V(w));
-      const byte = (j: number): Stmt[] => [poke(into, j ? bin("*", value, k(2 ** (8 * j))) : value, (0xff * 2 ** (8 * j)) >>> 0)];
-      return [dec(w, bin(">>>", at, k(2)), 0x3fffffff), dec(b, bin("&", at, k(3)), 3),
-        ...when(cmp("==", V(b), k(0)), byte(0), when(cmp("==", V(b), k(1)), byte(1), when(cmp("==", V(b), k(2)), byte(2), byte(3))))];
-    };
-    const tags: Stmt[] = [];
-    us.forEach((u, j) => {
-      const tag = fresh("tag"), slot = fresh("slot");
-      tags.push(...when(alive(u), [
-        dec(slot, { kind: "binary", op: "/", left: bin("-", u.e, k(UNIT_TABLE)), right: k(STRIDE), unsigned: true, ...at() } as NumExpr, PLACES - 1),
-        dec(tag, bin("+", bin("+", V(slot), k(1)), bin("*", ks[j], k(2048))), 0xffff),
-        ...putByte(bin("+", bin("+", V(L), k(2)), bin("*", m, k(2))), bin("&", V(tag), k(0xff))),
-        ...putByte(bin("+", bin("+", V(L), k(3)), bin("*", m, k(2))), bin(">>>", V(tag), k(8))),
-        set(M, bin("+", V(M), k(1))),
-      ]));
-    });
-    body.push(...when(cmp(">=", n, k(1)), [
-      ...Array.from({ length: SELECTION_MOST }, (_, i) => when(cmp("<=", n, k(i)), [poke(k(SELECTION + i), k(0))])).flat(),
-      poke(k(PANEL), k(1), 0xff),
-      ...CHOSEN.slice(0, chosen).flatMap((c, j) => (j < us.length ? when(alive(us[j]), [set(c.e, us[j].e), set(c.k, ks[j])], [set(c.e, k(0))]) : [set(c.e, k(0))])),
-      dec(L, peek(k(QUEUED))),
-      // (Only when the queue has room for it, as eudplib's QueueGameCommand.)
-      ...when(cmp(">=", peek(k(QUEUE_MOST)), ranged(bin("+", bin("+", V(L), k(4)), bin("*", n, k(2))), 0, 0x7fffffff)), [
-        ...putByte(V(L), k(SELECT_COMMAND)), ...putByte(bin("+", V(L), k(1)), n),
-        ...tags,
-        poke(k(QUEUED), bin("+", bin("+", V(L), k(2)), bin("*", n, k(2)))),
-      ]),
-    ]));
-    pre.push(...when(cmp("==", peek(k(LOCAL)), who), body));
+    pre.push(...when(cmp("==", peek(k(LOCAL)), who), picked.choose(us.map((u, i) => ({ e: u.e, kept: ks[i], there: alive(u) })))));
   };
-
-  /**
-   * Each frame, on every computer, before `unselected` and whatever else reads the selection: a slot that reads 0 and has a unit
-   * in the game gets that unit's address. Remastered keeps a 0 written to a slot beside the game and reads it back from then
-   * on, whatever the player selects, until a unit's address is written there: after a `select()` of one unit the other eleven
-   * slots would read 0 for ever, and the input's send pass would put back a selection without them (played 2027-01-02: a
-   * Marine clicked after the chosen Barracks was gone took no order). What the game has in a slot is read in the panel's
-   * copy, which the game makes itself; not while the flag says that a new one is to come. The units of a selection stand
-   * first in it, so the first slot of the copy without one ends the look.
-   */
-  const reselected = (): Stmt[] => {
-    const shown = (i: number) => cmp(">=", peek(k(SHOWN + i)), k(IN_TABLE * 4));
-    const from = (i: number): Stmt[] => [
-      ...when(cmp("==", peek(k(SELECTION + i)), k(0)), routine("reselect", [[k(i), SELECTION_MOST - 1]], ([slot]) => {
-        const p = fresh("sel"), e = ranged(V(p), 0, UNIT_MOST);
-        return [
-          dec(p, peek(bin("+", k(SHOWN), slot), POINTER, 2), 0x3fffffff),
-          ...when(cmp("<=", V(p), k(IN_TABLE + STRIDE * (PLACES - 1))), [
-            set(p, bin("-", V(p), k(DEATHS / 4))),
-            ...when(all([cmp(">=", peek(of(e, SPRITE)), k(1)), cmp(">=", bits(e, ORDER), k(0x100))]), [
-              poke(bin("+", k(SELECTION), slot), bin("+", bin("*", e, k(4)), k(DEATHS))),
-              ...(carrier === undefined ? [] : [set(SELECT_AGAIN, k(1))]),
-            ]),
-          ]),
-        ];
-      })),
-      ...(i + 1 < SELECTION_MOST ? when(shown(i + 1), from(i + 1)) : []),
-    ];
-    return when(all([cmp("==", peek(k(PANEL), 0xff), k(0)), shown(0)]), from(0));
-  };
-
-  /**
-   * Each frame, on every computer: a unit `select()` chose that has died or was taken away leaves this computer's selection,
-   * the ones after it move up, and the panel is told. The game does this itself for units the player selected (their sprites
-   * are marked), and for what the orders go to; of a written selection it keeps the address, which the next unit made in that
-   * place then has. What the player has selected since is only looked through for the one that is gone.
-   *
-   * A chosen unit that the player has selected by hand since has the game's mark, and is the game's to take out. One that dies in a
-   * fight is still there for a frame, its order Die, and the game takes it out in the next one, by its place in the selection. Were it
-   * out already, another unit would go in its stead, or the game would break (a place past the end). So it is waited for.
-   */
-  const unselected = (): Stmt[] => CHOSEN.slice(0, chosen).flatMap((c) => {
-    const e = ranged(V(c.e), 0, UNIT_MOST), uid = ranged(V(c.k), 0, 255), marked = fresh("mark");
-    return when(cmp(">=", e, k(1)), when({ kind: "not", expr: alive({ e, k: uid, none: true, killed: true }) }, [
-      ...routine("marked", [[e, UNIT_MOST], [uid, 255]], ([u, kept]) => {
-        const sprite = fresh("spr"), m = fresh("m");
-        return [
-          dec(m, k(0)), dec(sprite, peek(of(u, SPRITE), POINTER, 2), 0x3fffffff),
-          ...when(all([cmp(">=", V(sprite), k(1)), cmp("==", bits(u, UID), ranged(bin("*", kept, k(256)), 0, 0xff00))]), [set(m, peek(bin("-", V(sprite), k(DEATHS / 4 - SPRITE_FLAGS)), SELECTED_MARK))]),
-          { kind: "return", value: V(m), ...at() } as Stmt,
-        ];
-      }, marked),
-      ...when(cmp("==", V(marked), k(0)), [...routine("unselect", [[e, UNIT_MOST]], ([gone]) => {
-        const P = fresh("gone"), I = fresh("i"), N = fresh("n"), W = fresh("was");
-        const i = ranged(V(I), 0, SELECTION_MOST), n = ranged(V(N), 0, SELECTION_MOST);
-        const on = (id: string): Stmt => set(id, bin("+", V(id), k(1)));
-        return [
-          dec(P, bin("+", bin("*", gone, k(4)), k(DEATHS))), dec(I, k(0), SELECTION_MOST), dec(N, k(0), SELECTION_MOST), dec(W, k(0)),
-          { kind: "while", cond: cmp("<", i, k(SELECTION_MOST)), body: [
-            set(W, peek(bin("+", k(SELECTION), i))),
-            ...when(cmp("!=", V(W), V(P)), [...when(cmp("<", n, i), [poke(bin("+", k(SELECTION), n), V(W))]), on(N)]),
-            on(I),
-          ], ...at() } as Stmt,
-          ...when(cmp("<", n, k(SELECTION_MOST)), [
-            poke(k(PANEL), k(1), 0xff),
-            { kind: "while", cond: cmp("<", n, k(SELECTION_MOST)), body: [poke(bin("+", k(SELECTION), n), k(0)), on(N)], ...at() } as Stmt,
-          ]),
-        ];
-      }), set(c.e, k(0))]),
-    ]));
-  });
 
   /** Two units the same unit of the game (and there is one). */
   const same = (a: Unit, b: Unit, pre: Stmt[]): BoolExpr => {
@@ -1870,6 +1761,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     if (!x || typeof x !== "object") return x;
     const o = x as Record<string, unknown> & { kind?: string };
     switch (o.kind) {
+      case "unitsSelected": return ranged(V(picked.count(pre)), 0, SELECTION_MOST);
       case "and": case "or": case "ternary": case "textTernary": return choice(o, pre);
       case "unitField": {
         const e = o as unknown as Extract<NumExpr, { kind: "unitField" }>;
@@ -1903,8 +1795,10 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
         // `local.selected` (step 12): the unit in a slot of this computer's selection, re-checked before use as a kept
         // unit is (its uniqueness byte taken when read). The slot holds a pointer, or 0 for none.
         const e = o as unknown as Extract<UnitExpr, { kind: "selected" }>;
+        // (In a map with a `select()` the slots are not always the selection.)
+        if (selects) return { e: ranged(V(picked.selected(e.index, pre)), 0, UNIT_TABLE + STRIDE * PLACES), k: null, none: true, killed: true };
         const p = fresh("sel");
-        pre.push(dec(p, peek(k(SELECTION + e.index), POINTER, 2), 0x3fffffff), ...when(cmp(">=", V(p), k(IN_TABLE)), [set(p, bin("-", V(p), k(DEATHS / 4)))], [set(p, k(0))]));
+        pre.push(dec(p, peek(k(epd(0x6284b8) + e.index), POINTER, 2), 0x3fffffff), ...when(cmp(">=", V(p), k(IN_TABLE)), [set(p, bin("-", V(p), k(DEATHS / 4)))], [set(p, k(0))]));
         return { e: ranged(V(p), 0, UNIT_TABLE + STRIDE * PLACES), k: null, none: true, killed: true };
       }
     }
@@ -2071,10 +1965,10 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
   // The map's events pass, and its lists, in the program that lays it out; the lists in every program that reads them.
   const sources = events?.sources ?? new Set<EventSource>();
   here = AT0;
-  const passes = [...(events?.lets ? [...reselected(), ...unselected()] : []), ...(events?.pass && sources.size ? pass(sources) : [])];
-  const passed = passes.length ? { pass: passes } : {};
+  const passes = [...(events?.lets ? picked.before(!events.early) : []), ...(events?.pass && sources.size ? pass(sources) : [])];
+  const passed = { ...(passes.length ? { pass: passes } : {}), ...(events?.ends ? { after: picked.after() } : {}), ...(events?.early ? { early: picked.before(true) } : {}) };
   const lists = sources.size ? [MADE, ...(sources.has("attacked") ? [HIT, HIT_WAS] : []), ...(sources.has("died") || sources.has("killed") ? [GONE] : []), ...(sources.has("ordered") ? [TURNED, TURNED_WAS] : []), ...(sources.has("morphed") ? [CHANGED, CHANGED_WAS] : [])] : [];
-  const arrays = [...(program.arrays ?? []), ...lists.map((id): ArrayDecl => ({ id, name: "(events)", kind: "number", length: EVENT_CAP, shared: true, at: AT0 }))];
+  const arrays = [...(program.arrays ?? []), ...lists.map((id): ArrayDecl => ({ id, name: "(events)", kind: "number", length: EVENT_CAP, shared: true, at: AT0 })), ...(selects ? picked.arrays() : [])];
   if (usesMe) body.unshift(dec(ME_ID, peek(k(CURRENT))));
-  return { ...program, body, ...(program.functions || routines.size ? { functions: [...rewritten, ...routines.values()] } : {}), ...passed, ...(lists.length ? { arrays } : {}) };
+  return { ...program, body, ...(program.functions || routines.size ? { functions: [...rewritten, ...routines.values()] } : {}), ...passed, ...(lists.length || selects ? { arrays } : {}) };
 }

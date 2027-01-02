@@ -30,7 +30,7 @@
  * went on — a trigger of a few conditions and actions in a little over 200 bytes, not 2,408. A row a doubling trigger
  * walks (`Graph.rows`) is stacked as one, its triggers 2,408 bytes apart.
  */
-import { AFTER_END, END, EVEN_BYTES, NOW, PASS_END, TRIGGER_BYTES, TRIGGER_OFF, TRIGGER_ON, append, type Act, type Cond, type Dword, type Graph, type Value } from "./graph";
+import { AFTER_END, EARLY_END, END, EVEN_BYTES, NOW, PASS_END, TRIGGER_BYTES, TRIGGER_OFF, TRIGGER_ON, append, type Act, type Cond, type Dword, type Graph, type Value } from "./graph";
 import { TRIGGER_LISTS, WAKE_AT, WAKE_NEXT, WAKE_TICK } from "./emit";
 import type { ScriptString } from "../runtime";
 import type { TriggerRecord } from "../../vendor/triggers";
@@ -374,10 +374,14 @@ export function layout(input: LayoutInput): OwnMap {
   // (A run whose graph holds the map's send pass: the walk goes through it after the last run, before it stops.)
   const sendPass = runs.find((r) => r.graph.after)?.graph.after;
   const after = (i: number) => (i + 1 < runs.length ? first(i + 1) : sendPass ?? stop);
+  // (What has to run ahead of the players' own triggers: once a frame, from the first entry the walk comes to, which leaves where the
+  // player's list goes on and who he is for the end of it.)
+  const earlyOf = runs.findIndex((r) => r.graph.early), early = earlyOf < 0 ? undefined : runs[earlyOf].graph.early!;
+  const earlyOnce = "@early", earlyEnd = "@earlyEnd", earlyAt = (p: number) => `@early${p}`;
   const list = (p: number) => TRIGGER_LISTS + 12 * p;
   const listEnd = (p: number) => u(~(list(p) + 4));
   // (Where each run's graph ends: the next run.)
-  const ends = new Map<string, string>(runs.flatMap((_, i): [string, string][] => [[i ? `${END}#${i}` : END, after(i)], [i ? `${PASS_END}#${i}` : PASS_END, before(i)], [i ? `${AFTER_END}#${i}` : AFTER_END, stop]]));
+  const ends = new Map<string, string>(runs.flatMap((_, i): [string, string][] => [[i ? `${END}#${i}` : END, after(i)], [i ? `${PASS_END}#${i}` : PASS_END, before(i)], [i ? `${AFTER_END}#${i}` : AFTER_END, stop], [i ? `${EARLY_END}#${i}` : EARLY_END, earlyEnd]]));
   const endOf = (l: string) => ends.get(l) ?? l;
   // (`flags`: a node's execution flags as written, a trigger of the map's own; else preserved, or `off`.)
   type T = { label: string; conds: Cond[]; acts: Act[]; next?: string | number; prev?: number; off?: boolean; flags?: number };
@@ -416,10 +420,19 @@ export function layout(input: LayoutInput): OwnMap {
       acts: [
         { dword: { game: list(p) + 8 }, modifier: "set", value: { label: entry(p) } },
         { dword: { game: list(p) + 4 }, modifier: "set", value: { label: entry(p) } },
-        { dword: { at: entry(p), field: "next" }, modifier: "set", value: { label: chains.get(p)![0] ?? gate(p) } },
+        { dword: { at: entry(p), field: "next" }, modifier: "set", value: { label: early ? earlyAt(p) : chains.get(p)![0] ?? gate(p) } },
       ],
       next: listEnd(p),
     })),
+    ...(early ? [
+      ...players.map((p): T => ({
+        label: earlyAt(p), conds: [], next: earlyOnce,
+        acts: [{ dword: { at: earlyEnd, field: "next" }, modifier: "set", value: { label: chains.get(p)![0] ?? gate(p) } }, { dword: { at: earlyEnd, field: { act: 0, part: "value" } }, modifier: "set", value: p }],
+      })),
+      { label: earlyOnce, conds: [], acts: [], next: early } satisfies T,
+      // (The current player is whose list it is again.)
+      { label: earlyEnd, conds: [], acts: [{ dword: { game: CURRENT_PLAYER }, modifier: "set", value: 0 }, { dword: { at: earlyOnce, field: "next" }, modifier: "set", value: { label: earlyEnd } }], next: stop } satisfies T,
+    ] : []),
     ...chainTriggers,
     // The gate: into the programs when each player after this one has an empty list — so the programs run from the
     // last player's list still there, after every player's own triggers, as eudplib's build runs them (its
@@ -431,7 +444,7 @@ export function layout(input: LayoutInput): OwnMap {
       next: listEnd(p),
     })),
     // Every entry and gate back to ending at its list's end, the count of frames one more, then the first run.
-    { label: run, conds: [], acts: [...players.flatMap((p): Act[] => [{ dword: { at: entry(p), field: "next" }, modifier: "set", value: listEnd(p) }, { dword: { at: gate(p), field: "next" }, modifier: "set", value: listEnd(p) }]), { dword: { var: NOW }, modifier: "add", value: 1 }], next: first(0) },
+    { label: run, conds: [], acts: [...players.flatMap((p): Act[] => [{ dword: { at: entry(p), field: "next" }, modifier: "set", value: listEnd(p) }, { dword: { at: gate(p), field: "next" }, modifier: "set", value: listEnd(p) }]), { dword: { var: NOW }, modifier: "add", value: 1 }, ...(early ? [{ dword: { at: earlyOnce, field: "next" }, modifier: "set", value: { label: early } }] satisfies Act[] : [])], next: first(0) },
   ]);
   for (const t of runs.flatMap((r) => r.graph.triggers)) if (t.copy) throw new Error(`${t.label}: a copy was not made into triggers`);
   // The triggers stacked, a row as one.

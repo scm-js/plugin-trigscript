@@ -370,7 +370,8 @@ export type NumExpr =
   /** `u32(x)` / `i32(x)`: the same 32 bits read the other way. Nothing is computed; it is there for `numbers.ts`, which works out what each operation reads its sides as. */
   | { kind: "cast"; to: "u32" | "i32" | "fixed"; expr: NumExpr; at: At }
   /** `unsigned`, on `/` and `%`: both sides are `u32`s. Unset, the division is signed and rounds towards zero, the remainder taking the dividend's sign. */
-  | { kind: "binary"; op: ArithOp; left: NumExpr; right: NumExpr; unsigned?: boolean; at: At; label: string }
+  // (`selected`: `local.selectionCount` whole, the twelve slots that hold a unit counted. A map with a `select()` of its own counts otherwise.)
+  | { kind: "binary"; op: ArithOp; left: NumExpr; right: NumExpr; unsigned?: boolean; selected?: boolean; at: At; label: string }
   /** A value of the game, read when the expression is evaluated. */
   | { kind: "read"; read: ReadSource; at: At; label: string }
   /** `random(n)`: a whole number from 0 to n − 1, fresh at every evaluation; 0 when n is 0. */
@@ -858,6 +859,11 @@ export interface Program {
    * sent to every computer as game commands — run after the programs' turns, once for the map.
    */
   after?: Stmt[];
+  /**
+   * A map of our own only (`compiler/backend/selection.ts`): what a `select()` needs done before the map's own triggers and `trigger()`'s,
+   * which run ahead of every program.
+   */
+  early?: Stmt[];
   body: Stmt[];
   at: At;
 }

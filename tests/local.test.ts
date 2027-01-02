@@ -217,8 +217,8 @@ describe("the selection", () => {
     /** A unit in a place of the game's table, alive: its sprite, its owner and order, its type and its uniqueness byte. */
     const put = (g: GameDwords, place: number, type: number, uid: number) => { g.write(at(place) + 0x0c, 0x1000); g.write(at(place) + 0x4c, 3 << 8); g.write(at(place) + 0x64, type); g.write(at(place) + 0xa4, uid << 8); };
     const gone = (g: GameDwords, place: number) => { g.write(at(place) + 0x4c, 0); g.write(at(place) + 0x0c, 0); };
-    /** The places selected at the start of each frame, each change said once; \`!\` after them when the panel was told since. */
-    function selected(body: string, game: (frame: number, g: GameDwords) => void, computer = 0): string[] {
+    /** The places selected at the start of each frame, each change said once; `!` after them when the panel was told since. `drawn`: whether the screen was drawn since the frame before. */
+    function selected(body: string, game: (frame: number, g: GameDwords) => void, computer = 0, drawn = (_frame: number) => true): string[] {
       const source = `program(async () => { const a = first({ type: units.TerranMarine })!, b = first({ type: units.TerranGhost })!, c = first({ type: units.TerranMedic })!; ${body} while (true) await nextFrame(); }, { owner: P1 });`;
       const r = compileScript(ts, { "main.ts": source }, NAMES, { lib: LIB, own: OWN });
       expect(r.diagnostics.map((d) => d.message)).toEqual([]);
@@ -231,8 +231,8 @@ describe("the selection", () => {
         while (slots.length && !slots[slots.length - 1]) slots.pop();
         const now = slots.join() + (g.read(PANEL) & 0xff ? "!" : "");
         // (The panel told: it has a copy of the selection of its own.)
-        if (g.read(PANEL) & 0xff) for (let i = 0; i < 12; i++) g.write(SHOWN + 4 * i, g.read(SLOTS + 4 * i));
-        g.write(PANEL, 0);
+        if ((g.read(PANEL) & 0xff) && drawn(frame)) for (let i = 0; i < 12; i++) g.write(SHOWN + 4 * i, g.read(SLOTS + 4 * i));
+        if (drawn(frame)) g.write(PANEL, 0);
         if (now !== (said[said.length - 1] ?? "").replace("!", "")) said.push(now);
         game(frame, g);
       });
@@ -247,28 +247,57 @@ describe("the selection", () => {
       expect(selected("select(P1, [a, b, c]);", (frame, g) => { if (frame === 8) gone(g, MARINE); if (frame === 12) gone(g, MEDIC); })).toEqual(["1699,1698,1697!", "1698,1697!", "1698!"]);
       expect(selected("select(P1, [a, b, c]);", (frame, g) => { if (frame === 8) { gone(g, GHOST); gone(g, MEDIC); } })).toEqual(["1699,1698,1697!", "1699!"]);
     });
+    /** The player clicks or drags: the game writes the slots and, in the click itself, the panel's copy. In Remastered a slot a map wrote 0 to goes on reading 0 (`kept`). */
+    const clicks = (g: GameDwords, places: number[], kept: number[] = []) => {
+      for (let i = 0; i < 12; i++) { const p = i < places.length ? at(places[i]) : 0; g.write(SHOWN + 4 * i, p); if (!kept.includes(i)) g.write(SLOTS + 4 * i, p); }
+    };
     it("leaves what was selected since as it is, by the player or by another select()", () => {
-      const byHand = (frame: number, g: GameDwords) => { if (frame === 8) { g.write(SLOTS, at(MEDIC)); g.write(SLOTS + 4, at(GHOST)); } if (frame === 12) gone(g, MARINE); };
-      expect(selected("select(P1, a);", byHand)).toEqual(["1699!", "1697,1698"]);
-      expect(selected("select(P1, [a, c]); await sleep(frames(4)); select(P1, b);", (frame, g) => { if (frame === 12) { gone(g, MARINE); gone(g, MEDIC); } if (frame === 16) gone(g, GHOST); })).toEqual(["1699,1697!", "1698!", "!"]);
-      // (Added to by hand: only the one that is gone leaves.)
-      expect(selected("select(P1, a);", (frame, g) => { if (frame === 8) g.write(SLOTS + 4, at(GHOST)); if (frame === 12) gone(g, MARINE); })).toEqual(["1699!", "1699,1698", "1698!"]);
+      expect(selected("select(P1, a);", (frame, g) => { if (frame === 8) clicks(g, [MEDIC, GHOST]); if (frame === 12) gone(g, MARINE); })).toEqual(["1699!", "1697,1698"]);
+      expect(selected("select(P1, [a, c]); await sleep(frames(4)); select(P1, b);", (frame, g) => { if (frame === 12) { gone(g, MARINE); gone(g, MEDIC); } if (frame === 16) gone(g, GHOST); })).toEqual(["1699,1697!", "1698!", "1699,1697", "1698", "!"]);
     });
-    // (In Remastered a 0 written to a slot is read back from then on, whatever the player selects: what he has is in the panel's copy.)
-    const shows = (g: GameDwords, ...places: number[]) => { for (let i = 0; i < 12; i++) g.write(SHOWN + 4 * i, i < places.length ? at(places[i]) : 0); };
     it("is followed by what the player selects, in slots that go on reading 0", () => {
-      expect(selected("select(P1, a);", (frame, g) => { if (frame === 8) shows(g, MARINE, GHOST, MEDIC); })).toEqual(["1699!", "1699,1698,1697"]);
+      const QUEUE = 0x654880, QUEUED = 0x654aa0, QUEUE_MOST = 0x57f0d8;
+      /** The places in each Select the map sends, each change said once. */
+      const sent = (body: string, game: (frame: number, g: GameDwords) => void, computer = 0) => {
+        const said: string[] = [];
+        selected(body, (frame, g) => {
+          const length = g.read(QUEUED), byte = (i: number) => (g.read(QUEUE + (i & ~3)) >>> (8 * (i & 3))) & 0xff;
+          for (let i = 0; i < length; ) {
+            if (byte(i) !== 0x09) { i++; continue; }
+            const now = Array.from({ length: byte(i + 1) }, (_, n) => ((byte(i + 2 + 2 * n) + 256 * byte(i + 3 + 2 * n)) & 0x7ff) - 1).join();
+            if (now !== said[said.length - 1]) said.push(now);
+            i += 2 + 2 * byte(i + 1);
+          }
+          g.write(QUEUED, 0); g.write(QUEUE_MOST, 512);
+          game(frame, g);
+        }, computer);
+        return said;
+      };
+      const body = "await sleep(frames(4)); select(P1, a);";
+      expect(sent(body, (frame, g) => { if (frame === 12) clicks(g, [MARINE, GHOST, MEDIC], [1, 2]); })).toEqual(["1699", "1699,1698,1697"]);
       // (All of them 0, once the chosen one is gone.)
-      expect(selected("select(P1, a);", (frame, g) => { if (frame === 8) gone(g, MARINE); if (frame === 12) shows(g, GHOST); })).toEqual(["1699!", "!", "1698"]);
-      // (Gone in the very frame the others come back.)
-      expect(selected("select(P1, a);", (frame, g) => { if (frame === 8) { shows(g, MARINE, GHOST, MEDIC); gone(g, MARINE); } })).toEqual(["1699!", "1698,1697!"]);
-      // At another computer too.
-      expect(selected("select(P1, a);", (frame, g) => { if (frame === 8) shows(g, GHOST); }, 1)).toEqual(["1698"]);
+      expect(sent(body, (frame, g) => { if (frame === 12) gone(g, MARINE); if (frame === 16) clicks(g, [GHOST], [0]); if (frame === 20) clicks(g, [MEDIC], [0]); }).slice(0, 2)).toEqual(["1699", ""]);
+      // At another computer select() is nothing, and nothing is sent.
+      expect(sent(body, (frame, g) => { if (frame === 12) clicks(g, [GHOST]); }, 1)).toEqual([]);
     });
-    it("is not followed by a panel that is still to be told, nor by a unit that is gone", () => {
-      const told = (g: GameDwords) => { shows(g, MARINE, GHOST); g.write(PANEL, 1); };
-      expect(selected("select(P1, a);", (frame, g) => { if (frame >= 8 && frame < 12) told(g); if (frame === 12) shows(g, MARINE, MEDIC); }).filter((l) => l.includes(","))).toEqual(["1699,1697"]);
-      expect(selected("select(P1, a);", (frame, g) => { if (frame === 8) { gone(g, GHOST); shows(g, MARINE, GHOST, MEDIC); } })).toEqual(["1699!", "1699,0,1697"]);
+    it("leaves the player's own units in their slots, but for the frame the panel takes its copy in", () => {
+      const own = (frame: number, g: GameDwords) => { if (frame === 4) clicks(g, [GHOST, MEDIC]); };
+      // (The Marine is written to the first slot, is in the slots as the screen is drawn, and the two come back.)
+      expect(selected("await sleep(frames(8)); select(P1, a);", own)).toEqual(["1698,1697", "1699!", "1698,1697"]);
+      // (One of them is dying: the panel waits until it is gone.)
+      let shown = 0;
+      expect(selected("await sleep(frames(8)); select(P1, a);", (frame, g) => {
+        own(frame, g);
+        if (!shown && g.read(SLOTS) === at(MARINE)) shown = frame;
+        if (frame === 7) g.write(at(GHOST) + 0x4c, 0);
+        if (frame === 14) { gone(g, GHOST); clicks(g, [MEDIC]); }
+      })).toEqual(["1698,1697", "1699!", "1697"]);
+      expect(shown).toBeGreaterThan(14);
+      // (Frames between which no screen is drawn: shown again until one is.)
+      const at_: number[] = [];
+      selected("await sleep(frames(8)); select(P1, a);", (frame, g) => { own(frame, g); if (g.read(SLOTS) === at(MARINE)) at_.push(frame); }, 0, (frame) => frame < 8 || frame > 14);
+      expect(at_[at_.length - 1]).toBe(15);
+      expect(at_.length).toBeGreaterThan(3);
     });
     it("is nothing to the other computers", () => {
       expect(selected("select(P1, a);", (frame, g) => { if (frame === 4) g.write(SLOTS, at(MARINE)); if (frame === 8) gone(g, MARINE); }, 1)).toEqual(["1699"]);

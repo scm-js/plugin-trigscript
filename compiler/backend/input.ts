@@ -36,6 +36,7 @@
  * frame and its values are in cells.
  */
 import { STATEMENT_KINDS } from "./emit";
+import { SELECTION_CELLS, SELECT_DUE } from "./selection";
 import type { ArrayDecl, At, BoolExpr, NumExpr, Program, Stmt, VarDecl } from "../ir";
 import type { ActionRecord, TriggerRecord } from "../../vendor/triggers";
 import { MAX_CHAT_BYTES, MAX_CHAT_NUMBER, MOUSE_BUTTONS, inputsOf, parseChatPattern, virtualKey, type ChatPattern, type InputSource, type MouseButton } from "../input";
@@ -113,9 +114,7 @@ const MESSAGES = 0, POINTS = 1;
 const KIND_STATE = 0, KIND_SYNC = 1, KIND_CHAT = 2;
 
 const global = (id: string): VarDecl => ({ id, name: "(input)", kind: "number", shared: true, routed: true, global: true, at: AT0 });
-/** 1 once a slot of this computer's selection was given the unit the game has there (`reselected` in `units.ts`), until the send pass has put the orders back to the selection. */
-export const SELECT_AGAIN = "@in.again";
-export const INPUT_GLOBALS: readonly VarDecl[] = [global(MADE), global(RING), global(NAME_LENGTH), global(LINE_LENGTH), global(TYPED), { ...global(SELECT_AGAIN), top: 1 }];
+export const INPUT_GLOBALS: readonly VarDecl[] = [global(MADE), global(RING), global(NAME_LENGTH), global(LINE_LENGTH), global(TYPED)];
 /** An id of the input's: its arrays, globals and temps are the map's, one of each however many programs and runs read them (as the events' `@ev.`). */
 export const isInputGlobal = (id: string) => id.startsWith("@in.");
 /** The mouse of a player on the map, as the receive pass keeps it: what `underMouse()`'s pick measures from. */
@@ -319,8 +318,8 @@ export function inputValues(program: Program, plan: OwnInputPlan, passes: boolea
   };
 
   const fix = (x: unknown): unknown => {
-    // (A list of statements inside a statement — an if's, a loop's, a try's — as statements: a sync() in it is lowered too.)
-    if (Array.isArray(x)) return x.length && x[0] && typeof x[0] === "object" && STATEMENT_KINDS.has((x[0] as { kind?: string }).kind ?? "") ? stmts(x as Stmt[]) : x.map(fix);
+    // (A list of statements inside a statement — an if's, a loop's, a try's — as statements: a sync() in it is lowered too. One may start with a call, which is no statement kind.)
+    if (Array.isArray(x)) return x.some((y) => y && typeof y === "object" && STATEMENT_KINDS.has((y as { kind?: string }).kind ?? "")) ? stmts(x as Stmt[]) : x.map(fix);
     if (!x || typeof x !== "object") return x;
     const o = x as Record<string, unknown> & { kind?: string };
     if (o.kind === "input") return read(o.input as InputSource);
@@ -777,14 +776,10 @@ export function inputValues(program: Program, plan: OwnInputPlan, passes: boolea
             return when(cmp("==", V(n), k(c)), [...fixes, set(q, bin("+", V(q), k(dwords * 4)))]);
           }),
           poke(k(QUEUED), V(q)),
-          ...(selects ? [set(SELECT_AGAIN, k(0))] : []),
         ]));
       }
-      // (In a map with select() also when a slot of the selection was given back: a message that went out the frame before
-      // put the orders back to a selection without it. 1.16.1 makes the panel's copy when it draws, so that can be; Remastered makes it
-      // in the click itself, and the slot is right before any message. See `reselected` in units.ts.)
-      const put: BoolExpr = cmp("==", V(sent), k(1));
-      body.push(...when(selects ? { kind: "or", items: [put, cmp("==", V(SELECT_AGAIN), k(1))] } : put, restore));
+      // (In a map with select() the Select is its own part's to send, at the end of the frame: what is selected is not always in the slots.)
+      body.push(...when(cmp("==", V(sent), k(1)), selects ? [store(SELECTION_CELLS, k(SELECT_DUE), k(1))] : restore));
       out.push(...when(cmp("==", local(), k(h)), body));
     }
     return out;
@@ -793,6 +788,6 @@ export function inputValues(program: Program, plan: OwnInputPlan, passes: boolea
   here = program.at;
   const body = stmts(program.body);
   const functions = program.functions?.map((f) => ({ ...f, body: stmts(f.body) }));
-  const passed = passes ? { pass: [...receive(), ...(program.pass ?? [])], after: send() } : {};
+  const passed = passes ? { pass: [...receive(), ...(program.pass ?? [])], after: [...send(), ...(program.after ?? [])] } : {};
   return { ...program, body, ...(functions ? { functions } : {}), ...passed, arrays: [...(program.arrays ?? []), ...inputArrays(plan)] };
 }

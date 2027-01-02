@@ -10828,7 +10828,7 @@ export class Structured {
       const one: NumExpr = { kind: "ternary", cond: { kind: "compare", op: "!=", left: cell, right: num(0), at, label }, whenTrue: num(1), whenFalse: num(0), at, label };
       sum = sum ? { kind: "binary", op: "+", left: sum, right: one, at, label } : one;
     }
-    return this.mark<NumExpr>(sum!, e);
+    return this.mark<NumExpr>({ ...sum!, selected: true } as NumExpr, e);
   }
 
   /**

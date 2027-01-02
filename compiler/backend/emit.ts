@@ -26,7 +26,7 @@ import { PlayerGroup, type ActionRecord, type ConditionRecord } from "../../vend
 import { actionDef } from "../../vendor/triggerDefs";
 import { OVERFLOW_FN, errorLine } from "./errors";
 import { sizeOf } from "./outline";
-import { AFTER_END, END, EVEN_BYTES, MOST_ACTS, MOST_CONDS, NOW, PASS_END, STACK, SWITCHES, TRIGGER_BYTES, TRIGGER_OFF, TRIGGER_ON, append, checkGraph, nextOf, type Act, type ActPart, type Compare, type Cond, type Dword, type Graph, type Num, type Region, type Trigger, type Value } from "./graph";
+import { AFTER_END, EARLY_END, END, EVEN_BYTES, MOST_ACTS, MOST_CONDS, NOW, PASS_END, STACK, SWITCHES, TRIGGER_BYTES, TRIGGER_OFF, TRIGGER_ON, append, checkGraph, nextOf, type Act, type ActPart, type Compare, type Cond, type Dword, type Graph, type Num, type Region, type Trigger, type Value } from "./graph";
 
 /** The game's tick (frames since the game started), and the fields of the trigger a map of our own wakes by. */
 export const GAME_TICK = 0x57f23c;
@@ -6283,9 +6283,9 @@ export const refusedAt = (at?: At): string => (at ? `, line ${at.line}${at.file 
  * the game's Display Text — and nothing read that the body did not write first (there is no one to copy it in; a copy
  * within the body is made of triggers by the layout). Returns the graph, or why it cannot be.
  */
-export function emitBody(body: Stmt[], decls: Map<string, VarDecl>, key: string, functions = new Map<string, FuncDecl>(), arrays = new Map<string, ArrayDecl>(), stackDepth = STACK_DEPTH, owner?: number, players: MapPlayers = ANY_PLAYERS, errors?: ProgramErrors, pass?: Stmt[], after?: Stmt[], room = TRIGGERS_MOST): Graph | string {
+export function emitBody(body: Stmt[], decls: Map<string, VarDecl>, key: string, functions = new Map<string, FuncDecl>(), arrays = new Map<string, ArrayDecl>(), stackDepth = STACK_DEPTH, owner?: number, players: MapPlayers = ANY_PLAYERS, errors?: ProgramErrors, pass?: Stmt[], after?: Stmt[], room = TRIGGERS_MOST, early?: Stmt[]): Graph | string {
   try {
-    return emitGraph(body, decls, key, functions, arrays, stackDepth, owner, players, errors, pass, after, room);
+    return emitGraph(body, decls, key, functions, arrays, stackDepth, owner, players, errors, pass, after, room, early);
   } catch (err) {
     if (err instanceof TooLarge) return tooLarge(body);
     throw err;
@@ -6314,7 +6314,7 @@ export function tooLarge(body: Stmt[]): string {
   return `a program of more than ${most} triggers, most of them this task's: it is laid out ${large.copies} times, once for each run of it that can wait at the same time. Give it a smaller { max: … }, or fewer waits${refusedAt(large.line)}`;
 }
 
-function emitGraph(body: Stmt[], decls: Map<string, VarDecl>, key: string, functions: Map<string, FuncDecl>, arrays: Map<string, ArrayDecl>, stackDepth: number, owner: number | undefined, players: MapPlayers, errors: ProgramErrors | undefined, pass: Stmt[] | undefined, after: Stmt[] | undefined, room: number): Graph | string {
+function emitGraph(body: Stmt[], decls: Map<string, VarDecl>, key: string, functions: Map<string, FuncDecl>, arrays: Map<string, ArrayDecl>, stackDepth: number, owner: number | undefined, players: MapPlayers, errors: ProgramErrors | undefined, pass: Stmt[] | undefined, after: Stmt[] | undefined, room: number, early: Stmt[] | undefined): Graph | string {
   const known = new Map(decls);
   for (const f of functions.values()) {
     for (const p of f.params) known.set(p.id, p);
@@ -6365,12 +6365,16 @@ function emitGraph(body: Stmt[], decls: Map<string, VarDecl>, key: string, funct
   // (The map's send pass, the input's: laid out apart too, after the last run's end.)
   const aftered = after?.length ? rw.stmt({ kind: "block", body: after, at: after[0].at } as Stmt) : [];
   const afterStmt: Stmt | undefined = aftered.length ? { kind: "block", body: aftered, at: after![0].at } : undefined;
+  // (What has to be done before the map's own triggers, a select()'s: laid out apart too.)
+  const earlier = early?.length ? rw.stmt({ kind: "block", body: early, at: early[0].at } as Stmt) : [];
+  const earlyStmt: Stmt | undefined = earlier.length ? { kind: "block", body: earlier, at: early![0].at } : undefined;
   const scope = new Scope(known);
   rules(scope);
   scope.slots = planned.slots;
   scope.once = planned.once;
   if (passStmt && !scope.stmt(passStmt, false)) return scope.why || "the events pass";
   if (afterStmt && !scope.stmt(afterStmt, false)) return scope.why || "the send pass";
+  if (earlyStmt && !scope.stmt(earlyStmt, false)) return scope.why || "the selection's pass";
   // (The map's own variables, which no program declares and no run's start sets: 0 as the map starts, one cell each.)
   for (const d of known.values()) if (d.global) scope.declared.add(d.id);
   if (!scope.stmt(s, false)) return scope.why || "?";
@@ -6426,6 +6430,12 @@ function emitGraph(body: Stmt[], decls: Map<string, VarDecl>, key: string, funct
       e.stmt(afterStmt);
       e.goto(AFTER_END);
     }
+    const earlyAt = `${key}:early`;
+    if (earlyStmt) {
+      e.push({ label: earlyAt, conds: [], items: [], keep: true });
+      e.stmt(earlyStmt);
+      e.goto(EARLY_END);
+    }
     // (The functions only the passes call.)
     while (e.pending.length) e.functions();
     e.settleThrown();
@@ -6447,6 +6457,7 @@ function emitGraph(body: Stmt[], decls: Map<string, VarDecl>, key: string, funct
     if (typeof g !== "string" && tasks) g.tasks = tasks;
     if (typeof g !== "string" && passStmt) g.pass = passAt;
     if (typeof g !== "string" && afterStmt) g.after = afterAt;
+    if (typeof g !== "string" && earlyStmt) g.early = earlyAt;
     if (typeof g !== "string" && e.regions.size) g.cells = [...e.regions.values(), ...(g.cells ?? [])];
     const cells = typeof g === "string" ? 0 : (g.cells ?? []).reduce((n, r) => n + r.cells, 0);
     if (cells > STACK_CELLS_MOST) return { e, g: `arrays and stacks of ${cells} cells, past the ${STACK_CELLS_MOST} a map of our own lays out (72 bytes a cell)` };
