@@ -61,7 +61,7 @@ export class Moved {
   private readonly checker: TS.TypeChecker;
   private readonly files: readonly TS.SourceFile[];
   private readonly moving = new Map<TS.Node, boolean>();
-  private readonly known = new Map<TS.Node, Map<TS.Node | undefined, MovedUse[]>>();
+  private readonly known = new Map<TS.Node, { as?: TS.Node; key?: TS.Type; at?: TS.Node; all: MovedUse[]; row?: { list?: TS.Node; type: TS.Type } }[]>();
   private readonly rowOf = new Map<TS.Node, { list?: TS.Node; type: TS.Type }>();
   private readonly handing = new Map<TS.Node, boolean>();
   private runningBeside: Fn[] | undefined;
@@ -219,10 +219,14 @@ export class Moved {
    */
   uses(d: TS.VariableDeclaration | TS.ParameterDeclaration | TS.MethodDeclaration | TS.BindingElement, of: TS.Expression | undefined, row?: TS.Expression, as?: TS.Node): readonly MovedUse[] {
     let had = this.known.get(d);
-    if (!had) this.known.set(d, had = new Map());
-    let uses = had.get(as);
-    if (!uses) had.set(as, uses = this.usesOf(d, of, row, as));
-    return uses;
+    if (!had) this.known.set(d, had = []);
+    // (A function may be handed rows of more than one list: by what the records are.)
+    const first = as && this.rowOf.get(as), key = first?.type ?? (row && !of ? this.checker.getNonNullableType(this.checker.getTypeAtLocation(row)) : undefined), at = first?.list;
+    const uses = had.find((x) => x.as === as && x.key === key && x.at === at);
+    if (uses) { if (uses.row) this.rowOf.set(d, uses.row); return uses.all; }
+    const all = this.usesOf(d, of, row, as);
+    had.push({ as, key, at, all, row: this.rowOf.get(d) });
+    return all;
   }
 
   /** Where a name for a row is followed from, what a use of it is, and which lists may be its row's. */
@@ -238,6 +242,7 @@ export class Moved {
     const type = first ? first.type : of ? this.element(of) : row ? checker.getNonNullableType(checker.getTypeAtLocation(row)) : method ? checker.getTypeAtLocation(d.parent) : checker.getNonNullableType(checker.getTypeAtLocation(name));
     if (!type) return undefined;
     this.rowOf.set(d, { type, ...(mine ? { list: mine } : {}) });
+    const less = !of && !!(first || row);
     // (`this` in another method is another's.)
     const itself = (n: TS.Node): boolean => { let f = n.parent; while (f && (ts.isArrowFunction(f) || !ts.isFunctionLike(f))) f = f.parent; return f === d; };
     const isUse = (n: TS.Node): boolean => (method ? n.kind === ts.SyntaxKind.ThisKeyword && itself(n) : ts.isIdentifier(n) && n !== name && n.text === (name as TS.Identifier).text && declarationOf(ts, checker, n) === d);
@@ -245,7 +250,8 @@ export class Moved {
       const other = this.listOf(list);
       if (mine && other) return mine === other;
       const el = this.element(list);
-      return !!el && this.like(el, type);
+      // (A function may ask for less than the rows have, of the list as well: `(l: { id: number }[], t: { id: number }) => …`.)
+      return !!el && (this.like(el, type) || (less && checker.isTypeAssignableTo(type, el)));
     };
     return { method, around, start, own: ts.isVariableDeclaration(around) ? undefined : method ? d : around.parent as TS.Node, isUse, same };
   }
@@ -676,6 +682,41 @@ export class Moved {
     const look = (n: TS.Node): void => { if (ts.isCallExpression(n) && (isOnCall(ts, this.checker, n) || libraryCallName(ts, this.checker, n) === "start")) out.push(...n.arguments); ts.forEachChild(n, look); };
     this.files.forEach(look);
     return out;
+  }
+
+  /** All that may run while the program waits, by its name too: what an event, a task or a call that is not waited for does. Undefined where that cannot be told. */
+  allBeside(): TS.Node[] | undefined {
+    const { ts } = this, out = new Set<TS.Node>();
+    let known = true;
+    const add = (e: TS.Expression): void => {
+      const x = this.unwrap(e), fns = ts.isCallExpression(x) ? [this.runs(x)] : this.checker.getSignaturesOfType(this.checker.getTypeAtLocation(x), ts.SignatureKind.Call).length ? this.functionsOf(x) ?? [undefined] : [];
+      out.add(x);
+      for (const fn of fns) if (fn?.body) whole(fn.body); else known = false;
+    };
+    // (What a `new` and a getter run is seen as well.)
+    const whole = (body: TS.Node): void => {
+      if (out.has(body)) return;
+      out.add(body);
+      this.calls(body, () => { known = false; }).forEach((f) => { whole(f.body!); });
+      const runs = (n: TS.Node): void => {
+        const made = ts.isNewExpression(n) ? this.checker.getTypeAtLocation(n).symbol?.valueDeclaration : undefined, get = ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n) ? this.fieldAt(n)?.symbol?.declarations?.find((d) => ts.isAccessor(d)) : undefined;
+        for (const d of [made, get]) if (d && !d.getSourceFile().isDeclarationFile) whole(d);
+        ts.forEachChild(n, runs);
+      };
+      runs(body);
+    };
+    const look = (n: TS.Node): void => {
+      const begun = this.begins(n), fn = !begun && ts.isCallExpression(n) ? this.runs(n) : undefined;
+      if (begun) begun.forEach(add);
+      else if (fn && ts.getCombinedModifierFlags(fn as unknown as TS.Declaration) & ts.ModifierFlags.Async) {
+        let up = n.parent;
+        while (ts.isParenthesizedExpression(up)) up = up.parent;
+        if (!ts.isAwaitExpression(up)) add(n as TS.CallExpression);
+      }
+      ts.forEachChild(n, look);
+    };
+    this.files.forEach((f) => { if (!f.isDeclarationFile) look(f); });
+    return known ? [...out] : undefined;
   }
 
   /** Whether `up` is a call that may give back the record `e` it is handed: `same(who)`. */

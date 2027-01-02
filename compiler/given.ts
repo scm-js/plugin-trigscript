@@ -16,12 +16,14 @@ interface Cell { at?: string; same?: string; turn?: Turn }
 interface Step extends Cell { key?: string; waits?: number; type: TS.Type }
 /** Where a record is: what was made or declared (`root`; `this` of a class where no more can be told), and the steps from there. `name`: the variable it is written by, the time that was made, and its fields. */
 interface Place { root: TS.Node | undefined; type: TS.Type; steps: readonly Step[]; name?: { of: TS.Node; time: number; path: readonly string[] };
-  /** Of a list that was moved since: its place is where it went, and a name from before (`before`) still has the one of then. */
-  moved?: true; before?: true }
+  /** Of a list that was moved since: where it was until then, by how many fields of the row, and how often lists were moved when that was said, when it no longer was so, and when it left the list. */
+  was?: { place: Place; fields: number; from: number; to: number; gone?: number };
+  /** By a name from before a list was moved: how often they were when it was given. */
+  before?: number }
 /** A call the walk is inside of, and the function it runs. */
 interface Inside { fn: Fn; call: TS.Node; up: Inside | undefined }
 /** Two places that are one record in JavaScript from `at` on. */
-interface Shared { at: TS.BinaryExpression; to: readonly Place[]; from: readonly Place[]; /** Done as the instance was made: by its constructor. */ made: boolean }
+interface Shared { at: TS.BinaryExpression; to: readonly Place[]; from: readonly Place[]; /** How often lists were moved when that was given. */ moves: number; /** Done as the instance was made: by its constructor. */ made: boolean }
 /** Something done in a function that goes on beside the program. */
 interface Done { place: Place; write: boolean; node: TS.Node; given?: TS.BinaryExpression }
 type State = ReadonlyMap<TS.Node, Move>;
@@ -39,6 +41,8 @@ const MANY = 8;
 const LAST = "last";
 /** What a list's method gives each of its rows to, one a turn. */
 const EACH: ReadonlySet<string> = new Set(["forEach", "map", "flatMap", "filter", "some", "every", "find", "findLast", "findIndex", "findLastIndex"]);
+/** How many of the records two fields share are followed to where the row they are in is given, and how deep. */
+const PARTS = 32, DEEP = 6;
 const FAR = 200_000;
 
 export class RecordsGiven {
@@ -68,11 +72,14 @@ export class RecordsGiven {
   private waits = 0;
   /** While what goes on beside the program is looked through: at whatever turn. */
   private beyond = false;
+  /** Something that goes on beside the program has to do with such records: whose turn it is there, and where a moved row is, is not followed then. */
+  private crossed = false;
 
   /** `kept`: whether the instances of a type are kept by reference, which are one record here too; `known`: whether a variable is one the script knows, whose records are JavaScript's own. */
   constructor(ts: typeof TS, checker: TS.TypeChecker, files: readonly TS.SourceFile[], moved: Moved, root: TS.Node, kept: (type: TS.Type) => boolean, known: (d: TS.VariableDeclaration) => boolean) {
     this.ts = ts; this.checker = checker; this.moved = moved; this.kept = kept; this.known = known; this.files = files;
     if (!files.some((f) => !f.isDeclarationFile && this.gives(f))) return;
+    this.crossed = this.touchedBeside();
     moved.flow(root, undefined, {
       anew: (n) => ts.isVariableDeclaration(n),
       made: (n, s) => this.declared(n as TS.VariableDeclaration, s),
@@ -94,6 +101,20 @@ export class RecordsGiven {
     return is || !!this.ts.forEachChild(n, (c) => this.gives(c) || undefined);
   }
 
+  /** Whether what goes on beside the program asks for, or changes, records of the types that are given whole somewhere, or of one in them. */
+  private touchedBeside(): boolean {
+    const { ts, checker } = this, bodies = this.moved.allBeside(), any = ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter;
+    if (!bodies) return true;
+    if (!bodies.length) return false;
+    const kinds = new Set<TS.Type>();
+    const parts = (t: TS.Type): TS.Type[] => { const x = checker.getNonNullableType(t); return x.isUnion() ? x.types.flatMap(parts) : this.isList(x) ? parts(checker.getIndexTypeOfType(x, ts.IndexKind.Number)!) : x.flags & any || (x.flags & ts.TypeFlags.Object && !x.getCallSignatures().length && !x.symbol?.declarations?.some((d) => d.getSourceFile().isDeclarationFile)) ? [x] : []; };
+    const add = (t: TS.Type): void => { for (const x of parts(t)) if (!kinds.has(x)) { kinds.add(x); for (const p of x.getProperties()) add(checker.getTypeOfSymbol(p)); } };
+    const givenIn = (n: TS.Node): void => { if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) this.moved.targets(n, (x) => { if (this.record(x)) { add(checker.getTypeAtLocation(x)); add(checker.getTypeAtLocation(n.right)); } }); ts.forEachChild(n, givenIn); };
+    this.files.forEach((f) => { if (!f.isDeclarationFile) givenIn(f); });
+    const touches = (n: TS.Node): boolean => (ts.isExpression(n) && parts(checker.getTypeAtLocation(n)).some((t) => t.flags & any || [...kinds].some((k) => k.flags & any || this.like(k, t)))) || !!ts.forEachChild(n, (c) => touches(c) || undefined);
+    return bodies.some(touches);
+  }
+
   private unwrap(e: TS.Expression): TS.Expression { const { ts } = this; while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e) || ts.isSatisfiesExpression(e)) e = e.expression; return e; }
   private typeOf(e: TS.Node): TS.Type { return this.checker.getNonNullableType(this.checker.getTypeAtLocation(e)); }
   private isList(t: TS.Type): boolean { return this.checker.isArrayType(t) || this.checker.isTupleType(t); }
@@ -106,14 +127,17 @@ export class RecordsGiven {
 
   /* ── Where a record is ── */
 
-  private flags(p: Place): { moved?: true; before?: true } { return { ...(p.moved ? { moved: true } : {}), ...(p.before ? { before: true } : {}) }; }
+  private flags(p: Place, less = 0): Pick<Place, "was" | "before"> {
+    const { was } = p, of = was && was.place.steps.length - less;
+    return { ...(was && less <= was.fields ? { was: less ? { ...was, fields: was.fields - less, place: { root: was.place.root, type: was.place.type, steps: was.place.steps.slice(0, of) } } : was } : {}), ...(p.before === undefined ? {} : { before: p.before }) };
+  }
   private step(on: readonly Place[], more: Step, name?: string): Place[] { return on.map((p) => ({ ...this.flags(p), root: p.root, type: p.type, steps: [...p.steps, more], ...(p.name && name !== undefined ? { name: { ...p.name, path: [...p.name.path, name] } } : {}) })); }
 
   /** The places a record an expression names may be in, none where that cannot be told. What a call makes, or the script writes out there, is a place of its own. */
   private places(e: TS.Expression, inside = this.inside, depth = 0): Place[] {
     const { ts, checker } = this, x = this.unwrap(e), type = this.typeOf(x), own = (root: TS.Node): Place[] => [{ root, type, steps: [] }];
     if (depth > 12) return [];
-    if (ts.isIdentifier(x)) { const d = ts.isShorthandPropertyAssignment(x.parent) ? checker.getShorthandAssignmentValueSymbol(x.parent)?.valueDeclaration : declarationOf(ts, checker, x); return d ? this.declaredAs(d, type, inside, depth).map((p) => ({ ...p, name: { of: d, time: this.times.get(d) ?? 0, path: [] }, ...((this.since.get(d) ?? this.moves) < this.moves && p.steps.some((y) => y.key === undefined) ? { before: true as const } : {}) })) : []; }
+    if (ts.isIdentifier(x)) { const d = ts.isShorthandPropertyAssignment(x.parent) ? checker.getShorthandAssignmentValueSymbol(x.parent)?.valueDeclaration : declarationOf(ts, checker, x); return d ? this.declaredAs(d, type, inside, depth).map((p) => ({ ...p, name: { of: d, time: this.times.get(d) ?? 0, path: [] }, ...((this.since.get(d) ?? this.moves) < this.moves && p.steps.some((y) => y.key === undefined) ? { before: Math.min(p.before ?? Infinity, this.since.get(d)!) } : {}) })) : []; }
     if (x.kind === ts.SyntaxKind.ThisKeyword) {
       for (let i = inside; i; i = i.up) {
         if (ts.isArrowFunction(i.fn)) continue;
@@ -131,7 +155,7 @@ export class RecordsGiven {
     if (ts.isCallExpression(x)) {
       const fn = this.moved.runs(x), callee = this.unwrap(x.expression);
       if (fn) { const at: Inside = { fn, call: x, up: inside }; return this.returned(fn).flatMap((r) => this.places(r, at, depth + 1)).slice(0, MANY); }
-      if (ts.isPropertyAccessExpression(callee) && ["at", "find", "findLast"].includes(callee.name.text)) return this.step(this.places(callee.expression, inside, depth + 1), { type, waits: this.waits, ...(callee.name.text === "at" && x.arguments[0] ? this.cell(x.arguments[0], inside, callee.expression) : {}) });
+      if (ts.isPropertyAccessExpression(callee) && ["at", "find", "findLast"].includes(callee.name.text)) return this.step(this.places(callee.expression, inside, depth + 1), { type, waits: this.waits, ...(callee.name.text === "at" && x.arguments[0] && !this.crossed ? this.cell(x.arguments[0], inside, callee.expression) : {}) });
     }
     return own(x);
   }
@@ -153,7 +177,7 @@ export class RecordsGiven {
       const cell = given && !ts.isSpreadElement(given) ? this.cell(given, at!.up, list) : {};
       return cell.same === LAST ? {} : cell;
     }
-    if (!ts.isVariableDeclaration(d) || this.beyond) return {};
+    if (!ts.isVariableDeclaration(d) || this.beyond || this.crossed) return {};
     const turn = this.counts(d) ? this.turns.get(d.parent.parent) : undefined;
     if (turn) return { turn, same: `${this.id(d)}:${turn.pass}:${turn.turn}` };
     return this.again(d) ? {} : { same: `${this.id(d)}#${this.times.get(d) ?? 0}` };
@@ -171,7 +195,7 @@ export class RecordsGiven {
     this.counters.set(d, is);
     return is;
   }
-  private turnOf(loop: TS.Node): Cell { const turn = this.beyond ? undefined : this.turns.get(loop); return turn ? { turn } : {}; }
+  private turnOf(loop: TS.Node): Cell { const turn = this.beyond || this.crossed ? undefined : this.turns.get(loop); return turn ? { turn } : {}; }
 
   private returned(fn: Fn): TS.Expression[] {
     const { ts } = this, out: TS.Expression[] = [];
@@ -211,23 +235,23 @@ export class RecordsGiven {
   /** Whether two places may be one record. Two of which no more is known than their types are not taken to be. */
   private may(a: Place, b: Place): boolean {
     if (this.named(a, b)) return true;
-    if (((a.moved && b.before) || (a.before && b.moved)) && this.likeRow(a, b)) return true;
+    // (A name from before the row was moved: by where it was then, if it was there still, or already, when the name was given.)
+    for (const [x, y] of [[a, b], [b, a]]) if (x.was && y.before !== undefined) return y.before < (x.was.gone ?? Infinity) && this.meet(x.was.place, y, false, y.before >= x.was.from && y.before < x.was.to);
+    return this.meet(a, b, true, true);
+  }
+  /** `turns`: two rows of a list at two turns are two; `cells`: and so are two at two places that are written out. */
+  private meet(a: Place, b: Place, turns: boolean, cells: boolean): boolean {
     let i = a.steps.length - 1, j = b.steps.length - 1;
     for (let own = true; i >= 0 && j >= 0; i--, j--) {
       const x = a.steps[i], y = b.steps[j];
       // (The rows of two turns; and what is in them, where nothing else is ever put there.)
-      if (own && x.key === undefined && y.key === undefined && this.otherTurn(a, i, b, j)) return false;
+      if (turns && own && x.key === undefined && y.key === undefined && this.otherTurn(a, i, b, j)) return false;
       if (x.key === undefined || this.asIs().fields.has(x.key)) own = false;
-      if (x.key !== y.key || (x.at !== undefined && y.at !== undefined && x.at !== y.at)) return false;
+      if (x.key !== y.key || (cells && x.at !== undefined && y.at !== undefined && x.at !== y.at)) return false;
     }
     if (i < 0 && j < 0) return a.root === b.root || ((!a.root || !b.root) && this.like(a.type, b.type));
     // (`this` of a method nobody is seen to call: any instance of its class.)
     return i < 0 ? !a.root && this.like(a.type, b.steps[j].type) : !b.root && this.like(b.type, a.steps[i].type);
-  }
-  /** Whether both are the same field of a row, whichever row that is by now. */
-  private likeRow(a: Place, b: Place): boolean {
-    const key = (p: Place, k: number): string | undefined => p.steps[p.steps.length - k]?.key;
-    for (let k = 1; ; k++) if (key(a, k) !== key(b, k)) return false; else if (key(a, k) === undefined) return this.like(a.steps.at(-1)?.type ?? a.type, b.steps.at(-1)?.type ?? b.type);
   }
   private named(a: Place, b: Place): boolean { return !!a.name && !!b.name && a.name.of === b.name.of && a.name.time === b.name.time && a.name.path.join() === b.name.path.join(); }
   /** Whether two cells are of one list, on one way through it that nothing moved, at two turns: two rows, in a list that has no record twice. */
@@ -278,7 +302,7 @@ export class RecordsGiven {
     if (this.named(a, b)) return true;
     return !!a.root && a.root === b.root && a.steps.length === b.steps.length && a.steps.every((x, i) => x.key === b.steps[i].key && x.at === b.steps[i].at && (x.key ?? x.at) !== undefined);
   }
-  private upTo(p: Place, k: number): Place { const less = p.steps.length - k; return less ? { ...this.flags(p), root: p.root, type: p.type, steps: p.steps.slice(0, k), ...(p.name && p.name.path.length >= less ? { name: { ...p.name, path: p.name.path.slice(0, -less) } } : {}) } : p; }
+  private upTo(p: Place, k: number): Place { const less = p.steps.length - k; return less ? { ...this.flags(p, less), root: p.root, type: p.type, steps: p.steps.slice(0, k), ...(p.name && p.name.path.length >= less ? { name: { ...p.name, path: p.name.path.slice(0, -less) } } : {}) } : p; }
   /** The record `p` is, or is in, that is one of `those`: which step leads on from it, if any. */
   private in(p: Place, those: readonly Place[]): { field: string } | undefined {
     for (let k = p.steps.length; k >= 0; k--) { const it = this.upTo(p, k); if (those.some((q) => this.may(it, q))) return { field: p.steps[k] ? p.steps[k].key ?? "*" : "*" }; }
@@ -303,7 +327,7 @@ export class RecordsGiven {
     return out;
   }
   /** `q.shift()`: the row that was in the list, and not one made there. */
-  private takes(n: TS.Node): boolean { const { ts } = this, on = ts.isCallExpression(n) ? this.unwrap(n.expression) : undefined; return !!on && ts.isPropertyAccessExpression(on) && ["shift", "pop", "splice"].includes(on.name.text) && !this.moved.runs(n as TS.CallExpression); }
+  private takes(n: TS.Node): boolean { const { ts } = this, on = ts.isCallExpression(n) ? this.unwrap(n.expression) : undefined; return !!on && ts.isPropertyAccessExpression(on) && !this.crossed && ["shift", "pop", "splice"].includes(on.name.text) && !this.moved.runs(n as TS.CallExpression); }
   /** A variable, or an instance, is made there: what was said of the one before it, a turn of a loop ago, is not of this one. */
   private anew(out: Map<TS.Node, Move>, is: (root: TS.Node | undefined, made: boolean) => boolean): void {
     for (const [id, x] of this.shared) if ([...x.to, ...x.from].some((p) => is(p.root, x.made))) for (const k of [...out.keys()]) if (textOf(k) === id || textOf(k).startsWith(`${id}|`)) out.delete(k);
@@ -383,15 +407,15 @@ export class RecordsGiven {
 
   private after(n: TS.Node, s: State): State {
     const { ts } = this;
-    if (ts.isAwaitExpression(n)) { if (this.moved.goesOn().length) { this.waits++; this.moves++; } return this.beside(s); }
+    if (ts.isAwaitExpression(n)) { if (!this.crossed && this.moved.goesOn().length) { this.waits++; this.moves++; } return this.beside(s); }
     if (ts.isCallExpression(n)) {
       const callee = this.unwrap(n.expression);
-      if (ts.isPropertyAccessExpression(callee) && MOVES.has(callee.name.text)) this.moves++;
+      if (ts.isPropertyAccessExpression(callee) && MOVES.has(callee.name.text) && !this.crossed) this.moves++;
       if (s.size && ts.isPropertyAccessExpression(callee) && (MOVES.has(callee.name.text) || CHANGES.has(callee.name.text)) && !this.moved.runs(n)) { const on = this.places(callee.expression); for (const p of on) s = this.changed(p, n, s); s = this.moveRows(n, callee.expression, on, this.cellAfter(n, callee), s); }
       return s;
     }
     this.moved.targets(n, (x) => {
-      if (this.isList(this.typeOf(x))) { this.moves++; s = this.moveRows(n, x, this.places(x), (c) => ({ at: c.at, unsure: true }), s); }
+      if (!this.crossed && this.isList(this.typeOf(x))) { this.moves++; s = this.moveRows(n, x, this.places(x), (c) => ({ at: c.at, unsure: true }), s); }
       const whole = ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && !!this.record(x);
       for (const p of this.places(x)) s = whole ? this.given(p, x, n, s) : this.changed(p, n, s);
     });
@@ -419,12 +443,12 @@ export class RecordsGiven {
   /** The rows of a list are moved by `n`, or it is given others: where the two places of a record are from then on. A row taken out is what the call gave. */
   private moveRows(n: TS.Node, of: TS.Expression, on: readonly Place[], cell: (c: Step) => { gone: number } | Cell & { unsure?: boolean }, s: State): State {
     const { ts } = this, el = this.isList(this.typeOf(of)) ? this.checker.getIndexTypeOfType(this.typeOf(of), ts.IndexKind.Number) : undefined;
-    if (!el || ![...this.shared.keys()].some((id) => s.has(by(id)))) return s;
+    if (!el || this.crossed || ![...this.shared.keys()].some((id) => s.has(by(id)))) return s;
     let up = n.parent;
     while (ts.isNonNullExpression(up) || ts.isParenthesizedExpression(up) || ts.isAsExpression(up)) up = up.parent;
     // (`q.push(q.shift()!)`: it may be in a list again. Where nothing is done with it, what is said stays as it was: it may have been there twice.)
     const drop = ts.isExpressionStatement(up), followed = (drop || (ts.isVariableDeclaration(up) && ts.isIdentifier(up.name) && !this.again(up))) && !this.asIs().rows.some((t) => this.like(t, el)), out = new Map(s);
-    const move = (p: Place): Place => {
+    const move = (p: Place, said: number): Place => {
       for (let k = p.steps.length - 1; k >= 0; k--) {
         const c = p.steps[k], list = this.upTo(p, k);
         if (c.key !== undefined || !this.like(c.type, el)) continue;
@@ -432,9 +456,10 @@ export class RecordsGiven {
         // (A list that is reached by a name of which no more is known may be this one.)
         if (!sure && !on.some((q) => this.may(list, q) || [q, list].some((x) => !x.root || (!x.steps.length && ts.isVariableDeclaration(x.root) && this.again(x.root))))) continue;
         const now = sure && c.waits === this.waits ? cell(c) : {}, to = "gone" in now && !followed ? (drop ? { at: c.at, unsure: true } : {}) : now, rest = p.steps.slice(k + 1), name = p.name && !p.name.path.some((x) => x.startsWith("[")) ? { name: p.name } : {};
-        if ("gone" in to) return { moved: true, root: n, type: this.typeOf(n), steps: [...(this.isList(this.typeOf(n)) ? [{ type: c.type, at: String(to.gone), waits: this.waits }] : []), ...rest], ...name };
+        const was = p.was ?? { place: { root: p.root, type: p.type, steps: p.steps }, fields: rest.length, from: said, to: this.moves };
+        if ("gone" in to) return { was: { ...was, gone: this.moves }, root: n, type: this.typeOf(n), steps: [...(this.isList(this.typeOf(n)) ? [{ type: c.type, at: String(to.gone), waits: this.waits }] : []), ...rest], ...name };
         const { unsure, ...is } = to;
-        return { moved: true, root: p.root, type: p.type, steps: [...p.steps.slice(0, k), { type: c.type, waits: unsure ? -1 : this.waits, ...is }, ...rest], ...name };
+        return { was, root: p.root, type: p.type, steps: [...p.steps.slice(0, k), { type: c.type, waits: unsure ? -1 : this.waits, ...is }, ...rest], ...name };
       }
       return p;
     };
@@ -442,7 +467,7 @@ export class RecordsGiven {
     // (What the call gave the time before, a turn of a loop ago, is another.)
     if (this.takes(n)) this.anew(out, (root) => root === n);
     for (const [id, x] of live) if (out.has(by(id))) {
-      const to = x.to.map(move), from = x.from.map(move);
+      const to = x.to.map((p) => move(p, x.moves)), from = x.from.map((p) => move(p, x.moves));
       if (to.every((p, i) => p === x.to[i]) && from.every((p, i) => p === x.from[i])) continue;
       const now = this.idOf(x.at, [...to, ...from]);
       if (!this.shared.has(now)) this.shared.set(now, { ...x, to, from });
@@ -453,7 +478,7 @@ export class RecordsGiven {
   /** What one is known by; `turns` false: whichever turn that is of. */
   private idOf(at: TS.Node, all: readonly Place[], turns = true): string {
     const cell = (y: Step): string => !turns ? `[${y.at ?? ""}]` : `[${y.at ?? ""}${y.same ? `=${y.same}` : ""}${y.turn ? `~${y.turn.pass}:${y.turn.turn}:${y.turn.moves}` : ""}${y.waits ? `w${y.waits}` : ""}]`;
-    return `${this.id(at)}:${all.map((q) => `${q.root ? this.id(q.root) : "?"}${q.steps.map((y) => (y.key === undefined ? cell(y) : `.${y.key}`)).join("")}${q.moved ? "!" : ""}/${q.name ? `${this.id(q.name.of)}.${q.name.time}${q.name.path.join("")}` : ""}`).join()}`;
+    return `${this.id(at)}:${all.map((q) => `${q.root ? this.id(q.root) : "?"}${q.steps.map((y) => (y.key === undefined ? cell(y) : `.${y.key}`)).join("")}${q.was ? `!${q.was.from}-${q.was.to}-${q.was.gone ?? ""}${q.was.place.steps.map((y) => (y.key === undefined ? cell(y) : `.${y.key}`)).join("")}` : ""}/${q.name ? `${this.id(q.name.of)}.${q.name.time}${q.name.path.join("")}` : ""}`).join()}`;
   }
 
   /** A field of a record is given something: of one that is in two places, by which of the two. */
@@ -500,14 +525,34 @@ export class RecordsGiven {
       const live = [...this.shared].filter(([id]) => out.has(by(id))).map(([, x]) => x), also = known.length === 1 ? live.flatMap(({ to, from }) => [[to, from], [from, to]].filter(([a]) => a.length === 1 && this.is(a[0], known[0])).map(([, b]) => b)).filter((b) => !b.some((q) => this.is(q, p))) : [];
       for (const given of [known, ...also.slice(0, MANY)]) {
         const id = this.idOf(n, [p, ...given]);
-        if (!this.shared.has(id)) this.shared.set(id, { at: n, to: [p], from: given, made: !!p.root && ts.isNewExpression(p.root) && this.within(p.root) });
+        if (!this.shared.has(id)) this.shared.set(id, { at: n, to: [p], from: given, moves: this.moves, made: !!p.root && ts.isNewExpression(p.root) && this.within(p.root) });
         // (Each row of a list is given it again, walk after walk: none of those is behind.)
         const same = this.idOf(n, [p, ...given], false);
         for (const [had, x] of this.shared) if (x.at === n && (had === id || this.idOf(n, [...x.to, ...x.from], false) === same)) for (const k of [...out.keys()]) if (textOf(k).startsWith(`${had}|`)) out.delete(k);
         out.set(by(id), { node: n, via: n, how: "" });
       }
+      this.parts(p, known, s, out);
     }
     return out;
+  }
+
+  /** `f.last = f.pos; g.weak = f`: what two fields share is in the field the row is given to as well, a copy more: `g.weak.pos` is `g.weak.last`, and `f.last`. */
+  private parts(p: Place, rows: readonly Place[], s: State, out: Map<TS.Node, Move>): void {
+    const inRow = (q: Place): Place | undefined => {
+      for (let k = q.steps.length - 1; k >= 0; k--) { const it = this.upTo(q, k); if (rows.some((row) => this.may(it, row))) return q.steps.slice(k).reduce<Place>((on, x) => this.step([on], x, x.key === undefined ? undefined : `.${x.key}`)[0], p); }
+      return undefined;
+    };
+    let left = PARTS;
+    for (const [had, x] of [...this.shared]) {
+      if (!s.has(by(had))) continue;
+      const [to, from] = [x.to, x.from].map((those) => those.map(inRow).filter((q): q is Place => !!q && q.steps.length <= DEEP));
+      for (const [a, b] of [[to, x.from], [x.to, from], [to, from]] as const) {
+        if (!a.length || !b.length || (a === x.to && b === x.from) || --left < 0) continue;
+        const id = this.idOf(x.at, [...a, ...b]);
+        if (!this.shared.has(id)) this.shared.set(id, { ...x, to: a, from: b, moves: this.moves });
+        for (const [k, m] of s) if (textOf(k) === had || textOf(k).startsWith(`${had}|`)) out.set(by(id + textOf(k).slice(had.length)), m);
+      }
+    }
   }
 
   /** While a program waits, and once it is done: what goes on beside it may be done then. */
