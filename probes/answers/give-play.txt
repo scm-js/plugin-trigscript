@@ -1,0 +1,84 @@
+TrigScript give units: four stops in one map
+============================================
+
+Played in Remastered 2027-01-02, from a recording: give() is right at all four stops. One thing is not: the Marines of 3c.
+That was select()'s, used at stop 2, and not give()'s. It is mended and played since (select-click-play.txt).
+
+The map: trigscript-give-play.scx, beside this file ("TrigScript give units" in the lobby). In Remastered, play it alone, game
+type Use Map Settings: you are Player 1, leave the computers as Players 2 and 3 (3 is your ally). Speed Fastest.
+
+What it is for: a script gives units to another player. The game's own count of units and the supply now go with them. That works
+in the old game (1.16.1), run on this computer. Whether Remastered does the same, only playing shows.
+
+How long: two to three minutes. The stops run by themselves. Only stop 2 needs you: press M three times.
+
+What to send: a recording of the whole screen, from before you start the map to the end. The supply at the TOP RIGHT has to be in
+it. Then answer what the recording cannot show.
+
+Keys: N next stop, B the stop before, R this stop again. The map waits on its first page until you press N.
+Wait for "Done, N goes on" in the last line before the next N. If it has not come after half a minute, press N all the same and
+write down which stop it was.
+
+What the screen says:
+  works    green. The map's own numbers are right.
+  FAILED   red. They are not. Leave it on the screen for a few seconds, for the recording.
+  "Top right must be: ..."  yellow. What the game's own supply has to show at that moment, one number for each race that has a
+           Depot, an Overlord or a Pylon. It may take a quarter of a second to follow.
+  "supply 3 7 5"  three numbers are always Zerg, Terran, Protoss, in that order.
+
+If the game ends by itself ("EUD ERROR", or any message): write down its code, all of it, and the stop:
+  -> it did not end.
+Then start the map again and press N about once a second until you are past that stop. A stop does nothing in its first two
+seconds. If the map does not load at all, or ends before its first page, say so and stop there.
+
+STOP 1: units of all three races (about 12 seconds)
+14 units of yours. After four seconds all go to Player 3, after four more they come back. The Depot, the Overlord and the Pylon
+stay yours. They change colour each time.
+1a. Any line that says FAILED, with its numbers:
+  -> none: every line says works.
+1b. Does the top right show three supplies, and the numbers of the yellow line: 3/8, 7/8, 5/8, then 0/8 three times, then as at first?
+  -> yes: 3/8, 7/8, 5/8, then 0/8 three times, then as at first. (The bar has them as Protoss, Terran, Zerg.)
+
+STOP 2: room for one more Marine (about 15 seconds, and your three presses)
+A Barracks is selected for you. Press M each time a line says "Press M now". It waits for you, take your time. Use the key, not the
+mouse. If you have clicked something else, click the Barracks first. There is ore for one Marine only, and only while the line says
+"Press M now", so a second M, or one too early, does no harm ("Not enough minerals").
+2a. The first M: 8 of 8. Does the game say "Not enough supplies", and is no Marine trained?
+  -> yes: "Not enough supplies", Trained: 0.
+2b. Then Player 3's Depot, Overlord and Pylon become yours. Does the top right go to 8/16, with two more supplies, 0/8 each?
+  -> yes: 8/16, and 0/8 twice.
+2c. The second M: does a Marine come?
+  -> yes: one Marine, 9/16.
+2d. Then a Depot, the Overlord and the Pylon go to Player 3. Does the top right show 9/8 and nothing else? Does the third M get
+    "Not enough supplies" again?
+  -> yes: 9/8 alone, the 9 in red, and "Not enough supplies" again.
+2e. Any line that says FAILED, with its numbers:
+  -> none.
+
+STOP 3: guns, and who sits inside (about 20 seconds)
+Two Marines walk into the Bunker. Then a Siege Tank, a Goliath and the Bunker shoot at three targets. After five seconds all three
+go to Player 3. The Marines inside stay yours. At the end the Bunker is destroyed.
+In the old game: about 4, 6 and 16 hits of yours, then 3, 6 and 17. They differ a little each time. Player 3's Tank and Goliath may
+roll forward, and may both shoot at the same target: a computer's units choose for themselves. You have no Depot here, so the top
+right shows no supply.
+3a. Any line that says FAILED, with its numbers:
+  -> none. Tank 4 hits, then 3; Goliath 6, then 6; the Marines inside 15, then 17.
+3b. After the change, do all three go on shooting? Does a turret stand still, or keep your colour?
+  -> yes, all three go on.
+3c. When the last line says "Done": are there two Marines in your colour? Click one and send it somewhere, before you press N. Does
+    it go?
+  -> two Marines, yours, and one can be selected. NO, IT DOES NOT GO: some nine right clicks on the ground, on both Marines, and the Move
+     button never lights. In the lifted 1.16.1 game both walk. Why: select-click-play.txt.
+
+STOP 4: given units die (about 25 seconds)
+Eight units of Player 3's become yours and are killed. Eight of yours become his and are removed. Then a Dropship with two Marines
+of yours inside becomes his and is shot down.
+4a. Any line that says FAILED, with its numbers:
+  -> none.
+4b. Does the top right come back to 0/8 three times at the end?
+  -> yes.
+4c. The last line, "The largest number left in the game's tables": is it 0?
+  -> yes, 0.
+
+Anything else that looked wrong, anywhere:
+  -> only the Marines of 3c.

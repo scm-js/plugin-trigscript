@@ -4495,7 +4495,7 @@ var ProgramRun = class {
         const used = [];
         const text = yield* this.parts(s.parts, used);
         this.used(...used);
-        this.sim.print(this, s.position === "center" ? this.shown({ s: text, room: 1 }, s.at, "the line at the centre of the screen", CENTRE_TEXT_BYTES) : text, s.to, s.at);
+        if (text || s.position === "center") this.sim.print(this, s.position === "center" ? this.shown({ s: text, room: 1 }, s.at, "the line at the centre of the screen", CENTRE_TEXT_BYTES) : text, s.to, s.at);
         return "next";
       }
       case "buildText": {
@@ -7889,9 +7889,9 @@ ${kw}interface Unit {
   /** Send the unit somewhere, as the Order action does, this unit alone. */
   order(order: "move" | "patrol" | "attack", target: Location): void;
   /**
-   * Hand the unit to another player. The game's own count of a player's units, which countUnits() and command() ask when
-   * they are given no location, does not change with it, and is one too few once the unit dies: after a give(), count with a
-   * location, countUnits(P2, units.TerranMarine, locations.Anywhere).
+   * Hand the unit to another player. The game's own counts go with it, as with giveUnits(): what countUnits() and command()
+   * say with no location, and the supply. The score stays as it is. What a transport, a Bunker or a Carrier has inside stays
+   * with its old player: give those units too.
    */
   give(player: Player): void;
   /**
@@ -8069,12 +8069,16 @@ ${kw}interface Task extends Promise<void> {
  * script is built has a start() for each of its turns.
  */
 ${kw}function start(task: Promise<unknown> | (() => Promise<unknown>), options?: { max?: number }): Task;
-/** True on the frame its condition becomes true, false until it becomes false and true again. Inside program(), in an if: \`if (rose(bring(\u2026)))\`. */
+/**
+ * True on the frame its condition becomes true, false until it becomes false and true again. Inside program(), in an if:
+ * \`if (rose(bring(\u2026)))\`. In a task that is started again, or an async handler, it does not begin anew: use a variable.
+ */
 ${kw}function rose(condition: Condition | boolean): boolean;
 /**
  * True the first time its condition holds, never again. Inside program(), in an if. In an event's handler: once whoever
  * \`by\` is, or once a player if it asks about \`by\` (\`once(score[by] >= 10)\`) or the game (but a unit's hp).
- * In a task, once for each that can wait beside another, not each run: use a variable.
+ * In a task that is started again, or an async handler, it is neither once for each run nor once in all: use a variable,
+ * made in the task or outside it.
  */
 ${kw}function once(condition: Condition | boolean): boolean;
 /**
@@ -8085,14 +8089,16 @@ ${kw}function once(condition: Condition | boolean): boolean;
  * It starts as the game starts, at a value known when the script is built; a loop around the declaration does not
  * put it back. Programs run in the order they are written, each one's players in slot order: a write is seen at once by
  * what runs later in the frame, and by what ran before it on the next frame. A shared list has a fixed number of places:
- * \`shared([0, 0, 0])\`, and no push(). For a fraction or a player say so:
- * \`let speed: fixed = shared(1.5)\`, \`let turn: Player = shared(P1)\`.
+ * \`shared([0, 0, 0])\`, and no push(). For a fraction say so:
+ * \`let speed: fixed = shared(1.5)\`. Started with a player it holds a player: \`let turn = shared(P1)\`.
  * In a test: \`sim.program("waves").score\`, of any program that uses it.
  */
-${kw}function shared(initial: number): number;
+${kw}function shared<T extends number>(initial: T): SharedAs<T>;
 ${kw}function shared(initial: boolean): boolean;
-${kw}function shared(initial: number[]): number[];
+${kw}function shared<T extends number>(initial: T[]): SharedAs<T>[];
 ${kw}function shared(initial: boolean[]): boolean[];
+/** What a shared() value is from its start on: a player stays one, and any other number is a number. */
+${kw}type SharedAs<T> = "__kind" extends keyof T ? (T extends { readonly __kind?: infer K } ? ("player" extends K ? Player : number) : number) : number;
 /** The value kept within low \u2026 high: Math.min(Math.max(value, low), high). Works on variables inside program() and on numbers outside. */
 ${kw}function clamp(value: number, low: number, high: number): number;
 /** The same 32 bits read as a u32: u32(-1) is 4 294 967 295. Costs nothing in a program; \`x >>> 0\` says the same. */
@@ -9662,6 +9668,7 @@ function libraryImports(texts, libraries) {
 
 // compiler/check.ts
 var MAKES = /* @__PURE__ */ new Set([ActionType.CreateUnit, ActionType.CreateUnitWithProperties]);
+var CHANGES_UNITS = /* @__PURE__ */ new Set([...MAKES, ActionType.KillUnit, ActionType.KillUnitAt, ActionType.RemoveUnit, ActionType.RemoveUnitAt, ActionType.MoveUnit, ActionType.MoveLocation, ActionType.GiveUnits]);
 
 // compiler/local.ts
 var SHOWN = /* @__PURE__ */ new Set([ActionType.PlayWav, ActionType.DisplayText, ActionType.CenterView, ActionType.MinimapPing, ActionType.SetMissionObjectives]);
@@ -9742,6 +9749,14 @@ var SHIELDED = epd2(6703024);
 var GROUPS = epd2(6698912);
 var DIMENSIONS = epd2(UNIT_DIMENSIONS);
 var TOTALS = [[8, epd2(5774964), epd2(5775012)], [16, epd2(5775300), epd2(5775348)], [32, epd2(5775588), epd2(5775636)]];
+var COUNTED = epd2(5776164);
+var FINISHED = epd2(5787108);
+var CLASS_COUNTS = { men: epd2(5774820), buildings: epd2(5775156), factories: epd2(5775492) };
+var SUPPLY_USED = epd2(5775732);
+var SUPPLY_PROVIDED = epd2(5775684);
+var TYPE_FLAGS = epd2(6701184);
+var TYPE_USES = epd2(6700264);
+var TYPE_PROVIDES = epd2(6702792);
 var word = (byte, bytes2) => {
   const dword = byte >> 2, shift = 8 * (byte & 3);
   return { dword, mask: bytes2 === 4 ? 4294967295 : (2 ** (8 * bytes2) - 1) * 2 ** shift >>> 0, shift };
@@ -9753,6 +9768,8 @@ var OWNER = word(76, 1);
 var ORDER = word(77, 1);
 var TYPE = word(100, 2);
 var UNIT_MOST = UNIT_TABLE2 + STRIDE * PLACES;
+var QUEUED_TYPES = 152 >> 2;
+var QUEUE_AT = word(164, 1);
 var ORDER_STATE = word(78, 1);
 var X = word(40, 2);
 var Y = word(42, 2);
