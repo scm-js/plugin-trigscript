@@ -8488,7 +8488,8 @@ frame it is asked for (0.005 to 0.007 ms in Remastered's time).
 
 **Open:**
 - *Not played in Remastered:* the 16 spells of `probes/game-powers.tsx` were (2026-12-28), by the same order, place and target. Not played: the Yamato Gun, Consume, Parasite, Optical Flare, Infestation, Healing, Spider Mines, Scanner Sweep; the way written for a far target; the Arbiter as it
-  is made; the caster freed.
+  is made; the caster freed. `probes/cast-play.tsx` is the map for all of it but the last, with its questions in `probes/answers/cast-play.txt`. The Arbiter's line there, and the Medic's whose heal ends, are the ones to look at first:
+  they stand on a status bit cleared (`+0xDC`, `0x1000`), and of that field Remastered is known to take some bits (invincible, hallucinated) and to do nothing with others (the cloak's two).
 - *What is no spell at something* has no word of its own yet: Siege Mode, Burrowing and the cloaks (the game sets a bit beside the order, and the way back is refused to a player who has not researched them), Lurker Aspect, the two merges, a nuclear strike. Stim Packs are written out.
 - *A Vulture's mines* (`+0xC0`) cannot be read or given in a program but by `memory`.
 - *A target the spell does not take* ends the cast unpaid, and with it the order the caster had: `ghost.cast(techs.Lockdown, marine)` every frame, and the Ghost shoots less (95 points in 300 frames for 127). To leave it alone as one without the energy is, the routine
