@@ -18,13 +18,13 @@ const LIB = defaultLib(), NAMES = defaultScriptNames(), CHK = scenario(), FRAMES
 export const compiled = (src: string): CompileResult => compileScript(ts, { "main.ts": src }, NAMES, { lib: LIB, own: OWN });
 export const messages = (src: string): string[] => compiled(src).diagnostics.map((d) => d.message);
 
-/** What JavaScript prints of the same script; random() gives 0. */
+/** What JavaScript prints of the same script; random() gives 0, and an empty text no line, as the game shows none. */
 async function js(src: string): Promise<string[]> {
   const out: string[] = [], frame = () => new Promise<void>((r) => { setTimeout(r, 0); });
   let done: unknown;
   const text = ts.transpileModule(src, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
   new Function("print", "program", "nextFrame", "start", "random", text)(
-    (s: string) => { out.push(s); if (out.length > 200) throw new Error("It never ends."); },
+    (s: string) => { if (s) out.push(s); if (out.length > 200) throw new Error("It never ends."); },
     (body: () => unknown) => { done = body(); }, frame, (p: unknown) => (typeof p === "function" ? p() : p), () => 0);
   await done;
   for (let i = 0; i < FRAMES; i++) await frame();

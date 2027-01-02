@@ -45,7 +45,8 @@ function built(source: string, want: string[]) {
   if (isRefused(out)) throw new Error(out.refused);
   expect(walkBuiltMap(out.chk, out.stats.players, out.stats.entries, 40).printed.map((p) => p.text), source).toEqual(want);
 }
-const same = async (source: string) => built(source, await asJavaScript(source));
+// (The game shows no line for an empty text.)
+const same = async (source: string) => built(source, (await asJavaScript(source)).filter((line) => line !== ""));
 
 describe("a table asked with a name of a few texts", () => {
   const D = `type D = "easy" | "hard";\nconst MULT: Record<D, number> = { easy: 1, hard: 3 };\n`;

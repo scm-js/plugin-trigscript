@@ -438,22 +438,64 @@ function always(c: BoolExpr, value: boolean): boolean {
   }
 }
 
+/** Whether something in a tree, a called function's body included, is one that `is` looks for. */
+function somewhere(root: unknown, is: (o: { kind?: string }) => boolean, functions: Map<string, FuncDecl>, seen = new Set<string>()): boolean {
+  if (Array.isArray(root)) return root.some((x) => somewhere(x, is, functions, seen));
+  if (!root || typeof root !== "object") return false;
+  const o = root as { kind?: string; fn?: unknown }, f = typeof o.fn === "string" && !seen.has(o.fn) ? functions.get(o.fn) : undefined;
+  if (f) seen.add(f.id);
+  return is(o) || (!!f && somewhere(f.body, is, functions, seen)) || Object.values(o).some((v) => !!v && typeof v === "object" && somewhere(v, is, functions, seen));
+}
+
+/** Whether a condition may come out another way each time round a loop: it reads what the loop assigns, draws a number, or calls what changes something outside itself. */
+function mayTurn(cond: BoolExpr, round: Stmt[], functions: Map<string, FuncDecl>): boolean {
+  const changed = assigned(round, functions);
+  if ([...reads(cond, undefined, functions)].some((id) => changed.has(id)) || somewhere(cond, (o) => o.kind === "random" || o.kind === "randomInt", functions)) return true;
+  let turns = false;
+  // A call in the condition that changes what is outside it may change what the condition finds: `while (move(0, 1, 0)) {}`.
+  eachCall(cond, (c) => {
+    const fn = c.fn ? functions.get(c.fn) : undefined;
+    const own = new Set([...declarations(fn ? fn.body : c.body), ...(fn ? fn.params : c.params.map((p) => p.decl))].map((d) => d.id));
+    if (c.result) own.add(c.result.decl.id);
+    if (fn?.result) own.add(fn.result.decl.id);
+    if ([...assigned([{ kind: "call", call: c, at: c.at, label: c.label }], functions)].some((id) => !own.has(id))) turns = true;
+  });
+  return turns;
+}
+
+/**
+ * Whether a loop that never sleeps is left only by an `if` whose test nothing in it changes: one that does not leave the first time round
+ * never does. Not where two such tests, or one and the loop's own, read the same, which may be each other's opposite, nor for a way out of a switch, a loop or a try.
+ */
+function leavesInVain(cond: BoolExpr | undefined, round: Stmt[], body: Stmt[], functions: Map<string, FuncDecl>): boolean {
+  if (somewhere(round, (o) => o.kind === "sleep" || o.kind === "throw", functions)) return false;
+  const asked = cond ? reads(cond, undefined, functions) : new Set<string>();
+  const stays = (s: Stmt): boolean => {
+    if (s.kind === "block") return s.body.every(stays);
+    if (s.kind !== "if") return !leaves([s]) && !returns(s);
+    const then = s.then.every(stays), other = (s.else ?? []).every(stays);
+    if (always(s.cond, true) || then === other) return then;
+    if (always(s.cond, false)) return other;
+    if (mayTurn(s.cond, round, functions)) return false;
+    const its = reads(s.cond, undefined, functions), again = [...its].some((id) => asked.has(id));
+    its.forEach((id) => asked.add(id));
+    return !again;
+  };
+  // (A `return` of a function called here is that function's.)
+  const returns = (x: unknown): boolean => !!x && typeof x === "object" && ((x as { kind?: string }).kind === "return" || Object.entries(x).some(([k, v]) => k !== "call" && returns(v)));
+  return body.every(stays);
+}
+
 function checkSleeps(body: Stmt[], out: ProgramDiagnostic[], functions: Map<string, FuncDecl>) {
   const stmt = (s: Stmt) => {
     switch (s.kind) {
       case "while": case "for": case "do": {
-        let moves = s.cond ? [...reads(s.cond, undefined, functions)].some((id) => assigned(s.kind === "for" ? [...s.body, ...s.update] : s.body, functions).has(id)) : false;
-        // A call in the condition that changes what is outside it may change what the condition finds: `while (move(0, 1, 0)) {}`.
-        if (s.cond && !moves) eachCall(s.cond, (c) => {
-          const fn = c.fn ? functions.get(c.fn) : undefined;
-          const own = new Set([...declarations(fn ? fn.body : c.body), ...(fn ? fn.params : c.params.map((p) => p.decl))].map((d) => d.id));
-          if (c.result) own.add(c.result.decl.id);
-          if (fn?.result) own.add(fn.result.decl.id);
-          if ([...assigned([{ kind: "call", call: c, at: s.at, label: s.label }], functions)].some((id) => !own.has(id))) moves = true;
-        });
-        if (!moves && !sleepsOnEveryPath(s.body) && !leaves(s.body) && !(s.kind === "do" && always(s.cond, false))) out.push({ at: s.at, endless: true, message: s.cond
+        const round = s.kind === "for" ? [...s.body, ...s.update] : s.body, moves = !!s.cond && mayTurn(s.cond, round, functions);
+        const stuck = !moves && !(s.kind === "do" && always(s.cond, false));
+        if (stuck && !sleepsOnEveryPath(s.body) && !leaves(s.body)) out.push({ at: s.at, endless: true, message: s.cond
           ? "This loop's condition never changes inside it, and no path around it sleeps. A program runs until it sleeps or ends, all within one frame of the game, so this loop would never give the frame back and the game would freeze. Add sleep(frames(1)) inside it, or change what it tests."
           : "A loop without an end needs a sleep() on every path around it. A program runs until it sleeps or ends, all within one frame of the game, so this loop would freeze the game. Add sleep(frames(1)) at the end of its body." });
+        else if (stuck && leaves(s.body) && leavesInVain(s.cond, round, s.body, functions)) out.push({ at: s.at, endless: true, message: "Nothing in this loop changes what it asks before it breaks, and it never sleeps: all of it runs within one frame of the game. If it does not break the first time round it never does, and the game would freeze. Add sleep(frames(1)) at the end of its body, or change what it asks." });
         s.body.forEach(stmt);
         if (s.kind === "for") s.update.forEach(stmt);
         break;

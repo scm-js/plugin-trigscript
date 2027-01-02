@@ -17,12 +17,12 @@ const LIB = defaultLib(), NAMES = defaultScriptNames(), FRAMES = 24;
 const compile = (source: string) => compileScript(ts, { "main.ts": source }, NAMES, { lib: LIB, own: OWN });
 const errors = (source: string) => compile(source).diagnostics.map((d) => d.message);
 
-/** What a script prints as JavaScript. */
+/** What a script prints as JavaScript, but an empty text, for which the game shows no line. */
 async function asJavaScript(source: string): Promise<string[]> {
   const out: string[] = [], nextFrame = () => new Promise<void>((r) => setTimeout(r, 0));
   const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
   let done: unknown;
-  new Function("print", "program", "nextFrame", "start", js)((s: string) => out.push(String(s)), (p: () => unknown) => { done = p(); }, nextFrame, (p: () => unknown) => p());
+  new Function("print", "program", "nextFrame", "start", js)((s: string) => { if (s) out.push(String(s)); }, (p: () => unknown) => { done = p(); }, nextFrame, (p: () => unknown) => p());
   await done;
   for (let i = 0; i < 12; i++) await nextFrame();
   return out;

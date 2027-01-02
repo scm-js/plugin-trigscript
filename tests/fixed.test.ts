@@ -60,6 +60,17 @@ describe("a number with a fraction", () => {
   });
 });
 
+describe("a rate that a program cannot hold as it is", () => {
+  const marked = (body: string, top = "") => { const r = compile(`${top}program(() => { setResources(P1, "set", 3, "gas"); const n = gas(P1); ${body} });`); expect(r.diagnostics.map((d) => d.message)).toEqual([]); return r.hints.filter((h) => h.label === "can be one off").length; };
+  it("is said where a whole number times it is rounded down, up or to the nearest", () => {
+    for (const body of ["let rate = 0.7; if (n > 5) rate = 0.5; print(`${Math.floor(n * rate)}`);", "let rate = 0.7; if (n > 5) rate = 0.5; print(`${Math.round(rate * n)}`);", "const rates = [0.1, 0.5]; print(`${Math.ceil(n * rates[n - 2])}`);", "const pay = (r: number) => Math.floor(n * r); let r = 0.3; if (n > 5) r = 2; print(`${pay(r)}`);"]) expect([body, marked(body)]).toEqual([body, 1]);
+  });
+  it("is not said of a rate that is held as it is, a constant's, a rate in percent, or where nothing is rounded", () => {
+    for (const body of ["let rate = 0.75; if (n > 5) rate = 0.5; print(`${Math.floor(n * rate)}`);", "print(`${Math.floor(n * 0.7)}`);", "let percent = 70; if (n > 5) percent = 50; print(`${Math.floor(n * percent / 100)}`);", "let rate = 0.7; if (n > 5) rate = 0.5; print(`${n * rate}`);", "let a = 0.7, b = 1.5; if (n > 5) { a = 0.1; b = 0.3; } print(`${Math.floor(a * b)}`);"]) expect([body, marked(body)]).toEqual([body, 0]);
+    expect(printed("let percent = 70; if (g > 5) percent = 50; print(`${Math.floor((g + 7) * percent / 100)}`);")).toEqual(["7"]);
+  });
+});
+
 describe("Math of fixed numbers, as the game computes it", () => {
   const close = (raw: number, want: number, within: number) => expect(Math.abs(raw / 65536 - want)).toBeLessThanOrEqual(within);
   const SIN = sinTable(), ATAN = atanTable();

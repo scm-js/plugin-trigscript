@@ -1372,7 +1372,8 @@ class ProgramRun {
         const used: TextValue[] = [];
         const text = yield* this.parts(s.parts, used);
         this.used(...used);
-        this.sim.print(this, s.position === "center" ? this.shown({ s: text, room: 1 }, s.at, "the line at the centre of the screen", CENTRE_TEXT_BYTES) : text, s.to, s.at);
+        // (The game shows no line for an empty text; at the centre it clears the line there.)
+        if (text || s.position === "center") this.sim.print(this, s.position === "center" ? this.shown({ s: text, room: 1 }, s.at, "the line at the centre of the screen", CENTRE_TEXT_BYTES) : text, s.to, s.at);
         return "next";
       }
       case "buildText": {

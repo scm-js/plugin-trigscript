@@ -56,6 +56,16 @@ const GROUP_BITS: Record<number, number> = { 230: 0x08, 231: 0x10, 232: 0x20 };
  * group bit, men, buildings and factories. Any Unit is the first two together.
  */
 const TOTALS = [[0x08, epd(0x581e74), epd(0x581ea4)], [0x10, epd(0x581fc4), epd(0x581ff4)], [0x20, epd(0x5820e4), epd(0x582114)]] as const;
+/**
+ * The counts of units a player has, which the game keeps itself and answers Command from: of a type, twelve players a type, and
+ * of a class (by the group bit), each of all there are and of the finished ones; and the supply used and provided, Zerg's,
+ * Terran's and Protoss's 36 dwords apart. What a type uses and provides is in units.dat, a byte a type.
+ */
+const COUNTED = epd(0x582324), FINISHED = epd(0x584de4), CLASS_COUNTS = { men: epd(0x581de4), buildings: epd(0x581f34), factories: epd(0x582084) }, FINISHED_CLASS = 12;
+const SUPPLY_USED = epd(0x582174), SUPPLY_PROVIDED = epd(0x582144), TERRAN = 36, PROTOSS = 72;
+const TYPE_FLAGS = epd(0x664080), TYPE_USES = epd(0x663ce8), TYPE_PROVIDES = epd(0x6646c8);
+/** What hatches in an egg, a cocoon or a lurker egg, whose supply is that of what comes out of it; and the morphs of a building, which is as finished as it was while it morphs. */
+const EGGS = [0x24, 0x3b, 0x61], BUILDING_MORPHS = [0x84, 0x85, 0x89, 0x90, 0x92];
 /** The most statements a loop's body over units may have to be written twice, for two places a turn. */
 const UNROLL_MOST = 16;
 /** Whether a `continue` at the top of statements (not inside a loop of their own; a switch's is the loop's) reaches the loop around them. */
@@ -84,6 +94,8 @@ const SPRITE = 0x0c >> 2, POSITION = 0x28 >> 2, UID = word(0xa5, 1);
 const OWNER = word(0x4c, 1), ORDER = word(0x4d, 1), TYPE = word(0x64, 2);
 /** The most the EPD of a unit's record comes to. */
 const UNIT_MOST = UNIT_TABLE + STRIDE * PLACES;
+/** What a building has in its queue, five types, and which of them is under way. */
+const QUEUED_TYPES = 0x98 >> 2, QUEUE_AT = word(0xa4, 1);
 /** The order's state, beside the order in its dword: what `gather()` and `cast()` put back to the start. */
 const ORDER_STATE = word(0x4e, 1);
 const X = word(0x28, 2), Y = word(0x2a, 2);
@@ -1223,6 +1235,55 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
     ];
   };
   /**
+   * The game's counts of a unit that goes from one player to another, as its own Give Units leaves them (0x49EFA0, by its
+   * 0x488BF0 and 0x488D50), the score left as it is: a hallucination and a hull's guns are counted nowhere, and a type past the
+   * game's 228 has no place in the tables. A count stops at 0, as the game's do.
+   */
+  const recounted = (e: NumExpr, from: NumExpr, to: NumExpr): Stmt[] => {
+    const [ty, done, flags, none, group, uses, gives, race, slot, inside, ours] = ["ty", "dn", "fl", "no", "gr", "us", "pr", "rc", "sl", "in", "eg"].map((what) => fresh(what));
+    const type = ranged(V(ty), 0, 227), is = (id: string, types: readonly number[]) => any(types.map((t) => cmp("==", V(id), k(t)))), yes = (id: string) => cmp(">=", V(id), k(1));
+    const has = (bit: number) => cmp(">=", bin("&", ranged(V(group), 0, 255), k(bit)), k(1)), twins = (h: (mask?: number) => NumExpr, then: Stmt[]) => when(cmp(">=", h(0x400), k(1)), then), twice = set(uses, bin("*", ranged(V(uses), 0, 255), k(2)));
+    /** A byte of a table with one a type. */
+    const byte = (target: string, table: number, of_: NumExpr): Stmt[] => routine("byte", [[bin("+", k(table), bin(">>>", of_, k(2))), 0xffffffff], [bin("&", of_, k(3)), 3]], ([at_, r]) => {
+      const v = fresh("v");
+      return [dec(v, k(0), 255), ...through(at_, (h) => [0, 1, 2, 3].flatMap((n) => when(cmp("==", r, k(n)), [set(v, h((0xff * 2 ** (8 * n)) >>> 0, 8 * n))]))), { kind: "return", value: V(v), ...at() } as Stmt];
+    }, target);
+    /** The counts of one of the two, by the current player's pointer, which goes from table to table. */
+    const counts = (player: NumExpr, more: boolean): Stmt[] => {
+      const here_ = (by: NumExpr): Stmt => { const s = poke(k(CURRENT_PLAYER), by) as Extract<Stmt, { kind: "action" }>; return { ...s, record: { ...s.record, modifier: more ? 8 : 9 } }; };
+      const both_ = (apart: number, by: NumExpr, finished: NumExpr = by): Stmt[] => [here_(by), ...when(yes(done), [moved(apart), here_(finished), moved(-apart)])];
+      return [
+        ...through(bin("+", bin("+", bin("*", type, k(12)), player), k(COUNTED)), () => both_(FINISHED - COUNTED, k(1))),
+        ...through(bin("+", player, k(CLASS_COUNTS.men)), () => [
+          ...when(has(0x08), both_(FINISHED_CLASS, k(1)), when(yes(ours), [here_(k(1))])), moved(CLASS_COUNTS.buildings - CLASS_COUNTS.men),
+          ...when(all([has(0x10), cmp("==", bin("&", ranged(V(group), 0, 255), k(0x08)), k(0))]), both_(FINISHED_CLASS, k(1))), moved(CLASS_COUNTS.factories - CLASS_COUNTS.buildings),
+          ...when(has(0x20), both_(FINISHED_CLASS, k(1))),
+        ]),
+        ...through(bin("+", bin("+", ranged(V(race), 0, 72), player), k(SUPPLY_USED)), () => both_(SUPPLY_PROVIDED - SUPPLY_USED, ranged(V(uses), 0, 510), ranged(V(gives), 0, 255))),
+      ];
+    };
+    return [
+      dec(ty, k(0), 0xffff), dec(done, k(0), 1), dec(flags, k(0), 1), dec(none, k(0), 1), dec(group, k(0), 255), dec(uses, k(0), 510), dec(gives, k(0), 255), dec(race, k(0), 72), dec(slot, k(0), 255), dec(inside, k(0), 0xffff), dec(ours, k(0), 1),
+      ...readInto(ty, e, TYPE), ...through(of(e, STATUS), (h) => [set(done, h(1)), ...when(cmp(">=", h(0x40000000), k(1)), [set(none, k(1))])]),
+      ...when(any([cmp(">=", ranged(V(ty), 0, 0xffff), k(228)), cmp(">=", from, k(12)), cmp(">=", to, k(12))]), [set(none, k(1))]),
+      ...when(cmp("==", V(none), k(0)), through(bin("+", k(TYPE_FLAGS), type), (h) => [...when(cmp(">=", h(0x10), k(1)), [set(none, k(1))]), ...twins(h, [set(flags, k(1))])])),
+      ...when(cmp("==", V(none), k(0)), [
+        ...byte(group, GROUPS, type), ...byte(uses, TYPE_USES, type), ...byte(gives, TYPE_PROVIDES, type), ...when(is(ty, EGGS), [set(ours, k(1))]),
+        // (What it is turning into, or what is in the egg: the place of its queue that is under way.)
+        ...when(any([cmp("==", V(done), k(0)), yes(ours)]), [
+          ...readInto(slot, e, QUEUE_AT),
+          ...through(bin("+", of(e, QUEUED_TYPES), bin(">>>", ranged(V(slot), 0, 255), k(1))), (h) => when(cmp("==", bin("&", ranged(V(slot), 0, 255), k(1)), k(0)), [set(inside, h(0xffff))], [set(inside, h(0xffff0000, 16))])),
+        ]),
+        ...when(has(0x01), when(yes(ours), when(cmp("<=", ranged(V(inside), 0, 0xffff), k(227)), [
+          ...byte(uses, TYPE_USES, ranged(V(inside), 0, 227)), ...through(bin("+", k(TYPE_FLAGS), ranged(V(inside), 0, 227)), (h) => twins(h, [twice])),
+        ]), when(all([yes(flags), cmp("==", V(done), k(0))]), [twice])),
+          when(has(0x02), [set(race, k(TERRAN))], when(has(0x04), [set(race, k(PROTOSS))], [set(uses, k(0)), set(gives, k(0))]))),
+        ...when(cmp("==", V(done), k(0)), when(is(inside, BUILDING_MORPHS), [set(done, k(1))])),
+        ...counts(from, false), ...counts(to, true),
+      ]),
+    ];
+  };
+  /**
    * The script's own write of hit points or shields told to on.attacked()'s watch, for it to be no hit: the frame's pass
    * is over, ahead of every program, so what the place holds and what the watch keeps of it are the value just written.
    * Its trigger is five quarters of the record's distance on (`EVEN_BYTES`).
@@ -1357,6 +1418,7 @@ export function unitValues(program: Program, events?: { sources: Set<EventSource
               ...when(isUnit(nn), [poke(at_(nn, PREV_UNIT), V(ptr))]),
             ], [set(hp, k(0)), poke(bin("+", k(FIRST_UNIT), to), V(ptr))]),
             ...through(of(e, PREV_UNIT), () => [poke(here_, bin("*", P(hp), k(4))), moved(NEXT_UNIT - PREV_UNIT), poke(here_, bin("*", P(nn), k(4)))]),
+            ...when(cmp("!=", V(was), to), routine("recount", [[e, UNIT_MOST], [V(was), 15], [to, 255]], ([e_, from, next]) => recounted(e_, from, next))),
           ];
         };
         // (One for each player it gives to, where he is known: the player is then written into it.)

@@ -30,9 +30,9 @@ async function asJavaScript(source: string): Promise<string[]> {
   return out;
 }
 
-/** The same of the simulator and of the built map, which read no place that is not there. */
+/** The same of the simulator and of the built map, which read no place that is not there, and as the game show no line for an empty text. */
 async function same(source: string): Promise<string[]> {
-  const want = await asJavaScript(source), r = compile(source);
+  const want = (await asJavaScript(source)).filter((line) => line !== ""), r = compile(source);
   expect(r.diagnostics.map((d) => `${d.line}: ${d.message}`), source).toEqual([]);
   expect(r.ownRefusal).toBeUndefined();
   const sim = simulatePrograms(r.ir, 40, { strings: r.strings });
@@ -778,6 +778,12 @@ describe("a number or another, where the row may not be there", () => {
   it("of a flag: no mistake", () => prints("const ROWS = [{ w: 1, on: true }, { w: 0, on: false }]; program(() => { let i = 0; const l = [{ on: true }]; l.push({ on: false }); while (i < 4) { if (ROWS[i]?.on) print(\"on\"); if (l[i]?.on) print(\"l\"); if (!l[i]?.on) print(\"not\"); i++; } });", ["on", "l", "not", "not", "not"]));
   it("of an instance of an instance: no mistake", () => prints("class R { mate: R | null = null; constructor(public text: string) {} } program(async () => { let i = 0; const rs = [new R(\"a\"), new R(\"b\")]; rs[0].mate = rs[1]; while (i < 4) { print(`${rs[i]?.mate?.text ?? \"x\"}`); i++; await nextFrame(); } });", ["b", "x", "x", "x"]));
   it("a place that is read without asking is one", async () => { const r = compile("program(() => { let i = 1; const l = [1, 2]; l.push(3); i += 4; print(`${l[i]}`); });"); expect(simulatePrograms(r.ir, 4, { strings: r.strings }).faults).toHaveLength(1); });
+});
+
+describe("a switch over a value that is never anything but missing", () => {
+  it("of a variable, with and without a start", () => prints("program(() => { let z: number | null = null; switch (z) { case null: print(\"none\"); break; default: print(\"some\"); } let y: number | undefined; switch (y) { case 0: print(\"0\"); break; case undefined: print(\"none\"); break; default: print(\"some\"); } y = 4; });", ["none", "none"]));
+  it("of one that is set later, a field's and a default before it", () => prints("class T { v: number | null = null; say() { switch (this.v) { default: return \"some\"; case null: return \"none\"; } } } program(() => { const t = new T(); print(t.say()); t.v = 0; print(t.say()); let z: number | null = null; for (let i = 0; i < 2; i++) { switch (z) { case null: print(\"none\"); break; case 0: print(\"0\"); } z = 0; } });", ["none", "some", "none", "0"]));
+  it("a number 0 is not the undefined of a case", () => prints("program(() => { let n = 0; if (random(1) === 5) n = 1; switch (n) { case undefined: print(\"none\"); break; case null: print(\"null\"); break; default: print(\"some\"); } switch (n) { case undefined: print(\"none\"); } n = 3; switch (n) { case undefined: case 3: print(\"three\"); } });", ["some", "three"]));
 });
 
 describe("a default in a pattern that names a constant", () => {

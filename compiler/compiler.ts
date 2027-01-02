@@ -21,7 +21,7 @@ import { weaponProgram, weaponWarnings } from "./weapons";
 import { MODULE_NAME } from "./api";
 import { isTestFile, listTests, runTests, TestRegistry, TESTING_NAMES, type TestReport, type TestRunOptions, type TestWorld } from "./testing";
 import { DECLARATIONS_FILE, generateDeclarations } from "./declarations";
-import { declarationOf, isConditionAsBoolean, isConditionType, isOnCall, isScriptClass, isScriptFunction, scriptArrow, scriptSources, sharedField, brandOfType, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
+import { declarationOf, isConditionAsBoolean, isConditionType, isOnCall, isPlayerType, isScriptClass, isScriptFunction, scriptArrow, scriptSources, sharedField, brandOfType, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
 import { leftOut, namesAsBooleans, NAME_NOT_FOUND, nobodyRuns, nodeAt, plainFault, valuesInTexts } from "./slips";
 import { locate, resolveModule, runModules, STDLIB_DIR, type LinkedFile } from "./link";
 import { isMediaFile, mediaValue } from "./media";
@@ -142,7 +142,7 @@ export interface LineHint {
 
 const IS_13 = " is 13";
 /**
- * `CurrentPlayer + 1`, `player ${CurrentPlayer}` written in a program's body: 13 and not the player's own number, said on the line.
+ * `CurrentPlayer + 1`, `player ${CurrentPlayer}`, `CurrentPlayer < 4` written in a program's body: 13 and not the player's own number, said on the line.
  * In a program of several players (`several`) so is what on.key() and on.chat() hand their function: the player it runs for.
  */
 function currentPlayerHints(ts: typeof TS, checker: TS.TypeChecker, body: TS.Node, several: boolean): LineHint[] {
@@ -178,7 +178,19 @@ function currentPlayerHints(ts: typeof TS, checker: TS.TypeChecker, body: TS.Nod
     const named = ts.isIdentifier(e) && e.text !== "CurrentPlayer" && libraryName(ts, checker, e) !== "CurrentPlayer" ? e.text : "CurrentPlayer";
     if (!out.some((h) => h.line === line)) out.push({ file: sf.fileName, line, label: `${named}${IS_13}`, note: named === "CurrentPlayer" ? note : `${named} is CurrentPlayer here, since the program runs for each of its players. ${note.replace("${name(CurrentPlayer)}", `\${name(${named})}`)}` });
   };
+  const isPlayer = (x: TS.Expression) => isPlayerType(ts, checker, checker.getTypeAtLocation(x));
+  /** `n === CurrentPlayer` of a count, `CurrentPlayer < 4`, `switch (CurrentPlayer as number)`: what compares it as the 13. */
+  const compared = (n: TS.Node): void => {
+    if (ts.isSwitchStatement(n) && is(n.expression) && !isPlayer(n.expression)) say(n, n.expression, "CurrentPlayer is 13 as a number, not the player's own, and that is what this switch goes by. Write switch (CurrentPlayer), with case P1, case P2.");
+    if (!ts.isBinaryExpression(n) || is(n.left) === is(n.right)) return;
+    const k = n.operatorToken.kind, [of, other] = is(n.left) ? [n.left, n.right] : [n.right, n.left], type = checker.getTypeAtLocation(other);
+    if ([K.LessThanToken, K.GreaterThanToken, K.LessThanEqualsToken, K.GreaterThanEqualsToken].includes(k)) say(n, of, "CurrentPlayer is 13 as a number, not the player's own, so this is the same for every player. Name the players it is for: CurrentPlayer === P1 || CurrentPlayer === P2.");
+    if (![K.EqualsEqualsEqualsToken, K.EqualsEqualsToken, K.ExclamationEqualsEqualsToken, K.ExclamationEqualsToken].includes(k) || (isPlayer(n.left) && isPlayer(n.right)) || !(isPlayer(other) || type.flags & ts.TypeFlags.NumberLike)) return;
+    const value = type.isNumberLiteral() ? type.value : undefined, bare = (x: TS.Expression): TS.Expression => (ts.isParenthesizedExpression(x) || ts.isAsExpression(x) ? bare(x.expression) : x), plain = isPlayer(bare(other)) ? bare(other) : other, text = plain.getText();
+    if (value !== 13) say(n, of, `CurrentPlayer is 13 beside a number, not the player's own. Compare it with a player: ${isPlayer(plain) ? text : value !== undefined && value >= 0 && value < 12 && Number.isInteger(value) ? `P${value + 1}` : `(${text.length < 30 ? text : "n"} as Player)`} ${n.operatorToken.getText()} CurrentPlayer.`);
+  };
   const visit = (n: TS.Node): void => {
+    compared(n);
     const shown = ts.isTemplateSpan(n) && is(n.expression) && !ts.isTaggedTemplateExpression(n.parent.parent) && !isKey(n.parent) ? n.expression
       : ts.isBinaryExpression(n) && n.operatorToken.kind === K.PlusToken && !isKey(n) ? (is(n.left) && isText(n.right) ? n.left : is(n.right) && isText(n.left) ? n.right : undefined) : undefined;
     if (shown) say(shown, shown, "CurrentPlayer is 13 as a number, not the player's own, and that is what this text shows. Write ${name(CurrentPlayer)} for the player's name.");

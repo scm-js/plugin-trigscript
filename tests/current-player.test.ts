@@ -301,9 +301,30 @@ describe("a place by CurrentPlayer", () => {
     expect(errors(`${top}program(() => { print(\`\${left(CurrentPlayer)}\`); }, { owner: P2 });`)).toEqual([expect.stringMatching(/^lives has 1 cell, /)]);
   });
 
-  it("is cell 13 of a list that has one, and a number of 13 is a number", () => {
-    each("let xs = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]; xs[CurrentPlayer] += 50; print(`${xs[13]} ${xs[CurrentPlayer]} ${xs[0]}`);", ["63 63 0"], ["63 63 0"]);
+  it("is the player's own of a list that has a cell 13 too, and a number of 13 is a number", () => {
+    each("let xs = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]; xs[CurrentPlayer] += 50; print(`${xs[13]} ${xs[CurrentPlayer]} ${xs[0]}`);", ["13 50 50"], ["13 51 0"]);
+    each("print(`${LONG[CurrentPlayer]} ${LONG.at(CurrentPlayer)} ${LONG[13]}`);", ["5 5 9"], ["6 6 9"], "const LONG = [5, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 9];");
     expect(errors("program(() => { let xs = [1, 2]; const i: number = 13; print(`${xs[i]}`); xs[0]++; });")).toEqual(["xs has 2 cells, 0 … 1; there is no xs[13]."]);
+  });
+
+  it("is the player's own cell of a list that nothing changes, by [] and by at(), of numbers, texts, flags, rows and lists", () => {
+    const top = "const START = [5, 9, 7], WHO = [\"a\", \"b\"], ON = [true, false], ROWS = [{ n: 3 }, { n: 4 }], G = [[1, 2], [3, 4]], gold = (p: Player) => START[p];";
+    each("const k = START[CurrentPlayer]; print(`${START[CurrentPlayer]} ${START.at(CurrentPlayer)} ${k + 1} ${WHO[CurrentPlayer]} ${WHO.at(CurrentPlayer)} ${ON[CurrentPlayer]} ${ROWS[CurrentPlayer].n} ${G[CurrentPlayer][1]} ${gold(CurrentPlayer)} ${START[CurrentPlayer] ?? 1}`);",
+      ["5 5 6 a a true 3 2 5 5"], ["9 9 10 b b false 4 4 9 9"], top);
+  });
+
+  it("is the player's own cell of a list whose length changes, read and written", () => {
+    each("let xs: number[] = []; xs.push(5); xs.push(6); xs.push(7); xs[CurrentPlayer] += 10; xs[CurrentPlayer]++; print(`${xs[CurrentPlayer]} ${xs.at(CurrentPlayer)} ${xs[0]} ${xs[1]} ${xs.length}`);", ["16 16 16 6 3"], ["17 17 5 17 3"]);
+    each("let ws: string[] = []; ws.push(\"a\"); ws.push(\"b\"); const rs = [{ n: 1 }]; rs.push({ n: 2 }); print(`${ws[CurrentPlayer]} ${rs[CurrentPlayer].n}`);", ["a 1"], ["b 2"]);
+  });
+
+  it("is refused for such a list in a trigger(), where no player is known, and a method and a place beside it are not", () => {
+    const said = (line: string) => errors(`const START = [5, 9], HOST: Player = P1;\ntrigger(AllPlayers, [always()], [${line}]);`);
+    for (const line of ["setDeaths(CurrentPlayer, units.TerranMarine, \"set\", START[CurrentPlayer])", "setDeaths(CurrentPlayer, units.TerranMarine, \"set\", START.at(CurrentPlayer)!)", "setDeaths(CurrentPlayer, units.TerranMarine, \"set\", CurrentPlayer === HOST ? 1 : 2)"])
+      expect([line, said(line)]).toEqual([line, [expect.stringMatching(/^Which player it runs for is known only in the game/)]]);
+    for (const line of ["setDeaths(CurrentPlayer, units.TerranMarine, \"set\", START[1])", "setDeaths(CurrentPlayer, units.TerranMarine, \"add\", 1)"]) expect([line, said(line)]).toEqual([line, []]);
+    // (What it says to write.)
+    expect(compile("const START = [5, 9];\nfor (const p of [P1, P2]) trigger(p, [always()], [setDeaths(p, units.TerranMarine, \"set\", START[p])]);").triggers.map((t) => t.actions[0].target)).toEqual([5, 9]);
   });
 
   it("is refused in a sentence when the list has no cell for a player the program is for", () => {
@@ -381,6 +402,37 @@ describe("CurrentPlayer as a number", () => {
     for (const body of ["n = CurrentPlayer + 1;", "n += CurrentPlayer;", "n = -CurrentPlayer;"]) expect(said(body)).toEqual([expect.stringMatching(/^CurrentPlayer is 13 as a number, not the player's own.* slot\[CurrentPlayer\]/)]);
     for (const body of ["print(`player ${CurrentPlayer}`);", "print(\"player \" + CurrentPlayer);"]) expect(said(body)).toEqual([expect.stringMatching(/^CurrentPlayer is 13 as a number, not the player's own.* \$\{name\(CurrentPlayer\)\}/)]);
     for (const body of ["print(`${name(CurrentPlayer)} ${minerals(CurrentPlayer) + 1}`);", "n = KEY[`p${CurrentPlayer}`];", "let p: Player = P1; if (p === CurrentPlayer) n = 2;", "let xs = [1, 2]; xs[CurrentPlayer] += 1;"]) expect(said(body)).toEqual([]);
+  });
+});
+
+describe("CurrentPlayer as a number, said on the line", () => {
+  const said = (body: string) => compile(`program(() => { let n = 1; ${body} }, { owner: [P1, P2] });`).hints.filter((h) => h.label === "CurrentPlayer is 13").map((h) => h.note);
+
+  it("beside a count, and the line it says to write is right", () => {
+    expect(said("if (n === CurrentPlayer) n = 2;")).toEqual(["CurrentPlayer is 13 beside a number, not the player's own. Compare it with a player: (n as Player) === CurrentPlayer."]);
+    expect(said("if (CurrentPlayer != n) n = 2;")).toEqual([expect.stringContaining("(n as Player) != CurrentPlayer")]);
+    expect(said("if ((CurrentPlayer as number) === 1) n = 2;")).toEqual([expect.stringContaining("P2 === CurrentPlayer")]);
+    expect(said("const p: Player = P1; if ((p as number) === CurrentPlayer) n = 2;")).toEqual([expect.stringContaining(": p === CurrentPlayer")]);
+    each("let n = 1; print(`${(n as Player) === CurrentPlayer} ${P2 === CurrentPlayer}`);", ["false false"], ["true true"]);
+    for (const body of ["const p: Player = P1; if (p === CurrentPlayer) n = 2;", "if (CurrentPlayer === P1) n = 2;", "if ((n as Player) === CurrentPlayer) n = 2;", "if (n === 13) n = 2;", "if ((CurrentPlayer as number) === 13) n = 2;"]) expect([body, said(body)]).toEqual([body, []]);
+  });
+
+  it("compared by size, and in a switch as a number", () => {
+    for (const op of ["<", "<=", ">", ">="]) expect(said(`if (CurrentPlayer ${op} 4) n = 2;`)).toEqual([expect.stringContaining("the same for every player. Name the players it is for")]);
+    expect(said("switch (CurrentPlayer as number) { case 0: n = 2; }")).toEqual([expect.stringContaining("Write switch (CurrentPlayer), with case P1, case P2")]);
+    for (const body of ["if (CurrentPlayer === P1 || CurrentPlayer === P2) n = 2;", "switch (CurrentPlayer) { case P1: n = 2; }", "if (n < 4) n = 2;", "if (minerals(CurrentPlayer) < 4) n = 2;"]) expect([body, said(body)]).toEqual([body, []]);
+  });
+
+  it("as the key of a Map over numbers, and not of a list or a Map over players", () => {
+    expect(said("const m = new Map<number, number>(); m.set(n, 5); m.set(CurrentPlayer, 7); print(`${m.get(1)}`);")).toEqual([expect.stringContaining("that is the key m is given here")]);
+    for (const body of ["const gold = [0, 0, 0, 0, 0, 0, 0, 0]; gold[CurrentPlayer] = 7;", "const m = new Map<number, number>(); m.set(n, 5);"]) expect([body, said(body)]).toEqual([body, []]);
+  });
+});
+
+describe("shared() started with a player", () => {
+  it("holds a player", () => {
+    expect(forBoth("if (turn === CurrentPlayer) { print(\"mine\"); turn = P2; } const t: Player = turn; if (order[1] === CurrentPlayer) print(`second ${t}`);", "let turn = shared(P1), order = shared([P2, P1]);")).toEqual(["mine", "second 1", "mine"]);
+    expect(errors("let n = shared(3), speed: fixed = shared(1.5), on = shared(false), xs = shared([1, 2]);\nprogram(() => { n += 4; speed += 0.5; on = !on; xs[0] = 9; });")).toEqual([]);
   });
 });
 

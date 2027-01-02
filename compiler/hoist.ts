@@ -389,17 +389,27 @@ export function looksInTable(ts: typeof TS, checker: TS.TypeChecker, n: TS.CallE
     && n.arguments.length > 0 && !!checker.getResolvedSignature(n)?.declaration?.getSourceFile().isDeclarationFile;
 }
 
-/** `PRICE[p]`: a Record asked for what it has for a player. */
+/** `PRICE[p]`: a Record or a list asked for what it has for a player. */
 function inRecord(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node): n is TS.ElementAccessExpression {
-  return ts.isElementAccessExpression(n) && isPlayerType(ts, checker, checker.getTypeAtLocation(n.argumentExpression)) && !checker.isArrayLikeType(checker.getTypeAtLocation(n.expression));
+  return ts.isElementAccessExpression(n) && isPlayerType(ts, checker, checker.getTypeAtLocation(n.argumentExpression));
+}
+
+/** Whether what is asked is a list: no cell of it is CurrentPlayer's until somebody can say which player that is. */
+const ofList = (checker: TS.TypeChecker, x: TS.Expression): boolean => checker.isArrayLikeType(checker.getNonNullableType(checker.getTypeAtLocation(x)));
+
+/** `START.at(p)`, `line.charAt(p)`: a list or a text asked the same by its method. */
+export function atPlayer(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node): n is TS.CallExpression & { expression: TS.PropertyAccessExpression } {
+  return ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && (n.expression.name.text === "at" || n.expression.name.text === "charAt") && n.arguments.length === 1
+    && isPlayerType(ts, checker, checker.getTypeAtLocation(n.arguments[0])) && (ofList(checker, n.expression.expression) || (checker.getTypeAtLocation(n.expression.expression).flags & ts.TypeFlags.StringLike) !== 0);
 }
 
 /** `CurrentPlayer === HOST`: whether a player is the one the program runs for, which only its run knows, though both have a number when the script is built. */
 export function asksCurrent(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node): boolean {
   // (`TEAM.includes(CurrentPlayer)`, `BONUS.get(CurrentPlayer)`)
   if (ts.isCallExpression(n) && looksInTable(ts, checker, n)) return isCurrent(ts, checker, n.arguments[0]) && isPlayerType(ts, checker, checker.getTypeAtLocation(n.arguments[0]));
-  // (`PRICE[CurrentPlayer]` of a Record)
+  // (`PRICE[CurrentPlayer]` of a Record or a list)
   if (inRecord(ts, checker, n)) return isCurrent(ts, checker, n.argumentExpression);
+  if (atPlayer(ts, checker, n)) return isCurrent(ts, checker, n.arguments[0]);
   // (`switch (CurrentPlayer) { case P1: … }`, and `case CurrentPlayer:`)
   if (ts.isSwitchStatement(n)) return isPlayerType(ts, checker, checker.getTypeAtLocation(n.expression)) && [n.expression, ...n.caseBlock.clauses.flatMap((c) => (ts.isCaseClause(c) ? [c.expression] : []))].some((x) => isCurrent(ts, checker, x));
   if (!ts.isBinaryExpression(n)) return false;
@@ -472,7 +482,12 @@ function mayHaveCurrent(ts: typeof TS, checker: TS.TypeChecker, x: TS.Node, dept
   if (ts.isLiteralExpression(x) || ts.isTemplateExpression(x) || ts.isFunctionLike(x) || [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(x.kind)) return false;
   if (ts.isArrayLiteralExpression(x)) return x.elements.some(may);
   if (ts.isObjectLiteralExpression(x)) return x.properties.some((p) => may(ts.isShorthandPropertyAssignment(p) ? p.name : p) || (!!p.name && ts.isComputedPropertyName(p.name) && may(p.name.expression)));
-  if (ts.isNewExpression(x)) return !(ts.isIdentifier(x.expression) && ["Map", "Set"].includes(x.expression.text)) || !!x.arguments?.some(may);
+  if (ts.isNewExpression(x)) {
+    // (`new Cfg(P1)` of a class of the script's that builds on no other and does not name CurrentPlayer: it has what it is given.)
+    const cls = ts.isIdentifier(x.expression) ? declarationOf(ts, checker, x.expression) : undefined;
+    const closed = !!cls && ts.isClassDeclaration(cls) && !cls.getSourceFile().isDeclarationFile && !cls.heritageClauses?.length && !namesCurrent(cls.getText());
+    return !(closed || (ts.isIdentifier(x.expression) && ["Map", "Set"].includes(x.expression.text))) || !!x.arguments?.some(may);
+  }
   if (ts.isConditionalExpression(x)) return may(x.whenTrue) || may(x.whenFalse);
   if (ts.isPropertyAccessExpression(x)) return !(ts.isIdentifier(x.expression) && libraryName(ts, checker, x.expression)) && may(x.expression);
   if (ts.isElementAccessExpression(x)) return may(x.expression);
@@ -539,8 +554,11 @@ function asksPlayer(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node, visit: (
   if (inRecord(ts, checker, n) && !n.questionDotToken) {
     const p = n.parent;
     const written = (ts.isBinaryExpression(p) && p.left === n && p.operatorToken.kind >= S.FirstAssignment && p.operatorToken.kind <= S.LastAssignment) || ts.isDeleteExpression(p) || ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p) || (ts.isCallExpression(p) && p.expression === n) || ts.isArrayLiteralExpression(p);
-    return written ? undefined : ask("[]", !inFunction(ts, checker, n) && !isEntry(ts, checker, n.argumentExpression), n.argumentExpression, visit(n.expression) as TS.Expression);
+    // (`L[CurrentPlayer] = 5` of a long list: its fourteenth cell is no player's.)
+    if (written) return ts.isBinaryExpression(p) && ofList(checker, n.expression) && ts.isIdentifier(n.expression) ? f.updateElementAccessExpression(n, visit(n.expression) as TS.Expression, ask("[]=", true, n.argumentExpression, visit(n.expression) as TS.Expression)) : undefined;
+    return ask("[]", ofList(checker, n.expression) || (!inFunction(ts, checker, n) && !isEntry(ts, checker, n.argumentExpression)), n.argumentExpression, visit(n.expression) as TS.Expression);
   }
+  if (atPlayer(ts, checker, n) && !n.questionDotToken && !n.expression.questionDotToken) return ask(n.expression.name.text, true, n.arguments[0], visit(n.expression.expression) as TS.Expression);
   if (ts.isSwitchStatement(n.parent) && n === n.parent.expression && is(n as TS.Expression)) {
     const cases = n.parent.caseBlock.clauses.flatMap((c) => (ts.isCaseClause(c) ? [c.expression] : []));
     return ask("case", !inFunction(ts, checker, n) && !isEntry(ts, checker, n as TS.Expression), n as TS.Expression, f.createArrayLiteralExpression(cases.map((c) => visit(c) as TS.Expression)));
@@ -552,7 +570,7 @@ function asksPlayer(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node, visit: (
 export function asksWhichPlayer(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node, seen = new Set<TS.Node>()): boolean {
   const player = (x: TS.Expression) => isPlayerType(ts, checker, checker.getTypeAtLocation(x));
   if (ts.isCallExpression(n) && looksInTable(ts, checker, n) && player(n.arguments[0])) return true;
-  if (inRecord(ts, checker, n)) return true;
+  if (inRecord(ts, checker, n) || atPlayer(ts, checker, n)) return true;
   if (ts.isBinaryExpression(n) && n.operatorToken.getText().match(/^[=!]==?$/) && player(n.left) && player(n.right)) return true;
   if (ts.isSwitchStatement(n) && player(n.expression)) return true;
   const to = ts.isCallExpression(n) && n.arguments.some(player) ? ownFunction(ts, checker, n) : undefined;
