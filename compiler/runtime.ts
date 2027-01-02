@@ -804,12 +804,12 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
    */
   const player = (x: unknown): x is number => typeof x === "number" && x < 8;
   /** What is to be looked for among `all` in place of `x`: the one of them that is CurrentPlayer, where `x` is him, or 13 where they have him and `x` is that player. */
-  const him = (x: unknown, all: readonly unknown[], strict: boolean): unknown => {
+  const him = (x: unknown, all: readonly unknown[], strict: boolean, also = ""): unknown => {
     const has = all.includes(PlayerGroup.CurrentPlayer);
     if (x === PlayerGroup.CurrentPlayer ? has || !all.some(player) : !has || !player(x) || all.includes(x)) return x;
     running.asked++;
     if (running.isSelf) return x === PlayerGroup.CurrentPlayer ? all.find((p) => player(p) && running.isSelf!(p)) ?? x : running.isSelf(x as number) ? PlayerGroup.CurrentPlayer : x;
-    if (strict && x === PlayerGroup.CurrentPlayer) throw new ScriptError("Which player it runs for is known only in the game, so CurrentPlayer cannot be asked about here, where things are worked out when the script is built: ask it inside a program(), or name the player himself, P1, in place of CurrentPlayer. For a trigger() of several players, make one for each: for (const p of [P1, P2]) trigger(p, …).");
+    if (strict && x === PlayerGroup.CurrentPlayer) throw new ScriptError("Which player it runs for is known only in the game, so CurrentPlayer cannot be asked about here, where things are worked out when the script is built: ask it inside a program(), or name the player himself, P1, in place of CurrentPlayer. For a trigger() of several players, make one for each: for (const p of [P1, P2]) trigger(p, …)." + also);
     return x;
   };
   rt.__player = (how: string, strict: boolean, x: unknown, of: unknown): unknown => {
@@ -818,11 +818,13 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
     if (how === "==" && ((x ?? null) === null || (of ?? null) === null)) return (x ?? null) === (of ?? null);
     if (how === "is" || how === "==") return x === PlayerGroup.CurrentPlayer ? him(x, [of], strict) === of : him(of, [x], strict) === x;
     if (how === "case") return him(x, of as unknown[], strict);
-    // (`PRICE[p]`, `START[p]`, `START.at(p)`)
-    if (how === "[]" || how === "[]=" || how === "at" || how === "charAt") {
-      const keys = of === null || of === undefined ? [] : Object.keys(of as object).map(Number), own = keys.includes(PlayerGroup.CurrentPlayer) && hasCurrent(of as object | string);
-      const place = how === "[]=" && (own || !keys.includes(PlayerGroup.CurrentPlayer)) ? x : him(x, own ? keys : keys.filter((k) => k !== PlayerGroup.CurrentPlayer), strict);
-      return how === "[]=" ? place : how === "[]" ? (of as Record<string, unknown>)[place as number] : (of as { [m: string]: (x: unknown) => unknown })[how](place);
+    // (`PRICE[p]`, `START[p]`, `START.at(p)`; "[13]" of a list the script keeps by player, whose cell 13 is his.)
+    if (how.startsWith("[") || how === "at" || how === "charAt") {
+      const keys = of === null || of === undefined ? [] : Object.keys(of as object).map(Number), there = keys.includes(PlayerGroup.CurrentPlayer);
+      const own = there && ((how.startsWith("[13]") && !running.isSelf) || hasCurrent(of as object | string)), writes = how.endsWith("=");
+      const place = writes && (own || !there) ? x : him(x, own ? keys : keys.filter((k) => k !== PlayerGroup.CurrentPlayer), strict || there,
+        there ? " The fourteenth cell of a long list is not taken for his. For something of his own beside the players', keep a table: const names: Partial<Record<Player, string>> = { [P1]: \"red\", [CurrentPlayer]: \"you\" }." : "");
+      return writes ? place : how.startsWith("[") ? (of as Record<string, unknown>)[place as number] : (of as { [m: string]: (x: unknown) => unknown })[how](place);
     }
     const list = of as { [m: string]: (x: unknown) => unknown } & Iterable<unknown>;
     return list[how](him(x, list instanceof Map ? [...list.keys()] : [...list], strict));

@@ -395,6 +395,9 @@ function inRecord(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node): n is TS.E
   return ts.isElementAccessExpression(n) && isPlayerType(ts, checker, checker.getTypeAtLocation(n.argumentExpression));
 }
 
+/** `n++`, `--n`. */
+const changesOne = (ts: typeof TS, n: TS.Node): boolean => ts.isPostfixUnaryExpression(n) || (ts.isPrefixUnaryExpression(n) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken));
+
 /** Whether what is asked is a list: no cell of it is CurrentPlayer's until somebody can say which player that is. */
 const ofList = (checker: TS.TypeChecker, x: TS.Expression): boolean => checker.isArrayLikeType(checker.getNonNullableType(checker.getTypeAtLocation(x)));
 
@@ -528,6 +531,128 @@ function isFilled(ts: typeof TS, checker: TS.TypeChecker, list: TS.Expression): 
   return is;
 }
 
+/** `p`, `this.owner`: a player a function or a loop was given, and not CurrentPlayer by name. */
+const givenPlace = (ts: typeof TS, checker: TS.TypeChecker, x: TS.Expression, depth = 0): boolean => {
+  while (ts.isParenthesizedExpression(x) || ts.isNonNullExpression(x) || ts.isAsExpression(x) || ts.isSatisfiesExpression(x)) x = x.expression;
+  if (x.kind === ts.SyntaxKind.ThisKeyword) return true;
+  if (isCurrent(ts, checker, x)) return false;
+  if (ts.isPropertyAccessExpression(x)) return givenPlace(ts, checker, x.expression, depth);
+  const d = ts.isIdentifier(x) ? declarationOf(ts, checker, x) : undefined, of = d && owningDeclaration(ts, d);
+  if (!of || of.getSourceFile().isDeclarationFile) return false;
+  if (ts.isParameter(of)) return true;
+  if (!ts.isVariableDeclaration(of) || !ts.isVariableDeclarationList(of.parent)) return false;
+  return ts.isForOfStatement(of.parent.parent) || (depth < 8 && (of.parent.flags & ts.NodeFlags.Const) !== 0 && !!of.initializer && givenPlace(ts, checker, of.initializer, depth + 1));
+};
+
+const keptMemo = new WeakMap<TS.Node, "kept" | "mixed" | undefined>();
+/**
+ * "kept": a list that starts with nothing in it, or with the same nothing in every cell (`[]`, `new Array(28).fill(0)`), and that the script fills by
+ * players, CurrentPlayer one of them it may be (`seen[p] = true`): its cell 13 is then his. "mixed": one it fills so that has more to it.
+ */
+function keptByPlayer(ts: typeof TS, checker: TS.TypeChecker, list: TS.Expression): "kept" | "mixed" | undefined {
+  const named = (x: TS.Expression) => (ts.isIdentifier(x) ? declarationOf(ts, checker, x) : ts.isPropertyAccessExpression(x) ? checker.getSymbolAtLocation(x.name)?.valueDeclaration : undefined);
+  const d = named(list);
+  if (!d || d.getSourceFile().isDeclarationFile) return undefined;
+  const nothing = (x: TS.Expression) => x.kind === ts.SyntaxKind.FalseKeyword || x.kind === ts.SyntaxKind.NullKeyword || (ts.isNumericLiteral(x) && Number(x.text) === 0) || (ts.isStringLiteralLike(x) && x.text === "") || (ts.isIdentifier(x) && x.text === "undefined");
+  const empty = (x: TS.Expression): boolean => (ts.isAsExpression(x) || ts.isParenthesizedExpression(x) ? empty(x.expression) : ts.isArrayLiteralExpression(x) ? !x.elements.length : ts.isNewExpression(x) || (ts.isCallExpression(x) && ts.isIdentifier(x.expression)) ? ts.isIdentifier(x.expression) && x.expression.text === "Array" && x.arguments?.length === 1
+    : ts.isCallExpression(x) && ts.isPropertyAccessExpression(x.expression) && x.expression.name.text === "fill" && x.arguments.length === 1 && nothing(x.arguments[0]) && empty(x.expression.expression));
+  if (!keptMemo.has(d)) {
+    const starts = (ts.isVariableDeclaration(d) || ts.isPropertyDeclaration(d)) && d.initializer && empty(d.initializer) ? d.initializer : undefined, long = !!starts && !ts.isArrayLiteralExpression(starts);
+    let byPlayer = false, only = !!starts;
+    /** Whether a mention of it is such a cell, or asks the whole list something, and what is read goes into triggers: a program, where CurrentPlayer is a player, does not have it. */
+    const fits = (n: TS.Node): boolean => {
+      const p = n.parent, to = p.parent, cell = ts.isElementAccessExpression(p) && p.expression === n ? p : undefined;
+      const written = !!cell && (changesOne(ts, to) || (ts.isBinaryExpression(to) && to.left === p && to.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && to.operatorToken.kind <= ts.SyntaxKind.LastAssignment));
+      if (written && isPlayerType(ts, checker, checker.getTypeAtLocation(cell.argumentExpression)) && mayHaveCurrent(ts, checker, cell.argumentExpression)) byPlayer = true;
+      for (let at: TS.Node = p; at; at = at.parent) if (ts.isCallExpression(at) && libraryCallName(ts, checker, at) === "program") return false;
+      if ((inFunction(ts, checker, n) ? long || (!written && givesValue(ts, n)) : !written) && !forTriggers(ts, checker, n, false)) return false;
+      if (cell) return !written || isPlayerType(ts, checker, checker.getTypeAtLocation(cell.argumentExpression));
+      return ts.isPropertyAccessExpression(p) ? ["forEach", "map", "filter", "some", "every", "includes", "indexOf", "length", "entries"].includes(p.name.text) && !(ts.isBinaryExpression(to) && to.left === p) : ts.isForOfStatement(p) && p.expression === n;
+    };
+    const look = (n: TS.Node): void => {
+      // (Not the name inside `this.seen`, which the whole of it is asked for.)
+      if (ts.isExpression(n) && n !== (d as TS.NamedDeclaration).name && named(n) === d && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && !fits(n)) only = false;
+      ts.forEachChild(n, look);
+    };
+    (scriptSources.get(checker) ?? [d.getSourceFile()]).forEach(look);
+    keptMemo.set(d, byPlayer ? (only ? "kept" : "mixed") : undefined);
+  }
+  return keptMemo.get(d);
+}
+
+/** What a line does with a place that has nothing: it says what to take then (`?? 10`, `=== undefined ? 10 :`), or goes on without (`if (seen[p])`). */
+function whereNothing(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node): "said" | "no" | undefined {
+  const S = ts.SyntaxKind, p = n.parent;
+  if (ts.isParenthesizedExpression(p) || ts.isAsExpression(p)) return whereNothing(ts, checker, p);
+  if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p) || ts.isCallExpression(p)) && p.expression === n && (p.questionDotToken || p.flags & ts.NodeFlags.OptionalChain)) return whereNothing(ts, checker, p);
+  if (ts.isBinaryExpression(p)) {
+    const k = p.operatorToken.kind, none = (x: TS.Expression) => ts.isIdentifier(x) && x.text === "undefined";
+    if (p.left === n && (k === S.QuestionQuestionToken || (k === S.BarBarToken && !(checker.getTypeAtLocation(n).flags & ts.TypeFlags.BooleanLike)))) return "said";
+    if ((k === S.EqualsEqualsEqualsToken || k === S.EqualsEqualsToken || k === S.ExclamationEqualsEqualsToken || k === S.ExclamationEqualsToken) && none(p.left === n ? p.right : p.left)) return ts.isConditionalExpression(p.parent) && p.parent.condition === p ? "said" : "no";
+    return k === S.BarBarToken || k === S.AmpersandAmpersandToken ? "no" : undefined;
+  }
+  if (ts.isPrefixUnaryExpression(p)) return p.operator === S.ExclamationToken ? "no" : undefined;
+  if (ts.isIfStatement(p) || ts.isWhileStatement(p)) return p.expression === n ? "no" : undefined;
+  if (ts.isConditionalExpression(p)) return p.condition === n ? "no" : undefined;
+  if (!ts.isVariableDeclaration(p) || !ts.isIdentifier(p.name) || !ts.isVariableDeclarationList(p.parent) || !(p.parent.flags & ts.NodeFlags.Const)) return undefined;
+  // (`const g = by[p]; if (g) …`)
+  const asked = (x: TS.Node): "said" | "no" | undefined => (ts.isIdentifier(x) && x !== p.name && declarationOf(ts, checker, x) === p ? whereNothing(ts, checker, x) : undefined) ?? ts.forEachChild(x, asked);
+  return asked(p.parent.parent.parent);
+}
+
+/** Whether what is worked out here goes into triggers and is not kept for a program: inside a `trigger()`, in a loop or a function that makes some, or in a function that only such places call, or a program (`programs`) as it runs. */
+function forTriggers(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node, programs = true, seen = new Set<TS.Node>()): boolean {
+  const makes = (x: TS.Node, within = new Set<TS.Node>()): boolean => {
+    if (ts.isCallExpression(x)) {
+      if (libraryCallName(ts, checker, x) === "trigger") return true;
+      const fn = ownFunction(ts, checker, x);
+      if (fn && !within.has(fn)) { within.add(fn); if (makes(fn.body, within)) return true; }
+    }
+    return !!ts.forEachChild(x, (c) => makes(c, within) || undefined);
+  };
+  for (let p = n.parent; p; p = p.parent) {
+    const lib = ts.isCallExpression(p) ? libraryCallName(ts, checker, p) : null;
+    if (lib === "trigger" || lib === "program") return lib === "trigger" || programs;
+    if (ts.isForOfStatement(p) && makes(p.statement)) return true;
+    if (!ts.isFunctionLike(p)) continue;
+    const fn = p as TS.FunctionLikeDeclaration;
+    if (fn.body && makes(fn.body)) return true;
+    // (`[CurrentPlayer, P1].map((p) => …)`: run where it stands.)
+    if (ts.isArrowFunction(p) && ts.isCallExpression(p.parent)) continue;
+    const d: TS.Node = ts.isVariableDeclaration(p.parent) ? p.parent : p;
+    if (seen.has(d)) return true;
+    seen.add(d);
+    let uses = 0;
+    const asked = (x: TS.Node): boolean => {
+      if (!ts.isIdentifier(x) || x === (d as TS.NamedDeclaration).name || declarationOf(ts, checker, x) !== d) return ts.forEachChild(x, (c) => !asked(c) || undefined) !== true;
+      uses++;
+      const callee = ts.isPropertyAccessExpression(x.parent) ? x.parent : x, call = callee.parent;
+      return ts.isCallExpression(call) && call.expression === callee && forTriggers(ts, checker, call, programs, seen);
+    };
+    return (ts.isVariableDeclaration(d) || ts.isFunctionDeclaration(d) || ts.isMethodDeclaration(d)) && (scriptSources.get(checker) ?? [d.getSourceFile()]).every(asked) && uses > 0;
+  }
+  return false;
+}
+
+/** Whether the function something is in gives a value, which may be kept for a program. */
+function givesValue(ts: typeof TS, n: TS.Node): boolean {
+  let fn = n.parent;
+  while (fn && !ts.isFunctionLike(fn)) fn = fn.parent;
+  const gives = (x: TS.Node): boolean => (ts.isReturnStatement(x) ? !!x.expression : !ts.isFunctionLike(x) && !!ts.forEachChild(x, (c) => gives(c) || undefined));
+  const body = fn && (fn as TS.FunctionLikeDeclaration).body;
+  return !!body && (!ts.isBlock(body) || gives(body));
+}
+
+/**
+ * How a list is asked for the place of a player where the script runs. CurrentPlayer has no cell there, and is refused, but for a place a
+ * helper was given (`seen[p]`): of a list kept by player it is his own, and elsewhere a trigger's line may say what goes for one who is not in it.
+ */
+function listPlace(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node, list: TS.Expression, place: TS.Expression): { kept: boolean; strict: boolean } {
+  if (!givenPlace(ts, checker, place)) return { kept: false, strict: true };
+  const by = keptByPlayer(ts, checker, list), nothing = whereNothing(ts, checker, n);
+  return { kept: by === "kept", strict: !(by === "kept" ? nothing : !by && nothing === "said" && forTriggers(ts, checker, n)) };
+}
+
 /**
  * What a comparison of two players, a switch over one, or a table asked for one, becomes where it runs when the script is built: `__player`
  * (runtime.ts), which knows the 13 of CurrentPlayer for what it is. Only in a script that names him. `strict`: said to be wrong where nobody
@@ -554,12 +679,13 @@ function asksPlayer(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node, visit: (
   }
   if (inRecord(ts, checker, n) && !n.questionDotToken) {
     const p = n.parent;
-    const written = (ts.isBinaryExpression(p) && p.left === n && p.operatorToken.kind >= S.FirstAssignment && p.operatorToken.kind <= S.LastAssignment) || ts.isDeleteExpression(p) || ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p) || (ts.isCallExpression(p) && p.expression === n) || ts.isArrayLiteralExpression(p);
+    const written = (ts.isBinaryExpression(p) && p.left === n && p.operatorToken.kind >= S.FirstAssignment && p.operatorToken.kind <= S.LastAssignment) || ts.isDeleteExpression(p) || changesOne(ts, p) || (ts.isCallExpression(p) && p.expression === n) || ts.isArrayLiteralExpression(p);
+    const kept = ofList(checker, n.expression) ? listPlace(ts, checker, n, n.expression, n.argumentExpression) : undefined;
     // (`L[CurrentPlayer] = 5` of a long list: its fourteenth cell is no player's.)
-    if (written) return ts.isBinaryExpression(p) && ofList(checker, n.expression) && ts.isIdentifier(n.expression) ? f.updateElementAccessExpression(n, visit(n.expression) as TS.Expression, ask("[]=", true, n.argumentExpression, visit(n.expression) as TS.Expression)) : undefined;
-    return ask("[]", ofList(checker, n.expression) || (!inFunction(ts, checker, n) && !isEntry(ts, checker, n.argumentExpression)), n.argumentExpression, visit(n.expression) as TS.Expression);
+    if (written) return ts.isBinaryExpression(p) && kept && ts.isIdentifier(n.expression) ? f.updateElementAccessExpression(n, visit(n.expression) as TS.Expression, ask(kept.kept ? "[13]=" : "[]=", true, n.argumentExpression, visit(n.expression) as TS.Expression)) : undefined;
+    return ask(kept?.kept ? "[13]" : "[]", kept ? kept.strict : !inFunction(ts, checker, n) && !isEntry(ts, checker, n.argumentExpression), n.argumentExpression, visit(n.expression) as TS.Expression);
   }
-  if (atPlayer(ts, checker, n) && !n.questionDotToken && !n.expression.questionDotToken) return ask(n.expression.name.text, true, n.arguments[0], visit(n.expression.expression) as TS.Expression);
+  if (atPlayer(ts, checker, n) && !n.questionDotToken && !n.expression.questionDotToken) return ask(n.expression.name.text, !ofList(checker, n.expression.expression) || listPlace(ts, checker, n, n.expression.expression, n.arguments[0]).strict, n.arguments[0], visit(n.expression.expression) as TS.Expression);
   if (ts.isSwitchStatement(n.parent) && n === n.parent.expression && is(n as TS.Expression)) {
     const cases = n.parent.caseBlock.clauses.flatMap((c) => (ts.isCaseClause(c) ? [c.expression] : []));
     return ask("case", !inFunction(ts, checker, n) && !isEntry(ts, checker, n as TS.Expression), n as TS.Expression, f.createArrayLiteralExpression(cases.map((c) => visit(c) as TS.Expression)));
