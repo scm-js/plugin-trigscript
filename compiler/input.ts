@@ -233,6 +233,7 @@ export function inputsOf(programs: Program[]): { sources: InputSource[]; mouse: 
       case "ternary": expr(e.cond); expr(e.whenTrue); expr(e.whenFalse); break;
       case "intrinsic": e.args.forEach(expr); break;
       case "randomInt": expr(e.bound); break;
+      case "memoryRead": expr(e.address); break;
       case "and": case "or": e.items.forEach(expr); break;
       case "not": case "test": expr(e.expr); break;
       case "edge": expr(e.cond); break;
@@ -259,6 +260,7 @@ export function inputsOf(programs: Program[]): { sources: InputSource[]; mouse: 
       case "unitDo": unit(s.unit); if (s.verb.do === "damage" || s.verb.do === "heal") expr(s.verb.amount); if (s.verb.do === "gather" || s.verb.do === "cast") unit(s.verb.target); break;
       case "select": s.units.forEach(unit); break;
       case "tableWrite": any(s.value); break;
+      case "memoryWrite": expr(s.address); expr(s.value); break;
       case "centerLocation": expr(s.x); expr(s.y); if (s.size) { expr(s.size.width); expr(s.size.height); } break;
       case "syncSend": sources.push({ source: "sync", slot: s.slot, player: s.player }); at ??= s.at; expr(s.value); break;
       case "if": expr(s.cond); s.then.forEach(stmt); s.else?.forEach(stmt); break;

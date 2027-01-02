@@ -121,8 +121,16 @@ export const isMouse = (v: unknown): v is MouseValue => typeof v === "object" &&
 export interface ChatValue { readonly __trigscript: "chat"; readonly pattern: ChatPattern; readonly matched: InputValue; readonly values: Readonly<Record<string, InputValue>> }
 export const isChat = (v: unknown): v is ChatValue => typeof v === "object" && v !== null && (v as ChatValue).__trigscript === "chat";
 
+const hex = (n: number) => `0x${n.toString(16).toUpperCase()}`;
+/** `memory.u32` and the narrower ones: the game's memory as a list of cells by their address. */
+export interface MemoryCells { readonly __trigscript: "memoryCells"; readonly width: 1 | 2 | 4; readonly ident: string }
+export const isMemoryCells = (v: unknown): v is MemoryCells => typeof v === "object" && v !== null && (v as MemoryCells).__trigscript === "memoryCells";
+/** One of them at an address known when the script is built: `memory.u32[0x6509B0]`. */
+export interface MemoryCell { readonly __trigscript: "memoryCell"; readonly address: number; readonly width: 1 | 2 | 4; readonly ident: string }
+export const isMemoryCell = (v: unknown): v is MemoryCell => typeof v === "object" && v !== null && (v as MemoryCell).__trigscript === "memoryCell";
+
 /** A value only the game has: nothing the script computes when it is built may take it as a number. */
-export const isGameValue = (v: unknown): v is ReadValue | TableValue | UnitPickValue | InputValue | MouseValue | ChatValue | SelectedValue | SelectionCountValue => isRead(v) || isTable(v) || isUnitPick(v) || isInput(v) || isMouse(v) || isChat(v) || isSelected(v) || isSelectionCount(v);
+export const isGameValue = (v: unknown): v is ReadValue | TableValue | MemoryCell | UnitPickValue | InputValue | MouseValue | ChatValue | SelectedValue | SelectionCountValue => isRead(v) || isTable(v) || isMemoryCell(v) || isUnitPick(v) || isInput(v) || isMouse(v) || isChat(v) || isSelected(v) || isSelectionCount(v);
 
 /** The colour byte for what a script wrote as a player colour: a word of `PLAYER_COLORS`, or the byte itself. */
 export function playerColor(v: unknown): number {
@@ -764,6 +772,24 @@ export function createRuntime(names: ScriptNames, collector: Collector, options:
       return [f.path[1], { __trigscript: "table", cell, field, ident, valueOf: fail, toString: fail } as TableValue];
     }),
   ))])));
+  // `memory.u32[address]`: any address known when the script is built gives its cell; one worked out in the game is the compiler's to read.
+  Object.assign(rt.memory as object, Object.fromEntries(([1, 2, 4] as const).map((width) => {
+    const ident = `memory.u${8 * width}`;
+    const fail = (): never => { throw new ScriptError(`${ident} is the game's memory: it is read and written by an address, ${ident}[0x58A364], inside program().`); };
+    const cells = { __trigscript: "memoryCells", width, ident, valueOf: fail, toString: fail };
+    return [`u${8 * width}`, new Proxy(cells, {
+      get: (of, key) => {
+        if (typeof key !== "string" || Object.hasOwn(of, key)) return Reflect.get(of, key);
+        const address = Number(key), at = `${ident}[${Number.isInteger(address) ? hex(address) : key}]`;
+        if (key.trim() === "" || Number.isNaN(address)) return undefined;
+        if (!Number.isInteger(address) || address < 0 || address > 0xffffffff) throw new ScriptError(`${at}: an address is a whole number from 0 to 0xFFFFFFFF.`);
+        if (address % width) throw new ScriptError(`${at}: ${ident} reads and writes at multiples of ${width}, and the one below this is ${hex(address - (address % width))}. ${width === 4 ? "memory.u8 takes any address, memory.u16 every second one" : "memory.u8 takes any address"}.`);
+        const none = (): never => { throw new ScriptError(`${at} is a value the game holds: it has no value when the script is built. Inside program(), assign to it, assign it to a let, or use it in the program's own arithmetic and comparisons.`); };
+        return { __trigscript: "memoryCell", address, width, ident: at, valueOf: none, toString: none } as MemoryCell;
+      },
+      set: (_of, key) => { throw new ScriptError(`${ident}[${String(key)}] is written while the game runs: inside program(), program(() => { ${ident}[${String(key)}] = 1; }).`); },
+    })];
+  })));
   /** `local` (B5): the cells only this computer knows, read as `memory`'s are; the compiler keeps them from the game (`local.ts`). */
   const localCell = (f: (typeof LOCAL_FIELDS)[number]): TableValue => {
     const field = memoryTableField(f);

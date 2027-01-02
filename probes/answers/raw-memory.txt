@@ -1,0 +1,17 @@
+TrigScript raw memory: reading and writing the game's memory by address
+================================================================
+
+The map: trigscript-raw-memory.scx, beside this file ("TrigScript raw memory" in the lobby). In Remastered, play it alone, game
+type Use Map Settings, as Player 1, and leave the computer in. It runs by itself for about 10 seconds.
+
+What to do: nothing. Eleven lines of text come up, in three groups, each ending in "ok". Leave the game after the line that
+begins with "Done".
+
+What to send: a screenshot of the text once "Done" is there, or a recording. That is enough.
+
+1. Does the last line say "Done: all ten ok"?
+  -> yes (2027-01-01, recording 20.22.05: all eleven lines read, in order)
+2. If not: which lines say WRONG, and what do they say?
+  -> none
+3. Did the game end by itself, or show "EUD ERROR"? If so, with what number, and after which line?
+  -> no; it ran on after "Done" until the recording stopped

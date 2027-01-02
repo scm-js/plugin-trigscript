@@ -25,6 +25,7 @@
 import { ActionType, ConditionType, type ConditionRecord } from "../vendor/triggers";
 import type { ProgramDiagnostic } from "./check";
 import { localMemoryAt } from "./memory";
+import type { LineHint } from "./compiler";
 import { programDeclarations, type At, type Call, type Program, type Stmt } from "./ir";
 
 /** The deaths table, which memory(address, …) is a condition on. */
@@ -60,6 +61,8 @@ export interface LocalCheck {
   errors: ProgramDiagnostic[];
   /** The ids of the program's cells that may hold a Local value: what a copy of the game may hold differently from another. */
   locals: string[];
+  /** Raw memory written by a Local value, or under a test of one (`memory.u32[…] = …`): the script's own business, and a warning. */
+  warnings: LineHint[];
 }
 
 export function checkLocal(program: Program): LocalCheck {
@@ -79,6 +82,7 @@ export function checkLocal(program: Program): LocalCheck {
   const errors = new Map<string, ProgramDiagnostic>();
   /** Those the other programs read as well (`shared()` at the top of a file). */
   const across = new Map([...program.arrays, ...(program.sharedVars ?? []).map((s) => s.decl)].filter((d) => d.across).map((d) => [d.id, d.name]));
+  const warnings = new Map<string, LineHint>();
   const fail = (at: At, message: string) => { if (report) errors.set(`${at.file}:${at.line}:${at.column}:${message}`, { at, message }); };
   /** A cell found Local: it keeps where its value came from in the end (`n (from local.mouse.x)` keeps `local.mouse.x`). */
   const mark = (id: string | undefined, why: string) => {
@@ -281,6 +285,15 @@ export function checkLocal(program: Program): LocalCheck {
       case "unitWrite": sink("Changing a unit", s.unit, s.value); return;
       case "unitDo": sink("This order to a unit", s.unit, s.verb); return;
       case "tableWrite": if (!localMemoryAt(s.cell.base)) sink("Writing the game's tables", s.value); return;
+      // (Writing what each computer has of its own is no change to the game. What is read there is not followed: the line was warned of.)
+      case "memoryWrite": {
+        const by = L ?? origin([s.address, s.value]);
+        // (For the simulator: a write one computer makes, or makes of its own value, is that computer's.)
+        if (by && report) s.own = true;
+        const o = s.address.kind === "const" && localMemoryAt(s.address.value >>> 0) ? null : by;
+        if (o && report) warnings.set(`${s.at.file}:${s.at.line}`, { file: s.at.file, line: s.at.line, label: "may split the game", warning: true, note: `This write to the game's memory goes by ${o}, which only this computer knows, so each player's computer may write something else. That is fine for what is only shown; if the game itself goes by what is written here, it splits. To be sure, send the value to every computer first: const v = await sync(P1, …).` });
+        return;
+      }
       case "remark": return;
     }
   };
@@ -298,7 +311,7 @@ export function checkLocal(program: Program): LocalCheck {
   for (let round = 0; round < 64; round++) { changed = false; run(); if (!changed) break; }
   report = true;
   run();
-  return { errors: [...errors.values()], locals: [...locals.keys()] };
+  return { errors: [...errors.values()], locals: [...locals.keys()], warnings: [...warnings.values()] };
 }
 
 /** Why a part is walked whole under a Local test that is not written around it. */
