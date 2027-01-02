@@ -253,23 +253,29 @@ ${kw}interface Unit {
    */
   gather(target: Unit): void;
   /**
-   * Cast a spell at a unit, as a player's command does: \`medic.cast(techs.Restoration, marine)\`. Nothing need be researched.
-   * The energy is the game's price, and the caster walks into range by itself; without the energy, or at a target the spell
-   * does not take, nothing happens. Lockdown, Defensive Matrix, Irradiate, Yamato Gun, Spawn Broodlings, Consume, Parasite,
-   * Hallucination, Restoration, Mind Control, Feedback, Optical Flare, Infestation and Healing take a unit only. EMP
-   * Shockwave, Dark Swarm, Plague, Ensnare, Psionic Storm, Recall, Stasis Field, Disruption Web and Maelstrom follow the unit
-   * they are cast at; Scanner Sweep looks where it stands. Any unit that casts a spell of its own in the game casts all of
-   * these, its heroes too, and so does a Dark Templar; but Infestation is a Queen's and Healing a Medic's. Nothing happens
-   * with any other unit, with a caster that is burrowed or loaded in a transport, or at a target that is loaded or gone. A
-   * caster whose last spell is paid and not yet fired is left to fire it, so a loop may cast every frame and each spell is
-   * paid once: \`u.cooldown\` holds the next one back. In Simulate the order is given and nothing is cast.
+   * Cast a spell at a unit, as a player's command does: \`medic.cast(techs.Restoration, marine)\`. Nothing need be
+   * researched. The energy is the game's price (\`stats(tech).energy\`), and the caster walks into range by itself;
+   * without the energy nothing happens, and the unit goes on with what it was doing. At a target the spell does not take
+   * the game drops the cast unpaid, and the unit has lost the order it had: ask first what it is. Lockdown, Defensive
+   * Matrix, Irradiate, Yamato Gun, Spawn Broodlings, Consume, Parasite, Hallucination, Restoration, Mind Control,
+   * Feedback, Optical Flare, Infestation and Healing take a unit only. EMP Shockwave, Dark Swarm, Plague, Ensnare, Psionic
+   * Storm, Recall, Stasis Field, Disruption Web and Maelstrom follow the unit they are cast at; Scanner Sweep looks where
+   * it stands. Any unit that casts a spell of its own in the game casts all of these, its heroes too, and so does a Dark
+   * Templar; but Infestation is a Queen's and Healing a Medic's, and a Comsat Station casts Scanner Sweep alone. Nothing
+   * happens with any other unit, with a caster that is burrowed or loaded in a transport, or at a target that is loaded or
+   * gone. A caster whose last spell is paid and not yet fired is left to fire it, so a loop may cast every frame and each
+   * spell is paid once. The next one follows as soon as the caster has the energy: \`u.cooldown\` holds it back, but not
+   * Defensive Matrix, Hallucination, Mind Control, Feedback, Recall, Scanner Sweep, Infestation, Healing and Spider Mines,
+   * which do not ask it. Cast those on a condition of your own: \`if (t.matrix === 0) vessel.cast(techs.DefensiveMatrix,
+   * t)\`. In Simulate the order is given and nothing is cast.
    */
   cast(tech: Tech, target: Unit): void;
   /**
    * Cast a spell at a place, in pixels (32 to a tile) as centerLocation() has them: \`templar.cast(techs.PsionicStorm, u.x, u.y)\`.
    * EMP Shockwave, Dark Swarm, Plague, Ensnare, Psionic Storm, Recall, Stasis Field, Disruption Web, Maelstrom and Scanner
    * Sweep; and Spider Mines, which a Vulture lays and a place alone takes. A point outside the map is brought to its edge. A
-   * storm hurts your own units too.
+   * storm hurts your own units too. A mine needs free ground: where a unit, a building or another mine is, the Vulture waits
+   * beside it until \`u.stop()\`.
    */
   cast(tech: Tech, x: number, y: number): void;
   /** Cast a spell at the middle of a location (not Anywhere), where the location is then: \`vulture.cast(techs.SpiderMines, locations.Gate)\`. */

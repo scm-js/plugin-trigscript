@@ -46,47 +46,61 @@ export const GATHER_ORDERS: readonly { order: number; targets: readonly number[]
 export const CAST_ANIMATION: readonly number[] = [1, 9, 12, 16, 22, 27, 28, 29, 34, 45, 46, 49, 51, 52, 60, 61, 63, 67, 71, 74, 75, 79, 86, 87, 98, 99, 100, 102, 104];
 
 /**
- * What `u.cast()` casts, by technology: the order it gives, and what it is given. `at`: a unit alone; a place, where a
- * unit is one too and the spell follows it ("place"); a place the game takes no unit for, so a unit's own place is
- * written ("spot"); a place to walk to, which no unit is ("ground"). `casters`: the types that cast it, where they are
+ * What `u.cast()` casts, by technology: the order it gives, the energy it takes in the game as it comes (a map may change
+ * it, and what is asked is the game's own table, `stats(tech).energy`), and what it is given. `at`: a unit alone; a place,
+ * where a unit is one too and the spell follows it ("place"); a place the game takes no unit for, so a unit's own place
+ * is written ("spot"); a place to walk to, which no unit is ("ground"). `casters`: the types that cast it, where they are
  * not `CAST_ANIMATION`. `notSelf`: cast at the caster itself it harms the caster. `walks`: the order ends at once where
  * the caster's player does not see the target and it is far, unless the caster is already on its way there.
  */
-export interface CastSpell { tech: number; order: number; at: "unit" | "place" | "spot" | "ground"; casters?: readonly number[]; notSelf?: true; walks?: true }
+export interface CastSpell { tech: number; order: number; energy: number; at: "unit" | "place" | "spot" | "ground"; casters?: readonly number[]; notSelf?: true; walks?: true }
 export const CASTS: readonly CastSpell[] = [
-  { tech: 1, order: 115, at: "unit" }, // Lockdown
-  { tech: 2, order: 122, at: "place" }, // EMP Shockwave
-  { tech: 3, order: 132, at: "ground", casters: [2, 19] }, // Spider Mines: a Vulture's
-  { tech: 4, order: 139, at: "spot", casters: [...CAST_ANIMATION, 107] }, // Scanner Sweep: a Comsat Station's too
-  { tech: 6, order: 141, at: "unit", walks: true }, // Defensive Matrix
-  { tech: 7, order: 143, at: "unit" }, // Irradiate
-  { tech: 8, order: 113, at: "unit", notSelf: true }, // Yamato Gun
-  { tech: 12, order: 27, at: "unit", casters: [45, 49] }, // Infestation: a Queen's
-  { tech: 13, order: 121, at: "unit" }, // Spawn Broodlings
-  { tech: 14, order: 119, at: "place" }, // Dark Swarm
-  { tech: 15, order: 144, at: "place" }, // Plague
-  { tech: 16, order: 145, at: "unit", notSelf: true }, // Consume
-  { tech: 17, order: 146, at: "place" }, // Ensnare
-  { tech: 18, order: 120, at: "unit" }, // Parasite
-  { tech: 19, order: 142, at: "place" }, // Psionic Storm
-  { tech: 20, order: 148, at: "unit", walks: true }, // Hallucination
-  { tech: 21, order: 137, at: "place" }, // Recall
-  { tech: 22, order: 147, at: "place" }, // Stasis Field
-  { tech: 24, order: 180, at: "unit" }, // Restoration
-  { tech: 25, order: 181, at: "place" }, // Disruption Web
-  { tech: 27, order: 182, at: "unit", walks: true }, // Mind Control
-  { tech: 29, order: 184, at: "unit", notSelf: true, walks: true }, // Feedback
-  { tech: 30, order: 185, at: "unit" }, // Optical Flare
-  { tech: 31, order: 186, at: "place" }, // Maelstrom
-  { tech: 34, order: 176, at: "unit", casters: [34] }, // Healing: a Medic's
+  { tech: 1, order: 115, energy: 100, at: "unit" }, // Lockdown
+  { tech: 2, order: 122, energy: 100, at: "place" }, // EMP Shockwave
+  { tech: 3, order: 132, energy: 0, at: "ground", casters: [2, 19] }, // Spider Mines: a Vulture's
+  { tech: 4, order: 139, energy: 50, at: "spot", casters: [...CAST_ANIMATION, 107] }, // Scanner Sweep: a Comsat Station's too
+  { tech: 6, order: 141, energy: 100, at: "unit", walks: true }, // Defensive Matrix
+  { tech: 7, order: 143, energy: 75, at: "unit" }, // Irradiate
+  { tech: 8, order: 113, energy: 150, at: "unit", notSelf: true }, // Yamato Gun
+  { tech: 12, order: 27, energy: 0, at: "unit", casters: [45, 49] }, // Infestation: a Queen's
+  { tech: 13, order: 121, energy: 150, at: "unit" }, // Spawn Broodlings
+  { tech: 14, order: 119, energy: 100, at: "place" }, // Dark Swarm
+  { tech: 15, order: 144, energy: 150, at: "place" }, // Plague
+  { tech: 16, order: 145, energy: 0, at: "unit", notSelf: true }, // Consume
+  { tech: 17, order: 146, energy: 75, at: "place" }, // Ensnare
+  { tech: 18, order: 120, energy: 75, at: "unit" }, // Parasite
+  { tech: 19, order: 142, energy: 75, at: "place" }, // Psionic Storm
+  { tech: 20, order: 148, energy: 100, at: "unit", walks: true }, // Hallucination
+  { tech: 21, order: 137, energy: 150, at: "place" }, // Recall
+  { tech: 22, order: 147, energy: 100, at: "place" }, // Stasis Field
+  { tech: 24, order: 180, energy: 50, at: "unit" }, // Restoration
+  { tech: 25, order: 181, energy: 125, at: "place" }, // Disruption Web
+  { tech: 27, order: 182, energy: 150, at: "unit", walks: true }, // Mind Control
+  { tech: 29, order: 184, energy: 50, at: "unit", notSelf: true, walks: true }, // Feedback
+  { tech: 30, order: 185, energy: 75, at: "unit" }, // Optical Flare
+  { tech: 31, order: 186, energy: 100, at: "place" }, // Maelstrom
+  { tech: 34, order: 176, energy: 1, at: "unit", casters: [34] }, // Healing: a Medic's
 ];
+/** Where the game keeps the energy each technology takes, a word each. */
+export const TECH_ENERGY = 0x656380;
 /** Spider Mines (`CastSpell.at` "ground"): the types that lay them count theirs, and the edge of the map nearer than this takes none. */
 export const MINE_EDGE = 32;
 /** The orders of the spells an animation fires: paid as the order's state becomes 2. First and last of each run of them. */
 export const ANIMATED_CASTS: readonly (readonly [number, number])[] = [[113, 113], [115, 115], [119, 122], [142, 147], [180, 181], [185, 186]];
 /** Recall, paid as its state becomes 1: the units come 22 frames later. */
 export const RECALL_ORDER = 137;
-/** An Arbiter just made (InitializeArbiter), which the game lets no order interrupt. */
-export const ARBITER_BORN = 130;
+/**
+ * The orders of a caster the game lets no order interrupt for the frame they last (status 0x1000), and would then let none interrupt
+ * the cast written over them: an Arbiter's as it is made (InitializeArbiter), which a computer's goes back to every second or so, and
+ * a Medic's as its heal ends (MedicHealToIdle).
+ */
+export const HELD_ORDERS: readonly number[] = [130, 179];
 /** The order `u.stop()` gives, as the Stop button does. */
 export const STOP_ORDER = 1;
+
+/** How a cast of a technology is written, for a message: each of its forms. `u`: what the caster is called, `tech`: how the technology is written. */
+export const castForms = (at: CastSpell["at"] | undefined, tech: string, u = "u"): string =>
+  at === "unit" ? `${u}.cast(${tech}, target)` : at === "ground" ? `${u}.cast(${tech}, x, y), or ${u}.cast(${tech}, locations.Here)` : `${u}.cast(${tech}, target), ${u}.cast(${tech}, x, y) or ${u}.cast(${tech}, locations.Here)`;
+/** Why `cast()` does not do a technology that is none of `CASTS`, and what to write where there is something. */
+export const noSpell = (tech: number, name: string): string =>
+  tech === 0 ? "Stim Packs are no spell cast at something: write u.stim = 37, and u.damage(10) for the hit points they take." : `${name} is no spell cast at something: cast() does not do it.`;

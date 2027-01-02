@@ -74,7 +74,7 @@ program(async () => {
  * What no script can ask for yet, by the game's own orders written into a unit: Player 2's ore says what. A unit is found
  * in the game's table by its place on the map and its type.
  */
-const BURROW = 1, BOARD = 2, TAKEN = 3, NEWBORN = 4, CUT_SHORT = 5;
+const BURROW = 1, BOARD = 2, TAKEN = 3, NEWBORN = 4, CUT_SHORT = 5, HEALED = 6, HELD = 7, DRY = 8, DRY_LEFT = 9;
 const TABLE = 0x59cca8, SIZE = 336;
 function addressOf(u: Unit): number {
   const at = u.x + u.y * 65536;
@@ -92,7 +92,7 @@ function order(u: Unit, id: number, at: number) {
   memory.u32[a + 0x4c] = (memory.u32[a + 0x4c] & 0xff) | (id * 256);
 }
 program(async () => {
-  let again = 0;
+  let again = 0, began = 0, held = false, dry = 0;
   while (true) {
     const what = resources(P2, "ore"), wait = resources(P2, "gas");
     if (what > 0) {
@@ -106,6 +106,22 @@ program(async () => {
         if (made) { made.energy = 200; made.cast(techs.StasisField, t); }
         again = 400;
       }
+      // (One cast, in the frame after her heal has ended, which no order may interrupt.)
+      if (what == HEALED && c && t) {
+        c.energy = 200; t.hp = 20;
+        while (c.orderId != orders.MedicHealToIdle) await nextFrame();
+        t.plague = 100; c.cast(techs.Restoration, t); began = c.orderId;
+      }
+      // (A caster in a Stasis Field, at a target far off.)
+      const field = first({ owner: P2, type: units.ProtossArbiter }), away = first({ at: FAR });
+      if (what == HELD && c && away && field) {
+        field.energy = 200; field.cast(techs.StasisField, c);
+        while (c.stasis == 0) await nextFrame();
+        c.energy = 200; c.cast(techs.DefensiveMatrix, away);
+        began = c.orderId; await sleep(frames(200)); held = c.stasis > 0;
+      }
+      // (A caster without the energy, sent off, and asked every frame all the same.)
+      if ((what == DRY || what == DRY_LEFT) && c) { c.energy = 1; c.order("move", FAR); dry = what == DRY ? 200 : 0; }
       const dark = first({ owner: P1, type: units.ProtossDarkArchon });
       if (what == CUT_SHORT && c && t && dark) {
         // (Once to have her face that way, and once more with the Maelstrom on its way to her.)
@@ -116,6 +132,7 @@ program(async () => {
         c.energy = 200; c.cast(techs.Ensnare, t);
       }
     }
+    if (dry > 0) { dry -= 1; first({ owner: P1, type: units.ProtossHighTemplar })?.cast(techs.PsionicStorm, FAR); }
     if (again > 0) { again -= 1; if (again == 0) for (const a of unitsOf(P1, { type: units.ProtossArbiter })) { a.energy = 200; a.cast(techs.Recall, a.x + 600, a.y); } }
     await nextFrame();
   }
@@ -314,6 +331,40 @@ describe("what stands in its way", () => {
   test("(some of those Queens did stand there)", () => expect(stuck).toContain(true));
 });
 const stuck: boolean[] = [];
+
+describe("what the unit was doing", () => {
+  const hands = (sim: Sim) => sim.program("hand") as { began: number; held: boolean };
+  test("a Medic asked as her heal ends casts, once", (sim) => {
+    const [c] = set(sim, units.TerranMedic, units.TerranMarine, P1);
+    hand(sim, HEALED);
+    sim.until(() => hands(sim).began > 0, 600);
+    const had = c.energy;
+    sim.frames(60);
+    expect([hands(sim).began, had - c.energy > 40, had - c.energy < 60, c.orderId === orders.CastRestoration]).toEqual([orders.CastRestoration, true, true, false]);
+  });
+  test("a Science Vessel in a Stasis Field, asked for a Matrix far off, stays where it is", (sim) => {
+    sim.frames(3);
+    const [field] = sim.place(P2, units.ProtossArbiter, ABOVE);
+    sim.place(P1, units.TerranMarine, FAR);
+    sim.frames(40);
+    const [c] = set(sim, units.TerranScienceVessel, null), x = c.x;
+    hand(sim, HELD);
+    sim.until(() => hands(sim).began > 0, 300);
+    sim.frames(210);
+    expect([field.alive, hands(sim).began, hands(sim).held, c.x - x]).toEqual([true, orders.CastDefensiveMatrix, true, 0]);
+  });
+  test("a Templar without the energy walks on, asked for a storm every frame", (sim) => {
+    const walked = [DRY_LEFT, DRY].map((what) => {
+      const [c] = set(sim, units.ProtossHighTemplar, null), x = c.x;
+      hand(sim, what);
+      sim.frames(200);
+      const far = c.x - x;
+      sim.kill(c); sim.frames(40);
+      return far;
+    });
+    expect([walked[0] > 300, Math.abs(walked[1] - walked[0]) < 30]).toEqual([true, true]);
+  });
+});
 
 describe("every frame", () => {
   // (Paid as often as it is cast: every price with the effect it bought. Energy for two.)

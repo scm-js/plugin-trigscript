@@ -41,7 +41,7 @@ import { startCell } from "./numbers";
 import { fixedAtan2, fixedDiv, fixedMul, fixedSin, fixedSqrt, fixedText, fixedValue } from "./fixedMath";
 import { ActionType, Comparison, ConditionType, SetModifier, SWITCH_COUNT, SwitchAction, SwitchState, type ActionRecord, type ConditionRecord } from "../vendor/triggers";
 import { emptyAction } from "../vendor/triggers";
-import { ANIMATED_CASTS, CAST_ANIMATION, CASTS, GATHER_ORDERS, GATHER_WORKERS, MINE_EDGE, ORDER_OF_VERB, RECALL_ORDER, STOP_ORDER } from "./orders";
+import { ANIMATED_CASTS, CAST_ANIMATION, CASTS, GATHER_ORDERS, GATHER_WORKERS, MINE_EDGE, ORDER_OF_VERB, RECALL_ORDER, STOP_ORDER, TECH_ENERGY, type CastSpell } from "./orders";
 import { ATTACK_BY, BUILD_BYTES, ERROR_CODES, FIELD_AMONG, innerDeclarations, rowsOfColumns, isAmong, HEAP_CELLS, HEAP_SMALLEST, MORPH_ORDERS, NO_UNIT_TYPE, STACK_DEPTH, STACK_OVERFLOW_MESSAGE, NO_TEXT, asksForText, wholeText, TEXT_BYTES, TEXT_FIELD_BYTES, CENTRE_TEXT_BYTES, UNIT_FLAGS, eachStart, heapCells, isNumExpr, isUnitExpr, isTextExpr, programDeclarations, stackDepth, variableNamesOf } from "./ir";
 import type { ActionVariable, TextExpr, ArrayDecl, At, BoolExpr, Call, EventSource, KnownFilter, NumExpr, Program, ReadSource, Stmt, TableCell, TextPart, UnitAsk, UnitExpr, UnitFilter, UnitNumField, UnitVerb, VarDecl } from "./ir";
 import { cellMax, UNIT_DIMENSIONS } from "./tables";
@@ -633,7 +633,7 @@ class ProgramRun {
     // The amount is computed whether or not there is a unit, as the game computes it.
     const amount = verb.do === "damage" || verb.do === "heal" ? yield* this.amount(verb.amount) : 0;
     const target = verb.do === "gather" || (verb.do === "cast" && "target" in verb) ? yield* this.living(verb.target) : null;
-    const point = verb.do === "cast" && "x" in verb ? { x: yield* this.amount(verb.x), y: yield* this.amount(verb.y) } : undefined;
+    let point = verb.do === "cast" && "x" in verb ? { x: yield* this.amount(verb.x), y: yield* this.amount(verb.y) } : undefined;
     const who = (verb.do === "damage" || verb.do === "kill") && verb.by !== undefined ? this.sim.slotOf(typeof verb.by === "object" ? yield* this.amount(verb.by) : verb.by) : undefined;
     if (!u?.alive) return;
     // Whose kill it is: a player's own unit is nobody's, as in the game.
@@ -653,24 +653,31 @@ class ProgramRun {
       }
       // (The caster takes up the order and keeps it here: the simulator casts nothing. What it asks is what the map does, compiler/backend/units.ts.)
       case "cast": {
-        const spell = CASTS.find((c) => c.tech === verb.tech);
+        const spell = CASTS.find((c) => c.tech === verb.tech), aimed = "target" in verb;
+        if ("location" in verb) point = this.sim.middle(verb.location);
         if (!spell || !(spell.casters ?? CAST_ANIMATION).includes(u.type) || u.burrowed || u.inTransport) break;
         // (A test says with orderState that the last spell is paid and on its way: the simulator brings no cast that far.)
         if (u.orderId === RECALL_ORDER ? u.orderState >= 1 : u.orderState === 2 && ANIMATED_CASTS.some(([a, b]) => u.orderId >= a && u.orderId <= b)) break;
-        if (!point && (!target?.alive || target.inTransport || (spell.notSelf && target === u))) break;
+        if (aimed && (!target?.alive || target.inTransport || (spell.notSelf && target === u))) break;
         if (spell.at === "ground") {
           if (u.mines === undefined) this.sim.note("The simulator does not know how many mines a Vulture has, and takes it to have one: in the game one that has none lays none. Run the tests in the game to see it.", at, u.owner);
           else if (u.mines < 1) break;
         }
         const map = this.sim.mapTiles(), edge = spell.at === "ground" ? MINE_EDGE : 0;
         const within = (v: number, tiles: number) => Math.max(edge, Math.min(v, 32 * tiles - (edge || 1)));
-        const to = point ? { x: within(point.x, map.width), y: within(point.y, map.height) } : target!;
+        const to = point ? { x: within(point.x, map.width), y: within(point.y, map.height) } : target!, unit = aimed && spell.at !== "spot" ? target! : undefined;
+        // (At this very cast already: left to get on with it.)
+        if (u.orderId === spell.order && u.orderState !== 2 && u.orderTarget === unit && (unit || (u.orderTargetX === to.x && u.orderTargetY === to.y))) break;
+        // (The energy of a unit nobody gave any is not known here; the game's casters begin with some.)
+        const cost = this.sim.castCost(spell, at, u.owner);
+        if (u.energyKnown || u.energy > 0) { if (u.energy < cost) break; }
+        else if (cost > 0) this.sim.note(`The simulator does not know how much energy this unit has, and takes it to have enough: in the game it casts nothing with less than ${cost}. Run the tests in the game to see it.`, at, u.owner);
         u.orderId = spell.order; u.orderState = 0; u.orderTargetX = to.x; u.orderTargetY = to.y;
-        u.orderTarget = point || spell.at === "spot" ? undefined : target!;
-        u.hasTarget = u.orderTarget !== undefined;
+        u.orderTarget = unit;
+        u.hasTarget = unit !== undefined;
         break;
       }
-      case "stop": if (u.burrowed || u.inTransport) break; u.orderId = STOP_ORDER; u.orderState = 0; u.orderTarget = undefined; break;
+      case "stop": if (u.burrowed || u.inTransport) break; u.orderId = STOP_ORDER; u.orderState = 0; this.sim.stopped.add(u); break;
       case "damage": case "heal": {
         // In the game's own units, 256 to a point, as the lowering computes it.
         const step = verb.percent ? Math.floor((u.maxHp * 256 * amount) / 100) : amount * 256;
@@ -1204,6 +1211,7 @@ class ProgramRun {
         if (!u?.alive) return "next";
         // (Written down to 0, it dies with the hit points it had, as in the game.)
         if (field === "hp" && value === 0) u.hadHp = u.hp;
+        if (field === "energy") u.energyKnown = true;
         (u as unknown as Record<string, number>)[field] = Math.min(value, UNIT_FIELD_MAX[field as UnitNumField] ?? 0xffff_ffff);
         // (Whole points are written, whatever part of one a hit had left.)
         if (u.part && (field === "hp" || field === "shields")) u.part = { ...u.part, ...(field === "hp" ? { under: 0 } : { over: 0 }) };
@@ -1989,6 +1997,24 @@ export class ProgramSimulation {
     for (const v of this.vision.values()) for (let i = 0; i < v.length; i++) if (v[i] === 2) v[i] = 1;
     for (const u of this.world.game.units) if (u.alive) this.reveal(u);
   }
+  /** The units told to stop: the order is theirs at once, and what the one before was aimed at is let go of as the game comes to it, the next frame here. */
+  readonly stopped = new Set<SimUnit>();
+  private stoppedStep(): void {
+    for (const u of this.stopped) if (u.orderId === STOP_ORDER) { u.orderTarget = undefined; u.hasTarget = false; }
+    this.stopped.clear();
+  }
+  /** The middle of a location where it is now, as `cast()` takes it: half of what its two sides come to, in 32 bits. */
+  middle(location: number): { x: number; y: number } {
+    const b = this.locations.get(location) ?? { left: 0, top: 0, right: 0, bottom: 0 };
+    return { x: (b.left + b.right) >> 1, y: (b.top + b.bottom) >> 1 };
+  }
+  /** The energy a spell takes: what a program wrote to `stats(tech).energy`, else what the map begins with, else the game's own. */
+  castCost(spell: CastSpell, at: At, player: number): number {
+    const cell: TableCell = { name: "tech.energy", base: TECH_ENERGY, stride: 2, index: spell.tech, width: 2 }, known = this.storedIn(cell);
+    if (known !== undefined) return known;
+    if (this.tables.get(this.cellKey(cell)) === null || this.tableOf?.(cell) === null) this.note(`The simulator does not know how much energy this takes on the map, and goes by StarCraft's own ${spell.energy}.`, at, player);
+    return spell.energy;
+  }
   /** The map's size in tiles: what `memory.map.width` and `memory.map.height` read, else 128 by 128. */
   mapTiles(): { width: number; height: number } {
     return {
@@ -2237,6 +2263,7 @@ export class ProgramSimulation {
   /** One frame: every program in order, from where it left off. */
   step(): void {
     this.letGo();
+    this.stoppedStep();
     this.eventsPass();
     this.visionStep();
     // What was done since the last frame is what this one finds, and only this one.

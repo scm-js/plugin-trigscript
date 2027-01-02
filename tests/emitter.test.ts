@@ -19,7 +19,7 @@ import { defaultScriptNames } from "../compiler/names";
 import { emitOwn } from "../compiler/backend/own";
 import { ownErrors } from "../compiler/backend/errors";
 import { virtualKey } from "../compiler/input";
-import { CAST_ANIMATION, CASTS, ORDER_NAMES } from "../compiler/orders";
+import { CAST_ANIMATION, CASTS, ORDER_NAMES, TECH_ENERGY } from "../compiler/orders";
 import { simulatePrograms } from "../compiler/simulateIr";
 import { Simulation } from "../compiler/simulate";
 import type { SimBounds, SimUnitInit } from "../compiler/world";
@@ -1502,6 +1502,8 @@ describe("a map of our own, units", () => {
     });
     // (The map's size in tiles, as the simulator has it where nobody says.)
     put(0x57f1d4, 128, 2); put(0x57f1d6, 128, 2);
+    // (The energy each spell takes.)
+    for (const c of CASTS) put(TECH_ENERGY + 2 * c.tech, c.energy, 2);
     for (const [type, hp] of Object.entries(MAX_HP)) put(0x662350 + 4 * Number(type), hp * 256);
     for (const [type, g] of Object.entries(GROUPS)) put(0x6637a0 + Number(type), g, 1);
     for (const [type, sides] of Object.entries(DIMENSIONS)) sides.forEach((side, i) => put(0x6617c8 + 8 * Number(type) + 2 * i, side, 2));
@@ -1808,7 +1810,7 @@ describe("a map of our own, units", () => {
     });
 
     it("is given to the types that cast and to no other", () => {
-      const made = Array.from({ length: 110 }, (_, type): SimUnitInit => ({ type, owner: 0, x: 100 + type, y: 100, hp: 40, mines: 1 }));
+      const made = Array.from({ length: 110 }, (_, type): SimUnitInit => ({ type, owner: 0, x: 100 + type, y: 100, hp: 40, energy: 200, mines: 1 }));
       // (The same for one of each kind: the 29 that cast, the Comsat Station, the Vultures, the Queens, the Medic.)
       for (const [tech, at, casters] of [[19, "900, 900", CAST_ANIMATION], [4, "900, 900", [...CAST_ANIMATION, 107]], [3, "900, 900", [2, 19]]] as const) {
         const r = both(`  let n = 0, sum = 0;\n  for (const u of allUnits()) { u.cast(${aim(tech)}, ${at}); if (u.orderTargetX == 900) { n += 1; sum += u.type; } }\n  print(\`\${n} \${sum}\`);`, made);
@@ -1835,12 +1837,20 @@ describe("a map of our own, units", () => {
         ["Feedback at itself", "c.cast(techs.Feedback, c)", two({ type: 63 })],
         ["the Yamato Gun at itself", "c.cast(techs.YamatoGun, c)", two({ type: 12 })],
         ["a Vulture without mines", "c.cast(techs.SpiderMines, 200, 200)", two({ type: 2, mines: 0 })],
+        ["a caster one point short", "c.cast(techs.PsionicStorm, t)", two({ type: 67, energy: 74 })],
+        ["a caster one point short, at a point", "c.cast(techs.Plague, 200, 200)", two({ type: 46, energy: 149 })],
+        ["a caster without any, at a location", "c.cast(techs.Recall, 3 as Location)", two({ type: 71, energy: 0 })],
+        ["a caster short of what the map asks", "stats(techs.Lockdown).energy = 101; c.cast(techs.Lockdown, t)", two({ type: 1, energy: 100 })],
+        ["one that spent what it had", "c.energy = 20; c.cast(techs.Ensnare, t)", two({ type: 45 })],
       ];
       for (const [name, what, units] of cases) {
         const r = both(`${start}  ${what};\n  ${SAID}`, units);
         expect([name, r.want]).toEqual([name, nothing]);
         expect([name, r.got]).toEqual([name, nothing]);
       }
+      // (With the energy to the point, and where nothing is asked, it does.)
+      for (const [what, type, energy, order] of [["techs.PsionicStorm, t", 67, 75, 142], ["techs.Consume, t", 46, 0, 145], ["techs.Infestation, t", 45, 0, 27], ["techs.Lockdown, t", 1, 40, 115]] as const)
+        expect([what, both(`${start}  stats(techs.Lockdown).energy = 40; c.cast(${what});\n  ${SAID}`, two({ type, energy }))]).toEqual([what, expect.objectContaining({ want: text(`${order} 0 620 444 true true`), got: text(`${order} 0 620 444 true true`) })]);
       // (A burrowed target is the game's to refuse, and so is a spell at the caster itself that harms nobody.)
       same(`${start}  c.cast(techs.Irradiate, t); ${SAID}\n  c.cast(techs.DefensiveMatrix, c); ${SAID}`, two({ type: 9 }, { burrowed: true }));
     });
@@ -1910,8 +1920,8 @@ describe("a map of our own, units", () => {
         // (One dying is not even found.)
         expect([name, `${(after >>> 8) & 0xff} ${(after >>> 16) & 0xff}`, status]).toEqual([name, want, 0]);
       }
-      // An order nothing may interrupt is left, but an Arbiter's as it is made, which would keep the cast for good.
-      for (const [order, want, left] of [[29, 29, 0x1000], [130, 142, 0]] as const) {
+      // An order nothing may interrupt is left, but an Arbiter's as it is made and a Medic's as its heal ends, which would keep the cast for good.
+      for (const [order, want, left] of [[29, 29, 0x1000], [130, 142, 0], [179, 142, 0]] as const) {
         const memory = memoryOf(two({ type: 67 }), {});
         memory.set(at + 0x4c, order * 0x100); memory.set(at + 0xdc, 0x1000);
         let after = 0, status = -1;
@@ -1930,6 +1940,72 @@ describe("a map of our own, units", () => {
       }
     });
 
+    it("leaves a caster at this very cast in the simulator as in the map, and what it was aimed at as it stops", () => {
+      const run = (init: Partial<SimUnitInit>, aimed: boolean, what: string) => {
+        const r = compileScript(ts, { "main.ts": `program(() => {\n  const c = first({ type: units.ProtossHighTemplar }), t = first({ type: units.ZergZergling });\n  if (c && t) c.cast(${what});\n});\n` }, defaultScriptNames(), { lib: defaultLib() });
+        const world = new Simulation([], { units: two({ type: 67, orderState: 1, ...init }), strings: r.strings }), [c, t] = world.game.units;
+        if (aimed) { c.orderTarget = t; c.hasTarget = true; }
+        simulatePrograms(r.ir, 1, { world, strings: r.strings });
+        return `${c.orderId} ${c.orderState}`;
+      };
+      expect(run({ orderId: 142, orderTargetX: 620, orderTargetY: 444 }, false, "techs.PsionicStorm, 620, 444")).toBe("142 1");
+      expect(run({ orderId: 142, orderTargetX: 620, orderTargetY: 444 }, true, "techs.PsionicStorm, 620, 444")).toBe("142 0");
+      expect(run({ orderId: 142, orderTargetX: 620, orderTargetY: 440 }, false, "techs.PsionicStorm, 620, 444")).toBe("142 0");
+      expect(run({ orderId: 143 }, true, "techs.Irradiate, t")).toBe("143 1");
+      expect(run({ orderId: 143 }, false, "techs.Irradiate, t")).toBe("143 0");
+      same(`${start}  c.cast(techs.PsionicStorm, t); ${SAID}\n  c.stop(); ${SAID}`, two({ type: 67 }));
+    });
+
+    it("says the energy is not known where nobody gave any, and the price where the map has one of its own", () => {
+      const r = compileScript(ts, { "main.ts": "program(() => {\n  const c = first({ type: units.ProtossHighTemplar });\n  if (c) c.cast(techs.PsionicStorm, 300, 300);\n});\n" }, defaultScriptNames(), { lib: defaultLib() });
+      for (const [energy, price, notes, order] of [[undefined, undefined, [/how much energy this unit has.*less than 75/], 142], [75, undefined, [], 142], [75, 80, [], 3], [0, undefined, [], 3], [75, null, [/how much energy this takes/], 142]] as const) {
+        const world = new Simulation([], { units: [{ type: 67, owner: 0, x: 500, y: 400, ...(energy !== undefined ? { energy } : {}) }], strings: r.strings });
+        const run = simulatePrograms(r.ir, 1, { world, strings: r.strings, table: (c) => (c.name === "tech.energy" ? price : undefined) });
+        expect([energy, price, run.notes.map((n) => n.message), world.game.units[0].orderId]).toEqual([energy, price, notes.map((n) => expect.stringMatching(n)), order]);
+      }
+    });
+
+    it("takes the unit, and what comes first, as they were before another task changed them in a wait", () => {
+      const late = "  start((async () => { await sleep(frames(1)); who = t; n = 50; })());\n", said = "  print(`${c.hp} ${c.orderId} ${c.orderTargetX} ${c.orderTargetY} ${c.invincible ? 1 : 0} t ${t.hp} ${t.orderId} ${t.invincible ? 1 : 0}`);";
+      for (const [what, want] of [
+        ["who.cast(techs.PsionicStorm, n, await w(4))", "60 142 1 9 0 t 35 3 0"],
+        ["who.cast(techs.PsionicStorm, await w(4), n)", "60 142 9 50 0 t 35 3 0"],
+        ["who.cast(techs.PsionicStorm, await unitAfter(4))", "60 142 620 444 0 t 35 3 0"],
+        ["who.damage(await w(4))", "51 3 7 9 0 t 35 3 0"],
+        ["who.damage(n, { by: (await w(4)) as Player })", "59 3 7 9 0 t 35 3 0"],
+        ["who.hp = await w(4)", "9 3 7 9 0 t 35 3 0"],
+        ["who.hp -= await w(4)", "51 3 7 9 0 t 35 3 0"],
+        ["who.invincible = (await w(4)) > 3", "60 3 7 9 1 t 35 3 0"],
+      ] as const) {
+        const script = `program(async () => {\n  const c = first({ type: units.ProtossHighTemplar })!, t = first({ type: units.ZergZergling })!;\n  let who = c, n = 1;\n  async function w(k: number) { await sleep(frames(k)); return 5 + k; }\n  async function unitAfter(k: number): Promise<Unit> { await sleep(frames(k)); return t; }\n${late}  ${what};\n${said}\n});\n`;
+        const r = compileScript(ts, { "main.ts": script }, defaultScriptNames(), { lib: defaultLib() });
+        expect([what, r.diagnostics]).toEqual([what, []]);
+        const full = two({ type: 67, maxHp: 60 }, { hp: 35, maxHp: 35 }).map((u) => ({ orderId: 3, ...u }));
+        const sim = simulatePrograms(r.ir, 20, { world: new Simulation([], { units: full, strings: r.strings }), strings: r.strings }).events.filter((e) => e.text !== undefined && e.action.type === 9).map((e) => e.text);
+        expect([what, sim]).toEqual([what, [want]]);
+        const o = emitOwn(r, { slots: [0], forces: [0, 0, 0, 0, 0, 0, 0, 0] });
+        if (typeof o === "string") throw new Error(o);
+        PRINTED.got = [];
+        runOwn(o.runs[0].graph, memoryOf(full, {}), o.values, o.runs.length > 1 ? o.runs.map((x) => ({ graph: x.graph, owner: x.player })) : undefined, 20);
+        expect([what, PRINTED.got]).toEqual([what, text(want)]);
+      }
+    });
+
+    it("costs a map little for each more: what a cast does is laid out once", () => {
+      const triggers = (...lines: string[]) => {
+        const r = compileScript(ts, { "main.ts": `program(() => {\n  const c = first({ type: units.ProtossHighTemplar }), t = first({ type: units.ZergZergling });\n  if (c && t) { ${lines.join(" ")} }\n});\n` }, defaultScriptNames(), { lib: defaultLib() });
+        expect(r.diagnostics).toEqual([]);
+        const o = emitOwn(r);
+        if (typeof o === "string") throw new Error(o);
+        return o.runs[0].graph.triggers.length;
+      };
+      for (const how of ["t", "t.x, 5", "3 as Location"]) {
+        const cast = (k: number) => `c.cast(techs.PsionicStorm, ${how.replace("3", String(3 + k)).replace("5", String(5 + k))});`;
+        const one = triggers(cast(0)), ten = triggers(...Array.from({ length: 10 }, (_, k) => cast(k)));
+        expect([how, (ten - one) / 9 < 40]).toEqual([how, true]);
+      }
+    });
+
     it("sends a caster on its way to a far target its player may not see", () => {
       const r = compileScript(ts, { "main.ts": "program(() => {\n  const c = first({ type: units.ProtossDarkArchon }), t = first({ type: units.ZergZergling });\n  if (c && t) c.cast(techs.MindControl, t);\n});\n" }, defaultScriptNames(), { lib: defaultLib() });
       const o = emitOwn(r);
@@ -1942,6 +2018,15 @@ describe("a map of our own, units", () => {
         runOwn(o.runs[0].graph, memory, o.values, undefined, 2, (frame, _write, read) => { if (frame === 2) got.push(read(at + 0x10), read(at + 0x18), read(at + 0x20), (read(at + 0x4c) >>> 8) & 0xff); });
         const to = walks ? x + y * 65536 : 0x01f401f4;
         expect([x, y, got]).toEqual([x, y, [to, to, walks ? 0x11 : 0x14, 182]]);
+      }
+      // (Not one that is held fast, which would set out in its Stasis Field: it has the order alone.)
+      for (const held of [0x117, 0x119, 0x124]) {
+        const memory = memoryOf(two({ type: 63 }, { x: 1800, y: 444 }), {});
+        memory.set(at + (held & ~3), 60 * 2 ** (8 * (held & 3)));
+        memory.set(at + 0x10, 0x01f401f4); memory.set(at + 0x20, 0x14);
+        const got: number[] = [];
+        runOwn(o.runs[0].graph, memory, o.values, undefined, 2, (frame, _write, read) => { if (frame === 2) got.push(read(at + 0x10), read(at + 0x20), (read(at + 0x4c) >>> 8) & 0xff); });
+        expect([held, got]).toEqual([held, [0x01f401f4, 0x14, 182]]);
       }
     });
 

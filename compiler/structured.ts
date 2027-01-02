@@ -61,7 +61,7 @@ import { ActionFlag, ActionType, ConditionFlag, PlayerGroup } from "../vendor/tr
 import type { ActionRecord } from "../vendor/triggers";
 import type { HoistedThunks, ProgramPlan } from "./hoist";
 import { isMemoryElement, LOOKS_FOR, atPlayer, namesCurrent, asksOnlyWho, asksWhichPlayer, ownFunction, actsInGame, looksInTable, isCurrent, asksCondition, answeredInGame, answersInGame, callIn, givesAction, isConditionType, isPlayerType, isTopShared, sharedNamed, usesShared, keepsUnit, clockCall, declarationOf, fieldAt, functionActs, givesUnit, madeUnit, isOnCall, isScriptClass, isScriptFunction, keepsState, libraryCallName, libraryName, ON_EVENTS, scriptArrow } from "./hoist";
-import { CASTS, ORDER_NAMES } from "./orders";
+import { castForms, CASTS, noSpell, ORDER_NAMES } from "./orders";
 import { TECH_NAMES } from "../vendor/gameNames";
 import { DEAF_KEYS, KEY_NAMES, keyName, parseChatPattern, type ChatPattern, type InputSource } from "./input";
 import { scriptParams } from "./api";
@@ -74,7 +74,6 @@ import { Moved, type Move } from "./moved";
 import { memoryWarning } from "./memoryWarning";
 import { hasCurrent, hasTextMark, isAction, isBuilder, isChat, isCondition, isDuration, isGameFunction, isGameValue, isInput, isMemoryCell, isMemoryCells, isMouse, isPrint, isRead, isReader, isTable, isTrigger, isUnitPick, isUnitQuery, made, running, TEXTLESS, TEXTLESS_SAID, playerColor, READ_ARITY, ScriptError, textParts, type ConditionValue, type DurationValue, type GameFunctionValue, type InputValue, type ReadValue, type ScriptString, type TableValue, type UnitPickValue, type UnitQueryValue, isSelected, isSelectionCount, SELECTION_ADDRESS } from "./runtime";
 import { cellMax, PERCENT_MOST } from "./tables";
-import { locationField } from "./memory";
 import { weaponWrites } from "./weapons";
 import { markViewWrites, type View } from "./views";
 import { DEFAULT_COLOR, EMPTY_CELL, EMPTY_COLOR, FILLED_CELL, JSX_ELEMENTS, TEXT_COLORS, colorCode } from "./jsx";
@@ -2201,19 +2200,24 @@ export class Structured {
   /** What to write where a player, a location, a unit type or a number has to be known and is a variable. */
   private instead(e: TS.Expression, numbers = true): string {
     const { ts } = this, { checker } = this.c, written = e.getText().replace(/\s+/g, " ");
+    const kind = this.isPlayerTyped(e) ? "player" : this.brandOfType(checker.getTypeAtLocation(e)), named = kind === "location" || kind === "unit" || kind === "tech";
+    // `n > 1 ? techs.Plague : techs.Ensnare`, both known: the line in each branch of an if.
+    if (named && ts.isConditionalExpression(e) && this.evaluate(e.whenTrue) && this.evaluate(e.whenFalse)) {
+      const [cond, a, b] = [e.condition, e.whenTrue, e.whenFalse].map((x) => x.getText().replace(/\s+/g, " ")), fit = cond.length + a.length + b.length < 90;
+      return ` Write an if with the line in both of its branches: if (${fit ? cond : "…"}) … ${fit ? `(with ${a})` : ""} else … ${fit ? `(with ${b})` : ""}`.trimEnd();
+    }
     if (written.length > 40) return "";
-    const kind = this.isPlayerTyped(e) ? "player" : this.brandOfType(checker.getTypeAtLocation(e));
     // (A name of its own: not `if (p === p)`.)
     const free = (name: string, or: string) => (new RegExp(`\\b${name}\\b`).test(written) ? or : name);
     if (kind === "player") { const p = free("p", "who"); return ` Write the line for each player it may be, with ${p} in the place of ${written}: for (const ${p} of [P1, P2]) if (${p} === ${written}) …`; }
-    if (kind !== "location" && kind !== "unit") return numbers && !ts.isCallExpression(this.unwrap(e)) && checker.getTypeAtLocation(e).flags & ts.TypeFlags.NumberLike ? ` Write the line once for each value it may be, each in an if: if (${written} === 1) …` : "";
+    if (!named) return numbers && !ts.isCallExpression(this.unwrap(e)) && checker.getTypeAtLocation(e).flags & ts.TypeFlags.NumberLike ? ` Write the line once for each value it may be, each in an if: if (${written} === 1) …` : "";
     // `PATH[i]`, a list of the script's: gone through with a counter.
-    const one = kind === "location" ? free("at", "place") : free("type", "kind");
+    const one = kind === "location" ? free("at", "place") : kind === "tech" ? free("tech", "spell") : free("type", "kind");
     if (ts.isElementAccessExpression(e) && this.evaluate(e.expression)) {
       const index = e.argumentExpression.getText(), n = free("n", "count");
       return ` Go through the list with a counter, with ${one} in the place of ${written}: let ${n} = 0; for (const ${one} of ${e.expression.getText()}) { if (${n} === ${index}) …; ${n}++; }`;
     }
-    return ` Write the line once for each ${kind === "location" ? "location" : "unit type"} it may be, each in an if: if (${written} === ${kind === "location" ? "locations" : "units"}.…) …`;
+    return ` Write the line once for each ${kind === "location" ? "location" : kind === "tech" ? "technology" : "unit type"} it may be, each in an if: if (${written} === ${kind === "location" ? "locations" : kind === "tech" ? "techs" : "units"}.…) …`;
   }
 
   /** A function of JavaScript's that a program does not have, asked of what it holds: `n.toFixed(2)`, `JSON.stringify(row)`. */
@@ -19688,18 +19692,18 @@ export class Structured {
         return;
       }
       case "cast": {
-        const tech = known(0, "the technology to cast and what to cast it at: medic.cast(techs.Restoration, marine)");
+        if (!e.arguments.length || this.ts.isSpreadElement(e.arguments[0])) { this.c.error(e, `cast() takes the technology and what to cast it at: ${castForms(undefined, "techs.PsionicStorm")}.`); return; }
+        const tech = known(0, "the technology to cast");
         if (tech === undefined) return;
         const spell = CASTS.find((c) => c.tech === tech), name = typeof tech === "number" ? TECH_NAMES[tech] : undefined;
         if (!spell) {
-          const why = tech === 0 ? "Stim Packs are no spell cast at something: write u.stim = 37, and u.damage(10) for the hit points they take."
-            : name && !/^Unused/.test(name) ? `${name} is no spell cast at something: cast() does not do it.`
+          const why = name && !/^Unused/.test(name) ? noSpell(tech as number, name)
               : `cast() takes one of techs.*, and what to cast it at: templar.cast(techs.PsionicStorm, target). It got ${describe(tech)}.`;
           this.c.error(e.arguments[0], why);
           return;
         }
         const id = `techs.${name!.replace(/[^A-Za-z]/g, "")}`, two = e.arguments[1], three = e.arguments[2];
-        const forms = spell.at === "unit" ? `u.cast(${id}, target)` : spell.at === "ground" ? `u.cast(${id}, x, y), or u.cast(${id}, locations.Here)` : `u.cast(${id}, target), u.cast(${id}, x, y) or u.cast(${id}, locations.Here)`;
+        const forms = castForms(spell.at, id);
         if (!two || e.arguments.length > 3) { this.c.error(e, `cast() takes the technology and what to cast it at: ${forms}.`); return; }
         if (!three && this.isUnitTyped(two)) {
           if (spell.at === "ground") { this.c.error(two, `A mine is laid at a place, not at a unit: ${forms}.`); return; }
@@ -19717,16 +19721,7 @@ export class Structured {
         const at = known(1, "the location to cast it at");
         if (at === undefined) return;
         if (!location(at) || at === 64) { this.c.error(two, `cast() takes a unit, a point or one of locations.*, whose middle is the place (not Anywhere): ${forms}.`); return; }
-        // (Its middle where the location is then: half of what its two sides come to.)
-        const side = (which: "left" | "top" | "right" | "bottom"): NumExpr => {
-          const field = locationField(which);
-          return this.mark<NumExpr>({ kind: "tableRead", cell: { name: `location.${which}`, base: field.base, stride: field.stride, index: at - 1, width: 4 }, at: this.at(two), label: this.label(two) }, two);
-        };
-        const middle = (a: NumExpr, b: NumExpr): NumExpr => {
-          const sum = this.mark<NumExpr>({ kind: "binary", op: "+", left: a, right: b, at: this.at(two), label: this.label(two) }, two);
-          return this.mark<NumExpr>({ kind: "binary", op: ">>", left: sum, right: num(1), at: this.at(two), label: this.label(two) }, two);
-        };
-        emit({ do: "cast", tech: spell.tech, x: middle(side("left"), side("right")), y: middle(side("top"), side("bottom")) });
+        emit({ do: "cast", tech: spell.tech, location: at });
         return;
       }
       case "stop":

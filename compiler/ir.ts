@@ -312,9 +312,10 @@ export type UnitVerb =
   | { do: "locate"; location: number }
   /** A worker sent to mine a mineral field or harvest a gas building, as a right-click on it sends one. */
   | { do: "gather"; target: UnitExpr }
-  /** A spell cast at a unit, or at a point of the map in pixels: `tech` is one of `CASTS`'. */
+  /** A spell cast at a unit, at a point of the map in pixels, or at the middle of a location, where that is then: `tech` is one of `CASTS`'. */
   | { do: "cast"; tech: number; target: UnitExpr }
   | { do: "cast"; tech: number; x: NumExpr; y: NumExpr }
+  | { do: "cast"; tech: number; location: number }
   /** The order Stop, as the Stop button gives it. */
   | { do: "stop" };
 
@@ -328,7 +329,7 @@ export function mapVerb(v: UnitVerb, number: (e: NumExpr) => NumExpr, unit: (e: 
     case "heal": return { ...v, amount: number(v.amount) };
     case "damage": { const amount = number(v.amount); return typeof v.by === "object" ? { ...v, amount, by: number(v.by) } : { ...v, amount }; }
     case "gather": return { ...v, target: unit(v.target) };
-    case "cast": { if ("target" in v) return { ...v, target: unit(v.target) }; const x = number(v.x); return { ...v, x, y: number(v.y) }; }
+    case "cast": { if ("location" in v) return v; if ("target" in v) return { ...v, target: unit(v.target) }; const x = number(v.x); return { ...v, x, y: number(v.y) }; }
     default: return v;
   }
 }
