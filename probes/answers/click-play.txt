@@ -1,0 +1,33 @@
+TrigScript click test: eight times the same two clicks
+======================================================
+
+Played in Remastered 2027-01-02, from a recording: all eight rounds walk, within the 20 seconds. So none of these
+things does it alone, and what stopped the two Marines is not known yet.
+
+The map: trigscript-click-play.scx, beside this file ("TrigScript click test" in the lobby). In Remastered, play it alone, game type
+Use Map Settings, as Player 1, and leave the computers in. About two minutes.
+
+What it is for: in "TrigScript give units" two Marines that came out of a Bunker took no right click. Each round does one of the
+things that map had done before, so the round whose Marine stays tells which of them it is.
+
+What to do: start the recording, press N. Each time the top line says CLICK, click a Marine and right-click the ground far to its
+left. When it walks, the next round comes by itself. When it does not, try again until the next round comes (20 seconds).
+
+What to send: the recording. The map writes down what happened in each round.
+
+1. nothing done to it:
+  -> walks.
+2. out of a Bunker of yours:
+  -> walks.
+3. a Tank beside it given away:
+  -> walks.
+4. given away and back:
+  -> walks.
+5. out of a Bunker given away:
+  -> walks.
+6. nothing done to it, again:
+  -> walks.
+7. select() chose a Ghost first:
+  -> walks.
+8. nothing done to it, last:
+  -> walks.
