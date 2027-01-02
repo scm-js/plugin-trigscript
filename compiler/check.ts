@@ -8,7 +8,7 @@
  * moves would freeze the game. A loop with no `sleep()` on some path around it, whose
  * condition does not mention a variable the body assigns, is an error naming the loop.
  */
-import { askValues, bodiesOf, declarations, eachCall, isTextExpr, isUnitExpr, mapText, mapTextOperands, mapTextParts, programDeclarations, type ArrayDecl, type At, type BoolExpr, type Call, type FuncDecl, type NumExpr, type Program, type Stmt, type TextExpr, type TextMap, type UnitExpr, type VarDecl } from "./ir";
+import { askValues, bodiesOf, declarations, eachCall, isTextExpr, isUnitExpr, mapText, mapTextOperands, mapTextParts, NO_UNIT_TYPE, programDeclarations, type ArrayDecl, type At, type BoolExpr, type Call, type FuncDecl, type NumExpr, type Program, type Stmt, type TextExpr, type TextMap, type UnitExpr, type VarDecl } from "./ir";
 import type { LineHint } from "./compiler";
 import { ActionType, ConditionType, ResourceType } from "../vendor/triggers";
 
@@ -316,25 +316,41 @@ function assigned(body: Stmt[], functions: Map<string, FuncDecl>, into = new Set
 
 /** What stands in `reads()` for "this expression reads the game": an id no variable has. */
 const THE_GAME = "(the game)";
-/** … and for "which unit this is depends on those on the map" (`first(unitsOf(P1))`): one id for each player known when the script is built, and one for any. */
-const unitsOfOwner = (owner: unknown): string => (typeof owner === "number" && owner < 12 ? `(the units of ${owner})` : "(the units)");
-const EVERY_UNIT = ["any", ...Array(12).keys()].map(unitsOfOwner);
+/**
+ * … and for "which unit this is depends on those on the map" (`first(unitsOf(P1))`): ids made of whose units and of what type, which a pick and what
+ * changes the units share where they may be about the same ones. `moves`: the ids of a pick that goes by where the units are, and of what moves them.
+ */
+const UNITS = "(the units";
+function unitIds(by: "picks" | "changes", owner: unknown, type: unknown, moves = false): string[] {
+  const sides = (known: boolean, what: unknown): string[] => (by === "picks" ? [known ? `${what}` : "any", "unknown"] : known ? [`${what}`, "any"] : ["unknown"]);
+  const types = sides(typeof type === "number" && type < NO_UNIT_TYPE, type);
+  return sides(typeof owner === "number" && owner < 12, owner).flatMap((o) => types.map((t) => `${UNITS}${moves ? " there" : ""} of ${o}, ${t})`));
+}
 function unitsChanged(s: Stmt): string[] {
-  const one = (owner: unknown): string[] => (unitsOfOwner(owner) === unitsOfOwner("any") ? EVERY_UNIT : [unitsOfOwner(owner), unitsOfOwner("any")]);
-  if (s.kind === "centerLocation") return EVERY_UNIT;
-  if (s.kind === "action") return !CHANGES_UNITS.has(s.record.type) ? [] : s.record.type === ActionType.GiveUnits || s.record.type === ActionType.MoveLocation || s.variables?.some((v) => v.field === "player") ? EVERY_UNIT : one(s.record.player);
+  // (What is made, goes or changes hands changes a pick by place too; what is moved changes no other.)
+  const ids = (owner?: unknown, type?: unknown): string[] => unitIds("changes", owner, type), moved = (owner?: unknown, type?: unknown): string[] => unitIds("changes", owner, type, true);
+  if (s.kind === "centerLocation") return moved();
+  if (s.kind === "action") {
+    const known = (field: "player" | "unitId") => (s.variables?.some((v) => v.field === field) ? undefined : s.record[field]), act = s.record.type;
+    return !CHANGES_UNITS.has(act) ? [] : act === ActionType.MoveLocation ? moved() : act === ActionType.MoveUnit ? moved(known("player"), known("unitId")) : ids(act === ActionType.GiveUnits ? undefined : known("player"), known("unitId"));
+  }
   if (s.kind !== "unitDo") return [];
-  return ["kill", "remove", "damage"].includes(s.verb.do) ? one(s.unit.kind === "pick" ? s.unit.filter.owner : undefined) : s.verb.do === "give" || s.verb.do === "locate" ? EVERY_UNIT : [];
+  const of = s.unit.kind === "pick" ? s.unit.filter : {};
+  return ["kill", "remove", "damage"].includes(s.verb.do) ? ids(of.owner, of.type) : s.verb.do === "give" ? ids(undefined, of.type) : s.verb.do === "locate" ? moved() : [];
 }
 
 /** A window on an array (a row of a grid) is that array, for what reads and what writes it: set by `checkProgram` for the program it checks. */
 let WINDOWS = new Map<string, string>();
 const whole = (array: string): string => WINDOWS.get(array) ?? array;
 
-/** The unit variable a unit is read through, `THE_GAME` when it is the unit another one's order is aimed at or the one it was sent toward, and `unitsOfOwner` when it is picked. */
+/** The unit variable a unit is read through, `THE_GAME` when it is the unit another one's order is aimed at or the one it was sent toward, and `unitIds` when it is picked. */
 function unitReads(u: UnitExpr, into: Set<string>, number: (e: NumExpr | BoolExpr) => void): void {
   if (u.kind === "unitVar") into.add(u.id);
-  else if (u.kind === "pick") { into.add(unitsOfOwner(u.filter.owner)); askValues(u).forEach(number); }
+  else if (u.kind === "pick") {
+    const { owner, type, at, place } = u.filter;
+    for (const id of [...unitIds("picks", owner, type), ...(u.by === "nearest" || [at, place, u.near, u.mouse].some((x) => x !== undefined) ? unitIds("picks", owner, type, true) : [])]) into.add(id);
+    askValues(u).forEach(number);
+  }
   else if (u.kind === "unitAt") [u.ptr, u.epd, u.uid].forEach(number);
   else if (u.kind === "call") number(u);
   else if (u.kind === "unitOrderTarget" || u.kind === "unitMoveTarget") { into.add(THE_GAME); unitReads(u.unit, into, number); }
@@ -476,11 +492,17 @@ function draws(cond: unknown, functions: Map<string, FuncDecl>): boolean {
 /** Two pieces of a program that are the same but for where they stand. */
 const alike = (e: unknown): string => JSON.stringify(e, (key, value) => (key === "at" || key === "label" ? undefined : value));
 
-/** A condition with `t.running` of each task the loop comes to cancel (`t.cancel()` in its body, or under a test that may turn) taken for the no it then is. */
+/** A condition with `t.running` of each task the loop comes to cancel (`t.cancel()` in its body, or under a test that may turn) and gives no other in its place (`t = start(…)`) taken for the no it then is. */
 function afterCancels(cond: BoolExpr, round: Stmt[], functions: Map<string, FuncDecl>): BoolExpr {
   const ended = new Set<string>();
+  let given: Set<string> | undefined;
+  const again = (task: NumExpr): boolean => {
+    given ??= assigned(round, functions);
+    const its = reads(task, undefined, functions);
+    return [...its].some((id) => given!.has(id)) || somewhere(round, (o) => o.kind === "start" && its.has((o as { handle?: string }).handle ?? ""), functions);
+  };
   const look = (s: Stmt): void => {
-    if (s.kind === "cancel") ended.add(alike(s.task));
+    if (s.kind === "cancel") { if (!again(s.task)) ended.add(alike(s.task)); }
     else if (s.kind === "block") s.body.forEach(look);
     else if (s.kind === "call" && !somewhere(s.call.body, (o) => o.kind === "return", functions)) s.call.body.forEach(look);
     else if (s.kind === "if" && mayTurn(s.cond, round, functions)) [...s.then, ...(s.else ?? [])].forEach(look);
@@ -535,9 +557,17 @@ function namesOf(program: Program): Names {
   return (id) => { const e = made.get(id), when = declared.get(id)!; return e && plain(e) && !set.has(id) && [...reads(e)].every((of) => (set.get(of) ?? 0) < when) ? e : undefined; };
 }
 
+const OPPOSITE: Record<string, string> = { "!=": "==", "<=": ">", ">=": "<" };
+/** What a comparison asks, however it asks it, and whether it is the other way round: `a !== b` asks what `a === b` does. */
+function question(c: BoolExpr): { key: string; not: boolean } {
+  const not = c.kind === "compare" ? OPPOSITE[c.op] : undefined;
+  return { key: c.kind === "unitSame" ? [alike(c.left), alike(c.right)].sort().join(" is ") : alike(not ? { ...c, op: not } : c), not: !!not };
+}
+/** The questions a condition is made of. */
+const questions = (c: BoolExpr): string[] => (c.kind === "not" ? questions(c.expr) : c.kind === "and" || c.kind === "or" ? c.items.flatMap(questions) : [question(c).key]);
+
 /** Whether one of some conditions is true whatever the program's variables are: each question they are made of is tried both ways. */
 function coversAll(conds: BoolExpr[], names: Names): boolean {
-  const OPPOSITE: Record<string, string> = { "!==": "===", "<=": ">", ">=": "<" };
   const asked: string[] = [];
   const ask = (c: BoolExpr, yes: ReadonlySet<string>, depth: number): boolean => {
     const name = c.kind === "var" && depth < 8 ? names(c.id) : undefined;
@@ -546,7 +576,7 @@ function coversAll(conds: BoolExpr[], names: Names): boolean {
     if (c.kind === "not") return !ask(c.expr, yes, depth);
     if (c.kind === "and") return c.items.every((i) => ask(i, yes, depth));
     if (c.kind === "or") return c.items.some((i) => ask(i, yes, depth));
-    const not = c.kind === "compare" ? OPPOSITE[c.op] : undefined, key = alike(not ? { ...c, op: not } : c);
+    const { key, not } = question(c);
     if (!asked.includes(key)) asked.push(key);
     return yes.has(key) === !not;
   };
@@ -565,13 +595,13 @@ function coversAll(conds: BoolExpr[], names: Names): boolean {
  */
 function leavesInVain(cond: BoolExpr | undefined, round: Stmt[], body: Stmt[], functions: Map<string, FuncDecl>, names: Names): boolean {
   if (somewhere(round, (o) => o.kind === "sleep" || o.kind === "throw", functions)) return false;
-  const asked: { ids: Set<string>; resource?: number }[] = [], out: BoolExpr[] = [];
-  if (cond) { asked.push({ ids: reads(cond, undefined, functions) }); out.push({ kind: "not", expr: cond }); }
+  const asked: { ids: Set<string>; questions: string[]; resource?: number }[] = [], out: BoolExpr[] = [];
+  if (cond) { asked.push({ ids: reads(cond, undefined, functions), questions: questions(cond) }); out.push({ kind: "not", expr: cond }); }
   const quits = (l: Stmt[]): boolean => l.some((s) => s.kind === "break" || s.kind === "return" || (s.kind === "block" && quits(s.body)));
-  /** Whether a test asks nothing that one before it asked. */
+  /** Whether a test asks nothing that one before it asked. (Of picked units, only the same of the same ones: `first(…) === a` and `first(…) === b` are no opposites.) */
   const isNew = (c: BoolExpr): boolean => {
-    const ids = reads(c, undefined, functions), resource = resourceAsked(c);
-    return !asked.some((a) => [...ids].some((id) => a.ids.has(id) && !(ofGame && resource !== undefined && a.resource !== undefined && a.resource !== resource)));
+    const ids = reads(c, undefined, functions), resource = resourceAsked(c), its = questions(c);
+    return !asked.some((a) => [...ids].some((id) => a.ids.has(id) && (!id.startsWith(UNITS) || its.some((q) => a.questions.includes(q))) && !(ofGame && resource !== undefined && a.resource !== undefined && a.resource !== resource)));
   };
   const nextRound = (l: Stmt[]): boolean => { const s = l.at(-1); return s?.kind === "continue" || (s?.kind === "block" && nextRound(s.body)); };
   const own = (l: Stmt[]): Stmt[] => l.flatMap((s) => (s.kind === "block" ? own(s.body) : [s])), straight = new Set(own(body));
@@ -591,7 +621,7 @@ function leavesInVain(cond: BoolExpr | undefined, round: Stmt[], body: Stmt[], f
     if (always(s.cond, false)) return other;
     if (mayTurn(s.cond, round, functions)) return false;
     const fresh = isNew(s.cond);
-    asked.push({ ids: reads(s.cond, undefined, functions), resource: resourceAsked(s.cond) });
+    asked.push({ ids: reads(s.cond, undefined, functions), questions: questions(s.cond), resource: resourceAsked(s.cond) });
     // (Certain to be left by what these tests are together: each is come to every time round, and leaves where it is so.)
     if (fresh && straight.has(s) && quits(then ? s.else ?? [] : s.then) && !somewhere(round, (o) => o.kind === "continue", functions)) {
       if (always(afterCancels(s.cond, round, functions), !then)) return false;

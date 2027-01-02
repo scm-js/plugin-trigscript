@@ -309,6 +309,14 @@ describe("a loop that cancels a task", () => {
       ["while (true) { if (!t.running) break; k++; if (k === 3) t.cancel(); }", 3], ["const stop = () => { t.cancel(); }; while (true) { if (!t.running) break; stop(); k++; }", 1]] as const)
       expect([loop, lines(`program(async () => { ${top} ${loop} print(\`\${k}\`); });`)]).toEqual([loop, [`${k}`]]);
   });
+  it("is refused where the round starts it again", () => {
+    const w = `const w = async () => { await sleep(frames(20)); print("never"); };`;
+    for (const source of ["let t = start(w()); while (true) { await sleep(frames(2)); while (t.running) { t.cancel(); t = start(w()); } }", "let t = start(w()); do { t.cancel(); t = start(w()); } while (t.running);", "let n = 0; for (let t = start(w()); t.running; n++) { t.cancel(); t = start(w()); }",
+      "let t = start(w()); const step = () => { t.cancel(); t = start(w()); }; while (t.running) step();", "let t = start(w()); const u = start(w()); while (t.running) { t.cancel(); t = u; }"])
+      expect([source, compile(`${w} program(async () => { ${source} });`).diagnostics.map((d) => d.message)]).toEqual([source, [expect.stringMatching(/^This loop's condition never changes inside it/)]]);
+    expect(compile(`${w} class A { job = start(w()); again() { while (this.job.running) { this.job.cancel(); this.job = start(w()); } } } program(async () => { const a = new A(); a.again(); });`).diagnostics).toHaveLength(1);
+    expect(lines(`${w} program(async () => { const t = start(w()); while (t.running) { t.cancel(); start(async () => { print("other"); }); } print("end"); });`)).toEqual(["end", "other"]);
+  });
   it("is refused where it cancels another, or may not come to it", () => {
     for (const loop of ["while (true) { if (!t.running) break; }", "const q = start(async () => { await sleep(frames(9)); }); while (true) { if (!t.running) break; q.cancel(); }", "while (true) { if (t.running) break; t.cancel(); }",
       "if (random(1) === 1) k = 3; while (true) { if (!t.running) break; if (k === 3) t.cancel(); }", "while (true) { if (minerals(P1) > 50) continue; if (!t.running) break; t.cancel(); }"])
