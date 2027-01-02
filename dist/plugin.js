@@ -8855,6 +8855,9 @@ ${indent} */`;
     ` * computer runs for them, as if they had dragged a box round them: a Select command, sent from their computer as`,
     ` * MSQC sends one. The units may be any, Local ones too: select(P1, local.selected) is safe. Up to twelve, written out;`,
     ` * no selection circles are drawn. One that dies or is removed leaves the selection, and the others stay.`,
+    ` *`,
+    ` * Not safe yet while the player has other units selected by hand: when one of those dies, is removed or is given away later,`,
+    ` * the game can take a chosen unit out of the selection for it, or crash.`,
     ` */`,
     `${kw}function select(player: Player, units: Unit | readonly Unit[]): void;`
   );
@@ -9732,7 +9735,8 @@ var LINE_LENGTH = "@in.llen";
 var TYPED = "@in.typed";
 var MADE = "@in.made";
 var global = (id) => ({ id, name: "(input)", kind: "number", shared: true, routed: true, global: true, at: AT0 });
-var INPUT_GLOBALS = [global(MADE), global(RING), global(NAME_LENGTH), global(LINE_LENGTH), global(TYPED)];
+var SELECT_AGAIN = "@in.again";
+var INPUT_GLOBALS = [global(MADE), global(RING), global(NAME_LENGTH), global(LINE_LENGTH), global(TYPED), { ...global(SELECT_AGAIN), top: 1 }];
 
 // compiler/backend/units.ts
 var DEATHS2 = 5808996;
@@ -9841,9 +9845,11 @@ var IN_TABLE = 5885096 / 4;
 var LOCAL2 = epd2(5318276);
 var SELECTION2 = epd2(6456504);
 var PANEL = epd2(5861948);
+var SHOWN2 = epd2(5861896);
 var QUEUE2 = epd2(6637696);
 var QUEUED2 = epd2(6638240);
 var QUEUE_MOST2 = epd2(5763288);
+var SPRITE_FLAGS = 12 >> 2;
 var KILLS2 = /* @__PURE__ */ new Set([ActionType.KillUnit, ActionType.KillUnitAt, ActionType.RemoveUnit, ActionType.RemoveUnitAt]);
 var TOLD = /* @__PURE__ */ new Set([ActionType.ModifyHitPoints, ActionType.ModifyShields, ...KILLS2]);
 var CALLS = /* @__PURE__ */ new Set(["call", "textCall", "pop"]);
