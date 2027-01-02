@@ -52,6 +52,7 @@ export function sharedCells(program: Program, several: boolean): Program {
     ...(program.functions ? { functions: walk(program.functions) as Program["functions"] } : {}),
     ...(program.pass ? { pass: walk(program.pass) as Stmt[] } : {}),
     ...(program.after ? { after: walk(program.after) as Stmt[] } : {}),
+    ...(program.early ? { early: walk(program.early) as Stmt[] } : {}),
     body: [...start, ...(walk(program.body) as Stmt[])],
   };
 }

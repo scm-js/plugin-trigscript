@@ -114,7 +114,7 @@ export function outlined(program: Program): Program {
     if (typeof x === "string") into.set(x, (into.get(x) ?? 0) + by);
     else if (x && typeof x === "object") for (const v of Object.values(x)) count(v, by, into);
   };
-  count([program.body, program.functions ?? [], program.arrays, program.pass ?? [], program.after ?? []], 1, mentions);
+  count([program.body, program.functions ?? [], program.arrays, program.pass ?? [], program.after ?? [], program.early ?? []], 1, mentions);
   /** What a function names, itself or through another it calls. */
   const reached = new Map<string, Set<string>>();
   const reach = (id: string): Set<string> => {

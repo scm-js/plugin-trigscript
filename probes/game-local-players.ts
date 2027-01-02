@@ -55,7 +55,7 @@ interface Game { m: DataView; call(address: number, registers: Record<string, nu
 test("what P2 selects after a select() of one takes P2's orders at both, and the two games stay in step", { players: [P1, P2] }, (sim) => {
   const g = (sim as unknown as { game?: Game }).game;
   if (!g) return;
-  const SELECTION = 0x6284b8, ORDERS = 0x6284e8 + 48 * P2, LIST = 0x597290;
+  const SELECTION = 0x6284b8, ORDERS = 0x6284e8 + 48 * P2, LIST = 0x597290, SHOWN = 0x597208;
   const used = (at: number) => Array.from({ length: 12 }, (_, i) => g.m.getUint32(at + 4 * i, true)).filter((p) => p);
   const draw = () => g.call(0x4c3930, {}, []);
   sim.frames(6);
@@ -77,7 +77,8 @@ test("what P2 selects after a select() of one takes P2's orders at both, and the
     if (key) sim.press(key, P2);
     sim.frames(24);
     draw();
-    expect(used(SELECTION)).toEqual(isP2 ? zerglings : []);
+    // (What he has selected, as the script reads it: the panel's copy. The slots stay as the test left them.)
+    expect(used(SHOWN)).toEqual(isP2 ? zerglings : []);
     expect(used(ORDERS)).toEqual(zerglings);
   }
   expect(sim.printed(P1)).toContain(`P2 has ${zerglings.length}`);

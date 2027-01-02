@@ -3,6 +3,7 @@
 // after a select() is what local.selected reads and what the orders go to, also once a key was pressed.
 //   NO_BASES=1 npx tsx scripts/test-game.mts probes/game-select.tsx fixtures/eud/combat-play-base.scx
 // In the lifted 1.16.1 game and the simulator. What the panel shows then, only the game drawn can say: probes/select-play.tsx.
+// Units selected by hand before the select(), and what becomes of them: probes/game-select-hand.tsx.
 import { program, shared, sleep, frames, select, local, mouse, on, print, units, reserveLocation, centerLocation, createUnit, P1, P2, P3, test, expect, type Key, type Sim, type Unit, type UnitType } from "trigscript";
 
 const SPOT = reserveLocation("spot");

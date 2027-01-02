@@ -18,7 +18,8 @@ import { ANY_PLAYERS, TRIGGERS_MOST, emitBody, groupSlots, type MapPlayers } fro
 import { NOW, type Act, type Cond, type Dword, type Graph, type Num, type Trigger, type Value } from "./graph";
 import { TextPool, knownTexts } from "./texts";
 import { HEAP_GLOBALS, growingArrays, heldVariables, isHeapGlobal, loopScoped } from "./heap";
-import { EVENT_GLOBALS, UNIT_GLOBALS, eventSources, isEventGlobal, killCountsWritten, selectMost, unitValues } from "./units";
+import { EVENT_GLOBALS, UNIT_GLOBALS, eventSources, isEventGlobal, killCountsWritten, hasSelect, unitValues } from "./units";
+import { isSelectionGlobal } from "./selection";
 import { INPUT_GLOBALS, hasInput, inputValues, isInputGlobal, ownInputPlan, type OwnInputPlan, type OwnMap } from "./input";
 import { ownErrors } from "./errors";
 import { sharedCells } from "./shared";
@@ -149,8 +150,9 @@ export function emitOwn(r: Pick<CompileResult, "ir" | "triggers" | "strings"> & 
   // (With on.attacked() by the first program of all, whether it has events or not: the pass is then ahead of whatever a
   // program writes of a unit's hit points in the frame, as the simulator's is, and every hit is heard.)
   const passer = sources.has("attacked") ? 0 : known.findIndex((p) => eventSources(p).size);
-  // (What keeps the selection right after a select() is a pass of the first program of all, ahead of whatever reads the selection.)
-  const chosen = selectMost(known);
+  // (What a select() needs at the start of a frame is a pass of the first program of all, ahead of whatever reads the selection; what it
+  // needs at the end, its Select command too, comes after the last program and after the input's messages.)
+  const selects = hasSelect(known);
   // (The players' input likewise: its passes laid out by the first program that reads them.)
   // (The names a `{…:unit}` capture of a typed line knows: the ones the compile listed for eudplib's build.)
   const planned = ownInputPlan(known, map, r.input?.unitNames);
@@ -158,8 +160,8 @@ export function emitOwn(r: Pick<CompileResult, "ir" | "triggers" | "strings"> & 
   const input = planned;
   const reader = known.findIndex(hasInput);
   const written = sources.has("killed") ? killCountsWritten(known, triggers.map((t) => t.record.actions)) : undefined;
-  const programs = known.map((p, k) => loopScoped(growingArrays(heldVariables(withInput(unitValues(p, { sources, pass: k === passer, chosen, lets: chosen > 0 && k === 0, ...(k === passer && sources.has("killed") ? { written } : {}) }, input?.carrier), k)), options.heapCells)));
-  function withInput(p: Program, k: number): Program { return input && (hasInput(p) || k === reader) ? inputValues(p, input, k === reader, chosen > 0) : p; }
+  const programs = known.map((p, k) => loopScoped(growingArrays(heldVariables(withInput(unitValues(p, { sources, pass: k === passer, selects, lets: selects && k === 0, early: selects && k === 0 && triggers.length > 0, ends: selects && k === (input ? reader : 0), ...(k === passer && sources.has("killed") ? { written } : {}) }, input?.carrier), k)), options.heapCells)));
+  function withInput(p: Program, k: number): Program { return input && (hasInput(p) || k === reader) ? inputValues(p, input, k === reader, selects) : p; }
   // (The weapons' program before the rest, wherever it is in the list.)
   for (const [k, before] of [...programs.entries()].sort(([, a], [, b]) => Number(!!b.first) - Number(!!a.first))) {
     const all = ownerSlots(before, players), slots = options.oneRunEach && typeof all !== "string" ? all.slice(0, 1) : all;
@@ -190,9 +192,9 @@ export function emitOwn(r: Pick<CompileResult, "ir" | "triggers" | "strings"> & 
       const n = runs.length;
       const own = outlined(program.perPlayer ? asPlayer(program, player) : program);
       // (The first run keeps the emitter's names; each other one's are its own, but for what its program shares.)
-      const graph = emitBody(own.body, decls, n ? `own${n}` : "own", own === program ? functions : new Map((own.functions ?? []).map((f) => [f.id, f])), arrays, options.stackDepth, player, players, program.errors, runs.length === firstRun ? program.pass : undefined, runs.length === firstRun ? program.after : undefined, TRIGGERS_MOST - runs.reduce((n, x) => n + x.graph.triggers.length, 0));
+      const graph = emitBody(own.body, decls, n ? `own${n}` : "own", own === program ? functions : new Map((own.functions ?? []).map((f) => [f.id, f])), arrays, options.stackDepth, player, players, program.errors, runs.length === firstRun ? program.pass : undefined, runs.length === firstRun ? program.after : undefined, TRIGGERS_MOST - runs.reduce((n, x) => n + x.graph.triggers.length, 0), runs.length === firstRun ? program.early : undefined);
       if (typeof graph === "string") return graph;
-      const name = (id: string) => (!n || isHeapGlobal(id) || id === NOW || isEventGlobal(id) || isInputGlobal(id) || UNIT_GLOBALS.some((d) => d.id === id) || across.has(id) ? id : shared.has(id) ? (k ? `${id}#p${k}` : id) : `${id}#${n}`);
+      const name = (id: string) => (!n || isHeapGlobal(id) || id === NOW || isEventGlobal(id) || isInputGlobal(id) || isSelectionGlobal(id) || UNIT_GLOBALS.some((d) => d.id === id) || across.has(id) ? id : shared.has(id) ? (k ? `${id}#p${k}` : id) : `${id}#${n}`);
       const g = n ? renamed(graph, `#${n}`, name) : graph;
       // An action of the game's names its text and its sound file by the script's strings: given here, for the layout.
       const of = (i: number) => (i ? r.strings[i - 1] : undefined);
@@ -264,6 +266,7 @@ function renamed(g: Graph, suffix: string, name: (id: string) => string): Graph 
     ...(g.tasks ? { tasks: label(g.tasks) } : {}),
     ...(g.pass ? { pass: label(g.pass) } : {}),
     ...(g.after ? { after: label(g.after) } : {}),
+    ...(g.early ? { early: label(g.early) } : {}),
   };
 }
 
