@@ -8,12 +8,15 @@
  * moves would freeze the game. A loop with no `sleep()` on some path around it, whose
  * condition does not mention a variable the body assigns, is an error naming the loop.
  */
-import { askValues, bodiesOf, declarations, eachCall, isTextExpr, isUnitExpr, mapText, mapTextOperands, mapTextParts, programDeclarations, type ArrayDecl, type At, type BoolExpr, type Call, type FuncDecl, type NumExpr, type Program, type Stmt, type TextExpr, type TextMap, type UnitExpr, type VarDecl } from "./ir";
+import { askValues, bodiesOf, declarations, eachCall, isTextExpr, isUnitExpr, mapText, mapTextOperands, mapTextParts, NO_UNIT_TYPE, programDeclarations, type ArrayDecl, type At, type BoolExpr, type Call, type FuncDecl, type NumExpr, type Program, type Stmt, type TextExpr, type TextMap, type UnitExpr, type VarDecl } from "./ir";
 import type { LineHint } from "./compiler";
-import { ActionType } from "../vendor/triggers";
+import { ActionType, ConditionType, ResourceType } from "../vendor/triggers";
 
 /** The actions that make units, whose count is their `modifier`. */
 const MAKES: ReadonlySet<number> = new Set([ActionType.CreateUnit, ActionType.CreateUnitWithProperties]);
+
+/** The actions that change which units there are, whose they are, or where a unit or a location is. */
+const CHANGES_UNITS: ReadonlySet<number> = new Set([...MAKES, ActionType.KillUnit, ActionType.KillUnitAt, ActionType.RemoveUnit, ActionType.RemoveUnitAt, ActionType.MoveUnit, ActionType.MoveLocation, ActionType.GiveUnits]);
 
 /** `endless`: a loop that would freeze the game, as far as what compiled of it says. */
 export interface ProgramDiagnostic { at: At; message: string; endless?: boolean }
@@ -24,10 +27,12 @@ export function checkProgram(program: Program): { errors: ProgramDiagnostic[]; h
   const functions = new Map((program.functions ?? []).map((f) => [f.id, f]));
   const decls = new Map(programDeclarations(program).map((d) => [d.id, d]));
   const hints: LineHint[] = [];
+  let made: Names | undefined;
+  const names: Names = (id) => (made ??= namesOf(program))(id);
   // The program's body, then the body of every function that is called: each is checked as the statements it is.
   for (const body of bodiesOf(program)) {
     WINDOWS = new Map((program.arrays ?? []).flatMap((a) => (a.slice ? [[a.id, a.slice.of] as const] : a.through ? [[a.id, a.through.ptr] as const] : [])));
-    checkSleeps(body, errors, functions);
+    checkSleeps(body, errors, functions, names);
     checkDivisions(body, errors);
     checkWidths(body, errors, decls, new Map((program.arrays ?? []).map((a) => [a.id, a])));
     checkUnitLoops(body, errors);
@@ -275,7 +280,7 @@ function assigned(body: Stmt[], functions: Map<string, FuncDecl>, into = new Set
   const followed = new Set<string>();
   const stmt = (s: Stmt) => {
     switch (s.kind) {
-      case "action": case "unitWrite": case "unitDo": case "tableWrite": case "memoryWrite": case "centerLocation": case "syncSend": case "select": into.add(THE_GAME); if (s.kind === "action" && s.made !== undefined) into.add(s.made); break;
+      case "action": case "unitWrite": case "unitDo": case "tableWrite": case "memoryWrite": case "centerLocation": case "syncSend": case "select": into.add(THE_GAME); unitsChanged(s).forEach((id) => into.add(id)); if (s.kind === "action" && s.made !== undefined) into.add(s.made); break;
       case "declare": into.add(s.decl.id); break;
       case "assign": case "assignBool": case "assignUnit": case "assignText": into.add(s.target); break;
       case "textLoop": into.add(s.decl.id); s.body.forEach(stmt); break;
@@ -313,15 +318,46 @@ function assigned(body: Stmt[], functions: Map<string, FuncDecl>, into = new Set
 
 /** What stands in `reads()` for "this expression reads the game": an id no variable has. */
 const THE_GAME = "(the game)";
+/**
+ * … and for "which unit this is depends on those on the map" (`first(unitsOf(P1))`): ids made of whose units and of what type, which a pick and what
+ * changes the units share where they may be about the same ones. `moves`: the ids of a pick that goes by where the units are, and of what moves them.
+ */
+const UNITS = "(the units";
+function unitIds(by: "picks" | "changes", owner: unknown, type: unknown, moves = false): string[] {
+  const sides = (known: boolean, what: unknown): string[] => (by === "picks" ? [known ? `${what}` : "any", "unknown"] : known ? [`${what}`, "any"] : ["unknown"]);
+  const types = sides(typeof type === "number" && type < NO_UNIT_TYPE, type);
+  return sides(typeof owner === "number" && owner < 12, owner).flatMap((o) => types.map((t) => `${UNITS}${moves ? " there" : ""} of ${o}, ${t})`));
+}
+function unitsChanged(s: Stmt): string[] {
+  // (What is made, goes or changes hands changes a pick by place too; what is moved changes no other.)
+  const ids = (owner?: unknown, type?: unknown): string[] => unitIds("changes", owner, type), moved = (owner?: unknown, type?: unknown): string[] => unitIds("changes", owner, type, true);
+  if (s.kind === "centerLocation") return moved();
+  // (The game's memory, written by address, holds the units too.)
+  if (s.kind === "memoryWrite") return [...ids(), ...moved()];
+  if (s.kind === "action") {
+    const known = (field: "player" | "unitId") => (s.variables?.some((v) => v.field === field) ? undefined : s.record[field]), act = s.record.type;
+    return !CHANGES_UNITS.has(act) ? [] : act === ActionType.MoveLocation ? moved() : act === ActionType.MoveUnit ? moved(known("player"), known("unitId")) : ids(act === ActionType.GiveUnits ? undefined : known("player"), known("unitId"));
+  }
+  if (s.kind !== "unitDo") return [];
+  const of = s.unit.kind === "pick" ? s.unit.filter : {};
+  return ["kill", "remove", "damage"].includes(s.verb.do) ? ids(of.owner, of.type) : s.verb.do === "give" ? ids(undefined, of.type) : s.verb.do === "locate" ? moved() : [];
+}
 
 /** A window on an array (a row of a grid) is that array, for what reads and what writes it: set by `checkProgram` for the program it checks. */
 let WINDOWS = new Map<string, string>();
 const whole = (array: string): string => WINDOWS.get(array) ?? array;
 
-/** The unit variable a unit is read through, and `THE_GAME` when it is the unit another one's order is aimed at or the one it was sent toward. */
-function unitReads(u: UnitExpr, into: Set<string>): void {
+/** The unit variable a unit is read through, `THE_GAME` when it is the unit another one's order is aimed at or the one it was sent toward, and `unitIds` when it is picked. */
+function unitReads(u: UnitExpr, into: Set<string>, number: (e: NumExpr | BoolExpr) => void): void {
   if (u.kind === "unitVar") into.add(u.id);
-  else if (u.kind === "unitOrderTarget" || u.kind === "unitMoveTarget") { into.add(THE_GAME); unitReads(u.unit, into); }
+  else if (u.kind === "pick") {
+    const { owner, type, at, place } = u.filter;
+    for (const id of [...unitIds("picks", owner, type), ...(u.by === "nearest" || [at, place, u.near, u.mouse].some((x) => x !== undefined) ? unitIds("picks", owner, type, true) : [])]) into.add(id);
+    askValues(u).forEach(number);
+  }
+  else if (u.kind === "unitAt") [u.ptr, u.epd, u.uid].forEach(number);
+  else if (u.kind === "call") number(u);
+  else if (u.kind === "unitOrderTarget" || u.kind === "unitMoveTarget") { into.add(THE_GAME); unitReads(u.unit, into, number); }
 }
 
 /** The variables an expression reads, by id — and `THE_GAME` when it reads a value of the game or tests a condition. */
@@ -329,6 +365,7 @@ function reads(e: NumExpr | BoolExpr, into = new Set<string>(), functions?: Map<
   // A text reads the variables it is made from; a list of texts the script has never changes.
   const texts: TextMap = { num: (x) => { reads(x, into, functions, followed); return x; }, bool: (x) => { reads(x, into, functions, followed); return x; }, call: (c) => { reads({ kind: "call", call: c }, into, functions, followed); return c; }, text: (t) => { if (t.kind === "textVar") into.add(t.id); if (t.kind === "textAt") into.add(whole(t.addr)); return mapText(t, texts); } };
   if (mapTextOperands(e, texts)) return into;
+  const number = (x: NumExpr | BoolExpr): void => { reads(x, into, functions, followed); };
   switch (e.kind) {
     case "var": into.add(e.id); break;
     case "element": into.add(whole(e.array)); reads(e.index, into, functions, followed); break;
@@ -336,9 +373,9 @@ function reads(e: NumExpr | BoolExpr, into = new Set<string>(), functions?: Map<
     case "read": case "cond": case "tableRead": into.add(THE_GAME); break;
     // What the players did is as it was when the frame began: nothing a loop does within the frame changes it.
     case "input": break;
-    case "unitField": case "unitAlive": case "unitFlag": into.add(THE_GAME); unitReads(e.unit, into); break;
-    case "unitSame": for (const u of [e.left, e.right]) unitReads(u, into); break;
-    case "unitDistance": into.add(THE_GAME); for (const u of [e.from, e.to]) unitReads(u, into); break;
+    case "unitField": case "unitAlive": case "unitFlag": into.add(THE_GAME); unitReads(e.unit, into, number); break;
+    case "unitSame": for (const u of [e.left, e.right]) unitReads(u, into, number); break;
+    case "unitDistance": into.add(THE_GAME); for (const u of [e.from, e.to]) unitReads(u, into, number); break;
     case "randomInt": reads(e.bound, into, functions, followed); break;
     case "memoryRead": into.add(THE_GAME); reads(e.address, into, functions, followed); break;
     case "unary": case "cast": reads(e.expr, into, functions, followed); break;
@@ -357,10 +394,10 @@ function reads(e: NumExpr | BoolExpr, into = new Set<string>(), functions?: Map<
       if (f && !followed.has(f.id)) {
         followed.add(f.id);
         const its = new Set<string>(), own = new Set([...declarations(f.body), ...f.params].map((d) => d.id));
-        expressions(f.body, (inner) => { reads(inner, its, functions, followed); });
+        expressions(f.body, (inner) => { reads(inner, its, functions, followed); }, (u) => unitReads(u, its, (x) => { reads(x, its, functions, followed); }));
         for (const id of its) if (!own.has(id)) into.add(id);
       }
-      expressions(e.call.body, (inner) => { if (inner.kind !== "call") reads(inner, into, functions, followed); });
+      expressions(e.call.body, (inner) => { if (inner.kind !== "call") reads(inner, into, functions, followed); }, (u) => unitReads(u, into, number));
       break;
     }
     default: break;
@@ -441,22 +478,178 @@ function always(c: BoolExpr, value: boolean): boolean {
   }
 }
 
-function checkSleeps(body: Stmt[], out: ProgramDiagnostic[], functions: Map<string, FuncDecl>) {
+/** Whether something in a tree, a called function's body included, is one that `is` looks for. */
+function somewhere(root: unknown, is: (o: { kind?: string }) => boolean, functions: Map<string, FuncDecl>, seen = new Set<string>()): boolean {
+  if (Array.isArray(root)) return root.some((x) => somewhere(x, is, functions, seen));
+  if (!root || typeof root !== "object") return false;
+  const o = root as { kind?: string; fn?: unknown }, f = typeof o.fn === "string" && !seen.has(o.fn) ? functions.get(o.fn) : undefined;
+  if (f) seen.add(f.id);
+  return is(o) || (!!f && somewhere(f.body, is, functions, seen)) || Object.values(o).some((v) => !!v && typeof v === "object" && somewhere(v, is, functions, seen));
+}
+
+/** Whether a condition asks something that is drawn anew each time: a number, or which unit `randomUnit()` is (whether there is one is not). */
+function draws(cond: unknown, functions: Map<string, FuncDecl>): boolean {
+  const unit = (u: unknown) => !!u && somewhere(u, (o) => o.kind === "pick" && (o as UnitExpr & { kind: "pick" }).by === "random", functions);
+  return somewhere(cond, (o) => o.kind === "random" || o.kind === "randomInt"
+    || (["unitSame", "unitField", "unitFlag", "unitDistance"].includes(o.kind ?? "") && Object.values(o).some((v) => !!v && typeof v === "object" && unit(v))), functions);
+}
+
+/** Two pieces of a program that are the same but for where they stand. */
+const alike = (e: unknown): string => JSON.stringify(e, (key, value) => (key === "at" || key === "label" ? undefined : value));
+
+/** A condition with `t.running` of each task the loop comes to cancel (`t.cancel()` in its body, or under a test that may turn) and gives no other in its place (`t = start(…)`) taken for the no it then is. */
+function afterCancels(cond: BoolExpr, round: Stmt[], functions: Map<string, FuncDecl>): BoolExpr {
+  const ended = new Set<string>();
+  let given: Set<string> | undefined;
+  const again = (task: NumExpr): boolean => {
+    given ??= assigned(round, functions);
+    const its = reads(task, undefined, functions);
+    return [...its].some((id) => given!.has(id)) || somewhere(round, (o) => o.kind === "start" && its.has((o as { handle?: string }).handle ?? ""), functions);
+  };
+  const look = (s: Stmt): void => {
+    if (s.kind === "cancel") { if (!again(s.task)) ended.add(alike(s.task)); }
+    else if (s.kind === "block") s.body.forEach(look);
+    else if (s.kind === "call" && !somewhere(s.call.body, (o) => o.kind === "return", functions)) s.call.body.forEach(look);
+    else if (s.kind === "if" && mayTurn(s.cond, round, functions)) [...s.then, ...(s.else ?? [])].forEach(look);
+  };
+  round.forEach(look);
+  if (!ended.size) return cond;
+  const after = (c: BoolExpr): BoolExpr => (c.kind === "running" && ended.has(alike(c.task)) ? { kind: "const", value: false } : c.kind === "not" ? { ...c, expr: after(c.expr) } : c.kind === "and" || c.kind === "or" ? { ...c, items: c.items.map(after) } : c);
+  return after(cond);
+}
+
+/** Whether a condition may come out another way each time round a loop: it reads what the loop assigns, draws something, or calls what changes something outside itself. */
+function mayTurn(cond: BoolExpr, round: Stmt[], functions: Map<string, FuncDecl>): boolean {
+  const changed = assigned(round, functions);
+  if ([...reads(cond, undefined, functions)].some((id) => changed.has(id)) || draws(cond, functions)) return true;
+  let turns = false;
+  // A call in the condition that changes what is outside it may change what the condition finds: `while (move(0, 1, 0)) {}`.
+  eachCall(cond, (c) => {
+    const fn = c.fn ? functions.get(c.fn) : undefined;
+    const own = new Set([...declarations(fn ? fn.body : c.body), ...(fn ? fn.params : c.params.map((p) => p.decl))].map((d) => d.id));
+    if (c.result) own.add(c.result.decl.id);
+    if (fn?.result) own.add(fn.result.decl.id);
+    if ([...assigned([{ kind: "call", call: c, at: c.at, label: c.label }], functions)].some((id) => !own.has(id))) turns = true;
+  });
+  return turns;
+}
+
+/** The resource a condition asks the game about (`minerals(P1) > 50`), and that alone; none where it asks more, or none of the game's. */
+function resourceAsked(cond: BoolExpr): number | undefined {
+  if (cond.kind === "not") return resourceAsked(cond.expr);
+  const read = cond.kind === "compare" ? [cond.left, cond.right].find((x) => x.kind === "read") : undefined, other = cond.kind === "compare" ? (cond.left === read ? cond.right : cond.left) : undefined;
+  const r = read?.kind === "read" && read.read.source === "condition" ? read.read.record : undefined;
+  return r?.type === ConditionType.Accumulate && (r.resource === ResourceType.Ore || r.resource === ResourceType.Gas) && other?.kind === "const" ? r.resource : undefined;
+}
+
+/** What a variable of the program stands for that is made once from others nothing changes later: `easy` of `const easy = !hard`. */
+type Names = (id: string) => BoolExpr | undefined;
+function namesOf(program: Program): Names {
+  const made = new Map<string, BoolExpr>(), set = new Map<string, number>(), declared = new Map<string, number>();
+  let n = 0;
+  const note = (ids: Iterable<string>, when = Infinity) => { for (const id of ids) set.set(id, Math.max(set.get(id) ?? 0, when)); };
+  // (A task runs beside the rest, and a function whenever it is called: what they set is set at any time.)
+  for (const f of program.functions ?? []) note(assigned(f.body, new Map()));
+  statements(program.body, (s) => {
+    n++;
+    if (s.kind === "start") note(assigned(s.call.body, new Map()));
+    if (s.kind === "parallel") note(assigned(s.branches.flat(), new Map()));
+    if (s.kind === "declare" && s.decl.kind === "boolean" && !declared.has(s.decl.id)) { declared.set(s.decl.id, n); made.set(s.decl.id, s.init as BoolExpr); }
+    else if (s.kind === "assign" || s.kind === "assignBool" || s.kind === "declare") note([s.kind === "declare" ? s.decl.id : s.target], n);
+  });
+  expressions(program.body, () => undefined, undefined, (c) => note(assigned(c.body, new Map())));
+  const plain = (e: NumExpr | BoolExpr): boolean => e.kind === "const" || e.kind === "var" || (e.kind === "compare" ? plain(e.left) && plain(e.right) : e.kind === "not" ? plain(e.expr) : (e.kind === "and" || e.kind === "or") && e.items.every(plain));
+  return (id) => { const e = made.get(id), when = declared.get(id)!; return e && plain(e) && !set.has(id) && [...reads(e)].every((of) => (set.get(of) ?? 0) < when) ? e : undefined; };
+}
+
+const OPPOSITE: Record<string, string> = { "!=": "==", "<=": ">", ">=": "<" };
+/** What a comparison asks, however it asks it, and whether it is the other way round: `a !== b` asks what `a === b` does. */
+function question(c: BoolExpr): { key: string; not: boolean } {
+  const not = c.kind === "compare" ? OPPOSITE[c.op] : undefined;
+  return { key: c.kind === "unitSame" ? [alike(c.left), alike(c.right)].sort().join(" is ") : alike(not ? { ...c, op: not } : c), not: !!not };
+}
+/** The questions a condition is made of. */
+const questions = (c: BoolExpr): string[] => (c.kind === "not" ? questions(c.expr) : c.kind === "and" || c.kind === "or" ? c.items.flatMap(questions) : [question(c).key]);
+
+/** Whether one of some conditions is true whatever the program's variables are: each question they are made of is tried both ways. */
+function coversAll(conds: BoolExpr[], names: Names): boolean {
+  const asked: string[] = [];
+  const ask = (c: BoolExpr, yes: ReadonlySet<string>, depth: number): boolean => {
+    const name = c.kind === "var" && depth < 8 ? names(c.id) : undefined;
+    if (name) return ask(name, yes, depth + 1);
+    if (c.kind === "const") return c.value;
+    if (c.kind === "not") return !ask(c.expr, yes, depth);
+    if (c.kind === "and") return c.items.every((i) => ask(i, yes, depth));
+    if (c.kind === "or") return c.items.some((i) => ask(i, yes, depth));
+    const { key, not } = question(c);
+    if (!asked.includes(key)) asked.push(key);
+    return yes.has(key) === !not;
+  };
+  // (Every question is met before the tries: nothing stops at the first answer.)
+  const meet = (c: BoolExpr, depth = 0): void => { const name = c.kind === "var" && depth < 8 ? names(c.id) : undefined; if (name) meet(name, depth + 1); else if (c.kind === "not") meet(c.expr, depth); else if (c.kind === "and" || c.kind === "or") c.items.forEach((i) => meet(i, depth)); else ask(c, new Set(), depth); };
+  conds.forEach((c) => meet(c));
+  if (asked.length > 6) return false;
+  for (let bits = 0; bits < 2 ** asked.length; bits++) { const yes = new Set(asked.filter((_, i) => bits & (1 << i))); if (!conds.some((c) => ask(c, yes, 0))) return false; }
+  return true;
+}
+
+/**
+ * Whether a loop that never sleeps is left only by an `if` whose test nothing in it changes: one that does not leave the first time round
+ * never does. Not where two such tests, or one and the loop's own, read the same, which may be each other's opposite (the game's minerals and
+ * its gas are not the same), nor for a way out of a switch, a loop or a try.
+ */
+function leavesInVain(cond: BoolExpr | undefined, round: Stmt[], body: Stmt[], functions: Map<string, FuncDecl>, names: Names): boolean {
+  if (somewhere(round, (o) => o.kind === "sleep" || o.kind === "throw", functions)) return false;
+  const asked: { ids: Set<string>; questions: string[]; resource?: number }[] = [], out: BoolExpr[] = [];
+  if (cond) { asked.push({ ids: reads(cond, undefined, functions), questions: questions(cond) }); out.push({ kind: "not", expr: cond }); }
+  const quits = (l: Stmt[]): boolean => l.some((s) => s.kind === "break" || s.kind === "return" || (s.kind === "block" && quits(s.body)));
+  /** Whether a test asks nothing that one before it asked. (Of picked units, only the same of the same ones: `first(…) === a` and `first(…) === b` are no opposites.) */
+  const isNew = (c: BoolExpr): boolean => {
+    const ids = reads(c, undefined, functions), resource = resourceAsked(c), its = questions(c);
+    return !asked.some((a) => [...ids].some((id) => a.ids.has(id) && (!id.startsWith(UNITS) || its.some((q) => a.questions.includes(q))) && !(ofGame && resource !== undefined && a.resource !== undefined && a.resource !== resource)));
+  };
+  const nextRound = (l: Stmt[]): boolean => { const s = l.at(-1); return s?.kind === "continue" || (s?.kind === "block" && nextRound(s.body)); };
+  const own = (l: Stmt[]): Stmt[] => l.flatMap((s) => (s.kind === "block" ? own(s.body) : [s])), straight = new Set(own(body));
+  // (A loop that asks the game alone, one question after another: no variable of the program is a way out of it.)
+  const ofGame = !cond && !draws(round, functions) && [...straight].every((s) => s.kind !== "if" || ([...reads(s.cond, undefined, functions)].every((id) => id === THE_GAME) && !somewhere([s.then, s.else], (o) => o.kind === "if", functions)));
+  let again = false;
+  const stays = (s: Stmt): boolean => {
+    if (again) return true;
+    if (s.kind === "block") return s.body.every(stays);
+    if (s.kind !== "if") return !leaves([s]) && !returns(s);
+    const then = s.then.every(stays), other = (s.else ?? []).every(stays);
+    if (always(s.cond, true) || then === other) {
+      // (`if (minerals(P1) <= 50) continue; break;`: the round that goes on is the one before over again.)
+      if (then && ofGame && straight.has(s) && !s.else && nextRound(s.then) && !always(s.cond, false) && reads(s.cond, undefined, functions).size && !mayTurn(s.cond, round, functions)) again = isNew(s.cond);
+      return then;
+    }
+    if (always(s.cond, false)) return other;
+    if (mayTurn(s.cond, round, functions)) return false;
+    const fresh = isNew(s.cond);
+    asked.push({ ids: reads(s.cond, undefined, functions), questions: questions(s.cond), resource: resourceAsked(s.cond) });
+    // (Certain to be left by what these tests are together: each is come to every time round, and leaves where it is so.)
+    if (fresh && straight.has(s) && quits(then ? s.else ?? [] : s.then) && !somewhere(round, (o) => o.kind === "continue", functions)) {
+      if (always(afterCancels(s.cond, round, functions), !then)) return false;
+      out.push(then ? { kind: "not", expr: s.cond } : s.cond);
+      return !coversAll(out, names);
+    }
+    return fresh;
+  };
+  // (A `return` of a function called here is that function's.)
+  const returns = (x: unknown): boolean => !!x && typeof x === "object" && ((x as { kind?: string }).kind === "return" || Object.entries(x).some(([k, v]) => k !== "call" && returns(v)));
+  return body.every(stays);
+}
+
+function checkSleeps(body: Stmt[], out: ProgramDiagnostic[], functions: Map<string, FuncDecl>, names: Names) {
   const stmt = (s: Stmt) => {
     switch (s.kind) {
       case "while": case "for": case "do": {
-        let moves = s.cond ? [...reads(s.cond, undefined, functions)].some((id) => assigned(s.kind === "for" ? [...s.body, ...s.update] : s.body, functions).has(id)) : false;
-        // A call in the condition that changes what is outside it may change what the condition finds: `while (move(0, 1, 0)) {}`.
-        if (s.cond && !moves) eachCall(s.cond, (c) => {
-          const fn = c.fn ? functions.get(c.fn) : undefined;
-          const own = new Set([...declarations(fn ? fn.body : c.body), ...(fn ? fn.params : c.params.map((p) => p.decl))].map((d) => d.id));
-          if (c.result) own.add(c.result.decl.id);
-          if (fn?.result) own.add(fn.result.decl.id);
-          if ([...assigned([{ kind: "call", call: c, at: s.at, label: s.label }], functions)].some((id) => !own.has(id))) moves = true;
-        });
-        if (!moves && !sleepsOnEveryPath(s.body) && !leaves(s.body) && !(s.kind === "do" && always(s.cond, false))) out.push({ at: s.at, endless: true, message: s.cond
+        const round = s.kind === "for" ? [...s.body, ...s.update] : s.body, moves = !!s.cond && (mayTurn(s.cond, round, functions) || (!somewhere(round, (o) => o.kind === "continue", functions) && always(afterCancels(s.cond, round, functions), false)));
+        const stuck = !moves && !(s.kind === "do" && always(s.cond, false));
+        if (stuck && !sleepsOnEveryPath(s.body) && !leaves(s.body)) out.push({ at: s.at, endless: true, message: s.cond
           ? "This loop's condition never changes inside it, and no path around it sleeps. A program runs until it sleeps or ends, all within one frame of the game, so this loop would never give the frame back and the game would freeze. Add sleep(frames(1)) inside it, or change what it tests."
           : "A loop without an end needs a sleep() on every path around it. A program runs until it sleeps or ends, all within one frame of the game, so this loop would freeze the game. Add sleep(frames(1)) at the end of its body." });
+        else if (stuck && leaves(s.body) && leavesInVain(s.cond, round, s.body, functions, names)) out.push({ at: s.at, endless: true, message: "Nothing in this loop changes what it asks before it breaks, and it never sleeps: all of it runs within one frame of the game. If it does not break the first time round it never does, and the game would freeze. Add sleep(frames(1)) at the end of its body, or change what it asks." });
         s.body.forEach(stmt);
         if (s.kind === "for") s.update.forEach(stmt);
         break;

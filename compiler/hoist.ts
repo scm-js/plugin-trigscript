@@ -32,6 +32,7 @@ import type * as TS from "typescript";
 import { DECLARATIONS_FILE } from "./declarations";
 import { MODULE_NAME } from "./api";
 import { INPUT_CALL_NAMES, READ_ARITY, READER_NAMES, UNIT_CALL_NAMES } from "./runtime";
+import { Reads } from "./reads";
 
 export interface PlanError { node: TS.Node; message: string }
 
@@ -70,8 +71,8 @@ export interface ProgramPlan {
   anew: Set<TS.Node>;
   /** The records and lists of them made in an argument (`run([{ hp: 1 }])`) whose fields the function changes: the program's, made at each call. */
   madeAtCall: Set<TS.Node>;
-  /** Whether a record named in a list, `[a, b]`, is reached by another way than that list too, or the list is made of it more than once. */
-  apart?: (record: TS.Expression, list: TS.Node) => boolean;
+  /** Whether a record named in a list, `[a, b]`, is reached by another way than that list too, or the list is made of it more than once. `long`: or its length asked. */
+  apart?: (record: TS.Expression, list: TS.Node, long?: boolean) => boolean;
   /** `const { hero } = setup();` of records the program changes: made in the game, though the script could say what they are. */
   madeInGame?: Set<TS.Node>;
 }
@@ -393,17 +394,30 @@ export function looksInTable(ts: typeof TS, checker: TS.TypeChecker, n: TS.CallE
     && n.arguments.length > 0 && !!checker.getResolvedSignature(n)?.declaration?.getSourceFile().isDeclarationFile;
 }
 
-/** `PRICE[p]`: a Record asked for what it has for a player. */
+/** `PRICE[p]`: a Record or a list asked for what it has for a player. */
 function inRecord(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node): n is TS.ElementAccessExpression {
-  return ts.isElementAccessExpression(n) && isPlayerType(ts, checker, checker.getTypeAtLocation(n.argumentExpression)) && !checker.isArrayLikeType(checker.getTypeAtLocation(n.expression));
+  return ts.isElementAccessExpression(n) && isPlayerType(ts, checker, checker.getTypeAtLocation(n.argumentExpression));
+}
+
+/** `n++`, `--n`. */
+const changesOne = (ts: typeof TS, n: TS.Node): boolean => ts.isPostfixUnaryExpression(n) || (ts.isPrefixUnaryExpression(n) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken));
+
+/** Whether what is asked is a list: no cell of it is CurrentPlayer's until somebody can say which player that is. */
+const ofList = (checker: TS.TypeChecker, x: TS.Expression): boolean => checker.isArrayLikeType(checker.getNonNullableType(checker.getTypeAtLocation(x)));
+
+/** `START.at(p)`, `line.charAt(p)`: a list or a text asked the same by its method. */
+export function atPlayer(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node): n is TS.CallExpression & { expression: TS.PropertyAccessExpression } {
+  return ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && (n.expression.name.text === "at" || n.expression.name.text === "charAt") && n.arguments.length === 1
+    && isPlayerType(ts, checker, checker.getTypeAtLocation(n.arguments[0])) && (ofList(checker, n.expression.expression) || (checker.getTypeAtLocation(n.expression.expression).flags & ts.TypeFlags.StringLike) !== 0);
 }
 
 /** `CurrentPlayer === HOST`: whether a player is the one the program runs for, which only its run knows, though both have a number when the script is built. */
 export function asksCurrent(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node): boolean {
   // (`TEAM.includes(CurrentPlayer)`, `BONUS.get(CurrentPlayer)`)
   if (ts.isCallExpression(n) && looksInTable(ts, checker, n)) return isCurrent(ts, checker, n.arguments[0]) && isPlayerType(ts, checker, checker.getTypeAtLocation(n.arguments[0]));
-  // (`PRICE[CurrentPlayer]` of a Record)
+  // (`PRICE[CurrentPlayer]` of a Record or a list)
   if (inRecord(ts, checker, n)) return isCurrent(ts, checker, n.argumentExpression);
+  if (atPlayer(ts, checker, n)) return isCurrent(ts, checker, n.arguments[0]);
   // (`switch (CurrentPlayer) { case P1: … }`, and `case CurrentPlayer:`)
   if (ts.isSwitchStatement(n)) return isPlayerType(ts, checker, checker.getTypeAtLocation(n.expression)) && [n.expression, ...n.caseBlock.clauses.flatMap((c) => (ts.isCaseClause(c) ? [c.expression] : []))].some((x) => isCurrent(ts, checker, x));
   if (!ts.isBinaryExpression(n)) return false;
@@ -476,7 +490,12 @@ function mayHaveCurrent(ts: typeof TS, checker: TS.TypeChecker, x: TS.Node, dept
   if (ts.isLiteralExpression(x) || ts.isTemplateExpression(x) || ts.isFunctionLike(x) || [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(x.kind)) return false;
   if (ts.isArrayLiteralExpression(x)) return x.elements.some(may);
   if (ts.isObjectLiteralExpression(x)) return x.properties.some((p) => may(ts.isShorthandPropertyAssignment(p) ? p.name : p) || (!!p.name && ts.isComputedPropertyName(p.name) && may(p.name.expression)));
-  if (ts.isNewExpression(x)) return !(ts.isIdentifier(x.expression) && ["Map", "Set"].includes(x.expression.text)) || !!x.arguments?.some(may);
+  if (ts.isNewExpression(x)) {
+    // (`new Cfg(P1)` of a class of the script's that builds on no other and does not name CurrentPlayer: it has what it is given.)
+    const cls = ts.isIdentifier(x.expression) ? declarationOf(ts, checker, x.expression) : undefined;
+    const closed = !!cls && ts.isClassDeclaration(cls) && !cls.getSourceFile().isDeclarationFile && !cls.heritageClauses?.length && !namesCurrent(cls.getText());
+    return !(closed || (ts.isIdentifier(x.expression) && ["Map", "Set"].includes(x.expression.text))) || !!x.arguments?.some(may);
+  }
   if (ts.isConditionalExpression(x)) return may(x.whenTrue) || may(x.whenFalse);
   if (ts.isPropertyAccessExpression(x)) return !(ts.isIdentifier(x.expression) && libraryName(ts, checker, x.expression)) && may(x.expression);
   if (ts.isElementAccessExpression(x)) return may(x.expression);
@@ -516,6 +535,133 @@ function isFilled(ts: typeof TS, checker: TS.TypeChecker, list: TS.Expression): 
   return is;
 }
 
+/** The function, the loop or the class that was given a player (`p`, `this.owner`), where he is not CurrentPlayer by name. */
+const givenPlace = (ts: typeof TS, checker: TS.TypeChecker, x: TS.Expression, depth = 0): TS.Node | undefined => {
+  while (ts.isParenthesizedExpression(x) || ts.isNonNullExpression(x) || ts.isAsExpression(x) || ts.isSatisfiesExpression(x)) x = x.expression;
+  if (x.kind === ts.SyntaxKind.ThisKeyword) { let of = x.parent; while (of && !ts.isClassLike(of)) of = of.parent; return of; }
+  if (isCurrent(ts, checker, x)) return undefined;
+  if (ts.isPropertyAccessExpression(x)) return givenPlace(ts, checker, x.expression, depth);
+  const d = ts.isIdentifier(x) ? declarationOf(ts, checker, x) : undefined, of = d && owningDeclaration(ts, d);
+  if (!of || of.getSourceFile().isDeclarationFile) return undefined;
+  if (ts.isParameter(of)) return of.parent;
+  if (!ts.isVariableDeclaration(of) || !ts.isVariableDeclarationList(of.parent)) return undefined;
+  if (ts.isForOfStatement(of.parent.parent)) return of.parent.parent;
+  return depth < 8 && (of.parent.flags & ts.NodeFlags.Const) !== 0 && of.initializer ? givenPlace(ts, checker, of.initializer, depth + 1) : undefined;
+};
+
+/** What a line does with a place that has nothing: it says what to take then (`?? 10`, `=== undefined ? 10 :`), or goes on without (`if (seen[p])`). */
+function whereNothing(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node): "said" | "no" | undefined {
+  const S = ts.SyntaxKind, p = n.parent;
+  if (ts.isParenthesizedExpression(p) || ts.isAsExpression(p)) return whereNothing(ts, checker, p);
+  if ((ts.isPropertyAccessExpression(p) || ts.isElementAccessExpression(p) || ts.isCallExpression(p)) && p.expression === n && (p.questionDotToken || p.flags & ts.NodeFlags.OptionalChain)) return whereNothing(ts, checker, p);
+  if (ts.isBinaryExpression(p)) {
+    const k = p.operatorToken.kind, none = (x: TS.Expression) => ts.isIdentifier(x) && x.text === "undefined";
+    // (`ON[p] ?? false` says no more than `ON[p]` does.)
+    if (p.left === n && (k === S.QuestionQuestionToken || (k === S.BarBarToken && !(checker.getTypeAtLocation(n).flags & ts.TypeFlags.BooleanLike)))) return checker.getTypeAtLocation(p.right).flags & (ts.TypeFlags.BooleanLike | ts.TypeFlags.Undefined | ts.TypeFlags.Null) ? "no" : "said";
+    if ((k === S.EqualsEqualsEqualsToken || k === S.EqualsEqualsToken || k === S.ExclamationEqualsEqualsToken || k === S.ExclamationEqualsToken) && none(p.left === n ? p.right : p.left)) return ts.isConditionalExpression(p.parent) && p.parent.condition === p ? "said" : "no";
+    return k === S.BarBarToken || k === S.AmpersandAmpersandToken ? "no" : undefined;
+  }
+  if (ts.isPrefixUnaryExpression(p)) return p.operator === S.ExclamationToken ? "no" : undefined;
+  if (ts.isIfStatement(p) || ts.isWhileStatement(p)) return p.expression === n ? "no" : undefined;
+  if (ts.isConditionalExpression(p)) return p.condition === n ? "no" : undefined;
+  if (!ts.isVariableDeclaration(p) || !ts.isIdentifier(p.name) || !ts.isVariableDeclarationList(p.parent) || !(p.parent.flags & ts.NodeFlags.Const)) return undefined;
+  // (`const g = by[p]; if (g) …`; and said only where every line with it says it.)
+  const all = new Set<"said" | "no" | undefined>();
+  const asked = (x: TS.Node): void => { if (ts.isIdentifier(x) && x !== p.name && declarationOf(ts, checker, x) === p) all.add(whereNothing(ts, checker, x)); ts.forEachChild(x, asked); };
+  asked(p.parent.parent.parent);
+  return all.has("no") || (all.has("said") && all.size > 1) ? "no" : all.has("said") ? "said" : undefined;
+}
+
+/** The methods that change what they are asked of, or what they are given. */
+const CHANGES_IT: ReadonlySet<string> = new Set(["push", "unshift", "pop", "shift", "splice", "fill", "sort", "reverse", "copyWithin", "set", "add", "delete", "clear", "assign", "defineProperty", "defineProperties", "setPrototypeOf", "apply", "call", "bind"]);
+
+/**
+ * Whether what a function or a loop works out stays in it, but for the triggers it makes and the cells of `list`: it gives nothing back, sets
+ * nothing of what is outside, and calls only what does neither.
+ */
+function keepsToItself(ts: typeof TS, checker: TS.TypeChecker, root: TS.Node, list?: TS.Node, gives = false, seen = new Set<TS.Node>()): boolean {
+  if (seen.has(root)) return true;
+  seen.add(root);
+  const isVoid = (x: TS.Expression) => (checker.getTypeAtLocation(x).flags & ts.TypeFlags.Void) !== 0;
+  const mine = (x: TS.Expression): TS.VariableDeclaration | undefined => {
+    const d = ts.isIdentifier(x) ? declarationOf(ts, checker, x) : undefined;
+    return d && ts.isVariableDeclaration(d) && d.getSourceFile() === root.getSourceFile() && d.pos >= root.pos && d.end <= root.end ? d : undefined;
+  };
+  const target = (x: TS.Expression): boolean => !!mine(x) || (ts.isElementAccessExpression(x) && !!list && ts.isIdentifier(x.expression) && declarationOf(ts, checker, x.expression) === list);
+  const isPart = (t: TS.Type): boolean => (t.isUnion() ? t.types : [t]).some((x) => !!checker.getPropertyOfType(x, "__action") || !!checker.getPropertyOfType(x, "__condition"));
+  const call = (x: TS.CallExpression): boolean => {
+    const lib = libraryCallName(ts, checker, x);
+    if (lib) return lib === "trigger" || lib === "name" || lib === "color" || isPart(checker.getTypeAtLocation(x));
+    const own = ownFunction(ts, checker, x);
+    if (own) return keepsToItself(ts, checker, own, list, true, seen);
+    if (!checker.getResolvedSignature(x)?.declaration?.getSourceFile().isDeclarationFile || !ts.isPropertyAccessExpression(x.expression)) return false;
+    // (`lines.push(…)` of a list made here.)
+    const made = mine(x.expression.expression)?.initializer;
+    return !CHANGES_IT.has(x.expression.name.text) || (!!made && ts.isArrayLiteralExpression(made) && x.expression.name.text === "push");
+  };
+  const fits = (x: TS.Node): boolean => {
+    if (ts.isNewExpression(x) || ts.isDeleteExpression(x) || ts.isTaggedTemplateExpression(x) || ts.isAwaitExpression(x) || ts.isYieldExpression(x) || ts.isClassLike(x) || ts.isThrowStatement(x)) return false;
+    if ((ts.isForOfStatement(x) || ts.isForInStatement(x)) && !ts.isVariableDeclarationList(x.initializer)) return false;
+    if (ts.isBinaryExpression(x) && x.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && x.operatorToken.kind <= ts.SyntaxKind.LastAssignment && !target(x.left)) return false;
+    if (changesOne(ts, x) && !target((x as TS.PrefixUnaryExpression | TS.PostfixUnaryExpression).operand)) return false;
+    if (ts.isReturnStatement(x) && x.expression && !gives && !inner(x) && !isVoid(x.expression)) return false;
+    if (ts.isCallExpression(x) && !call(x)) return false;
+    // (`costs.map((c) => …)`: run where it stands.)
+    if (x !== root && ts.isFunctionLike(x) && !(ts.isArrowFunction(x) && ts.isCallExpression(x.parent))) return false;
+    return ts.forEachChild(x, (c) => !fits(c) || undefined) !== true;
+  };
+  const inner = (x: TS.Node): boolean => { for (let p = x.parent; p && p !== root; p = p.parent) if (ts.isFunctionLike(p)) return true; return false; };
+  if (ts.isForOfStatement(root)) return fits(root);
+  if (!ts.isFunctionDeclaration(root) && !ts.isArrowFunction(root) && !ts.isFunctionExpression(root)) return false;
+  return !root.asteriskToken && !!root.body && (ts.isBlock(root.body) || gives || isVoid(root.body)) && fits(root);
+}
+
+/** Whether what is worked out here stands in a `trigger()` itself, and goes nowhere but there. */
+function inTrigger(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node): boolean {
+  for (let p = n.parent; p; p = p.parent) {
+    if (ts.isCallExpression(p)) { const lib = libraryCallName(ts, checker, p); if (lib === "trigger") return true; if (!lib) return false; }
+    else if (ts.isStatement(p) || ts.isFunctionLike(p) || (ts.isBinaryExpression(p) && p.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && p.operatorToken.kind <= ts.SyntaxKind.LastAssignment)) return false;
+  }
+  return false;
+}
+
+const byPlayerMemo = new WeakMap<TS.Node, { written: boolean; names: TS.Node[] }>();
+/** Every mention of a list's name but the one that makes it, and whether the script writes a cell of it by a player (`seen[p] = true`). */
+function mentions(ts: typeof TS, checker: TS.TypeChecker, d: TS.Declaration): { written: boolean; names: TS.Node[] } {
+  let all = byPlayerMemo.get(d);
+  if (all) return all;
+  const names: TS.Node[] = [];
+  let written = false;
+  const look = (n: TS.Node): void => {
+    if (ts.isIdentifier(n) && n !== (d as TS.NamedDeclaration).name && (ts.isPropertyAccessExpression(n.parent) && n.parent.name === n ? checker.getSymbolAtLocation(n)?.valueDeclaration : declarationOf(ts, checker, n)) === d) {
+      names.push(n);
+      const list = ts.isPropertyAccessExpression(n.parent) && n.parent.name === n ? n.parent : n, cell = list.parent, to = cell.parent;
+      if (ts.isElementAccessExpression(cell) && cell.expression === list && isPlayerType(ts, checker, checker.getTypeAtLocation(cell.argumentExpression))
+        && (changesOne(ts, to) || (ts.isBinaryExpression(to) && to.left === cell && to.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && to.operatorToken.kind <= ts.SyntaxKind.LastAssignment))) written = true;
+    }
+    ts.forEachChild(n, look);
+  };
+  (scriptSources.get(checker) ?? [d.getSourceFile()]).forEach(look);
+  byPlayerMemo.set(d, all = { written, names });
+  return all;
+}
+
+/**
+ * How a list is asked for the place of a player a helper was given (`seen[p]`), for `__player`: who was given him, what the line does where there is
+ * nothing ("said", "no"), and "in" where the answer certainly goes into triggers alone. CurrentPlayer has no cell of a list, and is refused,
+ * but where the one helper that asks is the one that filled it, or where a list nobody fills is said to be short of somebody (`?? 10`).
+ * What a program would be given of the answer is one number for all its players: without "in" the script may have no program.
+ */
+function listPlace(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node, list: TS.Expression, place: TS.Expression): string | undefined {
+  const of = givenPlace(ts, checker, place);
+  if (!of) return undefined;
+  const d = ts.isIdentifier(list) ? declarationOf(ts, checker, list) : ts.isPropertyAccessExpression(list) ? checker.getSymbolAtLocation(list.name)?.valueDeclaration : undefined;
+  const all = d && !d.getSourceFile().isDeclarationFile ? mentions(ts, checker, d) : undefined, nothing = whereNothing(ts, checker, n);
+  const alone = !!d && !!all && ts.isVariableDeclaration(d) && ts.isIdentifier(list) && all.names.every((x) => x.getSourceFile() === of.getSourceFile() && x.pos >= of.pos && x.end <= of.end);
+  const stays = all?.written ? alone && keepsToItself(ts, checker, of, d) : nothing === "said" && (inTrigger(ts, checker, n) || keepsToItself(ts, checker, of));
+  return [`${of.getSourceFile().fileName}:${of.pos}`, nothing === "said" && all?.written ? "no" : nothing ?? "", stays ? "in" : ""].join("|");
+}
+
 /**
  * What a comparison of two players, a switch over one, or a table asked for one, becomes where it runs when the script is built: `__player`
  * (runtime.ts), which knows the 13 of CurrentPlayer for what it is. Only in a script that names him. `strict`: said to be wrong where nobody
@@ -524,7 +670,7 @@ function isFilled(ts: typeof TS, checker: TS.TypeChecker, list: TS.Expression): 
 function asksPlayer(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node, visit: (n: TS.Node) => TS.Node): TS.Expression | undefined {
   const f = ts.factory, S = ts.SyntaxKind;
   const is = (x: TS.Expression) => isPlayerType(ts, checker, checker.getTypeAtLocation(x));
-  const ask = (how: string, strict: boolean, x: TS.Expression, of: TS.Expression): TS.Expression => f.createCallExpression(f.createIdentifier("__player"), undefined, [f.createStringLiteral(how), strict ? f.createTrue() : f.createFalse(), visit(x) as TS.Expression, of]);
+  const ask = (how: string, strict: boolean, x: TS.Expression, of: TS.Expression, given?: string): TS.Expression => f.createCallExpression(f.createIdentifier("__player"), undefined, [f.createStringLiteral(how), strict ? f.createTrue() : f.createFalse(), visit(x) as TS.Expression, of, ...(given ? [f.createStringLiteral(given)] : [])]);
   if (ts.isBinaryExpression(n)) {
     const k = n.operatorToken.kind, not = k === S.ExclamationEqualsEqualsToken || k === S.ExclamationEqualsToken;
     if (!(not || k === S.EqualsEqualsEqualsToken || k === S.EqualsEqualsToken) || !is(n.left) || !is(n.right)) return undefined;
@@ -542,9 +688,14 @@ function asksPlayer(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node, visit: (
   }
   if (inRecord(ts, checker, n) && !n.questionDotToken) {
     const p = n.parent;
-    const written = (ts.isBinaryExpression(p) && p.left === n && p.operatorToken.kind >= S.FirstAssignment && p.operatorToken.kind <= S.LastAssignment) || ts.isDeleteExpression(p) || ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p) || (ts.isCallExpression(p) && p.expression === n) || ts.isArrayLiteralExpression(p);
-    return written ? undefined : ask("[]", !inFunction(ts, checker, n) && !isEntry(ts, checker, n.argumentExpression), n.argumentExpression, visit(n.expression) as TS.Expression);
+    const written = (ts.isBinaryExpression(p) && p.left === n && p.operatorToken.kind >= S.FirstAssignment && p.operatorToken.kind <= S.LastAssignment) || ts.isDeleteExpression(p) || changesOne(ts, p) || (ts.isCallExpression(p) && p.expression === n) || ts.isArrayLiteralExpression(p);
+    const list = ofList(checker, n.expression), given = list ? listPlace(ts, checker, n, n.expression, n.argumentExpression) : undefined;
+    const plain = (x: TS.Expression): boolean => ts.isIdentifier(x) || x.kind === S.ThisKeyword || (ts.isPropertyAccessExpression(x) && !x.questionDotToken && plain(x.expression));
+    // (`L[CurrentPlayer] = 5` of a long list: its fourteenth cell is no player's.)
+    if (written) return (ts.isBinaryExpression(p) || changesOne(ts, p)) && list && (given ? plain(n.expression) : ts.isIdentifier(n.expression)) ? f.updateElementAccessExpression(n, visit(n.expression) as TS.Expression, ask("[]=", true, n.argumentExpression, visit(n.expression) as TS.Expression, given)) : undefined;
+    return ask("[]", list || (!inFunction(ts, checker, n) && !isEntry(ts, checker, n.argumentExpression)), n.argumentExpression, visit(n.expression) as TS.Expression, given);
   }
+  if (atPlayer(ts, checker, n) && !n.questionDotToken && !n.expression.questionDotToken) return ask(n.expression.name.text, true, n.arguments[0], visit(n.expression.expression) as TS.Expression, ofList(checker, n.expression.expression) ? listPlace(ts, checker, n, n.expression.expression, n.arguments[0]) : undefined);
   if (ts.isSwitchStatement(n.parent) && n === n.parent.expression && is(n as TS.Expression)) {
     const cases = n.parent.caseBlock.clauses.flatMap((c) => (ts.isCaseClause(c) ? [c.expression] : []));
     return ask("case", !inFunction(ts, checker, n) && !isEntry(ts, checker, n as TS.Expression), n as TS.Expression, f.createArrayLiteralExpression(cases.map((c) => visit(c) as TS.Expression)));
@@ -556,7 +707,7 @@ function asksPlayer(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node, visit: (
 export function asksWhichPlayer(ts: typeof TS, checker: TS.TypeChecker, n: TS.Node, seen = new Set<TS.Node>()): boolean {
   const player = (x: TS.Expression) => isPlayerType(ts, checker, checker.getTypeAtLocation(x));
   if (ts.isCallExpression(n) && looksInTable(ts, checker, n) && player(n.arguments[0])) return true;
-  if (inRecord(ts, checker, n)) return true;
+  if (inRecord(ts, checker, n) || atPlayer(ts, checker, n)) return true;
   if (ts.isBinaryExpression(n) && n.operatorToken.getText().match(/^[=!]==?$/) && player(n.left) && player(n.right)) return true;
   if (ts.isSwitchStatement(n) && player(n.expression)) return true;
   const to = ts.isCallExpression(n) && n.arguments.some(player) ? ownFunction(ts, checker, n) : undefined;
@@ -1451,15 +1602,18 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     });
   };
   /** The names whose rows, or a list of them, an expression gives: `mobs` of `mobs.find(…)!`, of `[...mobs]`, and of `best(mobs)`, that gives one of those it was handed. */
-  const rowsGiven = (e: TS.Expression, each: (name: TS.Identifier) => void, seen = new Set<TS.Node>()): void => {
-    const on = (x: TS.Expression): void => rowsGiven(x, each, seen);
+  const rowsGiven = (e: TS.Expression, each: (name: TS.Identifier) => void, seen = new Set<TS.Node>(), field?: string): void => {
+    const on = (x: TS.Expression): void => rowsGiven(x, each, seen, field);
+    const f = fieldAt(ts, checker, e);
+    if (f) { rowsGiven(f.on, each, seen, f.key); return; }
     if (ts.isIdentifier(e)) each(e);
     else if (ts.isElementAccessExpression(e) || ts.isPropertyAccessExpression(e) || ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isSpreadElement(e)) on(e.expression);
     else if (ts.isArrayLiteralExpression(e)) e.elements.forEach(on);
     else if (ts.isConditionalExpression(e)) { on(e.whenTrue); on(e.whenFalse); }
     else if (ts.isBinaryExpression(e) && (e.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken || e.operatorToken.kind === ts.SyntaxKind.BarBarToken)) { on(e.left); on(e.right); }
     else if (ts.isObjectLiteralExpression(e)) { // (`{ list: mobs }`; what is spread is copied.)
-      if (ts.isCallExpression(e.parent)) for (const p of e.properties) { if (ts.isPropertyAssignment(p)) on(p.initializer); else if (ts.isShorthandPropertyAssignment(p)) each(p.name); }
+      if (field !== undefined) for (const p of e.properties) { if (p.name?.getText() !== field) continue; if (ts.isPropertyAssignment(p)) rowsGiven(p.initializer, each, seen); else if (ts.isShorthandPropertyAssignment(p)) each(p.name); }
+      else if (ts.isCallExpression(e.parent)) for (const p of e.properties) { if (ts.isPropertyAssignment(p)) on(p.initializer); else if (ts.isShorthandPropertyAssignment(p)) each(p.name); }
     } else if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression) && (ROW_GIVERS.has(e.expression.name.text) || SORTERS.has(e.expression.name.text) || ENTRIES.has(e.expression.name.text) || e.expression.name.text === "reduce")) on(e.expression.expression);
     else if (ts.isCallExpression(e)) {
       const fn = functionOf(e), type = checker.getTypeAtLocation(e);
@@ -1573,6 +1727,9 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
   };
   /** Whether a list holds numbers, texts, yes and no: no lists or records. */
   const plainCells = (list: TS.Expression): boolean => { const cell = checker.getIndexTypeOfType(checker.getNonNullableType(checker.getTypeAtLocation(list)), ts.IndexKind.Number); return !!cell && !(checker.getNonNullableType(cell).flags & ts.TypeFlags.Object); };
+  const KEYED_WRITERS = new Set(["set", "add", "delete", "clear"]);
+  /** Whether an expression is a Map or a Set. */
+  const isKeyed = (e: TS.Expression): boolean => { const { symbol } = checker.getNonNullableType(checker.getTypeAtLocation(e)); return !!symbol && (symbol.name === "Map" || symbol.name === "Set") && !!symbol.declarations?.every((d) => d.getSourceFile().isDeclarationFile); };
   /** Goes over the places where a function writes such a field: of its own, and in a function it calls. False where one of the two says no. */
   const rowWritesIn = (fn: TS.FunctionLikeDeclaration, p: TS.ParameterDeclaration, own: () => boolean, called: (by: TS.CallExpression) => boolean): boolean => {
     let found = false;
@@ -1601,6 +1758,8 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
           // (And `(r) => { r.push(4); }`, the row of a list of lists.)
           if ((ARRAY_WRITERS.has(text) || text === "sort" || text === "reverse") && (fieldAt(ts, checker, on) || (ts.isIdentifier(on) && plainCells(on))) && of(on)) found ||= !own();
           if (text === "assign" && ts.isIdentifier(on) && on.text === "Object" && n.arguments.length && of(n.arguments[0])) found ||= !own();
+          // (`m.set(1, 7)`, of a Map or a Set.)
+          if (KEYED_WRITERS.has(text) && isKeyed(on) && of(on)) found ||= !own();
         }
       }
       ts.forEachChild(n, look);
@@ -1667,9 +1826,9 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     }
     return false;
   };
-  /** Whether the records of a list outside are read, or handed on, anywhere but where `list` copies them, or before that in the same program. */
-  const readElsewhere = (of: TS.Identifier, list: TS.Node): boolean => usedAt(declarationOf(ts, checker, of)!).some((u) => {
-    if (u === of || (ts.isPropertyAccessExpression(u.parent) && u.parent.expression === u && u.parent.name.text === "length")) return false;
+  /** Whether the records of a list outside are read, or handed on, anywhere but where `list` copies them, or before that in the same program. `long`: its length as well. */
+  const readElsewhere = (of: TS.Identifier, list: TS.Node, long = false): boolean => usedAt(declarationOf(ts, checker, of)!).some((u) => {
+    if (u === of || (!long && ts.isPropertyAccessExpression(u.parent) && u.parent.expression === u && u.parent.name.text === "length")) return false;
     for (let p = u.parent; p; p = p.parent) { if (p === plan.root) return u.pos > list.pos; if (ts.isFunctionLike(p)) return true; }
     return true;
   });
@@ -1682,29 +1841,29 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     }
   };
   /** Whether the record a name stands for is read once it is in the list `list` makes: by the name, by another it has, by a list or a record it is in, or by who handed it over. */
-  const goesOn = (name: TS.Identifier, list: TS.Node, seen = new Set<TS.Node>()): boolean => {
+  const goesOn = (name: TS.Identifier, list: TS.Node, long = false, seen = new Set<TS.Node>()): boolean => {
     const d = declarationOf(ts, checker, name);
     if (!d || seen.has(d) || !(ts.isVariableDeclaration(d) || ts.isParameter(d))) return false;
     seen.add(d);
-    if (ts.isParameter(d) || readElsewhere(name, list)) return true;
+    if (ts.isParameter(d) || readElsewhere(name, list, long)) return true;
     const by = ts.isForOfStatement(d.parent.parent) ? d.parent.parent.expression : d.initializer;
     let on = false;
-    if (by) rowsGiven(by, (x) => { on ||= goesOn(x, list, seen); });
+    if (by) rowsGiven(by, (x) => { on ||= goesOn(x, list, long, seen); });
     return on || usedAt(d).some((u) => {
       if (u.pos >= list.pos) return false;
       const x = heldBy(u), p = x.parent;
       if (!(checker.getNonNullableType(checker.getTypeAtLocation(x)).flags & ts.TypeFlags.Object)) return false;
-      if (ts.isVariableDeclaration(p) && ts.isIdentifier(p.name)) return p.initializer === x && goesOn(p.name, list, seen);
+      if (ts.isVariableDeclaration(p) && ts.isIdentifier(p.name)) return p.initializer === x && goesOn(p.name, list, long, seen);
       return ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p) || ts.isArrayLiteralExpression(p) || (ts.isBinaryExpression(p) && p.right === x && p.operatorToken.kind === ts.SyntaxKind.EqualsToken)
         || (ts.isCallExpression(p) && x !== p.expression && ts.isPropertyAccessExpression(p.expression) && ["push", "unshift", "splice", "set", "add"].includes(p.expression.name.text));
     });
   };
-  plan.apart = (record, list) => {
+  plan.apart = (record, list, long = false) => {
     let root = record;
     while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root) || ts.isParenthesizedExpression(root) || ts.isNonNullExpression(root) || ts.isAsExpression(root) || ts.isSatisfiesExpression(root)) root = root.expression;
     const d = ts.isIdentifier(root) ? declarationOf(ts, checker, root) : undefined;
     if (!d) return false;
-    if (goesOn(root as TS.Identifier, list)) return true;
+    if (goesOn(root as TS.Identifier, list, long)) return true;
     // (Made anew each time as well, `while (…) { const a = make(); const l = [a]; }`, it is one list of it each time.)
     for (let p = list.parent; p && !(p.pos <= d.pos && d.end <= p.end); p = p.parent) if (ts.isIterationStatement(p, false) || ts.isFunctionLike(p)) return comesAgain(list);
     return false;
@@ -1895,6 +2054,8 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     return !!lib && GAME_CELL_ROOTS.has(lib);
   };
   const makesUnits = (fn: TS.Node): boolean => keepsUnit(ts, checker, fn);
+  /** The calls like `xs.forEach((m, i) => { xs[i] = m + 1; })` whose turns are the game's, and not done once as the script is built. */
+  const inGame = new Set<TS.Node>();
   const hoistable = (e: TS.Node): boolean => {
     const hit = memo.get(e);
     if (hit !== undefined) return hit;
@@ -1954,6 +2115,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       // One that asks or reads the game (`TEAM.some((p) => countUnits(p, units.Men) > 0)`) has its answer there as well.
       if (isCallbackArgument(ts, n) && (doesSomething(n) || answersInGame(ts, checker, n))) { ok = false; return; }
       if ((ts.isArrowFunction(n) || ts.isFunctionExpression(n)) && n.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)) { ok = false; return; }
+      if (inGame.has(n)) { ok = false; return; }
       if (isFunctionValue(n)) { if (makesUnits(n) || asksInGame(ts, checker, n)) ok = false; else scan(n); return; }
       if (ts.isIdentifier(n)) {
         // A property name (`obj.name`, `{ name: v }`) is not a value reference.
@@ -2456,6 +2618,102 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
   };
   /** Whether a loop is around a place in the program's own body. */
   const turnsAt = (n: TS.Node): boolean => { for (let p = n.parent; p && n !== plan.root; n = p, p = p.parent) { if (ts.isIterationStatement(p, false) && !(ts.isForOfStatement(p) && n === p.expression)) return true; if (ts.isFunctionLike(p)) return false; } return false; };
+  /** Whether a test is known at every call of the function it is in. */
+  const knownThere = (e: TS.Node, seen = new Set<TS.Node>()): boolean => e.kind !== ts.SyntaxKind.ThisKeyword && !holds(e, (n) => n.kind === ts.SyntaxKind.ThisKeyword || (ts.isCallExpression(n) && !hoistable(n) && !functionOf(n)), () => false) && idsIn(e).every((x) => {
+    if (ts.isPropertyAccessExpression(x.parent) && x.parent.name === x) return true;
+    const d = nameOf(x), fn = d && ts.isParameter(d) ? d.parent : undefined, by = fn && named(fn), loop = d && ts.isVariableDeclaration(d) ? d.parent.parent : undefined;
+    // (`const on = k > 0; if (on) …`)
+    if (d && ts.isVariableDeclaration(d) && ts.isVariableStatement(loop!) && !isTop(d) && d.initializer && !seen.has(d)) return !!(d.parent.flags & ts.NodeFlags.Const) && hoistable(x) && knownThere(d.initializer, new Set(seen).add(d));
+    if (loop && ts.isIterationStatement(loop, false) && !seen.has(d!)) return loopKnown(loop, new Set(seen).add(d!));
+    if (!fn && hoistable(x)) return true;
+    if (!d || !fn || !by || seen.has(d)) return false;
+    const i = fn.parameters.indexOf(d as TS.ParameterDeclaration), around = new Set(seen).add(d);
+    return usedAt(by).every((u) => ts.isCallExpression(u.parent) && u.parent.expression === u && !!u.parent.arguments[i] && knownThere(u.parent.arguments[i], around));
+  });
+  /** Whether the turns of a loop are known at every call of the function it is in, and are written out one after the other: `for (const z of P)`, `for (let i = 0; i < 3; i++)`. */
+  function loopKnown(loop: TS.IterationStatement, seen = new Set<TS.Node>()): boolean {
+    if (ts.isForOfStatement(loop)) return knownThere(loop.expression, seen);
+    if (!ts.isForStatement(loop) || !loop.condition || !loop.incrementor || !loop.initializer || !ts.isVariableDeclarationList(loop.initializer) || loop.initializer.declarations.length !== 1) return false;
+    const { condition, incrementor, initializer: { declarations: [d] } } = loop, itself = (e: TS.Node): boolean => ts.isIdentifier(e) && nameOf(e) === d;
+    if (!d.initializer || !knownThere(d.initializer, seen) || !ts.isBinaryExpression(condition) || !COMPARES.has(condition.operatorToken.kind) || !(itself(condition.left) ? knownThere(condition.right, seen) : itself(condition.right) && knownThere(condition.left, seen))) return false;
+    const steps = ts.isPostfixUnaryExpression(incrementor) || ts.isPrefixUnaryExpression(incrementor) ? itself(incrementor.operand) : ts.isBinaryExpression(incrementor) && [ts.SyntaxKind.PlusEqualsToken, ts.SyntaxKind.MinusEqualsToken].includes(incrementor.operatorToken.kind) && itself(incrementor.left) && knownThere(incrementor.right, seen);
+    return steps && !holds(loop.statement, (n) => (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment && (itself(n.left) || holds(n.left, itself))) || ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && itself(n.operand) && n.operator !== ts.SyntaxKind.MinusToken && n.operator !== ts.SyntaxKind.PlusToken), () => false);
+  }
+  /** Whether the function around a place may leave it out, or come to it more than once: a test, a loop or a way out ahead of it that only the game settles. */
+  const perhapsAt = (n: TS.Node): boolean => {
+    const leaves = (x: TS.Node): boolean => ts.isReturnStatement(x) || ts.isThrowStatement(x) || ts.isBreakOrContinueStatement(x) || (!ts.isFunctionLike(x) && !!ts.forEachChild(x, (c) => leaves(c) || undefined));
+    const mayLeave = (x: TS.Node): boolean => (ts.isIfStatement(x) && knownThere(x.expression) ? mayLeave(x.thenStatement) || (!!x.elseStatement && mayLeave(x.elseStatement)) : ts.isBlock(x) ? x.statements.some(mayLeave) : !ts.isReturnStatement(x) && leaves(x));
+    for (let p = n.parent; p && !ts.isFunctionLike(p); n = p, p = p.parent) {
+      // (Left by what stands after the place as well, a loop has fewer turns.)
+      if (ts.isIterationStatement(p, false) && !(ts.isForOfStatement(p) && n === p.expression)) { if (!loopKnown(p) || mayLeave(p.statement)) return true; continue; }
+      if ((ts.isBlock(p) || ts.isCaseOrDefaultClause(p)) && p.statements.slice(0, p.statements.indexOf(n as TS.Statement)).some(mayLeave)) return true;
+      if (ts.isIfStatement(p) && n !== p.expression && !knownThere(p.expression)) return true;
+      if (ts.isConditionalExpression(p) && n !== p.condition && !knownThere(p.condition)) return true;
+      if (ts.isBinaryExpression(p) && n === p.right && [ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(p.operatorToken.kind) && !knownThere(p.left)) return true;
+      if (ts.isCatchClause(p)) return true;
+      if (ts.isSwitchStatement(p) && n !== p.expression && !knownThere(p.expression)) return true;
+    }
+    return false;
+  };
+  /** Whether a function the program runs line by line may not come to what it changes of what it is handed. */
+  const perhapsIn = (by: TS.CallExpression, seen = new Set<TS.Node>()): boolean => {
+    const fn = functionOf(by);
+    if (!fn || seen.has(fn) || (runsWhole(fn) && by.arguments.every((a) => functionNamed(a) || hoistable(a)) && !(ts.isMethodDeclaration(fn) && ts.isPropertyAccessExpression(by.expression) && (!hoistable(by.expression.expression) || idsIn(by.expression.expression).some((x) => { const d = nameOf(x); return !!d && inside(d); }))))) return false;
+    seen.add(fn);
+    return fn.parameters.some((p, i) => writesRow(fn, i) && !rowWritesIn(fn, p, () => true, (w) => !perhapsAt(w) && !perhapsIn(w, seen)));
+  };
+  /** The fields from a name on that are written out, as long as they are of `e`: `a` of `T.a`. */
+  const pathIn = (name: TS.Node, e: TS.Node): string[] => {
+    const path: string[] = [];
+    for (let x = name, p = x.parent; within(p, e); x = p, p = p.parent) {
+      const f = fieldAt(ts, checker, p);
+      if (f?.on === x) path.push(f.key);
+      else if (ts.isElementAccessExpression(p) && p.expression === x) path.push(ts.isNumericLiteral(p.argumentExpression) ? p.argumentExpression.text : "[]");
+      else if (!ts.isParenthesizedExpression(p) && !ts.isNonNullExpression(p) && !ts.isAsExpression(p) && !ts.isSatisfiesExpression(p)) break;
+    }
+    return path;
+  };
+  /** The names of the fields that are given something else in what a call runs (`[]` for a cell of a list); undefined where that cannot be told. */
+  const fieldsGiven = (by: TS.CallExpression): ReadonlySet<string> | undefined => {
+    const out = new Set<string>(), been = new Set<TS.Node>();
+    const all = (n: TS.Node): boolean => {
+      const t = ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment ? n.left : (ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken) ? n.operand : undefined;
+      if (t && (ts.isArrayLiteralExpression(t) || ts.isObjectLiteralExpression(t))) return false;
+      for (let x = t; x && !ts.isIdentifier(x);) { const f = fieldAt(ts, checker, x); if (f) out.add(f.key); else if (ts.isElementAccessExpression(x)) out.add("[]"); x = f ? f.on : ts.isElementAccessExpression(x) || ts.isParenthesizedExpression(x) || ts.isNonNullExpression(x) ? x.expression : undefined; }
+      if (ts.isCallExpression(n)) {
+        const to = functionOf(n), on = methodOf(n);
+        if (to ? !to.body : !on || CHANGERS.has(on) || !checker.isArrayLikeType(checker.getTypeAtLocation((n.expression as TS.PropertyAccessExpression).expression))) return !to && !!on && (libraryCallName(ts, checker, n) !== null || ts.isIdentifier((n.expression as TS.PropertyAccessExpression).expression) && (n.expression as TS.PropertyAccessExpression).expression.getText() === "Math") && !ts.forEachChild(n, (c) => !all(c) || undefined);
+        if (to && !been.has(to)) { been.add(to); if (!all(to.body!)) return false; }
+      }
+      return !ts.forEachChild(n, (c) => !all(c) || undefined);
+    };
+    return all(by) ? out : undefined;
+  };
+  const reader = new Reads(ts, checker, { files: scriptSources.get(checker) ?? [plan.root.getSourceFile()], program: options.parameters ? undefined : plan.root, usedAt, functionOf, worked: (fn, calls) => runsWhole(fn) && calls.every((u) => hoistable(u)) });
+  /**
+   * `let cur = fs[0]; hurt(fs[0]); cur.hp`, with `cur` given another later: a variable of the program's that has the record a call changes, from before
+   * the call, and is asked for after it. It has the fields of its own it was given then.
+   */
+  const keptBy = (d: TS.VariableDeclaration, path: readonly string[], by: TS.CallExpression): boolean => usedAt(d).some((u) => {
+    let x: TS.Expression = u;
+    while ((ts.isPropertyAccessExpression(x.parent) || ts.isElementAccessExpression(x.parent) || ts.isParenthesizedExpression(x.parent) || ts.isNonNullExpression(x.parent) || ts.isAsExpression(x.parent)) && x.parent.expression === x) x = x.parent;
+    const p = x.parent, to = ts.isVariableDeclaration(p) && p.initializer === x ? p : ts.isBinaryExpression(p) && p.right === x && p.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(p.left) ? nameOf(p.left) : undefined;
+    const type = checker.getNonNullableType(checker.getTypeAtLocation(x));
+    // (A row that is a list or a pair: `held.ts`.)
+    if (!to || !ts.isVariableDeclaration(to) || !plan.game.has(to) || !(type.flags & ts.TypeFlags.Object) || checker.isArrayType(type) || checker.isTupleType(type)) return false;
+    const own = pathIn(u, x);
+    if (own.length !== path.length || own.some((k, i) => k !== path[i] && k !== "[]" && path[i] !== "[]")) return false;
+    const around = (n: TS.Node): TS.Node | undefined => { while (n.parent && !ts.isFunctionLike(n)) n = n.parent; return ts.isFunctionLike(n) ? n : undefined; }, home = around(p), here = home === around(by);
+    // (`hurt(fs[1]); cur = fs[1];` of a `cur` from before: a place in the rows as they were when it was declared.)
+    if (here && u.pos > by.pos && !comesAgain(by)) return to.pos < by.pos && p !== to && own.some((k) => /^(\d+|\[\])$/.test(k));
+    return usedAt(to).some((r) => {
+      const given = ts.isBinaryExpression(r.parent) && r.parent.left === r && r.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+      if (given || r === to.name) return false;
+      // (Given another by a line of its own in between.)
+      const again = usedAt(to).some((g) => ts.isBinaryExpression(g.parent) && g.parent.left === g && g.parent !== p && ts.isExpressionStatement(g.parent.parent) && g.pos > u.pos && g.pos < r.pos && g.parent.parent.parent === (ts.isBinaryExpression(p) ? p.parent.parent : p.parent.parent.parent));
+      return !here || comesAgain(by) || (r.pos > by.end && !again);
+    });
+  });
   const knownBehind = (e: TS.Expression, by: TS.CallExpression, seen = new Set<TS.Node>()): boolean => {
     let said = false;
     rowsGiven(e, (name) => {
@@ -2466,20 +2724,130 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       // (`let pos = START`: the program's own from there on.)
       if (!from || (from === d.initializer && plan.game.has(d))) return;
       if (knownBehind(from, by, seen)) { said = true; return; }
+      const changes = { of: d, path: pathIn(name, e), fields: fieldsGiven(by) };
+      const done = `was made when the script was built, and a program cannot change it while the map is played: what ${by.expression.getText()}() does to it is done once, then, and not in the game.`;
+      // (`const b = new B();`, outside: an instance is asked for its fields where it stands.)
+      if (!inside(d) && from === d.initializer && !asBuilt.has(d) && !hoistable(from) && hoistable(name) && (perhapsIn(by) || reader.acrossChange(by, [changes]))) { said = true; error(by, `${d.name.text} ${done} Make ${d.name.text} inside the program.`); return; }
       if (from !== d.initializer || asBuilt.has(d) || !hoistable(name) || !hoistable(from)) return;
       // (One made outside is changed for good, so the call is worked out once however often it is walked.)
       let init: TS.Expression = from;
       while (ts.isParenthesizedExpression(init) || ts.isAsExpression(init) || ts.isSatisfiesExpression(init) || ts.isNonNullExpression(init)) init = init.expression;
       const mine = inside(d) && ts.isCallExpression(init) && !!functionOf(init);
-      if (!(mine && by.arguments.some((a) => !functionNamed(a) && !hoistable(a))) && writtenAsBuilt(d, [by], true) && (inside(d) || ((!hoistable(by) || !turns(by)) && !asksAgain(by, d)))) { if (inside(d)) plan.builtLists.add(d); seenTo.add(by); return; }
+      if (!(mine && by.arguments.some((a) => !functionNamed(a) && !hoistable(a))) && writtenAsBuilt(d, [by], true) && !perhapsIn(by) && !reader.acrossChange(by, [changes]) && !keptBy(d, changes.path, by) && (inside(d) || ((!hoistable(by) || !turns(by)) && !asksAgain(by, d)))) {
+        if (inside(d)) plan.builtLists.add(d);
+        // (An instance made outside is judged at the call yet, by how often the program comes to it: `changedAtBuild`.)
+        if (!inside(d) || !instanceOutside(from)) seenTo.add(by);
+        return;
+      }
+      // (`const t = f;` of a parameter: by what its calls hand it.)
+      const own = inside(d) && ownRecord(from), twice = own ? heldByName(checker.getTypeAtLocation(d.name), changes.fields) : undefined;
+      if (own && !twice) return;
       if (mine) declare(d); else writeTo(name, false, undefined, false);
       memo.clear();
       // (A name for another of the program's, `const g = foes[1]`, is judged by that one.)
       if (plan.game.has(d) || (inside(d) && holds(from, (n) => { const to = ts.isIdentifier(n) ? nameOf(n) : undefined; return !!to && inside(to) && ts.isVariableDeclaration(to) && !within(to, from); }, () => false))) return;
       said = true;
-      error(by, `${inside(d) ? `What ${d.name.text} is` : d.name.text} was made when the script was built, and a program cannot change it while the map is played: what ${by.expression.getText()}() does to it is done once, then, and not in the game. Make ${inside(d) ? "it" : d.name.text} inside the program.`);
+      let root = init;
+      while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root) || ts.isParenthesizedExpression(root) || ts.isNonNullExpression(root)) root = root.expression;
+      const handed = inside(d) && ts.isIdentifier(root) ? nameOf(root) : undefined, as = init.getText();
+      error(by, twice ? `${d.name.text} is a second name for ${as}, and ${twice.what} is put in another record or list as it is, which has a copy of it here: what ${by.expression.getText()}() does to ${d.name.text} might not be seen in both. ${twice.write ? `Put a copy in there: ${twice.write}.` : `Use ${as} itself, without a second name.`}` : handed && ts.isParameter(handed)
+        ? `${d.name.text} is a second name for ${as}, and a record ${root.getText()} is handed was made when the script was built: what ${by.expression.getText()}() does to ${d.name.text} is done once, then, and not in the game. Use ${as} itself, without a second name.`
+        : `${inside(d) ? `What ${d.name.text} is` : d.name.text} ${done} Make ${inside(d) ? "it" : d.name.text} inside the program.`);
     });
     return said;
+  };
+  /** `BOSS`, `BOSS.pos`, or a name in the program for it, of an instance made outside. */
+  const instanceOutside = (e: TS.Expression, seen = new Set<TS.Node>()): boolean => {
+    while (ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e) || ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAsExpression(e)) e = e.expression;
+    const d = ts.isIdentifier(e) ? nameOf(e) : undefined;
+    if (!d || seen.has(d) || !ts.isVariableDeclaration(d) || !d.initializer) return false;
+    seen.add(d);
+    return inside(d) ? instanceOutside(d.initializer, seen) : isTop(d) && !hoistable(d.initializer);
+  };
+  /** What a function of the program's is handed for its parameter `i`, wherever it is run; undefined where that cannot be told. */
+  const handedTo = (fn: TS.Node, i: number): { e: TS.Expression; by: TS.CallExpression }[] | undefined => {
+    const d = named(fn), out: { e: TS.Expression; by: TS.CallExpression }[] = [];
+    for (const u of d ? usedAt(d) : [fn as TS.Expression]) {
+      const call = u.parent, k = ts.isCallExpression(call) ? call.arguments.indexOf(u) : -1;
+      if (!ts.isCallExpression(call) || call.arguments.some(ts.isSpreadElement)) return undefined;
+      if (k < 0) { const e = call.arguments[i] ?? (fn as TS.FunctionLikeDeclaration).parameters[i].initializer; if (!e) return undefined; out.push({ e, by: call }); continue; }
+      if (k === 0 && i === 0 && !functionOf(call) && ROW_HANDERS.has(methodOf(call) ?? "")) { out.push({ e: (call.expression as TS.PropertyAccessExpression).expression, by: call }); continue; }
+      // (`each(mobs, (m) => …)`: by the calls of the parameter it is there.)
+      const to = functionOf(call)?.parameters[k], at = to && ts.isIdentifier(to.name) ? usedAt(to) : [];
+      for (const x of at) { const by = x.parent, e = ts.isCallExpression(by) && by.expression === x ? by.arguments[i] : undefined; if (!e || ts.isSpreadElement(e)) return undefined; out.push({ e, by: by as TS.CallExpression }); }
+      if (!at.length) return undefined;
+    }
+    return out;
+  };
+  /** The records and lists with a name that are put in another as they are, which would have a copy: `{ who: a }`, `rows.push(a)`, `g.cur = a`. */
+  let put: { e: TS.Expression; fields?: ReadonlySet<string> }[] | undefined;
+  const putByName = (): readonly { e: TS.Expression; /** Its fields alone, `{ ...a }`, but for these, which are given another after it. */ fields?: ReadonlySet<string> }[] => {
+    if (put) return put;
+    const out: { e: TS.Expression; fields?: ReadonlySet<string> }[] = put = [], asked = new Set<TS.Node>();
+    const add = (e: TS.Expression, fields?: ReadonlySet<string>): void => {
+      while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e) || ts.isNonNullExpression(e) || ts.isSpreadElement(e)) e = e.expression;
+      if (ts.isConditionalExpression(e)) { add(e.whenTrue, fields); add(e.whenFalse, fields); return; }
+      if (ts.isObjectLiteralExpression(e) || ts.isArrayLiteralExpression(e) || ts.isNewExpression(e) || functionWritten(e)) return;
+      const fn = ts.isCallExpression(e) ? functionOf(e) : undefined, given = (n: TS.Node): void => { if (ts.isReturnStatement(n) && n.expression) add(n.expression, fields); else if (!ts.isFunctionLike(n)) ts.forEachChild(n, given); };
+      // (What a function of the script's gives; and what left its list.)
+      if (fn?.body) { if (!asked.has(fn)) { asked.add(fn); if (ts.isBlock(fn.body)) given(fn.body); else add(fn.body as TS.Expression, fields); } return; }
+      if (["pop", "shift", "splice"].includes(methodOf(e) ?? "")) return;
+      out.push({ e, ...(fields ? { fields } : {}) });
+    };
+    // (`[...q].map((x) => x.hp).join()`, `[...q].sort(…)[0]`: the list is gone again at the end of its line.)
+    const stays = (e: TS.Expression, of: TS.Node): boolean => {
+      while ((ts.isPropertyAccessExpression(e.parent) || ts.isElementAccessExpression(e.parent) || ts.isCallExpression(e.parent) || ts.isParenthesizedExpression(e.parent)) && e.parent.expression === e) e = e.parent;
+      const type = checker.getTypeAtLocation(e);
+      return objectsOf(type).length > 0 && (!ts.isSpreadElement(of) || checker.isArrayLikeType(type));
+    };
+    const look = (n: TS.Node): void => {
+      if (ts.isPropertyAssignment(n) || (ts.isPropertyDeclaration(n) && n.initializer)) add(n.initializer!);
+      else if (ts.isShorthandPropertyAssignment(n)) add(n.name);
+      else if (ts.isSpreadAssignment(n)) add(n.expression, new Set((n.parent as TS.ObjectLiteralExpression).properties.slice((n.parent as TS.ObjectLiteralExpression).properties.indexOf(n) + 1).map((x) => x.name?.getText() ?? "")));
+      else if (ts.isArrayLiteralExpression(n)) n.elements.forEach((x) => { if (stays(n, x)) add(x); });
+      else if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken && !ts.isIdentifier(n.left)) add(n.right);
+      else if (ts.isNewExpression(n)) n.arguments?.forEach((x) => add(x));
+      else if (ts.isCallExpression(n) && !functionOf(n) && ["push", "unshift", "splice", "set", "add", "fill"].includes(methodOf(n) ?? "")) n.arguments.forEach((x) => add(x));
+      ts.forEachChild(n, look);
+    };
+    (scriptSources.get(checker) ?? [plan.root.getSourceFile()]).forEach((sf) => { if (!sf.isDeclarationFile) look(sf); });
+    return out;
+  };
+  const objectsOf = (t: TS.Type): TS.Type[] => ((x) => (x.isUnion() ? x.types : [x]).filter((y) => y.flags & ts.TypeFlags.Object && !y.getCallSignatures().length))(checker.getNonNullableType(t));
+  const partsOf = (t: TS.Type): TS.Type[] => (checker.isArrayLikeType(t) ? [checker.getIndexTypeOfType(t, ts.IndexKind.Number)!] : t.getProperties().map((x) => checker.getTypeOfSymbol(x))).flatMap(objectsOf);
+  /** What of a record's type, or of one in it where `fields` of it are changed there, is put in another by its name anywhere, and what to write there. */
+  const heldByName = (type: TS.Type, fields: ReadonlySet<string> | undefined): { what: string; write?: string } | undefined => {
+    const all = (from: TS.Type[]): Set<TS.Type> => { const out = new Set(from); for (const t of out) if (out.size < 60) partsOf(t).forEach((x) => out.add(x)); return out; };
+    const mine = objectsOf(type), deep = !fields || mine.some((t) => t.getProperties().some((x) => fields.has(x.name) && objectsOf(checker.getTypeOfSymbol(x)).length)), changed = deep ? [...all(mine)] : mine;
+    const such = (t: readonly TS.Type[]): boolean => [...all([...t])].some((x) => changed.some((c) => checker.isTypeAssignableTo(x, c) || checker.isTypeAssignableTo(c, x)));
+    for (const { e, fields: only } of putByName()) {
+      const types = objectsOf(checker.getTypeAtLocation(e)), key = only ? types.flatMap((t) => t.getProperties()).find((x) => !only.has(x.name) && such(objectsOf(checker.getTypeOfSymbol(x))))?.name : undefined;
+      if (only ? key === undefined : !such(types)) continue;
+      const what = key === undefined ? e.getText() : `${e.getText()}.${key}`, held = key === undefined ? types : types.flatMap((t) => t.getProperties()).filter((x) => x.name === key).flatMap((x) => objectsOf(checker.getTypeOfSymbol(x)));
+      return { what, ...(held.some((t) => checker.isArrayLikeType(t) || t.isClass()) ? {} : { write: `${key === undefined ? "" : `${key}: `}{ ...${what} }` }) };
+    }
+    return undefined;
+  };
+  /** Whether the records an expression gives were all made in the program and are the game's, by whatever names and parameters it has them. */
+  const ownRecord = (e: TS.Expression, seen = new Set<TS.Node>(), written = false): boolean => {
+    let any = false, all = true;
+    rowsGiven(e, (name) => {
+      any = true;
+      const raw = declarationOf(ts, checker, name), d = raw && owningDeclaration(ts, raw);
+      if (!all || !d || seen.has(d)) return;
+      seen.add(d);
+      if (!inside(d)) { all = false; return; }
+      if (ts.isParameter(d)) {
+        const given = handedTo(d.parent, (d.parent as TS.FunctionLikeDeclaration).parameters.indexOf(d));
+        all = !!given?.length && given.every((x) => !knownBehind(x.e, x.by) && ownRecord(x.e, seen));
+        return;
+      }
+      if (!ts.isVariableDeclaration(d)) { all = false; return; }
+      const loop = ts.isForOfStatement(d.parent.parent) ? d.parent.parent.expression : undefined;
+      // (One of the game's may be another name all the same, for an instance made outside: `const t = BOSS;`.)
+      if (loop ? !ownRecord(loop, seen) : d.initializer ? !ownRecord(d.initializer, seen, plan.game.has(d)) : !plan.game.has(d)) all = false;
+    });
+    return any ? all : written || !hoistable(e);
   };
   /**
    * Whether the program comes to a call every time, and once: a line of its own, or of a loop over what the script knows, that nothing leaves
@@ -2618,7 +2986,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
       // (A name of a function outside: by what it was made from there.)
       if (!inside(of) && !isTop(of)) { const x = from && !madeThere(from) ? notFollowed(from, seen) : undefined; if (x) return x; continue; }
       if (over || (from && d === of && holds(from, (n) => { const to = ts.isIdentifier(n) ? nameOf(n) : undefined; return !!to && inside(to) && ts.isVariableDeclaration(to) && !within(to, from); }, () => false))) { const x = notFollowed(from!, seen); if (x) return x; continue; }
-      return (d !== of && from && !madeThere(from) && notFollowed(from, seen)) || name;
+      return (from && (d !== of ? !madeThere(from) : inside(of) && instanceOutside(from)) && notFollowed(from, seen)) || name;
     }
     return undefined;
   };
@@ -2683,6 +3051,38 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     }
     return false;
   };
+  /** The variables, made before a call, that a function written in it gives something else or puts something in. */
+  const givenIn = (fn: TS.ArrowFunction | TS.FunctionExpression, call: TS.CallExpression): Set<TS.Node> => {
+    const out = new Set<TS.Node>();
+    const to = (t: TS.Expression): void => {
+      for (;;) { if (ts.isParenthesizedExpression(t) || ts.isNonNullExpression(t) || ts.isAsExpression(t) || ts.isSatisfiesExpression(t) || ts.isPropertyAccessExpression(t) || ts.isElementAccessExpression(t)) t = t.expression; else break; }
+      if (ts.isArrayLiteralExpression(t)) { t.elements.forEach((x) => to(ts.isSpreadElement(x) ? x.expression : x)); return; }
+      const of = nameOf(t);
+      // (`(m, i, all) => { all[i] = m + 1; }`: the list itself.)
+      if (of && ts.isParameter(of) && of.parent === fn && fn.parameters.indexOf(of) === 2) to((call.expression as TS.PropertyAccessExpression).expression);
+      else if (of && ts.isVariableDeclaration(of) && !(of.getSourceFile() === call.getSourceFile() && within(of, call))) out.add(of);
+    };
+    const look = (n: TS.Node): void => {
+      if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) to(n.left);
+      if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) to(n.operand);
+      if (ts.isCallExpression(n) && CHANGES_AGAIN.has(methodOf(n) ?? "") && !functionOf(n)) to((n.expression as TS.PropertyAccessExpression).expression);
+      ts.forEachChild(n, look);
+    };
+    look(fn.body);
+    return out;
+  };
+  /** Whether the function a plan is of is called under a test, or in a loop, anywhere. */
+  const perhapsCalled = (): boolean => {
+    const fn = plan.root.parent, d = options.parameters && fn && ts.isFunctionLike(fn) ? named(fn) : undefined;
+    return !!d && usedAt(d).some((u) => turns(u) || underTest(u));
+  };
+  // (Worked out whole as the script is built, it would be done once: right only where the program comes by once, and nothing it gives is read both before it and after.)
+  const byTurns = (n: TS.Node): void => {
+    const fn = ts.isCallExpression(n) ? n.arguments.find((a): a is TS.ArrowFunction | TS.FunctionExpression => isCallbackArgument(ts, a)) : undefined, given = fn && givenIn(fn, n as TS.CallExpression);
+    if (given?.size && hoistable(n) && (comesAgain(n) || underTest(n) || perhapsCalled() || reader.acrossChange(n, [...given].map((of) => ({ of, path: [], fields: fieldsGiven(n as TS.CallExpression) }))))) { inGame.add(n); memo.clear(); }
+    ts.forEachChild(n, byTurns);
+  };
+  byTurns(plan.root);
   /** What a call that is made as the script is built changes, that the program may come to more than once or not at all; and what the change is made by. */
   const changedAtBuild = (call: TS.CallExpression): string | undefined => {
     if (seenTo.has(call) || plan.errors.some((x) => x.node === call)) return undefined;
@@ -2734,7 +3134,14 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     if (ts.isVariableDeclaration(p)) return plan.game.has(p) && ts.isIdentifier(p.name) && checker.getIndexInfosOfType(checker.getTypeAtLocation(p.name)).length === 0;
     if (ts.isPropertyDeclaration(p)) return true;
     if (ts.isPropertyAssignment(p)) return ofRecord(p.parent);
-    if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken) { const d = ts.isIdentifier(p.left) ? declarationOf(ts, checker, p.left) : undefined; return !!d && plan.game.has(d); }
+    if (ts.isBinaryExpression(p) && p.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      // (`t.pos = { ...START }`, `this.pos = { x: X }`: the record in a field, as one that is a variable.)
+      let on: TS.Expression = p.left;
+      const field = ts.isPropertyAccessExpression(on) && checker.getIndexInfosOfType(checker.getTypeAtLocation(on)).length === 0;
+      while (ts.isPropertyAccessExpression(on) || ts.isElementAccessExpression(on) || ts.isNonNullExpression(on)) on = on.expression;
+      const d = ts.isIdentifier(on) ? declarationOf(ts, checker, on) : undefined;
+      return d ? (on === p.left || field) && (plan.game.has(d) || (field && ts.isParameter(d))) : field && on.kind === ts.SyntaxKind.ThisKeyword;
+    }
     return false;
   };
   /** Whether a function is one of what an expression gives — an item of a list written out, a field, either side of a choice — rather than handed to a call. */
@@ -2949,11 +3356,22 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
     if (ts.isObjectLiteralExpression(x)) return x.properties.flatMap((p) => (ts.isPropertyAssignment(p) ? conditionsKept(p.initializer) : []));
     return ts.isCallExpression(x) && ownFunction(ts, checker, x) && isConditionType(ts, checker, checker.getTypeAtLocation(x)) ? [x] : [];
   };
+  /** `const c = mk(P).get();`: what the lists named there are, to tell whether the new one is one of them. */
+  const namesOutside = (init: TS.Expression, items: PlanItem[]): void => {
+    if (!plan.index.has(init) || ts.isIdentifier(init) || !checker.isArrayType(checker.getNonNullableType(checker.getTypeAtLocation(init)))) return;
+    const look = (n: TS.Node): void => {
+      if (ts.isFunctionLike(n)) return;
+      if (ts.isIdentifier(n) && !plan.index.has(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n)) { const d = nameOf(n); if (d && ts.isVariableDeclaration(d) && !d.getSourceFile().isDeclarationFile && !inside(d) && checker.getTypeAtLocation(n).flags & ts.TypeFlags.Object && !checker.getTypeAtLocation(n).getCallSignatures().length && hoistable(n)) hoist(n, items); return; }
+      ts.forEachChild(n, look);
+    };
+    look(init);
+  };
   const declarations = (list: TS.VariableDeclarationList, items: PlanItem[]) => {
     const isConst = (list.flags & ts.NodeFlags.Const) !== 0;
     for (const d of list.declarations) {
       if (isConst && plan.game.has(d)) {
         value(d.initializer, items);
+        if (d.initializer) namesOutside(d.initializer, items);
         // (`const w = clone(BASE)`, a record the program changes: made in the game, by what is handed over.)
         let made = d.initializer;
         while (made && (ts.isParenthesizedExpression(made) || ts.isAsExpression(made) || ts.isNonNullExpression(made) || ts.isSatisfiesExpression(made))) made = made.expression;
@@ -2987,6 +3405,7 @@ function planWithin(ts: typeof TS, checker: TS.TypeChecker, plan: ProgramPlan, a
         continue;
       }
       value(d.initializer, items);
+      if (d.initializer) namesOutside(d.initializer, items);
       inPattern(d.name, items);
     }
   };

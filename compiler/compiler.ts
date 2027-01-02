@@ -21,7 +21,7 @@ import { weaponProgram, weaponWarnings } from "./weapons";
 import { MODULE_NAME } from "./api";
 import { isTestFile, listTests, runTests, TestRegistry, TESTING_NAMES, type TestReport, type TestRunOptions, type TestWorld } from "./testing";
 import { DECLARATIONS_FILE, generateDeclarations } from "./declarations";
-import { declarationOf, isConditionAsBoolean, isConditionType, isOnCall, isScriptClass, isScriptFunction, scriptArrow, scriptSources, sharedField, brandOfType, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
+import { declarationOf, isConditionAsBoolean, isConditionType, isOnCall, isPlayerType, isScriptClass, isScriptFunction, scriptArrow, scriptSources, sharedField, brandOfType, isTopListener, libraryCallName, libraryName, planClass, planFunction, planListener, planProgram, transformer, type ProgramPlan } from "./hoist";
 import { leftOut, namesAsBooleans, NAME_NOT_FOUND, nobodyRuns, nodeAt, plainFault, valuesInTexts } from "./slips";
 import { locate, resolveModule, runModules, STDLIB_DIR, type LinkedFile } from "./link";
 import { isMediaFile, mediaValue } from "./media";
@@ -144,7 +144,7 @@ export interface LineHint {
 
 const IS_13 = " is 13";
 /**
- * `CurrentPlayer + 1`, `player ${CurrentPlayer}` written in a program's body: 13 and not the player's own number, said on the line.
+ * `CurrentPlayer + 1`, `player ${CurrentPlayer}`, `CurrentPlayer < 4` written in a program's body: 13 and not the player's own number, said on the line.
  * In a program of several players (`several`) so is what on.key() and on.chat() hand their function: the player it runs for.
  */
 function currentPlayerHints(ts: typeof TS, checker: TS.TypeChecker, body: TS.Node, several: boolean): LineHint[] {
@@ -180,7 +180,24 @@ function currentPlayerHints(ts: typeof TS, checker: TS.TypeChecker, body: TS.Nod
     const named = ts.isIdentifier(e) && e.text !== "CurrentPlayer" && libraryName(ts, checker, e) !== "CurrentPlayer" ? e.text : "CurrentPlayer";
     if (!out.some((h) => h.line === line)) out.push({ file: sf.fileName, line, label: `${named}${IS_13}`, note: named === "CurrentPlayer" ? note : `${named} is CurrentPlayer here, since the program runs for each of its players. ${note.replace("${name(CurrentPlayer)}", `\${name(${named})}`)}` });
   };
+  const isPlayer = (x: TS.Expression) => isPlayerType(ts, checker, checker.getTypeAtLocation(x));
+  /** A number, one of some (`let turn: 0 | 1`) or none (`m.get(3)`), none of them a 13 the script writes. */
+  const isCount = (t: TS.Type): boolean => {
+    const parts = (t.isUnion() ? t.types : [t]).filter((x) => !(x.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)));
+    return parts.length > 0 && parts.every((x) => x.flags & ts.TypeFlags.NumberLike && !(t.isUnion() && x.isNumberLiteral() && x.value === 13));
+  };
+  /** `n === CurrentPlayer` of a count, `CurrentPlayer < 4`, `switch (CurrentPlayer as number)`: what compares it as the 13. */
+  const compared = (n: TS.Node): void => {
+    if (ts.isSwitchStatement(n) && is(n.expression) && !isPlayer(n.expression)) say(n, n.expression, "CurrentPlayer is 13 as a number, not the player's own, and that is what this switch goes by. Write switch (CurrentPlayer), with case P1, case P2.");
+    if (!ts.isBinaryExpression(n) || is(n.left) === is(n.right)) return;
+    const k = n.operatorToken.kind, [of, other] = is(n.left) ? [n.left, n.right] : [n.right, n.left], type = checker.getTypeAtLocation(other);
+    if ([K.LessThanToken, K.GreaterThanToken, K.LessThanEqualsToken, K.GreaterThanEqualsToken].includes(k)) say(n, of, "CurrentPlayer is 13 as a number, not the player's own, so this is the same for every player. Name the players it is for: CurrentPlayer === P1 || CurrentPlayer === P2.");
+    if (![K.EqualsEqualsEqualsToken, K.EqualsEqualsToken, K.ExclamationEqualsEqualsToken, K.ExclamationEqualsToken].includes(k) || (isPlayer(n.left) && isPlayer(n.right)) || !(isPlayer(other) || isCount(type))) return;
+    const value = type.isNumberLiteral() ? type.value : undefined, bare = (x: TS.Expression): TS.Expression => (ts.isParenthesizedExpression(x) || ts.isAsExpression(x) ? bare(x.expression) : x), plain = isPlayer(bare(other)) ? bare(other) : other, text = plain.getText();
+    if (value !== 13) say(n, of, `CurrentPlayer is 13 beside a number, not the player's own. Compare it with a player: ${isPlayer(plain) ? text : value !== undefined && value >= 0 && value < 12 && Number.isInteger(value) ? `P${value + 1}` : `(${text.length < 30 ? text : "n"} as Player)`} ${n.operatorToken.getText()} CurrentPlayer.`);
+  };
   const visit = (n: TS.Node): void => {
+    compared(n);
     const shown = ts.isTemplateSpan(n) && is(n.expression) && !ts.isTaggedTemplateExpression(n.parent.parent) && !isKey(n.parent) ? n.expression
       : ts.isBinaryExpression(n) && n.operatorToken.kind === K.PlusToken && !isKey(n) ? (is(n.left) && isText(n.right) ? n.left : is(n.right) && isText(n.left) ? n.right : undefined) : undefined;
     if (shown) say(shown, shown, "CurrentPlayer is 13 as a number, not the player's own, and that is what this text shows. Write ${name(CurrentPlayer)} for the player's name.");
@@ -312,6 +329,38 @@ export { LowerError };
 const plainTypes = (message: string): string => message.replace(/\(OneAction & Unit\) \| null/g, "Unit | null").replace(/OneAction & Unit/g, "Unit").replace(/\bOneAction\b/g, "Action").replace(/\b([A-Z]\w+)<number>/g, (all, name: string) => (NAMED.has(name) ? name : all));
 /** The types of the named tables, which TypeScript writes as `Location<number>`. */
 const NAMED: ReadonlySet<string> = new Set(["Player", "UnitType", "Weapon", "Upgrade", "Tech", "Order", "PlayerColor", "Location", "Switch", "Sound", "AiScript", "Race", "Slot"]);
+
+/** What a script's functions were handed, with all that is in it, as it was before the first of them ran. */
+class Handed {
+  private readonly were = new Map<object, { by: TS.CallExpression; has: [string, unknown][] }>();
+
+  /** The walk each was first handed over in: one from before this walk was not made by it. */
+  private readonly seen: WeakMap<object, number>;
+  private readonly walk: number;
+
+  constructor(seen: WeakMap<object, number>, walk: number) { this.seen = seen; this.walk = walk; }
+
+  take(v: object, by: TS.CallExpression, there: boolean): void {
+    const first = this.seen.get(v) ?? this.walk;
+    this.seen.set(v, first);
+    if (this.walk && (there || first < this.walk)) this.keep(v, by, 0);
+  }
+
+  private keep(v: unknown, by: TS.CallExpression, depth: number): void {
+    if (typeof v !== "object" || v === null || this.were.has(v) || depth > 8) return;
+    const has = heldBy(v);
+    this.were.set(v, { by, has });
+    for (const [, x] of has) this.keep(x, by, depth + 1);
+  }
+
+  /** The call that was handed one that holds something else now. */
+  changed(): TS.CallExpression | undefined {
+    for (const [v, { by, has }] of this.were) { const now = heldBy(v); if (now.length !== has.length || now.some(([k, x], i) => k !== has[i][0] || !Object.is(x, has[i][1]))) return by; }
+    return undefined;
+  }
+}
+
+const heldBy = (v: object): [string, unknown][] => (v instanceof Map ? [...v].flatMap(([k, x], i): [string, unknown][] => [[`${i}`, k], [`${i}=`, x]]) : v instanceof Set ? [...v].map((x, i): [string, unknown] => [String(i), x]) : Object.entries(v));
 
 function renamedUnit(message: string): string {
   if (/^Property '\w+' does not exist on type 'OneAction'/.test(message)) return `${message.replace("'OneAction'", "'Action'")}\ncreateUnit() gives the unit it made when it makes one: write a count of 1 there, and a loop for more.`;
@@ -916,19 +965,33 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     const faulty = new Set<string>();
     // The names for a row of a list that is followed as the rows move, and whether a class went by reference for one's sake.
     let follow = new Set<TS.Node>(), forRows = false, plainRows = false;
-    for (;;) {
+    // Where something was said with the class by reference.
+    const byReference = new Set<TS.Node>();
+    // A function of the script's that changed what it was handed as the program was walked again: it may have done so before, or what was read then be kept.
+    let again: TS.CallExpression | undefined;
+    const seen = new WeakMap<object, number>(), outer = new WeakSet<object>();
+    for (let walks = 0; ; walks++) {
+      const handed = new Handed(seen, walks);
       const said: [TS.Node, string, "compiler" | "script" | undefined][] = [];
-      emitted = new Structured({ ts, checker, body, owner, owners, perPlayer: entry.options.perPlayer, strings: collector.strings, error: (node, message, source) => { said.push([node, plainTypes(message), source]); }, resolve, classBody, functionBody, shared, boxed, refs, follow, plainRows, classes: scriptClasses(), files: scriptFiles(), unitTypes: names.unitTypes }).run();
+      emitted = new Structured({ ts, checker, body, owner, owners, perPlayer: entry.options.perPlayer, strings: collector.strings, error: (node, message, source) => { said.push([node, plainTypes(message), source]); }, resolve, classBody, functionBody, shared, boxed, refs, follow, plainRows, handing: (value, call, there) => handed.take(value, call, there), outer, classes: scriptClasses(), files: scriptFiles(), unitTypes: names.unitTypes }).run();
+      again ??= handed.changed();
       if (emitted.refsForRows) forRows = true;
       if (emitted.boxes?.length || emitted.refs?.length || emitted.follow?.length) { for (const d of emitted.follow ?? []) follow.add(d); for (const d of emitted.boxes ?? []) boxed.add(d); for (const c of emitted.refs ?? []) refs.add(c); if (emitted.refsForTasks) { if (!forTasks.length) before = said.map(([node, message]) => [node, message]); forTasks.push(...emitted.refsForTasks); } continue; }
       // (By reference something was refused: once more as it was, the rows followed instead.)
-      if (forRows && said.length) { boxed.clear(); refs.clear(); follow = new Set(); forTasks.length = 0; before = []; forRows = false; plainRows = true; continue; }
+      if (forRows && said.length) { for (const [node] of said) byReference.add(node); boxed.clear(); refs.clear(); follow = new Set(); forTasks.length = 0; before = []; forRows = false; plainRows = true; continue; }
+      // (What was wrong by reference too is what stands in the way: the rest comes of its class not being so.)
+      const both = said.filter(([node]) => byReference.has(node));
+      if (both.length) said.splice(0, said.length, ...both);
       const found = said.filter(([node, message]) => !before.some((b) => b[0] === node && b[1] === message));
       if (forTasks.length && (found.length || forTasks.some((t) => t.never))) {
         const lost = forTasks.filter((t) => t.never), cannot = lost.length ? lost : forTasks.filter((t) => t.why);
         const own = cannot.map((t): (typeof said)[number] => [t.node, `The task is handed ${t.name}, an instance of ${t.cls} that is made or picked again each time this start() runs: tasks started before would find another's, and a ${t.cls} cannot be kept apart for each task — ${(t.why ?? found[0][1]).replace(/\.$/, "")}. Make the instance once, outside the loop or the function around the start(), or keep what is in that field outside the class.`, undefined]);
         if (cannot.length) said.splice(0, said.length, ...said.filter((x) => !found.includes(x)), ...own);
         else for (const x of found) x[1] = `${x[1].replace(/\.$/, "")}. (Its class is kept by reference, because an instance is handed to a start().)`;
+      }
+      if (again && !said.length) {
+        const call = again, fn = call.expression.getText();
+        said.push([call, `${fn}() changes what it is handed here, which was made before the program runs: that is done as the map is built, not in the game, and here it may be done more than once. Make what ${fn}() is handed inside the program, by a name of its own (const it = …;), and hand over that.`, undefined]);
       }
       for (const [node, message, source] of said) {
         if (!followsFrom(ts, checker, node, message, emitted.undeclared, said)) nodeError(node, message, source);

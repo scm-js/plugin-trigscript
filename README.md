@@ -188,6 +188,60 @@ A script from an older version does what it did, apart from the changes below. T
 by the version that made them. A map you have already saved stays as it is until you save it
 again.
 
+**4.10.** Most of this turns scripts that quietly did the wrong thing into ones that work, or
+into an error that says what to write. Look at Problems after the update.
+
+What works now:
+
+- `lives[CurrentPlayer]` is that player's own cell in every list: also in one that grows
+  (`push()`, `lives = […]`) and in one that nothing changes, `START[CurrentPlayer]` with
+  `const START = [10, 20]`. In a list of 14 cells or more it used to be cell 13.
+- `let turn = shared(P1)` holds a player, so `turn === CurrentPlayer` is true for that player.
+- A record with a name stays the same record in a task when the list changes:
+  `const boss = foes[1]; start(burn(boss)); foes.shift();`.
+- `u.give()` moves the game's own counts with the unit: `countUnits()` and `command()` without a
+  location, and the supply. What a transport, a Bunker or a Carrier has inside stays with its old
+  player.
+- `switch` over a value that is missing takes `case undefined` or `case null`, in the map as in
+  Simulate. The map no longer takes it for the number 0.
+- A list that a `forEach` fills in a loop is filled each time.
+- `while (t.running) t.cancel();` ends. It used to freeze the map.
+
+Errors now:
+
+- A record handed to a task by its place, `start(burn(foes[1]))`, where the list may change while
+  the task runs. Give it a name first: `const boss = foes[1]; start(burn(boss))`. In a loop or a
+  function, make the records instances of a class, which a task keeps. The same goes for a record
+  that a task takes from the list itself and uses after a wait.
+- A change to something made outside the program, between two calls of a function that reads it:
+  `show(); heal(HERO); show();`. Both calls showed the same value. Make `HERO` inside the
+  program. This also goes for a list of numbers or a `Map` that is handed to a function.
+- `const c = t.cur`, used after `t.cur` was given another record: `c` had become the new one. Take a
+  copy first, `const c = { ...t.cur }`.
+- `t.cur = a`, where `t.cur` or `a` is changed and the other is read after that. The map holds two
+  records there, and TypeScript one. Write `t.cur = { ...a }` for a copy, or keep one name.
+- `[a, b].sort(…)` and `[a, b].filter(…)` of records with names, where a record is changed through
+  one and read through the other. Make the list first, `const all = [{ … }, { … }]`, take
+  `const a = all[0]`, and sort or filter `all`.
+- `while (true)` without a `sleep()` whose `break` asks only what nothing in the loop changes, such
+  as `minerals(P1) > 50`. It froze the game. `while (random(4) !== 2) {}` is allowed now.
+- `START[CurrentPlayer]` and `CFG.host === CurrentPlayer` in a `trigger()`. Write a trigger for
+  each player: `for (const p of [P1, P2]) trigger(p, …)`.
+
+Marked in the editor, without an error:
+
+- `once()` and `rose()` in a task that is started again, in an `async` handler, or in a loop over a
+  generator with more than one `yield`. They do not begin anew there. Use a variable: made in the
+  task for once in each task, made outside it for once in all.
+- `CurrentPlayer` compared with a count, or used as a key of a `Map<number, …>`. He is 13 there.
+- `Math.floor(n * rate)` with a rate like 0.7 in a variable. A program holds such a number a little
+  too small or too large, so the result can be one off. Keep the rate in percent:
+  `Math.floor(n * percent / 100)`.
+- `print("")`, which shows nothing in the game. Write `print(" ")` for an empty line.
+
+A test may need a change: Simulate and `sim.printed()` no longer list an empty text, because the
+game shows none.
+
 **4.9.** Most of these are mistakes put right. A script that worked around one may need a
 change. Look at Problems first. What used to compile and is an error now is mostly in the list
 "Errors now", further down. Most of the changes listed before it give no error.
@@ -206,12 +260,7 @@ change. Look at Problems first. What used to compile and is an error now is most
   be left out.
 - `lives[CurrentPlayer]`, in a list the program changes, is now that player's own cell. It was
   refused. A list of texts used to give no text there; now it needs a cell for every player the
-  program runs for. A list whose length changes, with `push()`, `pop()` or `lives = […]`, still
-  has nothing there, and only Simulate and the script's tests say so. Write such a list with all
-  its cells from the start, and change them in place.
-- A list that nothing changes still has nothing there: `START[CurrentPlayer]` is missing, and no
-  message says so. Write a record by player,
-  `const START: Record<Player, number> = { [P1]: 10, [P2]: 20 }`.
+  program runs for. Since 4.10 that goes for every list, see above.
 - An empty queue, a key a `Map` does not have and a place past the end of a list give no player,
   which is never equal to `CurrentPlayer`, even for Player 1. `ORDER[turn] === CurrentPlayer` is
   false once `turn` is past the end.
@@ -220,8 +269,7 @@ change. Look at Problems first. What used to compile and is an error now is most
   whose entries the program moves about. The editor marks such a line "false for Player 1" and
   says what to write.
 - As a number, `CurrentPlayer` is still 13: `CurrentPlayer + 1` is 14, and the editor says so
-  beside the line. `let turn = shared(P1)` is a number, and comparing it with `CurrentPlayer` is
-  always false. Write `let turn: Player = shared(P1)`.
+  beside the line.
 
 `once()` and `rose()`:
 
@@ -236,7 +284,8 @@ change. Look at Problems first. What used to compile and is an error now is most
   `if (!done && countUnits(P3, units.AnyUnit) === 0) { done = true; … }`.
 - After a call of a function that may stop the handler with an error nobody catches, it is once
   for each player too, and the line is marked. Catch the error, and it is once for all.
-- An `async` handler still has one `once()` for each of its tasks.
+- In an `async` handler, `once()` can come again while the task of an earlier event still waits.
+  The editor marks it since 4.10.
 - Behind `&&` or `||`, as in `wave === 2 && once(t >= 5)`, they are now asked only when the
   first part lets them be. Before, the game could use up the one time while `wave` was still 1,
   and the line never came.
@@ -286,9 +335,9 @@ Records and lists:
   }
   ```
 
-  A record handed to a task is still a place in the list. When the list changes while the task
-  waits, the task can go on with another record. Hand it something that tells the record apart,
-  and look it up after each wait:
+  A record with a name, `const boss = foes[1]; start(burn(boss))`, is the same record in a task
+  too. Where the compiler cannot keep it, that is an error since 4.10. You can always hand the
+  task something that tells the record apart, and look it up after each wait:
 
   ```ts
   program(async () => {
@@ -430,9 +479,11 @@ Errors now, where the script used to compile and did something else, or nothing:
   write `shared([…])`.
 - A record or an instance made outside the program and changed by a function, as in `heal(HERO)`
   or `heal(FOES[1], 1)`, under an `if`, in a loop, in a method of a class, or in a function that
-  is called more than once and also prints or does something else in the game. Such a change
-  could be made once, when the map was built, whatever the game did. Make the record inside the
-  program. A `Map` of records cannot be made there: use a list, and `find()`.
+  is called more than once and also prints or does something else in the game. It can also be an
+  error where the call is made once, in a program that moves the records of a list or keeps
+  instances in its records. Such a change could be made once, when the map was built, whatever
+  the game did. Make the record inside the program. A `Map` of records cannot be made there: use
+  a list, and `find()`.
 - A record of a list made outside, changed through a second name or a copy: `const l = FOES`,
   `FOES.filter(…)`, `FOES.slice(…)` or `[...FOES]`. It is an error where `FOES` is used elsewhere
   or the copy is made more than once, because `FOES` kept what it had. Make `FOES` inside the
@@ -443,7 +494,7 @@ Errors now, where the script used to compile and did something else, or nothing:
 - `CurrentPlayer` compared at the top of the file, where nobody knows who that is, also with a
   player out of a record, `CFG.host === CurrentPlayer`. Compare inside the program, or name the
   player. A function that only makes a `trigger()` for the player it is given can still be handed
-  `CurrentPlayer`.
+  `CurrentPlayer`, also where it notes in a list who was there (`seen[p] = true`).
 - A function that keeps a list of the players it was asked about, made outside the program, and
   is asked with `CurrentPlayer`. Which place is that player's is known only in the game. Make
   the list and the function inside the program, or name the player.
@@ -559,7 +610,7 @@ removed.
 - A map with a `program()` needs StarCraft: Remastered. `trigger()` is unchanged.
 - There is no Build button, no target switch and no `-eud.scx` file. Saving builds.
 - A game loop needs a `sleep()`. `while (true) { … }` alone is an error that says where to
-  put `sleep(frames(1))`.
+  put `sleep(frames(1))`, and since 4.10 so is one whose `break` can never come.
 - `sleep(seconds(n))` is 24 frames a second, and `cycles(n)` means frames.
 - The `comments` and `variableUnits` options of `program()` are gone.
 - The first Apply of a 2.x map replaces its block with the script's `trigger()` records

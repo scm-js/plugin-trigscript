@@ -178,6 +178,27 @@ describe("structured: loops and branches", () => {
     expect(messagesOf(program("let n = 0; while (true) { n++; if (n > 3) { sleep(frames(1)); } else { sleep(seconds(1)); } }"))).toEqual([]);
     // A loop that leaves, or whose condition the body moves, is fine.
     expect(messagesOf(program("while (true) { break; }"))).toEqual([]);
+    // … unless what it asks before it leaves is the same each time round.
+    const vain = expect.stringMatching(/^Nothing in this loop changes what it asks before it breaks/);
+    for (const body of ["let n = 0; if (random(2) === 1) n = 1; while (true) { if (n === 1) break; }", "let n = 0; if (random(2) === 1) n = 1; let k = 0; while (true) { k++; if (n === 1) { k = 0; break; } }", "while (true) { if (minerals(P1) >= 50) break; }",
+      // (The minerals and the gas, and the same by continue: the game holds both still while the loop runs.)
+      "while (true) { if (minerals(P1) > 50) break; if (gas(P1) > 50) break; }", "while (true) { if (minerals(P1) <= 50) continue; break; }", "while (true) { if (gas(P1) <= 50) { print(\"no\"); continue; } break; }",
+      // (A pick is the same unit until one comes or goes; whether there is one to draw does not change either.)
+      "const boss = first(unitsOf(P2)); while (true) { if (first(unitsOf(P1)) === boss) break; }", "const boss = first(unitsOf(P1)); while (true) { if (first(unitsOf(P1)) === boss) break; first(unitsOf(P2))?.remove(); }", "while (true) { if (!randomUnit(unitsOf(P1))) break; }",
+      // (Two of one pick that are no opposites, and what an action does to other units than those, or to where they are.)
+      "const boss = first(unitsOf(P2)); while (true) { if (!first(unitsOf(P1))) break; if (first(unitsOf(P1)) === boss) break; }", "const a = first(unitsOf(P2)), b = first(unitsOf(P3)); while (true) { if (first(unitsOf(P1)) === a) break; if (first(unitsOf(P1)) === b) break; }",
+      ...["killUnit(P1, units.TerranMarine);", "createUnit(P1, units.TerranMarine, 1, locations.Anywhere);", "killUnit(P2, units.TerranGhost);", "moveUnit(P1, units.TerranGhost, 1, locations.Anywhere, locations.Anywhere);", "first(unitsOf(P1, { type: units.TerranMarine }))?.give(P2);"].map((act) => `const boss = first(unitsOf(P2)); while (true) { if (first(unitsOf(P1, { type: units.TerranGhost })) === boss) break; ${act} }`),
+      // (A name for the other way round, and not for that and more, nor of what it was before.)
+      "let hard = false, deep = false; if (random(1) === 0) hard = true; if (random(1) === 1) deep = true; const easy = !hard && deep; while (true) { if (hard) break; if (easy) break; }", "let hard = false; if (random(1) === 1) hard = true; const soft = hard; hard = false; while (true) { if (hard) break; if (soft) break; }",
+      "let hard = false, deep = false; if (random(1) === 0) hard = true; if (random(1) === 1) deep = true; const easy = !hard; while (true) { if (hard) { if (deep) break; } if (easy) break; }"]) expect([body, messagesOf(program(body))]).toEqual([body, [vain]]);
+    for (const body of ["let n = 0; while (true) { n++; if (n === 9) break; }", "let n = 0; if (random(2) === 1) n = 1; while (true) { if (n === 1) break; sleep(frames(1)); }", "while (true) { if (random(4) === 2) break; }", "while (random(4) !== 2) {}", "let n = 0; if (random(2) === 1) n = 1; while (true) { if (n === 1) break; else break; }",
+      "let n = 0; if (random(2) === 1) n = 1; while (true) { if (n === 1) break; n = 1; }", "const step = () => { k++; }; let k = 0; while (true) { step(); if (k > 3) break; }",
+      "while (true) { if (minerals(P1) > 50) break; if (minerals(P1) <= 50) break; }", "while (true) { if (minerals(P1) > 50) break; if (gas(P1) > 50) break; setResources(P1, \"add\", 30, \"ore\"); }", "while (true) { if (minerals(P1) > 50) break; if (random(2) === 1) break; }", "while (true) { if (minerals(P1) > 50) break; if (gas(P1) > 50) break; break; }",
+      "while (true) { if (minerals(P1) <= 50) { setResources(P1, \"add\", 30, \"ore\"); continue; } break; }", "let k = 0; while (true) { k++; if (k < 4) continue; break; }", "for (let i = 0; i < 3; i++) { if (minerals(P1) <= 50) continue; break; }",
+      "while (true) { if (first(unitsOf(P1)) === first(unitsOf(P2))) break; if (first(unitsOf(P2)) !== first(unitsOf(P1))) break; }",
+      ...["killUnit(P1, units.TerranGhost);", "killUnit(P1, units.Men);", "killUnit(AllPlayers, units.AnyUnit);", "first(unitsOf(P1))?.give(P2);", "const u = first(unitsOf(P2)); u?.kill();"].map((act) => `const boss = first(unitsOf(P2)); while (true) { if (first(unitsOf(P1, { type: units.TerranGhost })) === boss) break; ${act} }`),
+      "const last = first(unitsOf(P1)); while (true) { if (randomUnit(unitsOf(P1)) !== last) break; }", "const boss = first(unitsOf(P1)); while (true) { if (first(unitsOf(P1)) === boss) break; first(unitsOf(P1))?.remove(); }", "const boss = first(unitsOf(P1)), ps = [P3, P2, P1]; let k = 0; while (true) { if (first(unitsOf(ps[k])) === boss) break; k++; }",
+      "let hard = false; if (random(1) === 0) hard = true; const easy = !hard; while (true) { if (hard) break; if (easy) break; }", "let k = random(3); const low = k < 2, high = k >= 2; while (true) { if (low) break; if (high) break; }"]) expect([body, messagesOf(program(body))]).toEqual([body, []]);
     expect(messagesOf(program("let n = 0; while (n < 3) { n++; }"))).toEqual([]);
     // The interpreter has a guard of its own for what the check cannot see.
     const sneaky = okProgram("let n = 0; let m = 0; while (n < 3) { m++; if (m > 100000000) n++; }");
