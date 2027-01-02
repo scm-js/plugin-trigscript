@@ -36,6 +36,7 @@ on.key("H", () => { step = 9; }, { from: P1 });
 on.key("K", () => { step = 10; }, { from: P1 });
 on.key("D", () => { step = 11; }, { from: P1 });
 on.key("N", () => { step = 12; }, { from: P1 });
+on.key("G", () => { step = 13; }, { from: P1 });
 // Nothing but a message to every computer, after which the player's own selection is put back.
 on.key("P", () => { step = 99; }, { from: P1 });
 
@@ -56,6 +57,7 @@ program(async () => {
       else if (now == 6) { for (let i = 0; i < 60; i++) { select(P1, d); await sleep(frames(1)); select(P1, e); await sleep(frames(1)); } }
       else if (now == 7) { if (c) c.remove(); }
       else if (now == 8) d.remove();
+      else if (now == 13) { a.remove(); b.remove(); if (c) c.remove(); }
       else if (now == 9) d.kill();
       else if (now == 10) {
         centerLocation(SPOT, d.x, d.y + 40, 64, 64);
@@ -306,4 +308,37 @@ test("three tanks siege and unsiege while select() runs every frame", (sim) => {
     seen(sim, "3");
   }
   expect(marks(g)).toBe("5:0 5:1 5:2");
+});
+
+/** What the game puts in the queue for an input of the player's, as its first byte: 14 a right click's order, 15 a button's with its target. */
+function sent(g: Game, input: () => void): string {
+  const used = g.m.getUint32(0x654aa0, true);
+  input();
+  return g.m.getUint32(0x654aa0, true) === used ? "nothing" : g.u8[0x654880 + used].toString(16);
+}
+/** The game's own code for a right click on the ground. */
+function rightClick(g: Game): void {
+  const event = 0x597290, was = [0, 4, 8, 12, 16].map((o) => g.m.getUint32(event + o, true));
+  g.m.setInt16(event + 0x0e, 100, true); g.m.setInt16(event + 0x10, 100, true);
+  g.call(0x4564e0, { ecx: event }, []);
+  was.forEach((v, i) => g.m.setUint32(event + 4 * i, v, true));
+}
+/** The game's own code for a click on the ground after the Move button. */
+function moveButton(g: Game): void {
+  for (const at of [0x641691, 0x641692, 0x641693]) g.u8[at] = 6;
+  g.u8[0x641694] = 1;
+  g.call(0x46f5b0, {}, [700, 840, 0, 0xe4]);
+}
+// (A limit of the game's, not of what select() should do: a right click goes by the units the player's own clicks last sent.)
+for (const [says, many, dies, order] of [["nothing by hand", 0, false, "nothing"], ["three by hand", 3, false, "14"], ["three by hand that are removed then", 3, true, "nothing"]] as const) test(`a right click after a select(), with ${says}`, (sim) => {
+  const g = gameOf(sim);
+  if (!g) return;
+  sim.frames(20);
+  const mine = hand(sim);
+  if (many) choose(sim, mine);
+  sim.press("Q").frames(20);
+  if (dies) sim.press("G").frames(20);
+  expect(typesAt(g, SHOWN)).toBe("1");
+  expect(sent(g, () => rightClick(g))).toBe(order);
+  expect(sent(g, () => moveButton(g))).toBe("15");
 });

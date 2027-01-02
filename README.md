@@ -209,14 +209,20 @@ What works now:
   map that uses `select()` again.
 - A `select()` while the player has other units selected by hand no longer ends the game, or loses a
   chosen unit, when one of those dies, is removed or given away, enters a transport or changes its
-  type. While he holds the left mouse button down, or a unit of his is about to go, the panel waits.
+  type. While they hold the left mouse button down, or a unit of theirs is about to go, the panel
+  waits.
   One frame is left in which it can still happen, the one after the `select()`: to a unit lost to
   Irradiate, to burning down, to Mind Control or to an Archon merge, to one that begins to morph, and
   with a click that begins and ends in that frame, with Shift or on the chosen units themselves.
+- Known limit, as before: after a `select()` a right click does nothing while none of the units the
+  player last selected by hand is alive, or when that was another player's unit. That is so at the
+  start of a game, and when a hero they had clicked has died and the script selects the new one. The
+  game does not send the order. Its buttons and keys work, such as Move and then a click on the
+  ground, and so does a right click once the player has clicked one of their own units.
 - A unit that `select()` chose and the player then selected by hand can die in a fight. Before, the
   game could take another unit out of the selection for it, or break.
 - After a `select()` the slots at `0x6284B8` hold the chosen units until the end of that frame, and
-  then the player's own again, if he had any selected by hand. A script that reads them itself has
+  then the player's own again, if they had any selected by hand. A script that reads them itself has
   to do so in the frame of the `select()`. In Remastered a slot that held none then reads 0, also
   when the player selects more units later; the panel's copy at `0x597208` has them all.
   `local.selected` and `local.selectionCount` are right at any time.
