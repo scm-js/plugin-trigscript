@@ -52,6 +52,84 @@ describe("a name for a record of a list, after the list moved", () => {
   });
 });
 
+describe("a record of a list in a task that waits, and the list moved meanwhile", () => {
+  const ROWS = "const foes: Foe[] = [{ id: 1, hp: 10 }, { id: 2, hp: 20 }, { id: 3, hp: 30 }]; const burn = async (f: Foe) => { await nextFrame(); await nextFrame(); f.hp -= 1; print(`b ${f.id} ${f.hp}`); };";
+  const MOBS = ROWS.replace("const foes: Foe[] = [{ id: 1, hp: 10 }, { id: 2, hp: 20 }, { id: 3, hp: 30 }]", "const foes = [new Foe(1, 10), new Foe(2, 20), new Foe(3, 30)]");
+  const END = "for (let i = 0; i < 6; i++) await nextFrame(); print(foes.map((f) => `${f.id}:${f.hp}`).join(\" \"));", FOE_TYPE = "interface Foe { id: number; hp: number }";
+  const agrees = (body: string, want: string[]) => agree(`${ROWS} ${body} ${END}`, want, FOE_TYPE);
+  const mobs = (body: string, want: string[]) => agree(`${MOBS} ${body} ${END}`, want, FOE);
+  const refused = (body: string) => messages(`${FOE_TYPE}\nprogram(async () => { ${ROWS}\n${body}\n${END} });`);
+  const handed = (what: string, move: string, cure: string) => [`The task is handed ${what}, a record of foes, and ${move} on line 3 may move the records while the task runs: it would go on with another. ${cure}`];
+  const lost = (move: string, cure: string) => [`f is a record of foes, and ${move} on line 3 may move the records before the task uses it on line 3: it would go on with another. ${cure}`];
+  const CLASS = "Make the records instances of a class, which a task keeps.", NAME = "Give the record a name first, which goes with it: const one = foes[1]; start(run(one)).", LOOK = "Keep its id and look for the record again there, or make the records instances of a class.";
+
+  it("a named one that is handed over goes with its name, read again by the program or not", async () => {
+    await agrees("const boss = foes[1]; start(burn(boss)); foes.shift();", ["b 2 19", "2:19 3:30"]);
+    await agrees("const boss = foes[2]; start(burn(boss)); foes.pop();", ["b 3 29", "1:10 2:20"]);
+    await agrees("const boss = foes[0]; void burn(boss); foes.sort((a, b) => b.hp - a.hp);", ["b 1 9", "3:30 2:20 1:9"]);
+    await agrees("const boss = foes[1]; start(burn(boss)); foes[1] = { id: 9, hp: 90 };", ["b 2 19", "1:10 9:90 3:30"]);
+    await agrees("const boss = foes[1]; const b = boss; start(burn(b)); await nextFrame(); foes.shift();", ["b 2 19", "2:19 3:30"]);
+    await agrees("const boss = foes.find((f) => f.hp > 10)!; start(burn(boss)); foes.shift();", ["b 2 19", "2:19 3:30"]);
+    await agrees("const boss = foes[1]; start((async () => { await nextFrame(); await burn(boss); })()); foes.shift();", ["b 2 19", "2:19 3:30"]);
+    await agree("const rs: { pos: { x: number } }[] = [{ pos: { x: 1 } }, { pos: { x: 2 } }]; const go = async (p: { x: number }) => { await nextFrame(); p.x += 5; print(`${p.x}`); }; const r = rs[1]; start(go(r.pos)); rs.shift(); await nextFrame(); await nextFrame(); print(`${rs[0].pos.x}`);", ["7", "7"]);
+  });
+  it("one handed over by its place is refused where the rows may move, and a name for it first is right", async () => {
+    expect(refused("start(burn(foes[1])); foes.shift();")).toEqual(handed("foes[1]", "foes.shift()", NAME));
+    expect(refused("void burn(foes[1]); await nextFrame(); foes.pop();")).toEqual(handed("foes[1]", "foes.pop()", NAME));
+    expect(refused("start(async () => { await nextFrame(); foes.shift(); }); start(burn(foes[1]));")).toEqual(handed("foes[1]", "foes.shift()", NAME));
+    await agrees("const one = foes[1]; start(burn(one)); foes.shift();", ["b 2 19", "2:19 3:30"]);
+    expect(refused("let k = 0; k++; start(burn(foes[k]));")).toEqual(["The task is handed foes[k], a record at a place that is worked out while the game runs. Give it a name first, which goes with it: const one = foes[k]; start(run(one))."]);
+    await agrees("let k = 0; k++; const one = foes[k]; start(burn(one)); k = 0; foes.shift();", ["b 2 19", "2:19 3:30"]);
+  });
+  it("one named in a loop or a function is refused too, and an instance is right", async () => {
+    const loop = "let n = 0; while (n < 2) { n++; const f = foes[0]; start(burn(f)); foes.shift(); }", fn = "const go = () => { const f = foes[1]; start(burn(f)); }; go(); foes.shift();";
+    expect(refused(loop)).toEqual(handed("f", "foes.shift()", CLASS));
+    expect(refused(fn)).toEqual(handed("f", "foes.shift()", CLASS));
+    expect(refused("const go = (f: Foe) => { start(burn(f)); }; go(foes[1]); foes.shift();")).toEqual(handed("f", "foes.shift()", CLASS));
+    await mobs(loop, ["b 1 9", "b 2 19", "3:30"]);
+    // (A loop written out has a name of its own in each turn.)
+    await agrees("for (const n of [1, 2]) { const f = foes[0]; start(burn(f)); foes.shift(); }", ["b 1 9", "b 2 19", "3:30"]);
+    expect(refused("for (const n of [1, 2]) { start(burn(foes[0])); foes.shift(); }")).toEqual(handed("foes[0]", "foes.shift()", NAME.replace("foes[1]", "foes[0]")));
+    await mobs(fn, ["b 2 19", "2:19 3:30"]);
+  });
+  it("one a task names itself is refused when it is used after a wait, and what the message says to write is right", async () => {
+    const begun = "start(async () => { const f = foes[1]; await nextFrame(); await nextFrame(); f.hp -= 1; print(`b ${f.id} ${f.hp}`); }); await nextFrame(); foes.shift();";
+    expect(refused(begun)).toEqual(lost("foes.shift()", "Name it before the start() and hand it over: const f = foes[1]; start(run(f))."));
+    await agrees("const f = foes[1]; start(burn(f)); await nextFrame(); foes.shift();", ["b 2 19", "2:19 3:30"]);
+    const again = (body: string) => `start(async () => { await nextFrame(); ${body} }); await nextFrame(); await nextFrame(); foes.shift();`;
+    expect(refused(again("const f = foes[1]; await nextFrame(); await nextFrame(); f.hp -= 1;"))).toEqual(lost("foes.shift()", LOOK));
+    expect(refused(again("await burn(foes[1]);").replace("foes.shift()", "foes.pop()"))[0]).toContain("foes.pop() on line 3 may move the records before the task uses it on line 2");
+    await agrees(again("const id = foes[1].id; await nextFrame(); await nextFrame(); const f = foes.find((x) => x.id === id); if (f) { f.hp -= 1; print(`b ${f.id} ${f.hp}`); }"), ["b 2 19", "2:19 3:30"]);
+    await mobs(again("const f = foes[1]; await nextFrame(); await nextFrame(); f.hp -= 1; print(`b ${f.id} ${f.hp}`);"), ["b 2 19", "2:19 3:30"]);
+    await mobs(again("await burn(foes[1]);"), ["b 2 19", "2:19 3:30"]);
+    const loop = "let n = 0; while (n < 2) { n++; start(async () => { const f = foes[0]; await nextFrame(); await nextFrame(); f.hp -= 1; }); await nextFrame(); foes.shift(); }";
+    expect(refused(loop)).toEqual(lost("foes.shift()", "Make the records instances of a class and hand the record to the task, start(run(foes[0])), which keeps it."));
+    await mobs("let n = 0; while (n < 2) { n++; start(burn(foes[0])); await nextFrame(); foes.shift(); }", ["b 1 9", "b 2 19", "3:30"]);
+  });
+  it("nothing is refused where nothing moves the rows while the task has one", async () => {
+    await agrees("foes.shift(); start(burn(foes[1]));", ["b 3 29", "2:20 3:29"]);
+    await agrees("await start(burn(foes[1])); foes.shift();", ["b 2 19", "2:19 3:30"]);
+    await agrees("const t = start(burn(foes[1])); print(\"on\"); await t; foes.shift();", ["on", "b 2 19", "2:19 3:30"]);
+    await agrees("await burn(foes[1]); foes.shift();", ["b 2 19", "2:19 3:30"]);
+    await agrees("start(burn(foes[1])); foes.push({ id: 4, hp: 40 });", ["b 2 19", "1:10 2:19 3:30 4:40"]);
+    await agrees("const other = [5, 6]; start(burn(foes[1])); other.shift(); print(`${other.length}`);", ["1", "b 2 19", "1:10 2:19 3:30"]);
+    await agrees("let n = 0; while (n < 2) { n++; const f = foes[1]; await start(burn(f)); } foes.shift();", ["b 2 19", "b 2 18", "2:18 3:30"]);
+    await agrees("start(async () => { await nextFrame(); const f = foes[1]; f.hp -= 1; await nextFrame(); await nextFrame(); print(\"on\"); }); await nextFrame(); await nextFrame(); foes.shift();", ["on", "2:19 3:30"]);
+    await agrees("start(async () => { await nextFrame(); const f = foes.shift()!; await nextFrame(); await nextFrame(); f.hp -= 1; print(`b ${f.id} ${f.hp}`); }); await nextFrame(); await nextFrame(); foes.shift();", ["b 1 9", "3:30"]);
+  });
+  it("an event's handler that waits is a task, and one that does not is not", () => {
+    const on = (handler: string, rest = "") => messages(`${FOE_TYPE}\nprogram(async () => { ${ROWS}\non.killed({ owner: P8 }, ${handler}); ${rest}\nwhile (true) await nextFrame(); }, { owner: P1 });`);
+    const USE = "async () => { const f = foes[1]; await nextFrame(); await nextFrame(); f.hp -= 1; }", MOVE = "await nextFrame(); foes.shift();";
+    expect(on(USE, MOVE)).toEqual(lost("foes.shift()", LOOK));
+    expect(on(`${USE}, { max: 1 }`, MOVE)).toEqual(lost("foes.shift()", LOOK));
+    expect(on(USE.replace(" }", " foes.shift(); }"))).toEqual(lost("foes.shift()", LOOK));
+    expect(on("async () => { await burn(foes[1]); }", MOVE)[0]).toContain("f is a record of foes, and foes.shift() on line 3");
+    expect(on("() => { start(burn(foes[1])); foes.shift(); }")).toEqual(handed("foes[1]", "foes.shift()", CLASS));
+    for (const [handler, rest = ""] of [[USE], [`${USE.replace(" }", " foes.shift(); }")}, { max: 1 }`], ["() => { const f = foes[1]; f.hp -= 1; }", MOVE], ["() => { start(burn(foes[1])); }"], ["() => { foes.shift(); }", "const one = foes[1]; start(burn(one));"],
+      ["async () => { const f = foes.shift(); if (!f) return; await nextFrame(); f.hp -= 1; }"], ["async () => { const id = foes[1].id; await nextFrame(); const f = foes.find((x) => x.id === id); if (f) f.hp -= 1; }", MOVE]]) expect(on(handler, rest), handler).toEqual([]);
+  });
+});
+
 describe("a name for an instance of a list, after the list moved", () => {
   it("splice() and shift()", async () => {
     await agree(`${FOES} const f = foes[1]; foes.splice(1, 1); f.hurt(5); print(\`\${f.id} \${f.hp} \${foes.map((x) => x.hp).join(",")}\`); const g = foes[1]; foes.shift(); g.hurt(1); print(\`\${g.id} \${foes[0].hp}\`);`, ["1 -3 1,3,4", "2 2"], FOE);
