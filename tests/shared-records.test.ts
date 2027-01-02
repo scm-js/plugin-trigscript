@@ -782,6 +782,23 @@ describe("records with names, put into a list as it is made,", () => {
   ].join("\n"))[0]).toMatch(/^f is in l itself in TypeScript/));
 });
 
+describe("records with names, sorted, filtered or copied into a list,", () => {
+  it("sorted", () => expect(messages("const mk = (hp: number) => ({ hp }); program(() => { const a = mk(9), b = mk(3); const l = [a, b].sort((x, y) => x.hp - y.hp); l[1].hp = 1; print(`${a.hp}`); });")[0]).toMatch(/^l has a, or a record of it, itself in TypeScript, and here a copy: l\[1\]\.hp \(line 1\) changes one, .* Make the list first, const all = \[\{ … \}, \{ … \}\], take a from it \(const a = all\[0\]\), and sort or filter that\.$/));
+  it("filtered, the other place in the message", () => expect(messages("const mk = (hp: number) => ({ hp }); program(() => { const a = mk(9), b = mk(3); const l = [a, b].filter((x) => x.hp < 5); l[0].hp = 1; print(`${b.hp}`); });")[0]).toMatch(/take b from it \(const b = all\[1\]\)/));
+  it("as the message says, sorted", () => prints("const mk = (hp: number) => ({ hp }); program(() => { const all = [mk(9), mk(3)]; const a = all[0]; const l = all.sort((x, y) => x.hp - y.hp); l[1].hp = 1; print(`${a.hp} ${l[1].hp}`); });", ["1 1"]));
+  it("as the message says, filtered", () => prints("program(() => { const all = [{ hp: 9 }, { hp: 3 }]; const a = all[0]; const l = all.filter((x) => x.hp > 4); l[0].hp = 1; print(`${a.hp} ${l[0].hp}`); });", ["1 1"]));
+  it("right where only the list is asked", () => prints("const mk = (hp: number) => ({ hp }); program(() => { const a = mk(9), b = mk(3); const l = [a, b].sort((x, y) => x.hp - y.hp); l[1].hp = 1; print(`${l[0].hp} ${l[1].hp}`); });", ["3 1"]));
+  it("right where nothing is changed", () => prints("const mk = (hp: number) => ({ hp }); program(() => { const a = mk(9), b = mk(3); const l = [a, b].sort((x, y) => x.hp - y.hp); print(`${l[0].hp} ${a.hp}`); });", ["3 9"]));
+});
+
+describe("a list that a function of a function gives back,", () => {
+  it("refused where a cell of one is changed", () => expect(messages("const mk = (l: number[]) => ({ get: () => l }); program(() => { const P = [1, 2]; const c = mk(P).get(); c[0] += 5; print(`${P[0]} ${c[0]}`); });")[0]).toMatch(/^c has P, or a record of it, itself in TypeScript, and here a copy: c\[0\] \(line 1\) changes one, .* Use P itself, or write a copy: \[\.\.\.P\]\.$/));
+  it("refused where one is made longer, and the other's length asked", () => expect(messages("const mk = (l: number[]) => ({ get: () => l }); program(() => { const P = [1, 2]; const c = mk(P).get(); c.push(5); print(`${P.length} ${c.length}`); });")[0]).toMatch(/^c has P, .* here a copy: c\.push\(5\) \(line 1\)/));
+  it("a copy, as the message says", () => prints("program(() => { const P = [1, 2]; const c = [...P]; c.push(5); print(`${P.length} ${c.length}`); });", ["2 3"]));
+  it("right where a cell is changed and the other's length asked", () => prints("const mk = (l: number[]) => ({ get: () => l }); program(() => { const P = [1, 2]; const c = mk(P).get(); c[0] = 5; print(`${P.length} ${c[0]}`); });", ["2 5"]));
+  it("right where both are only read", () => prints("const mk = (l: number[]) => ({ get: () => l }); program(() => { const P = [1, 2]; const c = mk(P).get(); print(`${P[0]} ${c[1]}`); });", ["1 2"]));
+});
+
 describe("a spread of a record that holds a record, a list or a pair", () => {
   const start = (pos: string, at: (n: number) => string, live = "fs[k].hp++; ") => `interface F { hp: number; pos: ${pos} } const clone = (f: F): F => ({ ...f }); const move = (f: F) => { f.hp--; };\nprogram(() => { let k = 0; const fs: F[] = [{ hp: 1, pos: ${at(2)} }, { hp: 5, pos: ${at(4)} }]; ${live}`;
   const kinds = { record: ["{ x: number }", (n: number) => `{ x: ${n} }`, ".pos.x"], pair: ["[number, number]", (n: number) => `[${n}, 1]`, ".pos[0]"], list: ["number[]", (n: number) => `[${n}, 1]`, ".pos[0]"] } as const;

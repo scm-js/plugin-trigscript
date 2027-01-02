@@ -242,6 +242,43 @@ describe("what was made outside and has no name of its own, changed by a helper,
   }, 15000);
 });
 
+describe("what was made outside, asked for by one function before a helper changes it and after,", () => {
+  it("refused", () => expect(messages("type F = { hp: number }; const T = { a: { hp: 9 } }; const heal = (f: F, n: number) => { f.hp += n; }; program(() => { const show = () => { print(`${T.a.hp}`); }; show(); heal(T.a, 2); show(); });")[0]).toMatch(/^T was made when the script was built, .* is done once, then, and not in the game\. Make T inside the program\.$/));
+  it("a list of numbers, the function outside", () => expect(messages("const bump = (y: number[]) => { y[0] += 2; }; const xs = [1, 2]; const show = () => { print(`${xs[0]}`); }; program(() => { show(); bump(xs); show(); });")[0]).toMatch(/^xs was made when the script was built, .* is done once, then, and not in the game\. Make xs inside the program\.$/));
+  it("by a method of its own", () => expect(messages("class B { hp = 9; get() { return this.hp; } heal(n: number) { this.hp += n; } } const b = new B(); program(() => { const show = () => { print(`${b.get()}`); }; show(); b.heal(2); show(); });")[0]).toMatch(/^b was made when the script was built, .* Make it inside the program: const b = new B\(\);$/));
+  it("made inside, as the message says", () => prints("type F = { hp: number }; const heal = (f: F, n: number) => { f.hp += n; }; program(() => { const T = { a: { hp: 9 } }; const show = () => { print(`${T.a.hp}`); }; show(); heal(T.a, 2); show(); });", ["9", "11"]));
+  it("right where each line is its own", () => prints("type F = { hp: number }; const T = { a: { hp: 9 } }; const heal = (f: F, n: number) => { f.hp += n; }; program(() => { print(`${T.a.hp}`); heal(T.a, 2); print(`${T.a.hp}`); });", ["9", "11"]));
+  it("right where every call comes after", () => prints("type F = { hp: number }; const T = { a: { hp: 9 } }; const heal = (f: F, n: number) => { f.hp += n; }; program(() => { const show = () => { print(`${T.a.hp}`); }; heal(T.a, 2); show(); show(); });", ["11", "11"]));
+  it("right where every call comes before", () => prints("type F = { hp: number }; const T = [{ hp: 9 }, { hp: 8 }]; const heal = (f: F, n: number) => { f.hp += n; }; const show = () => { for (const f of T) print(`${f.hp}`); }; program(() => { show(); show(); heal(T[0], 2); });", ["9", "8", "9", "8"]));
+  it("right where the function reads another field", () => prints("type F = { hp: number }; const T = { a: { hp: 9 }, b: { hp: 4 } }; const heal = (f: F, n: number) => { f.hp += n; }; const show = () => { print(`${T.b.hp}`); }; program(() => { show(); heal(T.a, 2); show(); });", ["4", "4"]));
+});
+
+describe("what was made outside, changed by way of a parameter under a test or in a loop,", () => {
+  it("refused under a test", () => expect(messages("const bump = (y: number[]) => { y[0] += 2; }; const a = [1, 2]; program(() => { let k = 0; const f = (y: number[]) => { if (k > 0) bump(y); }; f(a); print(`${a[0]}`); k++; });")[0]).toMatch(/^a was made when the script was built, .* is done once, then, and not in the game\. Make a inside the program\.$/));
+  it("refused in a loop of the game", () => expect(messages("const bump = (y: number[]) => { y[0] += 2; }; const a = [1, 2]; program(() => { let k = 0; const f = (y: number[]) => { while (k < 2) { k++; bump(y); } }; f(a); print(`${a[0]}`); });")[0]).toMatch(/^a was made when the script was built, .* is done once, then, and not in the game\. Make a inside the program\.$/));
+  it("refused by a field of what a call gives", () => expect(messages("type F = { hp: number }; const T = { a: { hp: 9 } }; const heal = (f: F, n: number) => { f.hp += n; }; const p = () => ({ z: T.a }); program(() => { let k = 0; if (k > 0) heal(p().z, 1); print(`${T.a.hp}`); k++; });")[0]).toMatch(/^T was made when the script was built/));
+  it("refused for a Map, too", () => expect(messages("const m = new Map<string, number>([[\"a\", 1]]); const put = (q: Map<string, number>, n: number) => { q.set(\"a\", n); }; program(() => { let k = 0; const f = (q: Map<string, number>) => { if (k > 0) put(q, 5); }; f(m); print(`${m.get(\"a\")}`); k++; });")[0]).toMatch(/^m was made when the script was built, .* is done once, then, and not in the game\. Make m inside the program\.$/));
+  it("right in a loop whose turns are known", () => prints("const bump = (y: number[]) => { y[0] += 2; }; const a = [1, 2]; const P = [1, 2, 3]; program(() => { const f = (y: number[]) => { for (const z of P) bump(y); }; f(a); print(`${a[0]}`); });", ["7"]));
+  it("right in a loop that counts to a number", () => prints("const bump = (y: number[]) => { y[0] += 2; }; const a = [1, 2]; program(() => { const f = (y: number[]) => { for (let i = 0; i < 3; i++) bump(y); }; f(a); print(`${a[0]}`); });", ["7"]));
+  it("right for a list made inside", () => prints("const bump = (y: number[]) => { y[0] += 2; }; program(() => { const a = [1, 2]; let k = 0; const f = (y: number[]) => { if (k > 0) bump(y); }; f(a); print(`${a[0]}`); k++; });", ["1"]));
+});
+
+describe("a forEach whose function writes a list,", () => {
+  it("refused where it comes again, of a list made outside", () => expect(messages("const xs = [1, 2, 3]; program(() => { let k = 0; while (k < 2) { k++; xs.forEach((m, i) => { xs[i] = m + 1; }); } print(`${xs[0]} ${xs[2]}`); });")[0]).toMatch(/made|built/));
+  it("comes again for a list made inside", () => prints("program(() => { const xs = [1, 2, 3]; for (let r = 0; r < 2; r++) xs.forEach((m, i) => { xs[i] = m + 1; }); print(`${xs[0]} ${xs[2]}`); });", ["3 5"]));
+  it("is right once", () => prints("const xs = [1, 2, 3]; program(() => { xs.forEach((m, i) => { xs[i] = m + 1; }); print(`${xs[0]} ${xs[2]}`); });", ["2 4"]));
+  it("between two calls of one function", () => prints("program(() => { const xs = [1, 2, 3]; const show = () => { print(`${xs[0]}`); }; show(); xs.forEach((m, i) => { xs[i] = m + 1; }); show(); });", ["1", "2"]));
+});
+
+describe("a let started from a record made outside that a helper changes,", () => {
+  it("refused where the let is asked for after it", () => expect(messages("type F = { hp: number }; const fs: F[] = [{ hp: 5 }, { hp: 6 }]; const hurt = (f: F) => { f.hp -= 1; }; program(() => { let cur = fs[0]; hurt(fs[0]); print(`${cur.hp}`); cur = fs[1]; print(`${cur.hp}`); });")[0]).toMatch(/^fs was made when the script was built, .* is done once, then, and not in the game\. Make fs inside the program\.$/));
+  it("refused where it is given the changed row later", () => expect(messages("type F = { hp: number }; const fs: F[] = [{ hp: 5 }, { hp: 6 }]; const hurt = (f: F) => { f.hp -= 1; }; program(() => { let cur = fs[0]; hurt(fs[1]); print(`${cur.hp}`); cur = fs[1]; print(`${cur.hp}`); });")[0]).toMatch(/^fs was made when the script was built, .* is done once, then, and not in the game\. Make fs inside the program\.$/));
+  it("made inside, as the message says", () => prints("type F = { hp: number }; const hurt = (f: F) => { f.hp -= 1; }; program(() => { const fs: F[] = [{ hp: 5 }, { hp: 6 }]; let cur = fs[0]; hurt(fs[0]); print(`${cur.hp}`); cur = fs[1]; print(`${cur.hp}`); });", ["4", "6"]));
+  it("right where it is changed first", () => prints("type F = { hp: number }; const fs: F[] = [{ hp: 5 }, { hp: 6 }]; const hurt = (f: F) => { f.hp -= 1; }; program(() => { hurt(fs[0]); let cur = fs[0]; print(`${cur.hp}`); cur = fs[1]; print(`${cur.hp}`); });", ["4", "6"]));
+  it("right where it has another by then", () => prints("type F = { hp: number }; const fs: F[] = [{ hp: 5 }, { hp: 6 }]; const hurt = (f: F) => { f.hp -= 1; }; program(() => { let cur = fs[0]; print(`${cur.hp}`); cur = fs[1]; hurt(fs[0]); print(`${cur.hp} ${fs[0].hp}`); });", ["5", "6 4"]));
+  it("right for a const", () => prints("type F = { hp: number }; const fs: F[] = [{ hp: 5 }, { hp: 6 }]; const hurt = (f: F) => { f.hp -= 1; }; program(() => { const cur = fs[0]; hurt(fs[0]); print(`${cur.hp}`); });", ["4"]));
+});
+
 describe("a function kept in a table or a Map, that changes what it is given,", () => {
   it("does so where the program comes by once", () => prints([
     "interface H { hp: number }",

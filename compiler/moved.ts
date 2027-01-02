@@ -12,11 +12,11 @@ import { declarationOf, fieldAt, handsBackOf, isOnCall, libraryCallName } from "
 const FAR = 60_000;
 
 /** The methods that put other rows where the rows were. */
-const MOVES: ReadonlySet<string> = new Set(["splice", "shift", "unshift", "pop", "sort", "reverse"]);
+export const MOVES: ReadonlySet<string> = new Set(["splice", "shift", "unshift", "pop", "sort", "reverse"]);
 /** And those that change a list some other way. */
-const CHANGES: ReadonlySet<string> = new Set(["push", "fill", "set", "add", "delete", "clear", "copyWithin"]);
+export const CHANGES: ReadonlySet<string> = new Set(["push", "fill", "set", "add", "delete", "clear", "copyWithin"]);
 
-type Fn = TS.SignatureDeclaration & { body?: TS.Node };
+export type Fn = TS.SignatureDeclaration & { body?: TS.Node };
 /** What moved the rows (the method called, the assignment), and the call in the name's own function it is reached by, where it is in another. */
 export interface Move { node: TS.Node; via: TS.Node; how: string; /** Only that it may have by then: a task, or an event's handler, goes on beside whatever else moves them. */ later?: true }
 /** `move`: the first of the moves that come before the use; `all`: each of them. */
@@ -29,7 +29,7 @@ const NONE: ReadonlyMap<TS.Node, Move> = new Map();
 interface Follow {
   /** A name declared there: made anew, nothing said before is of it. What is said of it instead, where `made` has it. */
   anew(n: TS.Node): boolean;
-  made?(n: TS.Node): State;
+  made?(n: TS.Node, s: ReadonlyMap<TS.Node, Move>): State;
   /** What is said of it from the start, and again wherever it is made anew. */
   begun?: State;
   /** A name, or `this`, read or written; `via` is the call the walk is inside of, if it is. */
@@ -40,6 +40,11 @@ interface Follow {
   asks(fn: Fn): boolean;
   /** What is said while a function handed to start(), until() or an event goes on, which runs beside the rest; without it those are passed over. */
   later?(s: ReadonlyMap<TS.Node, Move>): ReadonlyMap<TS.Node, Move>;
+  /** A function is gone into at `call`, a `new` too where this is asked for, and left again. */
+  enter?(fn: Fn, call: TS.Node, s: ReadonlyMap<TS.Node, Move>): ReadonlyMap<TS.Node, Move>;
+  leave?(): void;
+  /** What is said once all is done. */
+  end?(s: ReadonlyMap<TS.Node, Move>): void;
 }
 
 interface Way { label?: string; loop: boolean; breaks: State; continues: State }
@@ -140,7 +145,7 @@ export class Moved {
     return out;
   }
 
-  private runs(call: TS.CallExpression): Fn | undefined {
+  runs(call: TS.CallExpression): Fn | undefined {
     const d = this.checker.getResolvedSignature(call)?.declaration;
     return d && this.ts.isFunctionLike(d) && !!(d as Fn).body && !d.getSourceFile().isDeclarationFile ? d as Fn : undefined;
   }
@@ -277,9 +282,9 @@ export class Moved {
   }
 
   /** The ways through `start` in the order they run, `at` told of what stands on them. False where that is too much to follow. */
-  private flow(start: TS.Node, own: TS.Node | undefined, at: Follow): boolean {
+  flow(start: TS.Node, own: TS.Node | undefined, at: Follow, far = FAR): boolean {
     const { ts, checker } = this;
-    let left = FAR;
+    let left = far;
     const running: TS.Node[] = [];
     const ways: Way[] = [];
     let via: TS.Node | undefined;
@@ -305,7 +310,8 @@ export class Moved {
       running.push(fn);
       const way: Way = { loop: false, breaks: undefined, continues: undefined, label: "(return)" };
       ways.push(way);
-      const end = visit(fn.body, s);
+      const end = visit(fn.body, s && (at.enter?.(fn, from, s) ?? s));
+      at.leave?.();
       running.pop();
       ways.splice(0, ways.length, ...back);
       via = outer;
@@ -320,7 +326,7 @@ export class Moved {
     const leave = (s: State): void => { for (const t of tries) t.left = join(t.left, s); };
     const visit = (n: TS.Node | undefined, s: State): State => {
       if (!n || !s || ts.isTypeNode(n) || --left < 0) return s;
-      if (ts.isVariableDeclaration(n) && at.anew(n)) { s = visit(n.initializer, s); return s && (at.made?.(n) ?? at.begun ?? NONE); }
+      if (ts.isVariableDeclaration(n) && at.anew(n)) { s = visit(n.initializer, s); return s && (at.made?.(n, s) ?? at.begun ?? NONE); }
       if (ts.isIdentifier(n) || n.kind === ts.SyntaxKind.ThisKeyword) return at.name(n, s, via);
       if (ts.isAwaitExpression(n)) { s = visit(n.expression, s); return s && moved(s, at.after(n, s, via)); }
       if (ts.isFunctionLike(n)) return s;
@@ -399,18 +405,21 @@ export class Moved {
       }
       const kids: TS.Node[] = [];
       ts.forEachChild(n, (c) => { kids.push(c); });
-      return all(kids, s);
+      s = all(kids, s);
+      const makes = at.enter && ts.isNewExpression(n) ? checker.getResolvedSignature(n)?.declaration : undefined;
+      return makes && ts.isConstructorDeclaration(makes) ? run(makes, s, n) : s;
     };
     const loops = (n: TS.IterationStatement, s: State, label?: string): State => {
       if (ts.isForStatement(n)) { s = visit(n.initializer, s); return loop(s, (x) => visit(n.incrementor, body(n, visit(n.condition, x))), label); }
-      if (ts.isForOfStatement(n) || ts.isForInStatement(n)) { s = visit(n.expression, s); return loop(s, (x) => body(n, x && ts.isVariableDeclarationList(n.initializer) && n.initializer.declarations.some((d) => at.anew(d)) ? at.begun ?? NONE : x), label); }
+      if (ts.isForOfStatement(n) || ts.isForInStatement(n)) { s = visit(n.expression, s); const own = ts.isVariableDeclarationList(n.initializer) ? n.initializer.declarations.find((d) => at.anew(d)) : undefined; return loop(s, (x) => body(n, x && own ? at.made?.(own, x) ?? at.begun ?? NONE : x), label); }
       if (ts.isWhileStatement(n)) return loop(s, (x) => body(n, visit(n.expression, x)), label);
       return loop(s, (x) => visit((n as TS.DoStatement).expression, body(n, x)), label, true);
     };
     /** A loop's body with its `continue`s, which go on to what follows it. */
     const body = (n: TS.IterationStatement, s: State): State => { const end = visit(n.statement, s), way = ways[ways.length - 1]; const on = join(end, way.continues); way.continues = undefined; return on; };
     if (own) { running.push(own); ways.push({ loop: false, breaks: undefined, continues: undefined, label: "(return)" }); }
-    visit(start, at.begun ?? NONE);
+    const done = visit(start, at.begun ?? NONE);
+    if (done) at.end?.(done);
     return left >= 0;
   }
 
@@ -546,7 +555,7 @@ export class Moved {
   }
 
   /** Whether a variable is given another value somewhere: `cur = b`, `[cur, last] = …`. */
-  private givenAgain(d: TS.VariableDeclaration): boolean {
+  givenAgain(d: TS.VariableDeclaration): boolean {
     const { ts, checker } = this;
     let home: TS.Node = d, is = false;
     while (home.parent && !ts.isBlock(home) && !ts.isFunctionLike(home) && !ts.isSourceFile(home) && !ts.isCaseBlock(home)) home = home.parent;

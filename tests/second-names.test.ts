@@ -187,6 +187,40 @@ describe("a let that names one record and then another", () => {
   ].join("\n"))[0]).toMatch(/^target would be a second name for the same record/));
 });
 
+describe("a name for the record in a field, which is given another,", () => {
+  it("refused where it is asked for after", () => expect(messages("program(() => { const t = { cur: { hp: 3 } }; const c = t.cur; t.cur = { hp: 7 }; print(`${c.hp} ${t.cur.hp}`); });")[0]).toMatch(/^c is the record that was in t\.cur, and t\.cur has been given another by now \(line 1: t\.cur = /));
+  it("a copy, as the message says", () => prints("program(() => { const t = { cur: { hp: 3 } }; const c = { ...t.cur }; t.cur = { hp: 7 }; print(`${c.hp} ${t.cur.hp}`); });", ["3 7"]));
+  it("by a method", () => expect(messages("class Q { cur = { hp: 3 }; next() { this.cur = { hp: 7 }; } } program(() => { const t = new Q(); const c = t.cur; t.next(); print(`${c.hp}`); });")[0]).toMatch(/^c is the record that was in t\.cur, and t\.cur has been given another by now \(line 1: this\.cur = /));
+  it("given by a function", () => expect(messages("const cur = (t: { cur: { hp: number } }) => t.cur; program(() => { const t = { cur: { hp: 3 } }; const c = cur(t); t.cur = { hp: 7 }; print(`${c.hp}`); });")[0]).toMatch(/^c is the record cur\(t\) gave, and there is another in its place by now/));
+  it("that copied, as the message says", () => prints("const cur = (t: { cur: { hp: number } }) => t.cur; program(() => { const t = { cur: { hp: 3 } }; const c = { ...cur(t) }; t.cur = { hp: 7 }; print(`${c.hp}`); });", ["3"]));
+  it("the record around it given whole", () => expect(messages("program(() => { let t = { cur: { hp: 3 } }; const c = t.cur; t = { cur: { hp: 7 } }; print(`${c.hp}`); });")[0]).toMatch(/^c is the record that was in t\.cur, and t\.cur has been given another by now \(line 1: t = /));
+  it("handed on beside its owner", () => expect(messages("const show = (c: { hp: number }, t: { cur: { hp: number } }) => { t.cur = { hp: 7 }; print(`${c.hp}`); }; program(() => { const t = { cur: { hp: 3 } }; const c = t.cur; show(c, t); });")[0]).toMatch(/^c is the record that was in t\.cur, and t\.cur has been given another by now \(line 1: t\.cur = /));
+  it("while the program waits", () => expect(messages("program(async () => { const t = { cur: { hp: 3 } }; const c = t.cur; start(async () => { await nextFrame(); t.cur = { hp: 7 }; }); await nextFrame(); await nextFrame(); await nextFrame(); print(`${c.hp}`); });")[0]).toMatch(/^c is the record that was in t\.cur, and t\.cur has been given another by now \(line 1: t\.cur = /));
+  it("two fields that change places by one name", () => expect(messages("program(() => { const t = { a: { hp: 3 }, b: { hp: 5 } }; const x = t.a; t.a = t.b; t.b = x; print(`${t.a.hp} ${t.b.hp}`); });")[0]).toMatch(/^x is the record that was in t\.a, and t\.a has been given another by now \(line 1: t\.a = /));
+  it("and by a copy", () => prints("program(() => { const t = { a: { hp: 3 }, b: { hp: 5 } }; const x = { ...t.a }; t.a = t.b; t.b = x; t.a.hp = 7; print(`${t.a.hp} ${t.b.hp}`); });", ["7 3"]));
+  it("right where it is not asked for after", () => prints("program(() => { const t = { p: { x: 1 } }; for (let i = 0; i < 3; i++) { const p = t.p; t.p = { x: p.x + 1 }; } print(`${t.p.x}`); });", ["4"]));
+  it("right where the same one is put back", () => prints("program(() => { const t = { cur: { hp: 3 } }; const c = t.cur; t.cur = c; c.hp++; print(`${c.hp} ${t.cur.hp}`); });", ["4 4"]));
+  it("right for a field that is carried over", () => prints("program(() => { const m = { pos: { x: 1, y: 2 } }; const p = m.pos; m.pos = { x: p.x + 1, y: p.y }; print(`${m.pos.x} ${p.y}`); });", ["2 2"]));
+  it("and not once that is given something itself", () => expect(messages("program(() => { const m = { pos: { x: 1, y: 2 } }; const p = m.pos; m.pos = { x: p.x + 1, y: p.y }; m.pos.y = 9; print(`${m.pos.x} ${p.y}`); });")[0]).toMatch(/^p is the record that was in m\.pos, and m\.pos has been given another by now \(line 1: m\.pos = /));
+  it("right where another's field is given one", () => prints("class Q { cur = { hp: 3 }; } program(() => { const t = new Q(), u = new Q(); const c = t.cur; u.cur = { hp: 7 }; print(`${c.hp} ${u.cur.hp}`); });", ["3 7"]));
+});
+
+describe("a record given to a field by its name,", () => {
+  it("refused where one of the two is changed and the other asked", () => expect(messages("program(() => { const a = { hp: 3 }; const t = { cur: { hp: 5 } }; t.cur = a; a.hp = 9; print(`${t.cur.hp}`); });")[0]).toMatch(/^t\.cur would be a second name for the same record as a, and here it is a copy: a\.hp = 9 \(line 1\) changes one of them, .* Copy the fields where a copy is meant \(\{ \.\.\.a \}\), or keep one name\.$/));
+  it("a copy, as the message says", () => prints("program(() => { const a = { hp: 3 }; const t = { cur: { hp: 5 } }; t.cur = { ...a }; a.hp = 9; print(`${t.cur.hp}`); });", ["3"]));
+  it("by a method", () => expect(messages("class U { pos = { x: 0 }; set(p: { x: number }) { this.pos = p; } } program(() => { const p = { x: 1 }; const u = new U(); u.set(p); p.x = 5; print(`${u.pos.x}`); });")[0]).toMatch(/^this\.pos would be a second name for the same record as p/));
+  it("by a constructor", () => expect(messages("class U { pos = { x: 0 }; constructor(p: { x: number }) { this.pos = p; } } program(() => { const p = { x: 1 }; const u = new U(p); p.x = 5; print(`${u.pos.x}`); });")[0]).toMatch(/^this\.pos would be a second name for the same record as p/));
+  it("one made outside", () => expect(messages("const START = { x: 3 }; program(() => { const m = { pos: { x: 1 } }; for (let i = 0; i < 2; i++) { m.pos = START; m.pos.x += 1; print(`${m.pos.x}`); } });")[0]).toMatch(/^m\.pos would be a second name for the same record as START/));
+  it("that copied, as the message says", () => prints("const START = { x: 3 }; program(() => { const m = { pos: { x: 1 } }; for (let i = 0; i < 2; i++) { m.pos = { ...START }; m.pos.x += 1; print(`${m.pos.x}`); } });", ["4", "4"]));
+  it("a row, changed while the program waits", () => expect(messages("program(async () => { const fs = [{ hp: 1 }, { hp: 2 }]; const t = { cur: { hp: 5 } }; t.cur = fs[1]; start(async () => { await nextFrame(); fs[1].hp = 9; }); await nextFrame(); await nextFrame(); await nextFrame(); print(`${t.cur.hp}`); });")[0]).toMatch(/^t\.cur would be a second name for the same record as fs\[1\]/));
+  it("right where nothing is changed after", () => prints("program(() => { const a = { hp: 3 }; const t = { cur: { hp: 5 } }; a.hp = 9; t.cur = a; print(`${t.cur.hp} ${a.hp}`); });", ["9 9"]));
+  it("right where another row is", () => prints("program(() => { const fs = [{ hp: 1 }, { hp: 2 }]; const t = { cur: { hp: 5 } }; t.cur = fs[1]; fs[0].hp = 9; print(`${t.cur.hp} ${fs[0].hp}`); });", ["2 9"]));
+  it("right where the other is not asked for", () => prints("program(() => { const a = { hp: 3 }; const t = { cur: { hp: 5 } }; t.cur = a; t.cur.hp = 9; print(`${t.cur.hp}`); });", ["9"]));
+  it("right where the field has another by then", () => prints("program(() => { const a = { hp: 3 }; const t = { cur: { hp: 5 } }; t.cur = a; t.cur = { hp: 8 }; a.hp = 9; print(`${t.cur.hp} ${a.hp}`); });", ["8 9"]));
+  it("right for one made in each turn", () => prints("class U { pos = { x: 0 }; set(p: { x: number }) { this.pos = p; } } program(() => { const u = new U(); for (let i = 0; i < 3; i++) { const q = { x: i }; q.x += 1; u.set(q); u.pos.x += 1; } print(`${u.pos.x}`); });", ["4"]));
+  it("right for two instances, each with its own", () => prints("class U { pos = { x: 0 }; set(p: { x: number }) { this.pos = p; } } program(() => { const p = { x: 1 }, q = { x: 2 }; const u = new U(), w = new U(); u.set(p); w.set(q); p.x = 5; print(`${w.pos.x} ${p.x}`); });", ["2 5"]));
+});
+
 describe("a row that left its list, by a field's name in brackets", () => {
   it("is what it left with", () => prints([
     "interface F { hp: number; n: string }",

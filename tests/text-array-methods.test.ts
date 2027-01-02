@@ -105,6 +105,10 @@ describe("arrays written where they are used", () => {
   it("a list a call makes, looked into where it is made", () => {
     same("let n = 0; while (n < 12) n += 5; const xs = [n, 7]; print(`${xs.map((x) => x * 2).join()} ${xs.slice(1).join()} ${xs.map((x) => x * 2).indexOf(30)} ${xs.slice(1).includes(7)}`);");
   });
+  it("after a call to their left, which may change what is in them", () => {
+    same("let n = 1; const up = () => { n++; return n; }; print(`${up() + [n, 7][0]} ${up() + [n, 5].length + [n, 7][0]} ${up()} ${[n, 7][0]} ${up() + Math.max(...[n, 1])} ${[n, 5].length + up() + [n, 7][0]}`);");
+    same("let n = 1; const up = () => { n++; return n; }; const sum = (l: number[]) => { let s = 0; for (const x of l) s += x; return s; }; print(`${up() + sum([n, 5])} ${up() > 1 && [n, 4].includes(4) ? 'yes' : 'no'} ${[n, 7][0] + up()}`);");
+  });
   it("spread into Math.max and Math.min, among other numbers; one that grows is refused, said why", () => {
     same("let n = 0; while (n < 12) n += 5; const xs = [n, 40]; print(`${Math.max(...[n, 4])} ${Math.min(3, ...[n, 4], 9)} ${Math.max(...xs)} ${Math.min(...xs.map((x) => x - 1))}`);");
     expect(messages("let n = 0; let ys: number[] = []; ys.push(n); print(`${Math.max(...ys)}`);")).toEqual(["ys grows, so it may be empty, where Math.max(...) is -Infinity, which no number of the game is: ys.reduce((m, x) => Math.max(m, x), 0) says what an empty one gives."]);
