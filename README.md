@@ -207,8 +207,15 @@ What works now:
   that reads the players' keys, mouse or typed lines, once the unit that `select()` chose was gone,
   the next mouse click or key took the orders away from whatever the player had selected. Save a
   map that uses `select()` again.
+- A `select()` while the player has other units selected by hand no longer ends the game, or loses a
+  chosen unit, when one of those dies, is removed or given away, or enters a transport. One frame is
+  left in which a unit lost to Irradiate, to burning down, to Mind Control or to an Archon merge can
+  still do so: the one after the `select()`.
 - A unit that `select()` chose and the player then selected by hand can die in a fight. Before, the
   game could take another unit out of the selection for it, or break.
+- After a `select()` the slots at `0x6284B8` hold the chosen units until the end of that frame, and
+  then the player's own again, if he had any selected by hand. A script that reads them itself has
+  to do so in the frame of the `select()`. `local.selected` and `local.selectionCount` are right at any time.
 - `switch` over a value that is missing takes `case undefined` or `case null`, in the map as in
   Simulate. The map no longer takes it for the number 0.
 - A list that a `forEach` fills in a loop is filled each time.

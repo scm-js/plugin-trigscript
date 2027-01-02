@@ -4116,15 +4116,14 @@ the ledger is the list it can be written again from at 4.0.
   - *Refused, though right:* changing `st.boss.hp` of `{ boss: foes[1] }` when `foes` is a `const` that nothing else changes (the README promises it). A function declared inside the program that gives `number | undefined`. `filter()` after the list was moved, when nothing moves after it.
   - *The message does not say what to write:* a second name for a list (`const b = a`), `flat()`, `find()` and the like on a list of texts, `delete`, `stats(p)` with a player in a variable, `select(P1, squad)` with a list in a variable, a function that gives a record or `null` through a variable, `print()` in a `trigger()`, `+s`, `u === boss` of a dead unit, and "playWav's wAV".
   *`sim.selectUnits()` in the lifted game* writes the slots and not the marks the game puts on a unit the player clicks, so a unit that dies stays in them, where the simulator lets go of it.
-  *`select()` while the player has other units selected by hand can end the game* (found 2027-01-02, as old as `select()`, in 4.9.0 too). The game marks a unit the player selects and keeps its place in the selection in its sprite. `select()` writes over the
-  slots and leaves the marks. When such a unit dies, is removed or changes hands later, the game takes out whatever stands at that place now: the chosen unit goes instead, or, with the place past the end of the shorter selection, the
-  length of a move in memory is negative. Three units dragged, a `select()` of a fourth, the end of the third is enough. In the lifted 1.16.1 game that is an access outside its memory. Remastered's own code for it (`img+0x1c3600`), run from
-  the dump on that state, asks for a move of -16 bytes and faults. Not seen in a game played. No mend is known: Remastered keeps a write to the mark and the place (the sprite's `+0x0C` and `+0x08`) beside the game, and the marks go only through the game's own code for a
-  selection. A partial one would put such a unit back at its place in the frame its order is Die, before the game takes it out. It would not reach one that a trigger kills or removes. To play once: drag three Marines, have the script `select()` another unit, kill the third Marine.
+  *`select()` while the player has other units selected by hand, what is left* (the mend is at *The player's own units keep their places* under 4.10). In the frame between the chosen units' way into the slots and the player's own coming back, the old fault
+  is there for a unit that goes without notice: Irradiate or burning down that kills in that very frame, Mind Control, an order to merge into an Archon that arrives then. With its place below the number chosen the game takes out another unit, which the next
+  frame puts right; with a place past it, it breaks. No map can close that, since the marks go only through the game's own code for a selection, and the panel needs one drawing with the chosen units in the slots. Small: the circles and bars stay on
+  the player's own units; a click on the very units that are chosen is not seen as a click; a click with Shift adds to what the player had by hand (from the code, not run). To play once in Remastered: drag three Marines, have the script `select()` another unit, kill the third Marine.
   *`select()`, small:* a click on the unit the player himself had clicked last, after a `select()` of another, sends nothing, since the game compares with what it sent last (`0x59724C`). Remastered's own code, run from the dump, does the same, and a map can
   neither read nor write that place there. In a map that reads input the message of the button's release puts the orders right. In one that reads none they stay with the unit `select()` chose, while the panel shows the clicked one, until the
   player selects something else. In the lifted 1.16.1 game `local.selected` and `local.selectionCount` are a frame late when the triggers run between a click and the drawing of the screen; Remastered makes the panel's copy in the click itself.
-  The copies of a game that `test-game.mts` runs for a test of several players have the slots as 1.16.1 has them, and no screen, so that the panel's flag stays set and `reselected` waits; the test in `probes/game-local-players.ts` does both by hand.
+  The copies of a game that `test-game.mts` runs for a test of several players have the slots as 1.16.1 has them, and no screen, so that the panel's flag stays set and the chosen units are shown again each frame; the test in `probes/game-local-players.ts` does both by hand.
   *The input's state has all three mouse buttons in it* in every map that reads any input (`ownInputPlan`), also where the script asks for no click. So each click is two messages, one as the button goes down and one a frame after it goes up, each with a Select behind it. Left
   out where no script reads a click, they would save that, and three bits for keys. It changes the bytes of every map with input but those that read clicks.
   *`once()` in a handler with `by`* is still each player's, with the hint, in a loop over unit types, in a function that counts for itself (`function award() { total += 1; if (once(total >= 10)) … }`) and of a variable that the
@@ -8442,7 +8441,8 @@ when the triggers run, a message of that very frame still puts the orders back w
 in the click itself (`img+0x3d8e20`, run from the dump), so there the slot is right in the next frame, before any message, and the second Select changes nothing.
 
 *A chosen unit the player has selected too, dying in a fight.* One that a missile kills has the order Die for a frame before the game takes it out of the selection, by its place in it. `unselected` took it out in that frame, and the game then took another one, or moved a
-negative number of bytes. Before `reselected` only a unit in the first slot was found there. Now a unit that still has the game's mark (bit 3 of its sprite's `+0x0E`, which can be read in Remastered) is left to the game, and forgotten a frame later.
+negative number of bytes. Before `reselected` only a unit in the first slot was found there. The mend of that day left a unit with the game's mark (bit 3 of its sprite's `+0x0E`) to the game and forgot it a frame later.
+That mark can not be read in Remastered after all: its own memory code, run from the dump, gives 0 there always. So it held in the lifted 1.16.1 game only. What follows does without the mark.
 
 *What it costs:* in an idle frame 1 trigger with nothing selected, 5 with one unit and 36 with twelve, and one more where the map reads input (2, 8 and 38 conditions and actions, and one more with input), the same for a `select()` of one and of twelve. The map's
 scenario is 3 to 53 KB larger over the 13 scripts with `select()` in the probes and the ledger, mostly about 30; `select-play.tsx` is 204 KB as a file, from 201. The 1,086 others of the 1,099 scripts there come out as before, byte for byte where they build.
@@ -8451,8 +8451,29 @@ scenario is 3 to 53 KB larger over the 13 scripts with `select()` in the probes 
 
 The wait for a dying unit that the player selected too makes the same 13 maps 6 to 39 KB larger again, and costs an idle frame nothing. Its four fights in `probes/game-select.tsx` break the lifted game or lose a unit of the selection without it.
 
+*The player's own units keep their places* (2027-01-02, as old as `select()`; `compiler/backend/selection.ts`, in the place of `unselected` and `reselected`, of which the three notes above are the history). Status: built, run in the lifted 1.16.1 game, not
+played in Remastered. The game marks each unit the player selects and keeps its place in the selection in its sprite. `select()` wrote over the slots and left the marks. When such a unit died, was removed or given away or went into a transport, the game took
+out whatever stood at that place: a chosen unit, or, with the place past the end of the shorter selection, a move in memory of a negative length. Three units dragged, a `select()` of a fourth, the end of the third was enough. In the lifted 1.16.1 game that
+is an access outside its memory; Remastered's own code for it (`img+0x1c3600`), run from the dump, asked for a move of -16 bytes and faulted.
+
+A map cannot take the marks off in Remastered. So the slots go back to what the marks say. At the end of the frame of a `select()` the chosen units go into the slots and the panel's flag is set; the game draws and makes the panel's copy, its count and its
+command card itself, which Remastered takes from no map. At the start of the next frame, ahead of the map's own triggers, the player's units are written back, each at its place. From then on the slots are not the selection: `local.selected`,
+`local.selectionCount` and the Selects the map sends go by a list of its own. The player's next click goes through the game's own code with his old units in the slots, and takes every old mark off.
+- A click is told from a unit taken out by what is gone: when one of the player's units is dead or inside another and nothing unknown is first, the game took it out, and the chosen ones go back to the panel the same way. Anything else is a click and ends the `select()`.
+- When the chosen ones are all gone, nothing is selected, as before, and a dead one leaves the list by its uniqueness byte.
+- The chosen units do not go into the slots while one of the player's own has the order Die, is merging or is a step from its transport: the panel waits, and the orders do not.
+- A click in the one frame between is held like a `select()`, with the older units after it in the slots, since theirs are the marks the game has not taken off. The slots never have fewer units than the highest place a mark may have.
+- A second `select()`, before or after the units are back, changes the list only. With nothing selected by hand the chosen units stay in the slots, as before: with empty ones the game would take a spell or a building to place off the mouse.
+- Each computer does this for its own player. Only the Select command reaches the others.
+
+*What it costs:* 7 conditions and actions in a frame before the first `select()`. While one holds, about 920 in an idle frame with one unit and 1,500 with two, where it was 53 and 86. The frame of the `select()` has 4,800, from 2,100. Of 1,102 scripts the 1,086 without
+`select()` build to the same bytes. Of the 16 with it two are 55 KB larger, and the others 55 KB to 2.3 MB smaller (`select-play.tsx` 1.52 MB from 2.13), since the work is in routines and no longer written out at each `select()`.
+*Checked:* `probes/game-select-hand.tsx` (41 tests: three and twelve selected by hand with the game's own code for a click, then each one removed, killed, killed in a fight, given away or loaded, with keys, clicks and second `select()`s between) and
+`probes/game-select-triggers.tsx` (19: the map's own triggers doing it in the very next frame), in the lifted 1.16.1 game and the simulator. On the compiler before, 35 of the first 39 fail, most by breaking the game. The order of writes, and the removals after it, were run in Remastered's
+own code from the dump too, and hold there.
+
 *Played in Remastered* (2027-01-02, recording 06.01.57): `probes/select-click-play.tsx`, five rounds of a click or a drag, K and a right click, each after a `select()` of another kind; the map says who walks (`probes/answers/select-click-play.txt`). One Marine walked where one was clicked and six of six where six were dragged, and the orders kept them through the button's messages and K's. The live line read the mouse's buttons there, 2 and 8, as they went down. Its tests click with the game's own code, the
-mouse's button going down and up. All five rounds are right, and without `reselected` all five are wrong; with no button pressed, rounds 2 to 4, where K is the message.
+mouse's button going down and up. All five rounds are right, and without the mend for what the player selects all five are wrong; with no button pressed, rounds 2 to 4, where K is the message.
 
 A check that the compiler never reads a variable ahead of its declaration was built and taken out again. It caught one script of 14,000, which was refused for something else already, and it refused
 loops over units that are right.
