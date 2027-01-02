@@ -179,13 +179,18 @@ function currentPlayerHints(ts: typeof TS, checker: TS.TypeChecker, body: TS.Nod
     if (!out.some((h) => h.line === line)) out.push({ file: sf.fileName, line, label: `${named}${IS_13}`, note: named === "CurrentPlayer" ? note : `${named} is CurrentPlayer here, since the program runs for each of its players. ${note.replace("${name(CurrentPlayer)}", `\${name(${named})}`)}` });
   };
   const isPlayer = (x: TS.Expression) => isPlayerType(ts, checker, checker.getTypeAtLocation(x));
+  /** A number, one of some (`let turn: 0 | 1`) or none (`m.get(3)`), none of them a 13 the script writes. */
+  const isCount = (t: TS.Type): boolean => {
+    const parts = (t.isUnion() ? t.types : [t]).filter((x) => !(x.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)));
+    return parts.length > 0 && parts.every((x) => x.flags & ts.TypeFlags.NumberLike && !(t.isUnion() && x.isNumberLiteral() && x.value === 13));
+  };
   /** `n === CurrentPlayer` of a count, `CurrentPlayer < 4`, `switch (CurrentPlayer as number)`: what compares it as the 13. */
   const compared = (n: TS.Node): void => {
     if (ts.isSwitchStatement(n) && is(n.expression) && !isPlayer(n.expression)) say(n, n.expression, "CurrentPlayer is 13 as a number, not the player's own, and that is what this switch goes by. Write switch (CurrentPlayer), with case P1, case P2.");
     if (!ts.isBinaryExpression(n) || is(n.left) === is(n.right)) return;
     const k = n.operatorToken.kind, [of, other] = is(n.left) ? [n.left, n.right] : [n.right, n.left], type = checker.getTypeAtLocation(other);
     if ([K.LessThanToken, K.GreaterThanToken, K.LessThanEqualsToken, K.GreaterThanEqualsToken].includes(k)) say(n, of, "CurrentPlayer is 13 as a number, not the player's own, so this is the same for every player. Name the players it is for: CurrentPlayer === P1 || CurrentPlayer === P2.");
-    if (![K.EqualsEqualsEqualsToken, K.EqualsEqualsToken, K.ExclamationEqualsEqualsToken, K.ExclamationEqualsToken].includes(k) || (isPlayer(n.left) && isPlayer(n.right)) || !(isPlayer(other) || type.flags & ts.TypeFlags.NumberLike)) return;
+    if (![K.EqualsEqualsEqualsToken, K.EqualsEqualsToken, K.ExclamationEqualsEqualsToken, K.ExclamationEqualsToken].includes(k) || (isPlayer(n.left) && isPlayer(n.right)) || !(isPlayer(other) || isCount(type))) return;
     const value = type.isNumberLiteral() ? type.value : undefined, bare = (x: TS.Expression): TS.Expression => (ts.isParenthesizedExpression(x) || ts.isAsExpression(x) ? bare(x.expression) : x), plain = isPlayer(bare(other)) ? bare(other) : other, text = plain.getText();
     if (value !== 13) say(n, of, `CurrentPlayer is 13 beside a number, not the player's own. Compare it with a player: ${isPlayer(plain) ? text : value !== undefined && value >= 0 && value < 12 && Number.isInteger(value) ? `P${value + 1}` : `(${text.length < 30 ? text : "n"} as Player)`} ${n.operatorToken.getText()} CurrentPlayer.`);
   };
