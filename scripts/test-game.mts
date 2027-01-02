@@ -76,7 +76,7 @@ try {
   // (After each frame the screen's part in it: a change of the selection goes to the panel's copy, by the game's own code, which
   // then clears the flag at 0x59723C.)
   const step = handle.step, reset = handle.reset;
-  handle.step = () => { step(); handle.call(0x4c3930, {}, []); };
+  handle.step = () => { const bare = kept ? emptyPlaces(run.lifted.m) : []; step(); typesKept(run.lifted.m, bare); handle.call(0x4c3930, {}, []); };
   handle.reset = () => { kept?.clear(); reset(); };
 
   // The tests in the simulator over the map's own world, as the editor runs them; then in the game, the way a host
@@ -186,29 +186,61 @@ try {
  * selects; a 0 also empties the slot itself. Over the game's Deaths condition and its Set Deaths; gives what is kept, by address.
  */
 function keptSelection(lifted: { L: unknown; m: DataView }): Map<number, number> {
-  const L = lifted.L as { reg: Record<string, number>; entryAt(at: number): () => void; setEntry(at: number, run: () => void): void };
+  const L = lifted.L as { reg: Record<string, number>; entryAt(at: number): () => void; setEntry(at: number, run: () => void): void; callAt(at: number, args: number[], registers?: Record<string, number>): number; getRegs(into: Int32Array): void; setRegs(from: Int32Array): void; getFlags(): number; setFlags(flags: number): void };
   const { m } = lifted, kept = new Map<number, number>();
-  const SLOTS = 0x6284b8, CURRENT = 0x6509b0, DEATHS = 0x58a364, UNITS = 0x59cca8, UNIT_BYTES = 336;
+  const SLOTS = 0x6284b8, CURRENT = 0x6509b0, DEATHS = 0x58a364, UNITS = 0x59cca8, UNIT_BYTES = 336, TOLD = 0x59723c, COPY = 0x4c38b0;
+  // The panel's copy: Remastered makes it in the game's own change of the selection, not as the screen is drawn. `left`: the slots and
+  // the flag as the map's last write left them.
+  const now = () => { let all = `${m.getUint8(TOLD)}`; for (let i = 0; i < 12; i++) all += ` ${m.getUint32(SLOTS + 4 * i, true)}`; return all; };
+  let left = "";
+  const regs = new Int32Array(8);
+  const copied = () => {
+    if (!m.getUint8(TOLD) || now() === left) return;
+    L.getRegs(regs);
+    const was = regs.slice(), flags = L.getFlags();
+    L.callAt(COPY, [], {});
+    m.setUint8(TOLD, 0);
+    L.setRegs(was); L.setFlags(flags);
+  };
   const isUnit = (v: number) => v >= UNITS && v < UNITS + UNIT_BYTES * 1700 && (v - UNITS) % UNIT_BYTES === 0;
   /** `player` and `unit`: where in the record those fields are. */
   const wrap = (entry: number, player: number, unit: number, writes: boolean) => {
     const was = L.entryAt(entry);
     L.setEntry(entry, () => {
+      copied();
       const record = L.reg.ecx >>> 0, p = m.getUint32(record + player, true);
       const at = (DEATHS + 4 * ((p === 13 ? m.getUint32(CURRENT, true) : p) + 12 * m.getUint16(record + unit, true))) >>> 0;
-      if (at < SLOTS || at >= SLOTS + 48) return was();
+      if (at < SLOTS || at >= SLOTS + 48) { was(); if (writes && at === TOLD) left = now(); return; }
       const real = m.getUint32(at, true);
       m.setUint32(at, kept.get(at) ?? real, true);
       was();
-      const now = m.getUint32(at, true);
-      if (!writes) m.setUint32(at, real, true);
-      else if (isUnit(now)) kept.delete(at);
-      else { kept.set(at, now); m.setUint32(at, now === 0 ? 0 : real, true); }
+      const wrote = m.getUint32(at, true);
+      if (!writes) { m.setUint32(at, real, true); return; }
+      if (isUnit(wrote)) kept.delete(at);
+      else { kept.set(at, wrote); m.setUint32(at, wrote === 0 ? 0 : real, true); }
+      left = now();
     });
   };
   wrap(0x42cb60, 0x04, 0x0c, false);
   wrap(0x4c6cc0, 0x10, 0x18, true);
   return kept;
+}
+
+/**
+ * The units the game has marked as selected at a place whose slot is empty, each with its type. A unit that changes its type gets its
+ * mark anew, and with it its bar, for which Remastered reads the unit in that slot and breaks where there is none (1.23.10's own code,
+ * img+0x1bea60, run from a dump). 1.16.1 reads a few bytes at the start of its memory and goes on, so `typesKept` says it.
+ */
+function emptyPlaces(m: DataView): [number, number][] {
+  const out: [number, number][] = [];
+  for (let u = 0x59cca8; u < 0x59cca8 + 336 * 1700; u += 336) {
+    const sprite = m.getUint32(u + 0x0c, true);
+    if (sprite && m.getUint8(sprite + 0x0e) & 8 && !m.getUint32(0x6284b8 + 4 * m.getUint8(sprite + 0x0b), true)) out.push([u, m.getUint16(u + 0x64, true)]);
+  }
+  return out;
+}
+function typesKept(m: DataView, units: [number, number][]): void {
+  for (const [u, type] of units) if (m.getUint32(u + 0x0c, true) && m.getUint8(u + 0x4d) && m.getUint16(u + 0x64, true) !== type) throw new Error(`a unit the player selected went from type ${type} to ${m.getUint16(u + 0x64, true)} while the slot at its place was empty: Remastered breaks there`);
 }
 
 /** The world the editor would hand the simulator for this map: its units, the locations and stats read from the game, P1 a person, P2 a computer. */
