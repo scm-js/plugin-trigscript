@@ -35,6 +35,16 @@ describe("a generator walked by for…of", () => {
     same("function* a(n: number) { yield n; yield n + 1; } function* g() { yield 1; yield* a(10); yield* [7, 8]; yield 2; } let s = ''; for (const x of g()) { s += x + ','; if (x === 8) break; } print(s);");
     same("const xs = [4, 5]; function* g() { yield* xs; yield 6; } let s = 0; for (const x of g()) s = s * 10 + x; print(`${s}`);");
   });
+  it("a once() in the loop's body is marked where the generator has more than one yield, and nowhere else", () => {
+    const G = "function* g() { yield 1; yield 2; yield 3; }", marks = (body: string, top = G) => compile(body, top).hints.filter((h) => /for each yield$/.test(h.label)).map((h) => `${h.label}: ${h.note}`);
+    expect(marks("for (const x of g()) if (once(x > 0)) print(`${x}`);")).toEqual(["once() for each yield: The body of this loop is written out at each yield of g(), and once() is another one in each, so it can come once for every yield. For once in all, use a variable made before the loop: let said = false; … if (!said && …) { said = true; … }."]);
+    expect(marks("for (const x of g()) if (rose(x > 0)) print(`${x}`);")[0]).toContain("let was = false; … const now = …; if (now && !was) { … } was = now;");
+    expect(marks("const first = (x: number) => { if (once(x > 0)) print(`${x}`); }; for (const x of g()) first(x);")).toHaveLength(1);
+    same("let said = false; for (const x of g()) if (!said && x > 0) { said = true; print(`${x}`); }", G);
+    same("let was = false; for (const x of g()) { const now = x > 1; if (now && !was) { print(`${x}`); } was = now; }", G);
+    for (const [body, top = G] of [["let said = false; for (const x of g()) if (!said && x > 0) { said = true; print(`${x}`); }"], ["let n = 3; n += 0; for (const x of h(n)) if (once(x > 0)) print(`${x}`);", "function* h(n: number) { for (let i = 1; i <= n; i++) yield i; }"],
+      ["for (const x of h()) print(`${x}`);", "function* h() { if (once(true)) yield 1; yield 2; }"], ["for (const x of [1, 2, 3]) if (once(x > 0)) print(`${x}`);"], ["for (let i = 0; i < 3; i++) if (once(i >= 0)) print(`${i}`);"]]) expect(marks(body, top), body).toEqual([]);
+  });
 });
 
 describe("an async function at the top of a file", () => {

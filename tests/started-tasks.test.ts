@@ -233,6 +233,39 @@ await wave(take(), \`wave \${left}\`);
   });
 });
 
+describe("once() and rose() in a task that can be started again", () => {
+  const WAVE = "async function wave(n: number) {\n let t = 0;\n while (t < 3) {\n  if (once(t >= 1)) print(`wave ${n}`);\n  t++; await nextFrame(); } }\n";
+  const marks = (body: string, top = WAVE, owner = "") => { const r = compile(`${top}program(async () => { ${body} }${owner});`); expect(r.diagnostics.map((d) => d.message)).toEqual([]); return r.hints.filter((h) => / kept between /.test(h.label)); };
+  const LOOP = "let n = 0; while (n < 3) { n++; await start(wave(n)); }";
+  it("are marked, one mark a line, with what to write instead, which is right", () => {
+    expect(marks(LOOP).map((h) => `${h.line}: ${h.label}: ${h.note}`)).toEqual(["4: once() kept between tasks: This task can be started again, and once() does not begin anew with it: one that is started after another has ended finds what that one saw, and those that run at the same time have one each. For once in each task, use a variable made in the task: let said = false; … if (!said && …) { said = true; … }. Made outside the task, it is one for all of them."]);
+    expect(lines(`${WAVE}program(async () => { ${LOOP} });`)).toEqual(["wave 1"]);
+    const own = WAVE.replace("let t = 0;", "let t = 0; let said = false;").replace("if (once(t >= 1)) print(`wave ${n}`);", "if (!said && t >= 1) { said = true; print(`wave ${n}`); }");
+    expect(lines(`${own}program(async () => { ${LOOP} });`)).toEqual(["wave 1", "wave 2", "wave 3"]);
+    expect(lines(`let said = shared(false);\n${own.replace(" let said = false;", "")}program(async () => { ${LOOP} });`)).toEqual(["wave 1"]);
+    expect(marks(LOOP, own)).toEqual([]);
+    const rose = WAVE.replace("once(t >= 1)", "rose(t === 1)"), was = WAVE.replace("let t = 0;", "let t = 0; let was = false;").replace("if (once(t >= 1)) print(`wave ${n}`);", "const now = t === 1; if (now && !was) { print(`wave ${n}`); } was = now;");
+    expect(marks(LOOP, rose)[0].note).toContain("let was = false; … const now = …; if (now && !was) { … } was = now;");
+    expect(lines(`${was}program(async () => { ${LOOP} });`)).toEqual(["wave 1", "wave 2", "wave 3"]);
+  });
+  it("are marked wherever the start() runs again, and not where it runs once", () => {
+    const wait = "await nextFrame();";
+    for (const body of ["let n = 0; while (n < 3) { n++; start(wave(n), { max: 1 }); await sleep(frames(4)); }", `let n = 0; while (n < 3) { n++; void wave(n); ${wait} }`, `let n = 0; while (n < 4) { n++; if (rose(n === 2)) start(wave(n)); ${wait} }`,
+      `let n = 0; while (n < 3) { n++; switch (n) { case 2: start(wave(n)); break; default: print("d"); } ${wait} }`]) expect(marks(body).map((h) => h.line), body).toEqual([4]);
+    for (const body of ["start(wave(1)); start(wave(2));", "for (let n = 1; n <= 3; n++) await start(wave(n));", "let n = 0; while (n < 3) { n++; await wave(n); }", `let n = 0; while (true) { n++; if (n === 2) { start(wave(n)); break; } ${wait} }`,
+      `let n = 0; while (n < 4) { n++; if (n > 0 && once(n >= 2)) start(wave(n)); ${wait} }`, `let n = 0; while (n < 3) { n++; if (once(n > 1)) print("x"); ${wait} } start(wave(4));`, `start(async () => { let n = 0; while (n < 3) { n++; if (once(n > 1)) print("x"); ${wait} } });`]) expect(marks(body), body).toEqual([]);
+  });
+  it("are marked in an event's handler that waits, in words of its own, and not in one that does not", () => {
+    const on = (handler: string) => marks(`let kills = 0; on.killed({ owner: P8 }, ${handler}); while (true) await nextFrame();`, "", ", { owner: P1 }");
+    const WAITS = "async () => { kills++; if (once(kills >= 2)) { print(\"two\"); await nextFrame(); } }";
+    expect(on(WAITS).map((h) => `${h.label}: ${h.note}`)).toEqual(["once() kept between events: This handler waits, and once() does not begin anew with each event: one that comes after another has ended finds what that one saw, and those that run at the same time have one each. For once in all, use a variable made outside the handler: let said = false; … if (!said && …) { said = true; … }. Made in the handler, it begins anew with each event."]);
+    expect(on(`${WAITS}, { max: 1 }`)[0].note).toContain("finds what that one saw. For once in each event, use a variable made in the handler");
+    expect(on("async () => { kills++; if (rose(kills % 2 === 0) || once(kills >= 2)) { print(\"two\"); await nextFrame(); } }").map((h) => h.label).sort()).toEqual(["once() kept between events", "rose() kept between events"]);
+    expect(on("() => { kills++; if (once(kills >= 2)) print(\"two\"); }")).toEqual([]);
+    expect(on("async () => { kills++; if (kills >= 2) { print(\"two\"); await nextFrame(); } }")).toEqual([]);
+  });
+});
+
 describe("a class-typed field a task replaces", () => {
   it("is that task's instance's, however many are started", () => {
     expect(lines(`class Vec { constructor(public x: number) {} add(o: Vec) { return new Vec(this.x + o.x); } }

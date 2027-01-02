@@ -523,9 +523,9 @@ function mentions(root: unknown, kind: string): boolean {
  * A name for a row of a list that is used after the rows moved: which list, the variable that says which row it is now
  * (below zero once the row has left the list), and the record's fields as they were when it left.
  */
-interface KeptRow { of: Records; place: VarDecl; row: Instance; own: Instance; /** The uses that come after a move; undefined of what such a use hands on, whose every use does. */ uses?: ReadonlySet<TS.Node>; /** What such a use hands on: a parameter's, another name's. */ view?: Instance; /** Moved by the name it is a part of. */ also?: true; /** Made from a place known when the script is built, `rows[0]`. */ fixed?: true; /** What takes the row out of its list before such a use, or may. */ gone: ReadonlyMap<TS.Node, { move: Move; sure: boolean }>; task: unknown; node: TS.Node }
+interface KeptRow { of: Records; place: VarDecl; row: Instance; own: Instance; /** The uses that come after a move; undefined of what such a use hands on, whose every use does. */ uses?: ReadonlySet<TS.Node>; /** What such a use hands on: a parameter's, another name's. */ view?: Instance; /** Moved by the name it is a part of. */ also?: true; /** Made from a place known when the script is built, `rows[0]`. */ fixed?: true; /** What takes the row out of its list before such a use, or may. */ gone: ReadonlyMap<TS.Node, { move: Move; sure: boolean }>; task: unknown; /** The start() of the task, or the event, that has the name. */ at?: TS.Node; node: TS.Node }
 /** Where rows move: filled in at the end with what that does to each such name of the list. */
-interface RowsMove { of: Records; block: Stmt & { kind: "block" }; make: (k: KeptRow) => Stmt[]; task: unknown; node: TS.Node; body: Body }
+interface RowsMove { of: Records; block: Stmt & { kind: "block" }; make: (k: KeptRow) => Stmt[]; task: unknown; at?: TS.Node; node: TS.Node; body: Body }
 
 /** The kinds of a field that is a list: it stays with its row. */
 const LISTS: ReadonlySet<string> = new Set(["list", "squad"]);
@@ -539,6 +539,17 @@ type GoesBy = "same" | "unsure" | "player";
 interface EdgePlace { place: string; goes: GoesBy; call: TS.CallExpression; with: readonly TS.Node[]; homes: ReadonlySet<TS.Node | undefined> }
 /** A `rose()` or a `once()`. */
 type Edge = Extract<BoolExpr, { kind: "edge" }>;
+/** The `once()`s and `rose()`s in a piece of a program, not those of a task it starts. */
+function edgesIn(x: unknown, seen = new Set<object>()): Edge[] {
+  if (!x || typeof x !== "object" || seen.has(x) || (x as { kind?: unknown }).kind === "start") return [];
+  seen.add(x);
+  return [...((x as Edge).kind === "edge" ? [x as Edge] : []), ...Object.values(x).flatMap((y) => edgesIn(y, seen))];
+}
+/** What to write instead, with a variable made where it is once for all that is meant. */
+const KEPT: Record<Edge["edge"], (wanted: string, where: string) => string> = {
+  once: (wanted, where) => `${wanted}, use a variable made ${where}: let said = false; … if (!said && …) { said = true; … }.`,
+  rose: (wanted, where) => `${wanted}, use a variable made ${where}: let was = false; … const now = …; if (now && !was) { … } was = now;`,
+};
 /** The library's functions that ask nothing of the game but its clock: what one gives is the same for all where what it is given is. */
 const ASKS_NOTHING: ReadonlySet<string> = new Set(["clamp", "u32", "i32", "fixed", "seconds", "minutes", "frames", "cycles", "shared", "not", "always", "never", "elapsed", "elapsedTime"]);
 /** What a unit is, and what wears it down: one answer whoever asks, though the handler itself may have written it (a boss's phase comes once). */
@@ -640,6 +651,8 @@ export class Structured {
   private copyArgsAt = -1;
   /** That call: one made on the way to it — `start(new Wave(n).run())`, a getter's — is not the task. */
   private startedCall: TS.Expression | null = null;
+  /** The start() of the task that is walked, or the event whose handler waits; undefined in the program itself. */
+  private startedAt: TS.Node | undefined;
   /** What the start() being walked hands its task as itself, not as a copy: settled once the program is walked (`checkTasks`). */
   private handing: Handed[] = [];
   private readonly handedInProgram = this.handing;
@@ -864,6 +877,7 @@ export class Structured {
     }
     this.sharedInCopies();
     this.rowsHeldTwice();
+    this.checkStrays();
     this.fillMoves(program);
     this.fillDispatchers(program);
     if (this.sharedVars.length) program.sharedVars = this.sharedVars;
@@ -4755,6 +4769,7 @@ export class Structured {
    */
   private rowKept(d: TS.VariableDeclaration | TS.ParameterDeclaration | TS.BindingElement, of: Records, index: NumExpr, list: TS.Expression | undefined, given: { place?: VarDecl; params?: Call["params"] } = {}, at_?: TS.Expression): Instance | undefined {
     if (of.table || !of.fields.size) return undefined;
+    this.rowStrays(d, of, list, { row: at_ });
     const uses = this.moved.uses(d, list, at_);
     // (An instance whose fields alone are read or given then is followed as a record is: kept by reference, its class would hold no more than the table of objects does.)
     if (!uses.length || (of.cls && !uses.every(({ use }) => this.plainField(use)) && this.rowByReference(of.cls))) return undefined;
@@ -4788,7 +4803,7 @@ export class Structured {
       }
     }));
     const row = this.rowOf(of, varRef(place)) as Instance;
-    this.keptRows.set(row, { of, place, row, own: { kind: "record", fields: own(this.rowShape(of), name), ...(of.cls ? { cls: of.cls } : {}) }, uses: new Set(uses.map((u) => u.use)), gone: new Map(uses.flatMap(({ use, all }) => { const out = [...all].map((move) => ({ move, sure: !move.later && this.takesOutRow(move, d) })), by = out.find((x) => x.sure) ?? out.find((x) => this.mayTakeOut(x.move, d)); return by ? [[use, by] as const] : []; })), task: this.taskNow(), node: d, ...(index.kind === "const" ? { fixed: true as const } : {}) });
+    this.keptRows.set(row, { of, place, row, own: { kind: "record", fields: own(this.rowShape(of), name), ...(of.cls ? { cls: of.cls } : {}) }, uses: new Set(uses.map((u) => u.use)), gone: new Map(uses.flatMap(({ use, all }) => { const out = [...all].map((move) => ({ move, sure: !move.later && this.takesOutRow(move, d) })), by = out.find((x) => x.sure) ?? out.find((x) => this.mayTakeOut(x.move, d)); return by ? [[use, by] as const] : []; })), task: this.taskNow(), ...(this.startedAt ? { at: this.startedAt } : {}), node: d, ...(index.kind === "const" ? { fixed: true as const } : {}) });
     return row;
   }
 
@@ -4825,6 +4840,7 @@ export class Structured {
     const { ts } = this, path: string[] = [], first = this.keptRows.get(same);
     // (A second name of one that is followed: read as one that may have left, wherever it is used after a move itself.)
     if (first) {
+      if (this.rowStrays(d, first.of, undefined, { as: first.node }, !first.at)) return this.keptView(same) as Instance;
       const uses = first.uses ? this.moved.uses(d, undefined, undefined, first.node) : [];
       if (!uses.length || (first.of.cls && !uses.every(({ use }) => this.plainField(use)) && this.rowByReference(first.of.cls))) return undefined;
       return this.keptView(same) as Instance;
@@ -4894,6 +4910,7 @@ export class Structured {
   /** A row under a name that follows it, handed to a parameter: read as one that may have left where the function uses it after the rows moved. */
   private keptGiven(p: TS.ParameterDeclaration, b: Binding): Binding {
     const k = this.keptRows.get(b);
+    if (k && this.rowStrays(p, k.of, undefined, { as: k.node }, !k.at)) return this.keptView(b);
     return k?.uses && this.moved.uses(p, undefined, undefined, k.node).length ? this.keptView(b) : b;
   }
 
@@ -4935,14 +4952,50 @@ export class Structured {
     return (!!by && ts.isIdentifier(this.unwrap(from)) && declarationOf(ts, this.c.checker, this.unwrap(from) as TS.Identifier) === by && !this.assigns(d.parent.parent.parent, by)) || (at !== undefined && this.evaluate(from)?.value === at);
   }
 
+  private readonly rowsMoved: { of: Records; node: TS.Node }[] = [];
+  /** The rows a task has under a name, or is handed, that something else may move while it runs, and what is said where that is so of their very list (`checkStrays`). */
+  private readonly rowsAstray: { of?: Records; moves: readonly Move[]; node: TS.Node; cls?: TS.ClassDeclaration; say(move: string): string }[] = [];
+
+  /**
+   * A name for a row that a task made, used after a wait in which the program, another task or a handler may move the rows: the task's
+   * variables are its own, so nothing that moves them elsewhere can tell it where its row went. `theirs`: another name for one of the
+   * program's, which is followed: whether it is used so.
+   */
+  private rowStrays(d: TS.VariableDeclaration | TS.ParameterDeclaration | TS.MethodDeclaration | TS.BindingElement, of: Records, list: TS.Expression | undefined, by: { row?: TS.Expression; as?: TS.Node } = {}, theirs = false): boolean {
+    const { ts } = this, at = this.startedAt;
+    if (!at) return false;
+    const found = this.moved.strays(d, list, at, { ...by, takes: (m) => !ts.isMethodDeclaration(d) && this.takesOutRow(m, d), helpers: !!this.taskNow() });
+    // (A name of the program's is followed wherever the rows are moved.)
+    if (!found || theirs) return !!found;
+    const name = d.name.getText(), before = ts.isMethodDeclaration(d) || (ts.isCallExpression(at) && isOnCall(ts, this.c.checker, at)) ? undefined : this.moved.madeFirst(at, d)?.getText().split("\n")[0].slice(0, 60), held = of.cls ? "" : ", or make the records instances of a class";
+    const cure = before && !this.aroundOf(at, this.loopsWritten) ? `Name it before the start() and hand it over: const ${name} = ${before}; start(run(${name})).`
+      : before ? `Make the records instances of a class and hand the record to the task, start(run(${before})), which keeps it.` : `Keep its id and look for the record again there${held}.`;
+    this.rowsAstray.push({ of, moves: found.moves, node: d, ...(of.cls ? { cls: of.cls } : {}), say: (move) => `${ts.isMethodDeclaration(d) ? "this" : name} is a record of ${of.name}, and ${move} may move the records before the task uses it on line ${this.at(found.use).line}: it would go on with another. ${cure}` });
+    return false;
+  }
+
+  /** The rows a task may lose, once it is known which lists the moves are of: an instance's class is kept by reference for it, a record is refused. */
+  private checkStrays(): void {
+    const first = (of: Records): string => { const [a] = of.fields.values(); return a.through?.ptr ?? a.id; }, said = new Set<TS.Node>();
+    for (const { of, moves, node, cls, say } of this.rowsAstray) {
+      if (said.has(node)) continue;
+      const move = moves.find((m) => !of || this.rowsMoved.some((r) => first(r.of) === first(of) && r.node.getSourceFile() === m.node.getSourceFile() && ((r.node.pos >= m.node.pos && r.node.end <= m.node.end) || (m.node.pos >= r.node.pos && m.node.end <= r.node.end))));
+      if (!move || (cls && this.rowByReference(cls))) continue;
+      said.add(node);
+      this.c.error(node, say(this.movedBy(move)));
+    }
+  }
+  private movedBy(move: Move): string { return `${move.node.getText().split("\n")[0].slice(0, 60)} on line ${this.at(move.node).line}`; }
+
   /** The task being walked; undefined in the program itself. */
   private taskNow(): unknown { return this.handing === this.handedInProgram ? undefined : this.handing; }
 
   /** Where the rows of a list move: what that does to each name that follows one, put there once all of them are known. */
   private rowsMove(of: Records, e: TS.Node, make: (k: KeptRow, b: ReturnType<Structured["irAt"]>) => Stmt[]): Stmt[] {
+    this.rowsMoved.push({ of, node: e });
     if (!this.c.follow?.size) return [];
     const b = this.irAt(e), block: RowsMove["block"] = { kind: "block", body: [], at: b.at };
-    this.rowMoves.push({ of, block, make: (k) => make(k, b), task: this.taskNow(), node: e, body: this.body });
+    this.rowMoves.push({ of, block, make: (k) => make(k, b), task: this.taskNow(), ...(this.startedAt ? { at: this.startedAt } : {}), node: e, body: this.body });
     return [block];
   }
 
@@ -4986,7 +5039,7 @@ export class Structured {
       for (const k of names) {
         if (first(m.of) !== first(k.of)) continue;
         // A task's variables are its own: only what the same function of the same task moves is followed there.
-        if (k.task && (k.task !== m.task || this.functionAround(k.node) !== this.functionAround(m.node))) continue;
+        if ((k.task || k.at) && (k.task !== m.task || k.at !== m.at || (k.task && this.functionAround(k.node) !== this.functionAround(m.node)))) continue;
         this.body = m.body;
         m.block.body.push(...m.make(k));
         named.add(k);
@@ -10737,9 +10790,10 @@ export class Structured {
    */
   private startTask(expr: TS.Expression, node: TS.Node, max: number, handle?: VarDecl) {
     // A task started from a function that runs within the frame (a listener's, a forEach's) waits in its own time.
-    const within = this.inCallback;
+    const within = this.inCallback, at = this.startedAt;
     this.inCallback = 0;
-    try { this.startTaskOf(expr, node, max, handle); } finally { this.inCallback = within; }
+    this.startedAt = node;
+    try { this.startTaskOf(expr, node, max, handle); } finally { this.inCallback = within; this.startedAt = at; }
   }
 
   private startTaskOf(expr: TS.Expression, node: TS.Node, max: number, handle?: VarDecl) {
@@ -10911,10 +10965,33 @@ export class Structured {
       this.keepOwn(b.cls, name, at);
       return b;
     }
-    if (kept.moving) { this.c.error(at, this.changedUnder(name, "record")); return null; }
+    const named = e && this.madeByName(e), its = named?.once, once = !this.aroundOf(at, this.loopsWritten);
+    if (kept.moving && !its) {
+      this.c.error(at, once && !decl && ts.isExpression(at) ? `The task is handed ${at.getText()}, a record at a place that is worked out while the game runs. Give it a name first, which goes with it: const one = ${at.getText()}; start(run(one)).` : this.changedUnder(name, "record"));
+      return null;
+    }
+    if (kept.row && e && this.startedAt && !its) {
+      const list = named!.from, follows = this.keptRows.get(b), of = this.rowFrom.get(b)?.of ?? follows?.of;
+      const moves = this.moved.movedUnder(this.startedAt, e, ts.isElementAccessExpression(list) ? list.expression : undefined);
+      const say = (move: string) => `The task is handed ${name}, a record${of ? ` of ${of.name}` : ""}, and ${move} may move the records while the task runs: it would go on with another. ${once ? `Give the record a name first, which goes with it: const one = ${name}; start(run(one)).` : "Make the records instances of a class, which a task keeps."}`;
+      // (A name of the task's own that is followed: the other one cannot be told.)
+      if (moves.length && follows?.at) { this.c.error(at, say(this.movedBy(moves[0]))); return null; }
+      if (moves.length) this.rowsAstray.push({ ...(of ? { of } : {}), moves, node: at, say });
+    }
     if (!b.cls && decl && this.givenWholeLater(decl, at)) { this.c.error(at, `The task is handed ${name}, a record that is given whole again (${name} = …) while the task may still run, and whose fields change: the task would find the new one's. Make it an instance of a class — class Wave { left = 3; } … ${name} = new Wave() — which each task keeps as its own.`); return null; }
     handing.push({ ids: kept.ids, name, what: b.cls ? "instance" : "record", ...(b.cls ? { cls: b.cls } : {}), node: at });
     return b;
+  }
+
+  /** What a row that is handed on is named by first, `foes[1]`, through a name or a part of it; `once`: by a name that is made once, and so is for the one record it was. */
+  private madeByName(e: TS.Expression, deep = 0): { from: TS.Expression; once: boolean } {
+    const { ts } = this;
+    let from = this.unwrap(e);
+    for (let f = fieldAt(ts, this.c.checker, from); f; f = fieldAt(ts, this.c.checker, from)) from = this.unwrap(f.on);
+    const d = ts.isIdentifier(from) ? this.gameDeclaration(from) : undefined;
+    if (!d || !ts.isVariableDeclaration(d) || !ts.isIdentifier(d.name) || !d.initializer || !this.isConst(d) || deep > 8) return { from, once: false };
+    const by = this.madeByName(d.initializer, deep + 1);
+    return { from: by.from, once: !this.aroundOf(d, this.loopsWritten) && (by.once || ts.isElementAccessExpression(by.from) || ts.isCallExpression(by.from)) };
   }
 
   /** The `new` or the literal something handed to a task is made by, when nothing but the task sees it: written in the start(), or under a name used nowhere else. */
@@ -11036,11 +11113,13 @@ export class Structured {
   }
 
   /** The nearest loop or function around a node, inside the program. */
-  private aroundOf(node: TS.Node): TS.Node | undefined {
+  private aroundOf(node: TS.Node, but?: ReadonlySet<TS.Node>): TS.Node | undefined {
     const { ts } = this;
-    for (let n: TS.Node | undefined = node.parent; n && n !== this.c.body.plan.body; n = n.parent) if (ts.isIterationStatement(n, false) || ts.isFunctionLike(n)) return n;
+    for (let n: TS.Node | undefined = node.parent; n && n !== this.c.body.plan.body; n = n.parent) if ((ts.isIterationStatement(n, false) || ts.isFunctionLike(n)) && !but?.has(n)) return n;
     return undefined;
   }
+  /** The loops being written out, a turn after the other: a name made in one is another in each turn, made once. */
+  private readonly loopsWritten = new Set<TS.Node>();
 
   /** Whether the one place a variable is named is `use`, run as often as the variable is made: what it holds is handed on, and nothing else sees it. */
   private onlyHere(decl: TS.Node, use: TS.Identifier): boolean {
@@ -11412,6 +11491,7 @@ export class Structured {
       deliver(item, y);
     };
     /** The loop's body for one item, where the yield is; then, if the loop was left, the generator leaves. */
+    let turns = 0, said = false;
     const deliver = (item: Binding, y: TS.Node) => {
       // The loop's body, where the loop is: its scope, its file, and a yield in it is the generator's around the loop, if any.
       const saved = this.enterBody(loopBody);
@@ -11429,6 +11509,11 @@ export class Structured {
         this.leaveBody(saved);
       }
       const where = this.at(y), what = this.label(y);
+      const edge = ++turns > 1 && !said ? edgesIn(body)[0] : undefined;
+      if (edge) {
+        said = true;
+        this.emit({ kind: "remark", short: `${edge.edge}() for each yield`, at: this.at(s), text: `The body of this loop is written out at each yield of ${source.name}(), and ${edge.edge}() is another one in each, so it can come once for every yield. ${KEPT[edge.edge](edge.edge === "once" ? "For once in all" : "For one in all", "before the loop")}` }, s);
+      }
       if (pending && kept) body = [{ kind: "try", body, catch: [kept.save, { kind: "assignBool", target: stop.id, value: TRUE, at: where, label: what }, { kind: "assignBool", target: pending.id, value: TRUE, at: where, label: what }], at: where, label: what }];
       this.emit({ kind: "do", body, cond: FALSE, at: where, label: what, condLabel: what }, y);
       leaveIfLeft(y);
@@ -12128,12 +12213,14 @@ export class Structured {
 
   /** The body compiled once per value, the declaration bound to that value; `break` leaves, `continue` goes on with the next. */
   private unrolledLoop(decl: TS.Node, values: unknown[], body: TS.Statement, s: TS.Node, ctx: Ctx) {
-    const iterations: Stmt[][] = [];
+    const iterations: Stmt[][] = [], had = this.loopsWritten.has(s);
+    this.loopsWritten.add(s);
     for (const item of values) {
       const scope = new Scope(this.scope);
       scope.bind(decl, { kind: "value", value: item });
       iterations.push(this.collect(() => this.block([body], { fn: ctx.fn, canBreak: true, canContinue: true }, scope)));
     }
+    if (!had) this.loopsWritten.delete(s);
     this.emit({ kind: "unrolled", iterations, at: this.at(s), label: this.label(s) }, s);
   }
 
@@ -13380,9 +13467,10 @@ export class Structured {
       };
       const mine = bound.map(copy);
       const inner = ++this.taskCount;
-      const outside = this.handlerTasks;
+      const outside = this.handlerTasks, startedAt = this.startedAt;
       this.handlerTasks = max;
-      const c = (() => { try { return this.callback(fnArg, named, mine, "void", call, true); } finally { this.handlerTasks = outside; } })();
+      this.startedAt = call;
+      const c = (() => { try { return this.callback(fnArg, named, mine, "void", call, true); } finally { this.handlerTasks = outside; this.startedAt = startedAt; } })();
       if (!c) return;
       c.params.unshift(...params);
       this.claimTask(c, inner);
@@ -15017,6 +15105,7 @@ export class Structured {
     const member = this.memberOf(self.cls, (m) => !this.isStatic(m) && pick(m, name));
     if (!member) { if (quiet || self.fields.has(name)) return undefined; this.c.error(e, `${this.className(self.cls)} has no method ${name}().`); return null; }
     // (A method that takes its own instance out of the list, and then reads it.)
+    if (self.cls && this.rowFrom.has(self) && ts.isMethodDeclaration(member)) this.rowStrays(member, this.rowFrom.get(self)!.of, undefined);
     if (self.cls && this.rowFrom.has(self) && ts.isMethodDeclaration(member) && this.moved.uses(member, undefined).length) this.rowByReference(self.cls);
     // `cs[p].hit(next())`, `cs[i++].hit(1)`: which instance it is, once, and before the arguments change what says so —
     // ahead of the statement where the call is the first thing it does, else inside the call (`while (cs[n].hit(roll())) n++`).
@@ -18092,6 +18181,55 @@ export class Structured {
   }
 
   /**
+   * A `once()` or a `rose()` in a task whose start() can run again, or in an event's handler that waits: what it has seen is kept by the
+   * task's place among those that run, not by the task, which is said at its line.
+   */
+  private sayTaskEdges(program: Program) {
+    const { ts } = this, met = new Set<object>(), again = new Set<Extract<Stmt, { kind: "start" }>>();
+    /** Whether a loop runs a place again: one around the function or the task it is in, one in it, and the one a `break` there leaves. */
+    interface Loops { out: boolean; here: boolean; inner: boolean }
+    const any = (l: Loops) => l.out || l.here || l.inner, NO: Loops = { out: false, here: false, inner: false };
+    const look = (x: unknown, l: Loops): void => {
+      if (!x || typeof x !== "object") return;
+      if (Array.isArray(x)) {
+        // (`start(boss()); break;`: not again by that loop.)
+        const end = x.findIndex((s) => (s as Stmt)?.kind === "break" || (s as Stmt)?.kind === "return");
+        const left = end < 0 ? l : (x[end] as Stmt).kind === "return" ? { ...NO, out: l.out } : { ...l, inner: false };
+        x.forEach((y, i) => look(y, i < end ? left : l));
+        return;
+      }
+      const s = x as Stmt;
+      if (s.kind === "start") {
+        if (any(l) || met.has(s)) again.add(s);
+        if (!met.has(s)) { met.add(s); look(s.call, { ...NO, out: any(l) }); }
+        return;
+      }
+      const passes = s.kind === "switch" || s.kind === "unrolled" || (s.kind === "do" && s.cond.kind === "const" && !s.cond.value);
+      const loop = !passes && (s.kind === "while" || s.kind === "for" || s.kind === "do" || s.kind === "unitLoop" || s.kind === "textLoop");
+      const inside = loop || passes ? { out: l.out, here: l.here || l.inner, inner: loop } : l;
+      // (`if (once(…)) start(boss());`: only once, whatever loop it waits in.)
+      const once = s.kind === "if" && (s.cond.kind === "and" ? s.cond.items : [s.cond]).some((c) => c.kind === "edge" && c.edge === "once");
+      for (const [key, v] of Object.entries(x)) look(v, once && key === "then" ? NO : key === "call" ? { ...NO, out: any(inside) } : inside);
+    };
+    look(program.body, NO);
+    for (const f of program.functions ?? []) look(f.body, { ...NO, out: true });
+    const places = new Map<string, { edge: Edge; event: boolean; many: boolean }>();
+    for (const s of again) {
+      const node = this.nodes.get(s), event = !!node && ts.isCallExpression(node) && isOnCall(ts, this.c.checker, node);
+      for (const edge of edgesIn(s.call.body)) {
+        const place = `${edge.at.file}:${edge.at.line}:${edge.at.column}`, had = places.get(place);
+        places.set(place, { edge, event, many: !!had || s.max > 1 });
+      }
+    }
+    for (const { edge: { edge, at }, event, many } of places.values()) {
+      const one = edge === "once" ? "For once" : "For one", other = `one that ${event ? "comes" : "is started"} after another has ended finds what that one saw${many ? ", and those that run at the same time have one each" : ""}`;
+      program.body.unshift(event
+        ? { kind: "remark", short: `${edge}() kept between events`, at, text: `This handler waits, and ${edge}() does not begin anew with each event: ${other}. ${many ? `${KEPT[edge](`${one} in all`, "outside the handler")} Made in the handler, it begins anew with each event.` : KEPT[edge](`${one} in each event`, "in the handler")}` }
+        : { kind: "remark", short: `${edge}() kept between tasks`, at, text: `This task can be started again, and ${edge}() does not begin anew with it: ${other}. ${KEPT[edge](`${one} in each task`, "in the task")}${many ? " Made outside the task, it is one for all of them." : ""}` });
+    }
+  }
+
+  /**
    * Once the whole program is walked: which functions are called after all. A call the walk threw away (an attempt that
    * failed, a first call changed to a called one) no longer counts, so a function left with one call is inlined there
    * again — its parameters copies — and one with none is dropped. Then a word for the line of each function that is
@@ -18120,6 +18258,7 @@ export class Structured {
     }
     const functions = this.functions.filter((f) => reached.has(f.id));
     if (functions.length) program.functions = functions;
+    this.sayTaskEdges(program);
 
     const tally = new Map<TS.Node, { inlined: number; called: number; copies: FuncDecl[]; players: number[] }>();
     for (const c of live) {
