@@ -1437,6 +1437,8 @@ one that is no multiple of the width).
   the routine, and a byte or a word tries its places.
 - *Simulator.* One store for raw addresses, `stats()`, `bounds()`, deaths, `memory()` and `setMemory()`. What nobody
   wrote reads 0, with a note.
+- *Played in Remastered* (2027-01-01, recording 20.22.05, one player; `probes/raw-memory.ts`, filled in at
+  `probes/answers/raw-memory.txt`): all eleven lines word for word as in the lifted game, "Done: all ten ok".
 - *Warnings* (`memoryWarning.ts`) on a fixed address: Remastered ends the game there, takes no write, or has not been
   seen to; the value is this computer's own. A write of a `local` value to shared memory is a warning too.
 - *Checked:* `tests/raw-memory.test.ts` (simulator against the built map), and a probe in the lifted game.
@@ -1447,7 +1449,7 @@ that exist. `deaths()` and `stats()` in a list
 that is taken apart or looped over where it is written (`for (const v of [deaths(P1, u), deaths(P2, u)])`) are read where each is
 used, so a change in between shows; raw memory in such a list is read where the list is written. (Reading all of them early was
 tried and taken back: lists of units, `mouse()` and `chatted()` and rows were refused, and short loops cost 4 to 16 times the triggers.)
-Played in Remastered; the guide text (scm-js's `docs/trigscript-language.md`, *The game's tables and memory*, once its
+The guide text (scm-js's `docs/trigscript-language.md`, *The game's tables and memory*, once its
 pin has this); a value read from one computer's own memory is warned of where it is read and not
 followed from there, as `local.*` is; `stats()` fields with more than one cell (a speed, a name, a splash) and raw addresses do not
 see each other in the simulator.
