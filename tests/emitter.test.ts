@@ -1790,23 +1790,22 @@ describe("a map of our own, units", () => {
     const GATE = { 3: { left: 1000, top: 700, right: 1101, bottom: 811 } };
     const aim = (tech: number) => `${tech} as (typeof techs)["PsionicStorm"]`;
 
-    it("gives every spell its order, at a unit, at a point and at a location, in the simulator as in the map", () => {
-      for (const spell of CASTS) {
-        const units = two({ type: spell.casters?.[0] ?? CAST_ANIMATION[spell.tech % CAST_ANIMATION.length], mines: 3 });
-        expect([spell.tech, /Cast|FireYamatoGun|PlaceMine|MedicHeal/.test(ORDER_NAMES[spell.order])]).toEqual([spell.tech, true]);
-        if (spell.at !== "ground") {
-          const r = both(`${start}  c.cast(${aim(spell.tech)}, t);\n  ${SAID}`, units);
-          expect([spell.tech, r.want]).toEqual([spell.tech, text(`${spell.order} 0 620 444 ${spell.at !== "spot"} ${spell.at !== "spot"}`)]);
-          expect([spell.tech, r.got]).toEqual([spell.tech, r.want]);
-        }
-        if (spell.at === "unit") continue;
-        const point = both(`${start}  c.cast(${aim(spell.tech)}, t.x + 100, 50);\n  ${SAID}`, units);
-        expect([spell.tech, point.want]).toEqual([spell.tech, text(`${spell.order} 0 720 50 false false`)]);
-        expect([spell.tech, point.got]).toEqual([spell.tech, point.want]);
-        const place = both(`${start}  c.cast(${aim(spell.tech)}, 3 as Location);\n  ${SAID}`, units, GATE);
-        expect([spell.tech, place.want]).toEqual([spell.tech, text(`${spell.order} 0 1050 755 false false`)]);
-        expect([spell.tech, place.got]).toEqual([spell.tech, place.want]);
+    // (A test for each spell: all of them in one is past the time a test has on a slow machine.)
+    it.each(CASTS.map((spell) => [ORDER_NAMES[spell.order], spell] as const))("gives a spell its order, at a unit, at a point and at a location, in the simulator as in the map: %s", (_name, spell) => {
+      const units = two({ type: spell.casters?.[0] ?? CAST_ANIMATION[spell.tech % CAST_ANIMATION.length], mines: 3 });
+      expect([spell.tech, /Cast|FireYamatoGun|PlaceMine|MedicHeal/.test(ORDER_NAMES[spell.order])]).toEqual([spell.tech, true]);
+      if (spell.at !== "ground") {
+        const r = both(`${start}  c.cast(${aim(spell.tech)}, t);\n  ${SAID}`, units);
+        expect([spell.tech, r.want]).toEqual([spell.tech, text(`${spell.order} 0 620 444 ${spell.at !== "spot"} ${spell.at !== "spot"}`)]);
+        expect([spell.tech, r.got]).toEqual([spell.tech, r.want]);
       }
+      if (spell.at === "unit") return;
+      const point = both(`${start}  c.cast(${aim(spell.tech)}, t.x + 100, 50);\n  ${SAID}`, units);
+      expect([spell.tech, point.want]).toEqual([spell.tech, text(`${spell.order} 0 720 50 false false`)]);
+      expect([spell.tech, point.got]).toEqual([spell.tech, point.want]);
+      const place = both(`${start}  c.cast(${aim(spell.tech)}, 3 as Location);\n  ${SAID}`, units, GATE);
+      expect([spell.tech, place.want]).toEqual([spell.tech, text(`${spell.order} 0 1050 755 false false`)]);
+      expect([spell.tech, place.got]).toEqual([spell.tech, place.want]);
     });
 
     it("is given to the types that cast and to no other", () => {
