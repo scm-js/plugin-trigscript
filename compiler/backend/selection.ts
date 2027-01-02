@@ -13,7 +13,9 @@
  * 2. At the start of the next frame (`before`) the player's own units are written back. The panel is left as it was drawn.
  *
  * From then on the slots are not the selection. `local.selected`, `local.selectionCount` and the Select commands the map sends go by the
- * list kept here (`VIEW`), until the player selects again: the panel's copy is then another than the one last seen (`SEEN`).
+ * list kept here (`VIEW`), until the player selects again: the panel's copy is then another than the one last seen (`SEEN`), or the slots
+ * are others than the ones written (`HELD`). It takes both: a click on the very unit that was chosen leaves the panel as it was, and so
+ * does the end of one of the player's units that leaves just the chosen ones.
  *
  * All of it is this computer's alone, a cell or a list each; the only thing that reaches the others is the Select command.
  */
@@ -36,10 +38,16 @@ export const SELECT_DUE = 2;
  * and rightly: a click on the very same units is not to be seen.
  */
 const ODD = 3;
-/** How many units are in `VIEW`, and in `OWN`. */
-const N = 4, M = 5;
-/** The chosen units (EPDs, 0 after the last) and their uniqueness bytes; what the slots must hold; the panel's copy as last seen (addresses, 0 after the last); a list in the making. */
-const VIEW = "@unit.sel.view", KEPT = "@unit.sel.kept", OWN = "@unit.sel.own", SEEN = "@unit.sel.seen", NEXT = "@unit.sel.next";
+/** How many units are in `VIEW`, in `OWN` and in `LEFT`. */
+const N = 4, M = 5, K = 6;
+/** The chosen units (EPDs, 0 after the last) and their uniqueness bytes; what the slots must hold; the panel's copy as last seen (addresses, 0 after the last); a list in the making; the addresses the slots were left with (0 after the last). */
+const VIEW = "@unit.sel.view", KEPT = "@unit.sel.kept", OWN = "@unit.sel.own", SEEN = "@unit.sel.seen", NEXT = "@unit.sel.next", HELD = "@unit.sel.held";
+/**
+ * The player's older units that may have a mark of the game's and have no room in the slots: after a click on others in the one frame the
+ * chosen units are in the slots, when there are more than twelve of both. They go into the slots as soon as there is room, so that a
+ * later click takes their marks off. (More than twelve of them would take two such clicks and 24 units: those are forgotten.)
+ */
+const LEFT = "@unit.sel.left";
 const SLOTS = 12;
 const AT0: At = { file: "", line: 0, column: 0 };
 /** An id of the selection's: the map's, one of each however many programs and runs use it. */
@@ -49,10 +57,20 @@ const epd = (address: number): number => (address - 0x58a364) / 4;
 const DEATHS = 0x58a364, POINTER = 0xfffffffc, UNIT_TABLE = epd(0x59cca8), UNIT_DWORDS = 336 / 4, UNIT_MOST = UNIT_TABLE + UNIT_DWORDS * 1700, UNITS_OVER_4 = 0x59cca8 / 4;
 const SELECTION = epd(0x6284b8), SHOWN = epd(0x597208), PANEL = epd(0x59723c);
 const QUEUE = epd(0x654880), QUEUED = epd(0x654aa0), QUEUE_MOST = epd(0x57f0d8), SELECT_COMMAND = 0x09, KEEP_ALIVE = 0x05;
-const SPRITE = 0x0c >> 2, POSITION = 0x28 >> 2, ORDER = 0x4c >> 2, TARGET = 0x5c >> 2, UID = 0xa4 >> 2, STATUS = 0xdc >> 2, TIMER = 0x110 >> 2;
+const SPRITE = 0x0c >> 2, POSITION = 0x28 >> 2, ORDER = 0x4c >> 2, GOAL = 0x58 >> 2, TARGET = 0x5c >> 2, UID = 0xa4 >> 2, STATUS = 0xdc >> 2, TIMER = 0x110 >> 2;
+/** The mouse's buttons that are down. */
+const BUTTONS = epd(0x6cddc0), LEFT_BUTTON = 2;
 /** In a transport or a bunker. */
 const INSIDE = 0x60;
 const DIE = 0x00, ENTER_TRANSPORT = 0x5c;
+/**
+ * Orders in which a unit changes its type. The game then marks it anew, and Remastered reads the slot at its place for it: with that one
+ * empty it breaks. A tank that sieges or unsieges; a Larva, Hydralisk or Mutalisk as its egg begins and ends (between the two the order is
+ * in state 1), and a building that has morphed (its last states); a Drone at the place of its building.
+ */
+const SIEGE = 0x62, UNSIEGE = 0x63, MORPH = 0x2a, BUILDING_MORPH = 0x2d, DRONE_BUILD = 0x1a;
+/** Lockdown, Stasis Field and Maelstrom: the unit's timer, and what it is at the least in its first frames. The game lets go of a unit they stop, where the panel has more than one. */
+const STOPS: [at: number, mask: number, least: number][] = [[0x114 >> 2, 0xff000000, 0x82000000], [0x118 >> 2, 0xff00, 0x8200], [0x124 >> 2, 0xff, 0x15]];
 /** Orders at whose end the game takes the unit, or its partner, out of the selection: the Archons' merges, and a Queen in a Command Center. */
 const MERGES = [0x69, 0xb7, 0x1d];
 /** How near a transport a unit may be that enters it in the next frame, from centre to centre, in pixels: both sizes and a step, with room to spare. */
@@ -99,7 +117,7 @@ export function selection(p: Pieces): Selection {
   const { k, V, bin, cmp, all, any, ranged, dec, set, when, brk, peek, poke, through, store, element, routine, fresh, at } = p;
   const cell = (which: number, top: number): NumExpr => ranged(element(SELECTION_CELLS, k(which)), 0, top);
   const keep = (which: number, value: NumExpr): Stmt => store(SELECTION_CELLS, k(which), value);
-  const state = cell(STATE, 2), want = cell(WANT, 2), due = cell(SELECT_DUE, 2), odd = cell(ODD, 2), n = cell(N, SLOTS), m = cell(M, SLOTS);
+  const state = cell(STATE, 2), want = cell(WANT, 2), due = cell(SELECT_DUE, 2), odd = cell(ODD, 2), n = cell(N, SLOTS), m = cell(M, SLOTS), left = cell(K, SLOTS);
   const give = (value: NumExpr): Stmt => ({ kind: "return", value, ...at() } as Stmt);
   const unit = (e: NumExpr): NumExpr => ranged(e, 0, UNIT_MOST);
   const item = (list: string, i: NumExpr): NumExpr => unit(element(list, i));
@@ -121,10 +139,14 @@ export function selection(p: Pieces): Selection {
   const addressIn = (list: string, i: NumExpr, into: string): Stmt[] => [dec(into, item(list, i)), ...when(cmp(">=", V(into), k(1)), [set(into, bin("+", bin("*", unit(V(into)), k(4)), k(DEATHS)))])];
   /** Where the game has the player's own selection now: the panel's copy, or the slots while the copy is still to be made. (In Remastered a slot written 0 goes on reading 0, whatever the player selects, and the copy is made in the click itself.) */
   const source = (id: string): Stmt[] => [dec(id, k(SHOWN), 0x3fffffff), ...when(told(), [], [set(id, k(SELECTION))])];
-  const fill = (list: string): Stmt[] => places((i) => { const a = fresh("a"); return [...addressIn(list, i, a), poke(bin("+", k(SELECTION), i), V(a))]; });
-  /** The slots as they must be: the player's own units each at its place. Where there are none the chosen ones: with empty slots the game would take a spell or a building to place off his mouse. */
+  const fill = (list: string): Stmt[] => places((i) => { const a = fresh("a"); return [...addressIn(list, i, a), poke(bin("+", k(SELECTION), i), V(a)), store(HELD, i, V(a))]; });
+  /**
+   * The slots as they must be: the player's own units each at its place, and after them the chosen ones past their number, each at its own.
+   * For he may have clicked his own units and those (his first, chosen with another), and a slot this map wrote 0 to would not say so.
+   * Where he has none the chosen ones are all there is: with empty slots the game would take a spell or a building to place off his mouse.
+   */
   const put = (): Stmt[] => routine("sel.put", [], () => [
-    ...when(cmp("==", m, k(0)), [keep(M, n), keep(ODD, k(2)), ...places((i) => [store(OWN, i, item(VIEW, i))])]),
+    ...when(cmp("<", m, n), [...when(cmp("==", m, k(0)), [keep(ODD, k(2))], [keep(ODD, k(1))]), ...places((i) => [store(OWN, i, item(VIEW, i))], n, m), keep(M, n)]),
     ...fill(OWN),
   ]);
   /** The panel has nothing to be told, and its copy is as it was seen now. */
@@ -142,65 +164,104 @@ export function selection(p: Pieces): Selection {
     ];
   }, into);
 
+  /** Whether the game lets go of a unit that is still there: one that was stopped a moment ago. */
+  const stopped = (u: NumExpr): BoolExpr => all([cmp(">", n, k(1)), any(STOPS.map(([off, mask, least]) => cmp(">=", peek(bin("+", u, k(off)), mask), k(least))))]);
+
+  /**
+   * Whether the game took units of the player's out of the slots, and he selected nothing: then what is at `src` is the slots as they were
+   * left (`HELD`) less some of them, the rest in the same order. Those some are gone or were stopped. Where a place was not the unit's own, or the chosen
+   * ones were in the slots, one that is gone has taken another with it: as many others may be missing as there are units gone that were
+   * in the slots at another place than their own, and two for each that was not in them (the game takes it out as it hides it and as it ends it, and its mark stays). (So a click on all of his units that are left, in the very frame another of them goes, is
+   * not told from that, and the chosen ones stay.)
+   */
+  const takenOut = (src: NumExpr, into: string): Stmt[] => routine("sel.taken", [[src, 0x3fffffff]], ([from]) => {
+    const J = fresh("j"), j = ranged(V(J), 0, SLOTS), now = fresh("now"), missing = fresh("missing"), others = fresh("others"), gone = fresh("gone");
+    const count = (id: string): Stmt => set(id, bin("+", V(id), k(1)));
+    const goneIn = (list: string, most: NumExpr): Stmt[] => places((i) => { const s = fresh("s"); return [...lost(item(list, i), s), ...when(cmp("==", V(s), k(1)), [count(gone), count(gone)])]; }, most);
+    return [
+      ...unitAt(from, k(0), now), ...when(cmp("==", V(now), k(0)), [give(k(1))]),
+      dec(J, k(0), SLOTS), dec(missing, k(0), 1), dec(others, k(0), SLOTS), dec(gone, k(0), 5 * SLOTS),
+      ...places((i) => {
+        const a = fresh("a"), e = fresh("e"), s = fresh("s");
+        return [
+          dec(a, element(HELD, i)), ...when(cmp("==", V(a), k(0)), [brk()]),
+          dec(e, bin("-", bin(">>>", V(a), k(2)), k(DEATHS / 4)), UNIT_MOST), ...lost(unit(V(e)), s), ...when(all([cmp("==", V(s), k(1)), cmp("==", odd, k(1))]), [count(gone)]),
+          ...when(cmp("==", V(e), V(now)), [
+            ...when(all([cmp("==", V(s), k(1)), cmp("!=", odd, k(1))]), [count(gone)]), count(J), set(now, k(0)),
+            ...when(cmp("<", j, k(SLOTS)), (() => { const t = fresh("t"); return [...unitAt(from, j, t), set(now, V(t))]; })()),
+          ], [set(missing, k(1)), ...when(cmp("==", V(s), k(0)), when(stopped(unit(V(e))), [], [count(others)]))]),
+        ];
+      }),
+      ...when(cmp("==", state, k(2)), goneIn(OWN, m)), ...goneIn(LEFT, left),
+      ...when(all([cmp("==", V(now), k(0)), cmp("==", V(missing), k(1)), cmp("<=", V(others), V(gone))]), [give(k(1))]),
+      give(k(0)),
+    ];
+  }, into);
+
   /**
    * The slots or the panel's copy are not what they were left as: the player selected something, or the game took a unit of his out.
    * `clicks`: 0 at the end of a frame, when only the map's own triggers have run.
    *
    * After a click the game has cleared every mark that was in the slots, and the selection is the player's again. Where it came while the
-   * chosen units were in the slots, his older units still have theirs: what he clicked is then held as a `select()` is, with the older
-   * ones after it in the slots, until the next click. After a unit was taken out the chosen ones go back to the panel.
+   * chosen units were in the slots, his older units still have theirs, as those do that had no room (`LEFT`): what he clicked is then held
+   * as a `select()` is, with the older ones after it in the slots, until a click that finds all of them there. After a unit was taken out
+   * the chosen ones go back to the panel.
    *
    * The slots are never fewer than the highest place a mark may have: so a unit taken out by an old place is at worst another one, and
    * the one that is gone is left out here.
    */
   const changed = (from: NumExpr, clicks: NumExpr): Stmt[] => routine("sel.changed", [[from, 0x3fffffff], [clicks, 1]], ([src, may]) => {
-    const first = fresh("first"), gone = fresh("gone"), known = fresh("known"), L = fresh("len"), l = ranged(V(L), 0, SLOTS);
+    const taken = fresh("taken"), t = fresh("t"), old = fresh("old"), rest = fresh("rest"), L = fresh("len"), l = ranged(V(L), 0, SLOTS), W = fresh("w"), w = ranged(V(W), 0, SLOTS);
     const add = (e: NumExpr): Stmt[] => [store(NEXT, l, e), set(L, bin("+", V(L), k(1)))];
+    /** The older units of a list: after the others, or among those that have no room; not one that is gone or there already. `last`: from the last on, since the slots must go on past the place of a unit that is not in them. */
+    const olderOnes = (list: string, most: NumExpr, last = false): Stmt[] => places((i) => {
+      const o = fresh("o"), has = fresh("has");
+      return [
+        dec(o, item(list, last ? ranged(bin("-", bin("-", most, k(1)), i), 0, SLOTS - 1) : i), UNIT_MOST), ...lost(unit(V(o)), has), ...places((j) => when(cmp("==", item(NEXT, j), V(o)), [set(has, k(1))]), l),
+        ...when(cmp("==", V(has), k(0)), when(cmp("<", l, k(SLOTS)), add(V(o)), when(cmp("<", w, k(SLOTS)), [store(LEFT, w, V(o)), set(W, bin("+", V(W), k(1)))]))),
+      ];
+    }, most);
     return [
-      ...unitAt(src, k(0), first), dec(gone, k(0), 1), dec(known, k(0), 1),
+      dec(taken, k(1), 1), ...when(cmp(">=", may, k(1)), [...takenOut(src, t), set(taken, V(t))]), dec(old, k(1), 1),
       ...when(any([cmp("==", want, k(2)), cmp("==", state, k(2))]), [keep(ODD, k(1))]),
-      ...places((i) => { const s = fresh("s"), o = fresh("o"); return [dec(o, item(OWN, i), UNIT_MOST), ...when(cmp("==", V(o), V(first)), [set(known, k(1))], [...lost(unit(V(o)), s), ...when(cmp("==", V(s), k(1)), [set(gone, k(1))])])]; }, m),
-      ...places((i) => when(cmp("==", item(VIEW, i), V(first)), [set(known, k(1))]), n),
-      // (Nobody clicks a dead unit: it is there for another that was taken out.)
-      ...(() => { const s = fresh("s"); return when(cmp(">=", V(first), k(1)), [...lost(unit(V(first)), s), ...when(cmp("==", V(s), k(1)), [set(gone, k(1)), set(known, k(1))])]); })(),
       keep(SELECT_DUE, k(1)),
-      ...when(all([cmp(">=", may, k(1)), cmp(">=", V(first), k(1)), any([cmp("==", V(gone), k(0)), cmp("==", V(known), k(0))])]), [
-        keep(WANT, k(0)),
-        ...when(any([cmp("==", state, k(1)), cmp("==", m, k(0))]), [keep(STATE, k(0)), keep(ODD, k(0)), { kind: "return", ...at() } as Stmt]),
+      ...when(cmp("==", V(taken), k(0)), [
+        dec(rest, k(0), 1), ...when(all([cmp("==", state, k(2)), cmp(">=", m, k(1))]), [set(rest, k(1))]),
+        ...places((i) => { const s = fresh("s"); return [...lost(item(LEFT, i), s), ...when(cmp("==", V(s), k(0)), [set(rest, k(1))])]; }, left),
+        ...when(cmp("==", V(rest), k(0)), [keep(STATE, k(0)), keep(WANT, k(0)), keep(ODD, k(0)), keep(K, k(0)), { kind: "return", ...at() } as Stmt]),
+        keep(ODD, k(1)), ...when(cmp("==", state, k(1)), [set(old, k(0))]),
         keep(N, k(0)),
         ...places((i) => {
           const e = fresh("e"), u = fresh("u");
           return [...unitAt(src, i, e), store(VIEW, i, V(e)), ...when(cmp(">=", V(e), k(1)), [dec(u, k(0), 255), ...through(bin("+", V(e), k(UID)), (h) => [set(u, h(0xff00, 8))]), store(KEPT, i, V(u)), keep(N, bin("+", n, k(1)))])];
         }),
-      ], [keep(WANT, k(1))]),
+      ]),
+      // (Shown once more after a click too: the screen may not have been drawn since.)
+      keep(WANT, k(1)),
       dec(L, k(0), SLOTS),
       ...places((i) => {
         const e = fresh("e"), s = fresh("s");
         return [...unitAt(src, i, e), ...when(cmp("==", V(e), k(0)), [brk()]), ...lost(unit(V(e)), s), ...when(cmp("==", V(s), k(1)), when(cmp("==", odd, k(0)), [keep(ODD, k(1))]), add(V(e)))];
       }),
-      // (Where the slots were right, and none that is gone is still in them, whoever is missing was taken out as he should be.)
+      // (Where the slots were right, and none that is gone is still in them, whoever is missing was taken out as he should be; and a click
+      // takes the mark off every unit that was in them.)
+      dec(W, k(0), SLOTS),
       ...when(cmp("==", odd, k(1)), [
-        ...places((i) => {
-          const o = fresh("o"), has = fresh("has");
-          return [
-            dec(o, item(OWN, i), UNIT_MOST), ...lost(unit(V(o)), has),
-            ...places((j) => when(cmp("==", item(NEXT, j), V(o)), [set(has, k(1))]), l),
-            ...when(all([cmp("==", V(has), k(0)), cmp("<", l, k(SLOTS))]), add(V(o))),
-          ];
-        }, m),
+        ...olderOnes(LEFT, left), ...when(cmp("==", V(old), k(1)), olderOnes(OWN, m, true)),
         ...when(cmp(">=", l, k(1)), [{ kind: "while", cond: cmp("<", l, m), body: add(element(NEXT, k(0))), ...at() } as Stmt]),
       ]),
-      keep(M, V(L)),
+      keep(M, V(L)), keep(K, V(W)),
       ...places((i) => [store(OWN, i, k(0)), ...when(cmp("<", i, l), [store(OWN, i, element(NEXT, i))])]),
       ...put(), ...seen(), keep(STATE, k(1)),
     ];
   });
-  /** Whether the addresses at `from` are the ones in `SEEN`. */
-  const same = (from: NumExpr, into: string): Stmt[] => routine("sel.same", [[from, 0x3fffffff]], ([src]) => {
+  /** Whether nothing has touched the selection since this looked: the panel's copy is as it was seen, and the slots as they were left. (A panel with something to be told is the game's doing, once the chosen units are out of the slots again.) */
+  const same = (into: string): Stmt[] => routine("sel.same", [], () => {
     const r = fresh("r");
+    const has = (from: number, list: string): Stmt[] => places((i) => { const a = fresh("a"); return [dec(a, element(list, i)), ...through(bin("+", k(from), i), (h) => when(cmp("!=", h(), V(a)), [set(r, k(0))])), ...when(any([cmp("==", V(r), k(0)), cmp("==", V(a), k(0))]), [brk()])]; });
     return [
-      dec(r, k(1), 1),
-      ...places((i) => { const a = fresh("a"); return [dec(a, element(SEEN, i)), ...through(bin("+", src, i), (h) => when(cmp("!=", h(), V(a)), [set(r, k(0))])), ...when(any([cmp("==", V(r), k(0)), cmp("==", V(a), k(0))]), [brk()])]; }),
+      dec(r, k(1), 1), ...when(told(), has(SHOWN, SEEN), when(cmp("==", state, k(1)), [set(r, k(0))])),
+      ...when(cmp("==", V(r), k(1)), has(SELECTION, HELD)),
       give(V(r)),
     ];
   }, into);
@@ -222,8 +283,8 @@ export function selection(p: Pieces): Selection {
   const before = (clicks: boolean): Stmt[] => when(cmp(">=", state, k(1)), routine("sel.before", [[k(clicks ? 1 : 0), 1]], ([may]) => {
     const src = fresh("src"), is = fresh("same");
     return [
-      ...source(src), ...same(V(src), is),
-      ...when(cmp("==", V(is), k(0)), changed(V(src), may), when(cmp("==", state, k(2)), [
+      ...same(is),
+      ...when(cmp("==", V(is), k(0)), [...source(src), ...changed(V(src), may)], when(cmp("==", state, k(2)), [
         // (Not drawn yet: shown once more at the end of this frame.)
         ...when(told(), [], [keep(WANT, k(1))]),
         ...put(), ...seen(), keep(STATE, k(1)),
@@ -232,25 +293,47 @@ export function selection(p: Pieces): Selection {
     ];
   }));
 
-  /** Whether one of the player's own units is about to be taken out: then the slots stay his for now. */
+  /**
+   * Whether the chosen units have to stay out of the slots for now, because one of the player's own is about to be taken out, or to change
+   * its type while its place would be empty (`bare`). One that is gone already is not waited for.
+   */
+  const leaves = (e: NumExpr, bare: NumExpr, into: string): Stmt[] => routine("sel.leaves", [[e, UNIT_MOST], [bare, 1]], ([u, empty]) => {
+    const s = fresh("s"), now = fresh("now"), state_ = fresh("state"), near = fresh("near"), to = fresh("to"), order = ranged(V(now), 0, 255);
+    /** Lets `near` be 0 where the unit is not within `NEAR` of a point, each way. */
+    const within = (point: NumExpr): Stmt[] => [[0xffff, 0], [0xffff0000, 16]].flatMap(([mask, shift]) => {
+      const a = fresh("a"), b = fresh("b");
+      return [dec(a, k(0)), dec(b, k(0)), ...through(bin("+", u, k(POSITION)), (h) => [set(a, h(mask, shift))]), ...through(point, (h) => [set(b, h(mask, shift))]),
+        ...when(cmp(">", bin("-", bin("+", V(a), k(NEAR)), V(b)), k(2 * NEAR)), [set(near, k(0))])];
+    });
+    const is = (x: number): BoolExpr => cmp("==", order, k(x));
+    return [
+      ...lost(u, s), ...when(cmp("==", V(s), k(1)), [give(k(0))]),
+      dec(now, k(0), 255), dec(state_, k(0), 255), ...through(bin("+", u, k(ORDER)), (h) => [set(now, h(0xff00, 8)), set(state_, h(0xff0000, 16))]),
+      ...when(any([...[DIE, ...MERGES].map(is), all([cmp(">=", peek(bin("+", u, k(TIMER)), 0xffff), k(1)), cmp("<=", peek(bin("+", u, k(TIMER)), 0xffff), k(2))])]), [give(k(1))]),
+      dec(near, k(1), 1),
+      ...when(is(ENTER_TRANSPORT), [
+        ...unitAt(bin("+", u, k(TARGET)), k(0), to),
+        ...when(cmp(">=", V(to), k(1)), [...within(bin("+", unit(V(to)), k(POSITION))), give(V(near))]),
+      ]),
+      ...when(cmp("==", empty, k(1)), [
+        ...when(any([is(SIEGE), is(UNSIEGE), all([is(MORPH), cmp("!=", V(state_), k(1))]), all([is(BUILDING_MORPH), cmp(">=", V(state_), k(5))])]), [give(k(1))]),
+        ...when(is(DRONE_BUILD), [...within(bin("+", u, k(GOAL))), give(V(near))]),
+      ]),
+      give(k(0)),
+    ];
+  }, into);
+  /**
+   * Whether any of his does; or he is clicking, with the left button down: a click while the chosen units are in the slots leaves the marks
+   * of his older ones, and with Shift, or on the very units that were chosen, it ends in the old fault or is not seen at all. The
+   * selection changes as the button goes up, so what is left is a click that is over between two frames, and a group called up by its key.
+   */
   const leaving = (into: string): Stmt[] => routine("sel.leaving", [], () => {
     const r = fresh("r");
-    return [dec(r, k(0), 1), ...places((i) => {
-      const o = fresh("o"), order = fresh("order"), to = fresh("to"), u = unit(V(o));
-      const apart = (mask: number, shift: number): Stmt[] => {
-        const a = fresh("a"), b = fresh("b");
-        return [dec(a, k(0)), dec(b, k(0)), ...through(bin("+", u, k(POSITION)), (h) => [set(a, h(mask, shift))]), ...through(bin("+", unit(V(to)), k(POSITION)), (h) => [set(b, h(mask, shift))]),
-          ...when(cmp(">", bin("-", bin("+", V(a), k(NEAR)), V(b)), k(2 * NEAR)), [set(to, k(0))])];
-      };
-      return [
-        dec(o, item(OWN, i), UNIT_MOST), dec(order, k(0), 255), ...through(bin("+", u, k(ORDER)), (h) => [set(order, h(0xff00, 8))]),
-        ...when(any([...[DIE, ...MERGES].map((x) => cmp("==", V(order), k(x))), all([cmp(">=", peek(bin("+", u, k(TIMER)), 0xffff), k(1)), cmp("<=", peek(bin("+", u, k(TIMER)), 0xffff), k(2))])]), [set(r, k(1))]),
-        ...when(cmp("==", V(order), k(ENTER_TRANSPORT)), [
-          ...unitAt(bin("+", u, k(TARGET)), k(0), to),
-          ...when(cmp(">=", V(to), k(1)), [...apart(0xffff, 0), ...when(cmp(">=", V(to), k(1)), apart(0xffff0000, 16)), ...when(cmp(">=", V(to), k(1)), [set(r, k(1))])]),
-        ]),
-      ];
-    }, m), give(V(r))];
+    const soon = (list: string, most: NumExpr, bare: (i: NumExpr) => BoolExpr | null): Stmt[] => places((i) => {
+      const empty = fresh("empty"), now = fresh("now"), cond = bare(i);
+      return [dec(empty, k(cond ? 0 : 1), 1), ...(cond ? when(cond, [set(empty, k(1))]) : []), ...leaves(item(list, i), V(empty), now), ...when(cmp("==", V(now), k(1)), [set(r, k(1)), brk()])];
+    }, most);
+    return [dec(r, k(0), 1), ...when(all([cmp(">=", bin("+", m, left), k(1)), cmp(">=", peek(k(BUTTONS), LEFT_BUTTON), k(1))]), [give(k(1))]), ...soon(OWN, m, (i) => any([cmp(">=", i, n), cmp("==", odd, k(1))])), ...soon(LEFT, left, () => null), give(V(r))];
   }, into);
 
   const show = (): Stmt[] => routine("sel.show", [], () => {
@@ -300,11 +383,11 @@ export function selection(p: Pieces): Selection {
       const src = fresh("src"), is = fresh("same"), dead = fresh("dead");
       return [
         // (A trigger of this frame's may have taken one of the player's units out, or a chosen one.)
-        ...when(cmp("==", state, k(1)), [...source(src), ...same(V(src), is), ...when(cmp("==", V(is), k(0)), changed(V(src), k(0)))]),
+        ...when(cmp("==", state, k(1)), [...same(is), ...when(cmp("==", V(is), k(0)), [...source(src), ...changed(V(src), k(0))])]),
         // (One without a mark is not taken out by the game.)
         ...when(all([cmp(">=", odd, k(1)), cmp("==", state, k(1))]), [
           dec(dead, k(0), 1), ...places((i) => { const l = fresh("l"); return [...lost(item(OWN, i), l), ...when(cmp("==", V(l), k(1)), [set(dead, k(1))])]; }, m),
-          ...when(cmp("==", V(dead), k(1)), changed(k(SELECTION), k(0))),
+          ...when(cmp("==", V(dead), k(1)), [...when(cmp("==", want, k(2)), put()), ...changed(k(SELECTION), k(0))]),
         ]),
         ...when(cmp(">=", state, k(1)), drop()), ...when(all([cmp(">=", want, k(1)), cmp("==", state, k(1))]), show()),
       ];
@@ -318,7 +401,9 @@ export function selection(p: Pieces): Selection {
       ...when(cmp("!=", state, k(1)), [
         ...when(cmp("==", state, k(0)), (() => {
           const src = fresh("src");
-          return [...source(src), keep(M, k(0)), keep(ODD, k(0)), ...places((i) => { const e = fresh("e"); return [...unitAt(V(src), i, e), store(OWN, i, V(e)), ...when(cmp(">=", V(e), k(1)), [keep(M, bin("+", m, k(1)))])]; })];
+          return [...source(src), keep(M, k(0)), keep(ODD, k(0)), ...places((i) => { const e = fresh("e"); return [...unitAt(V(src), i, e), store(OWN, i, V(e)), ...when(cmp(">=", V(e), k(1)), [keep(M, bin("+", m, k(1)))])]; }),
+            // (A slot this map once wrote 0 to reads 0 in Remastered until a unit's address is written there.)
+            ...fill(OWN)];
         })()),
         ...seen(), keep(STATE, k(1)),
       ]),
@@ -327,7 +412,7 @@ export function selection(p: Pieces): Selection {
     // (The slots from the first on get the chosen units at once, for a script that reads their addresses there. The player's own after
     // them stay, so that there are never fewer than he has; the end of the frame puts all of it right.)
     const add = (e: NumExpr, kept: NumExpr) => routine("sel.add", [[e, UNIT_MOST], [kept, 255]], ([u, uid]) => [
-      store(VIEW, n, u), store(KEPT, n, uid), poke(bin("+", k(SELECTION), n), bin("+", bin("*", u, k(4)), k(DEATHS))), keep(N, bin("+", n, k(1))),
+      store(VIEW, n, u), store(KEPT, n, uid), poke(bin("+", k(SELECTION), n), bin("+", bin("*", u, k(4)), k(DEATHS))), store(HELD, n, bin("+", bin("*", u, k(4)), k(DEATHS))), keep(N, bin("+", n, k(1))),
     ]);
     return [
       dec(any_, k(0), 1),
@@ -351,6 +436,6 @@ export function selection(p: Pieces): Selection {
     }, c));
     return c;
   };
-  const arrays = (): ArrayDecl[] => [SELECTION_CELLS, VIEW, KEPT, OWN, SEEN, NEXT].map((id) => ({ id, name: "(selected)", kind: "number", length: SLOTS, shared: true, at: AT0 }));
+  const arrays = (): ArrayDecl[] => [SELECTION_CELLS, VIEW, KEPT, OWN, SEEN, NEXT, HELD, LEFT].map((id) => ({ id, name: "(selected)", kind: "number", length: SLOTS, shared: true, at: AT0 }));
   return { choose, selected, count, before, after, arrays };
 }

@@ -208,14 +208,18 @@ What works now:
   the next mouse click or key took the orders away from whatever the player had selected. Save a
   map that uses `select()` again.
 - A `select()` while the player has other units selected by hand no longer ends the game, or loses a
-  chosen unit, when one of those dies, is removed or given away, or enters a transport. One frame is
-  left in which a unit lost to Irradiate, to burning down, to Mind Control or to an Archon merge can
-  still do so: the one after the `select()`.
+  chosen unit, when one of those dies, is removed or given away, enters a transport or changes its
+  type. While he holds the left mouse button down, or a unit of his is about to go, the panel waits.
+  One frame is left in which it can still happen, the one after the `select()`: to a unit lost to
+  Irradiate, to burning down, to Mind Control or to an Archon merge, to one that begins to morph, and
+  with a click that begins and ends in that frame, with Shift or on the chosen units themselves.
 - A unit that `select()` chose and the player then selected by hand can die in a fight. Before, the
   game could take another unit out of the selection for it, or break.
 - After a `select()` the slots at `0x6284B8` hold the chosen units until the end of that frame, and
   then the player's own again, if he had any selected by hand. A script that reads them itself has
-  to do so in the frame of the `select()`. `local.selected` and `local.selectionCount` are right at any time.
+  to do so in the frame of the `select()`. In Remastered a slot that held none then reads 0, also
+  when the player selects more units later; the panel's copy at `0x597208` has them all.
+  `local.selected` and `local.selectionCount` are right at any time.
 - `switch` over a value that is missing takes `case undefined` or `case null`, in the map as in
   Simulate. The map no longer takes it for the number 0.
 - A list that a `forEach` fills in a loop is filled each time.

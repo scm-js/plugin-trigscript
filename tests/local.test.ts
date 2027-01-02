@@ -299,6 +299,15 @@ describe("the selection", () => {
       expect(at_[at_.length - 1]).toBe(15);
       expect(at_.length).toBeGreaterThan(3);
     });
+    it("is the player's own once he clicks it, and leaves the panel free for the next when one of his own goes", () => {
+      // (Neither changes the panel's copy: only the slots say so.)
+      const body = "await sleep(frames(8)); select(P1, a); await sleep(frames(10)); select(P1, b);";
+      expect(selected(body, (frame, g) => { if (frame === 4) clicks(g, [MEDIC, GHOST]); if (frame === 14) clicks(g, [MARINE]); })).toEqual(["1697,1698", "1699!", "1697,1698", "1699", "1698!", "1699"]);
+      expect(selected(body, (frame, g) => {
+        if (frame === 4) clicks(g, [MARINE, MEDIC]);
+        if (frame === 14) { gone(g, MEDIC); clicks(g, [MARINE]); }
+      })).toEqual(["1699,1697", "1699!", "1699,1697", "1699", "1698!", "1699"]);
+    });
     it("is nothing to the other computers", () => {
       expect(selected("select(P1, a);", (frame, g) => { if (frame === 4) g.write(SLOTS, at(MARINE)); if (frame === 8) gone(g, MARINE); }, 1)).toEqual(["1699"]);
     });
