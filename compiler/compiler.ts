@@ -323,6 +323,38 @@ const plainTypes = (message: string): string => message.replace(/\(OneAction & U
 /** The types of the named tables, which TypeScript writes as `Location<number>`. */
 const NAMED: ReadonlySet<string> = new Set(["Player", "UnitType", "Weapon", "Upgrade", "Tech", "Order", "PlayerColor", "Location", "Switch", "Sound", "AiScript", "Race", "Slot"]);
 
+/** What a script's functions were handed, with all that is in it, as it was before the first of them ran. */
+class Handed {
+  private readonly were = new Map<object, { by: TS.CallExpression; has: [string, unknown][] }>();
+
+  /** The walk each was first handed over in: one from before this walk was not made by it. */
+  private readonly seen: WeakMap<object, number>;
+  private readonly walk: number;
+
+  constructor(seen: WeakMap<object, number>, walk: number) { this.seen = seen; this.walk = walk; }
+
+  take(v: object, by: TS.CallExpression, there: boolean): void {
+    const first = this.seen.get(v) ?? this.walk;
+    this.seen.set(v, first);
+    if (this.walk && (there || first < this.walk)) this.keep(v, by, 0);
+  }
+
+  private keep(v: unknown, by: TS.CallExpression, depth: number): void {
+    if (typeof v !== "object" || v === null || this.were.has(v) || depth > 8) return;
+    const has = heldBy(v);
+    this.were.set(v, { by, has });
+    for (const [, x] of has) this.keep(x, by, depth + 1);
+  }
+
+  /** The call that was handed one that holds something else now. */
+  changed(): TS.CallExpression | undefined {
+    for (const [v, { by, has }] of this.were) { const now = heldBy(v); if (now.length !== has.length || now.some(([k, x], i) => k !== has[i][0] || !Object.is(x, has[i][1]))) return by; }
+    return undefined;
+  }
+}
+
+const heldBy = (v: object): [string, unknown][] => (v instanceof Map ? [...v].flatMap(([k, x], i): [string, unknown][] => [[`${i}`, k], [`${i}=`, x]]) : v instanceof Set ? [...v].map((x, i): [string, unknown] => [String(i), x]) : Object.entries(v));
+
 function renamedUnit(message: string): string {
   if (/^Property '\w+' does not exist on type 'OneAction'/.test(message)) return `${message.replace("'OneAction'", "'Action'")}\ncreateUnit() gives the unit it made when it makes one: write a count of 1 there, and a loop for more.`;
   message = plainTypes(message);
@@ -923,9 +955,14 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
     let follow = new Set<TS.Node>(), forRows = false, plainRows = false;
     // Where something was said with the class by reference.
     const byReference = new Set<TS.Node>();
-    for (;;) {
+    // A function of the script's that changed what it was handed as the program was walked again: it may have done so before, or what was read then be kept.
+    let again: TS.CallExpression | undefined;
+    const seen = new WeakMap<object, number>(), outer = new WeakSet<object>();
+    for (let walks = 0; ; walks++) {
+      const handed = new Handed(seen, walks);
       const said: [TS.Node, string, "compiler" | "script" | undefined][] = [];
-      emitted = new Structured({ ts, checker, body, owner, owners, perPlayer: entry.options.perPlayer, strings: collector.strings, error: (node, message, source) => { said.push([node, plainTypes(message), source]); }, resolve, classBody, functionBody, shared, boxed, refs, follow, plainRows, classes: scriptClasses(), files: scriptFiles(), unitTypes: names.unitTypes }).run();
+      emitted = new Structured({ ts, checker, body, owner, owners, perPlayer: entry.options.perPlayer, strings: collector.strings, error: (node, message, source) => { said.push([node, plainTypes(message), source]); }, resolve, classBody, functionBody, shared, boxed, refs, follow, plainRows, handing: (value, call, there) => handed.take(value, call, there), outer, classes: scriptClasses(), files: scriptFiles(), unitTypes: names.unitTypes }).run();
+      again ??= handed.changed();
       if (emitted.refsForRows) forRows = true;
       if (emitted.boxes?.length || emitted.refs?.length || emitted.follow?.length) { for (const d of emitted.follow ?? []) follow.add(d); for (const d of emitted.boxes ?? []) boxed.add(d); for (const c of emitted.refs ?? []) refs.add(c); if (emitted.refsForTasks) { if (!forTasks.length) before = said.map(([node, message]) => [node, message]); forTasks.push(...emitted.refsForTasks); } continue; }
       // (By reference something was refused: once more as it was, the rows followed instead.)
@@ -939,6 +976,10 @@ export function compileScript(ts: typeof TS, files: ScriptFiles, names: ScriptNa
         const own = cannot.map((t): (typeof said)[number] => [t.node, `The task is handed ${t.name}, an instance of ${t.cls} that is made or picked again each time this start() runs: tasks started before would find another's, and a ${t.cls} cannot be kept apart for each task — ${(t.why ?? found[0][1]).replace(/\.$/, "")}. Make the instance once, outside the loop or the function around the start(), or keep what is in that field outside the class.`, undefined]);
         if (cannot.length) said.splice(0, said.length, ...said.filter((x) => !found.includes(x)), ...own);
         else for (const x of found) x[1] = `${x[1].replace(/\.$/, "")}. (Its class is kept by reference, because an instance is handed to a start().)`;
+      }
+      if (again && !said.length) {
+        const call = again, fn = call.expression.getText();
+        said.push([call, `${fn}() changes what it is handed here, which was made before the program runs: that is done as the map is built, not in the game, and here it may be done more than once. Make what ${fn}() is handed inside the program, by a name of its own (const it = …;), and hand over that.`, undefined]);
       }
       for (const [node, message, source] of said) {
         if (!followsFrom(ts, checker, node, message, emitted.undeclared, said)) nodeError(node, message, source);

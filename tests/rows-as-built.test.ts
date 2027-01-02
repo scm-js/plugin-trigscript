@@ -53,6 +53,11 @@ describe("a copy of a list outside the program", () => {
 });
 
 describe("what the script keeps outside the program", () => {
+  it("the best row, by a let, of which another field is changed: right, and refused where that one is read", async () => {
+    const best = (gives: string) => `const ROWS = [{ n: "x", hp: 4, lv: 0 }, { n: "y", hp: 7, lv: 1 }]; const raise = (c: { lv: number }) => { c.lv++; }; const best = () => { let b = ROWS[0]; for (const c of ROWS) if (c.hp > b.hp) b = c; return ${gives}; }; program(() => { const show = () => { print(\`\${best()}\`); }; show(); raise(ROWS[1]); show(); print(\`\${ROWS[1].lv}\`); });`;
+    await prints(best("b.n"), ["y", "y", "2"]);
+    expect(messages(best("b.lv"))[0]).toMatch(/^ROWS was made when the script was built/);
+  });
   it("a cache filled with what is made of what it was given", () => expect(messages("const q: number[] = []; const f = (n: number) => { const m = n * 2; if (!q.length) q.push(m); return q[0]; };program(() => { let k = 0; if (k > 5) print(`${f(3)}`); print(`${f(4)}`); });")[0]).toContain("q was made when the script was built, and a program cannot change it while the map is played"));
   it("as long as it is short", () => expect(messages("const q: number[] = []; const f = (n: number) => { const s = n; while (q.length < 3) q.push(s); return q[0]; };program(() => { let k = 0; if (k > 5) print(`${f(3)}`); print(`${f(4)}`); });")[0]).toContain("q was made when the script was built, and a program cannot change it while the map is played"));
   it("a Set that says whether a number was there", () => expect(messages("const W = new Set<number>(); const f = (n: number) => { if (W.has(n)) return 0; W.add(n); return 1; }; program(() => { let w = 0; while (w < 2) { print(`${f(2)}`); w++; } });")[0]).toContain("W was made when the script was built, and a program cannot change it while the map is played"));
